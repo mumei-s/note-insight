@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.70
+// @version      2.9.71
 // @description  極薄・中型サムネイル単独版。#・記事のスキ・マガジンを複合指定。名前・プロフィール・無料本文の抜粋、手直し対応・画面点灯維持・連続貼付・通知カードに対応。
 // @match        https://editor.note.com/*
 // @noframes
@@ -21,8 +21,8 @@
 'use strict';
 const owner=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.70')return;
-owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.70';
+if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.71')return;
+owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.71';
 let creatorIndexKatex;
 const verifiedProfileFormulas=new Map();
 // Parse the same standalone formula that note will receive. Check each rendered
@@ -891,7 +891,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.70';
+const VERSION='2.9.71';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -5635,7 +5635,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.70';
+const VERSION='2.9.71';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
@@ -6493,7 +6493,19 @@ let creatorIndexReadings=null;
 async function prepareCreatorIndexReadings(rows){
  if(creatorIndexReadings||!rows.some(row=>/\p{Script=Han}/u.test(row.creator)))return;
  const url='https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-profile-card-paster-kana-readings-v1.txt.gz';
- const data=await xhr(url,'arraybuffer',30000);
+ // This is a public, CORS-enabled asset. A normal browser request avoids
+ // opening the userscript manager's cross-domain permission tab mid-run.
+ const controller=new AbortController();
+ const timer=setTimeout(()=>controller.abort(),30000);
+ let data;
+ try{
+  const response=await fetch(url,{mode:'cors',credentials:'omit',redirect:'error',signal:controller.signal});
+  if(!response.ok)throw new Error('HTTP '+response.status);
+  data=await response.arrayBuffer();
+ }catch(error){
+  throw new Error('五十音順の読み辞書を取得できませんでした。保存済みの位置から「再開」できます。',{cause:error});
+ }finally{clearTimeout(timer)}
+ if(stopRequested)throw new Error('停止しました');
  const stream=new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'));
  const lines=(await new Response(stream).text()).split('\n');
  if(lines[0]!=='# IPADIC reading index v1. Derived from mecab-ipadic at upstream commit 61b90ba6e669dc2d7d533d4a80d206f3b31d52b1.')throw new Error('五十音順の読み辞書を確認できません');
