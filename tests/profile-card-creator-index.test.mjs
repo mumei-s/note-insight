@@ -804,3 +804,141 @@ test('a rejected placeholder transaction cannot send an image or damage the draf
   assert.equal(controls.attempts, 1);
   assert.deepEqual([r.doc().content[0], r.doc().content.at(-1)], before.content);
 });
+
+function shippedFormulaTools(r) {
+  r.editor.patch('globalThis.formulaTools = { verify: verifyCreatorIndexFormula, katex: loadCreatorIndexKatex() };');
+  return { ...r.c.formulaTools, content: r.page.__MUMEI_PROFILE_CARD_CONTENT__ };
+}
+
+function profileFormulaRow(text) {
+  return { creatorIndex: true, urlname: 'formula_author', presentation: { status: 'available', size: 'thin', content: 'profile', text,
+    source: { kind: 'profile', account: 'formula_author' } } };
+}
+
+const doubleStruckLetters = { C: 'ℂ', H: 'ℍ', N: 'ℕ', P: 'ℙ', Q: 'ℚ', R: 'ℝ', Z: 'ℤ' };
+
+function renderedMathRows(dom, renderer, formula) {
+  // Ignore the <annotation> echo. A source-only assertion would miss e.g. a
+  // keycap whose variation selector the older renderer printed as ®.
+  const markup = renderer.renderToString(formula.slice(2, -2), { output: 'mathml', throwOnError: true, trust: false, strict: 'ignore' });
+  const doc = new dom.window.DOMParser().parseFromString(markup, 'text/html');
+  for (const letter of doc.querySelectorAll('mi[mathvariant="double-struck"]')) {
+    if (Object.hasOwn(doubleStruckLetters, letter.textContent)) letter.textContent = doubleStruckLetters[letter.textContent];
+  }
+  return Array.from(doc.querySelectorAll('mtable > mtr'), tr => tr.textContent.normalize('NFC').replace(/\u00a0/g, ' '));
+}
+
+test('a profile excerpt never ends halfway through a joined emoji, a keycap or a variation selector', { skip: !dependencies }, async t => {
+  const r = await runtime();
+  t.after(() => r.close());
+  const { content } = shippedFormulaTools(r);
+  for (const cluster of ['🙋🏼‍♀️', '1️⃣', '☺️', 'e\u0301']) {
+    const start = 'あ'.repeat(116);
+    const excerpt = content.excerpt(start + cluster + 'と続くプロフィール', 118);
+    assert.equal(excerpt.truncated, true);
+    assert.equal(excerpt.text, start + '…');
+  }
+});
+
+test('the packaged KaTeX preserves full emoji, math symbols, accents, and literal TeX characters inside the creator’s framed profile', { skip: !dependencies }, async t => {
+  const r = await runtime();
+  t.after(() => r.close());
+  const { content, katex: renderer, verify } = shippedFormulaTools(r);
+  const dom = new JSDOM('<!doctype html>');
+  t.after(() => dom.window.close());
+  const cases = [
+    '働く日々☺️\n\n「無理をしない」。noteで書いています。',
+    '推しの1️⃣は🙋🏼‍♀️。‼️に注目。',
+    'Beyoncé · ℤ ≠ ゼロ',
+    'ℂℍℕℙℚℝℤ / CHNPQRZ',
+    '( ´͈ ॢꇴ `͈ॢ)･*♡',
+    '☺️ |¦ /!?+*- <> & 50% #旅 $${非数式} \\ ^ ~ -- `qa`',
+    '文章の折り返しにかかるように、少し長めの行です。☺️次の一文に入ります。',
+  ];
+  for (const text of cases) {
+    const row = profileFormulaRow(text);
+    const layout = content.aboveLayout(row, 220, 20);
+    assert.equal(verify(row, layout.text, layout), true, text);
+    const rendered = renderedMathRows(dom, renderer, layout.text);
+    assert.deepEqual(rendered, Array.from(layout.lines, line => line.normalize('NFC')), text);
+    assert.equal(rendered.join(''), text.normalize('NFC').replace(/\n/g, ''), text);
+    if (text.includes('\n\n')) assert.ok(rendered.includes(''), 'intentional empty line');
+  }
+});
+
+test('ordinary Japanese profiles retain their previously saved boxed formula', { skip: !dependencies }, async t => {
+  const r = await runtime();
+  t.after(() => r.close());
+  const { content, verify } = shippedFormulaTools(r);
+  const row = profileFormulaRow('会社員の日々。\n\nnoteで書いています。');
+  const layout = content.aboveLayout(row, 360, 20);
+  const stored = '$${\\tiny\\boxed{\\begin{array}{l}\\text{会社員の日々。}\\\\\\text{}\\\\\\text{noteで書いています。}\\end{array}}}$$';
+  assert.equal(layout.text, stored);
+  assert.equal(verify(row, stored, layout), true);
+});
+
+test('corrupt rendered text stops the next native upload and its pending profile resumes without duplicating the preceding creator', { skip: !dependencies }, async t => {
+  const target = '日記に赤い花を載せます。';
+  const r = await creatorRuntime(t, ['あい', 'いお'], { requestMutator(url, payload) {
+    if (new URL(url).pathname.endsWith('/creators/quality_person_1')) payload.data.creator.profile = target;
+    return payload;
+  } });
+  const savedPrefixes = [];
+  const nativeSave = r.page.noteEditor.registerNoteDraft;
+  r.page.noteEditor.registerNoteDraft = (...args) => {
+    const body = r.doc().content;
+    savedPrefixes.push({ names: body.filter(node => node.type === 'heading').map(node => node.content[0].text),
+      images: body.filter(node => node.type === 'image').length, dividers: body.filter(node => node.type === 'horizontal_rule').length });
+    return nativeSave(...args);
+  };
+  // Fault after parsing, in rendered MathML only. Keep the expected formula,
+  // inputs and renderer annotations intact to distinguish real text loss from
+  // a safe encoding change.
+  r.editor.patch(`const goodRenderer = loadCreatorIndexKatex(); creatorIndexKatex = {
+    ...goodRenderer, renderToString(value, options) {
+      return goodRenderer.renderToString(value, options).replace(/<mtext>([^<]*)<\\/mtext>/g,
+        (_, value) => '<mtext>' + value.replace(/赤/g, '') + '</mtext>');
+    }
+  };`);
+  await r.editor.createFixed300(historyOptions);
+  const stopped = r.editor.readRun();
+  assert.notEqual(stopped.stage, 'images_ready');
+  assert.equal(r.state.serial, 1);
+  assert.equal(r.state.statuses.at(-1).bad, true);
+  assert.match(r.state.statuses.at(-1).text, /完成分は下書き保存済み/);
+  assert.deepEqual(savedPrefixes.at(-1), { names: ['あい'], images: 1, dividers: 1 });
+  const firstSection = sectionNodes(r.doc().content, 'あい');
+  const fresh = await r.reload();
+  t.after(() => fresh.close());
+  await fresh.editor.createFixed300();
+  assert.equal(fresh.editor.readRun().stage, 'images_ready', fresh.state.statuses.at(-1)?.text);
+  assert.equal(fresh.state.serial, 2);
+  assert.deepEqual(sectionNodes(fresh.doc().content, 'あい'), firstSection);
+  assert.equal(sectionNodes(fresh.doc().content, 'いお')[2].attrs.link, fresh.editor.readRun().rows[1].url);
+});
+
+
+for (const layer of ['visible HTML', 'MathML']) {
+  test(`a plain letter cannot pass as a double-struck profile glyph in ${layer}`, { skip: !dependencies }, async t => {
+    const r = await runtime();
+    t.after(() => r.close());
+    const { content, verify } = shippedFormulaTools(r);
+    let changed = false;
+    r.c.corruptGlyphFont = markup => {
+      const modified = layer === 'visible HTML'
+        ? markup.replace(/class="mord mathbb"/g, 'class="mord texttt"')
+        : markup.replace(/mathvariant="double-struck"/g, 'mathvariant="normal"');
+      changed ||= modified !== markup;
+      return modified;
+    };
+    r.editor.patch(`const delegate = loadCreatorIndexKatex(); creatorIndexKatex = {
+      ...delegate, renderToString: (...args) => corruptGlyphFont(delegate.renderToString(...args))
+    };`);
+    const row = profileFormulaRow('集合 ℝ と R を区別する。');
+    assert.throws(() => {
+      const layout = content.aboveLayout(row, 290, 20);
+      verify(row, layout.text, layout);
+    }, error => error.code === 'CREATOR_INDEX_FORMULA');
+    assert.equal(changed, true, `the fixture must have removed the ${layer} glyph evidence`);
+  });
+}

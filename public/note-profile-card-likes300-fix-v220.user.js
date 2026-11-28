@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.72
+// @version      2.9.73
 // @description  極薄・中型サムネイル単独版。#・記事のスキ・マガジンを複合指定。名前・プロフィール・無料本文の抜粋、手直し対応・画面点灯維持・連続貼付・通知カードに対応。
 // @match        https://editor.note.com/*
 // @noframes
@@ -22,14 +22,100 @@
 'use strict';
 const owner=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.72')return;
-owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.72';
+if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.73')return;
+owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.73';
 let creatorIndexKatex;
 const verifiedProfileFormulas=new Map();
+const repairedProfileFormulas=new Map(),profileRenderCache=new Map();
+function profileFrame(segments){return '$'+'$'+'{\\tiny\\boxed{\\begin{array}{l}'+segments.join('\\\\')+'\\end{array}}}'+'$'+'$'}
+const profileDoubleStruck={C:'ℂ',H:'ℍ',N:'ℕ',P:'ℙ',Q:'ℚ',R:'ℝ',Z:'ℤ'};
+function profileDoubleStruckGlyph(letter){
+ return /^[A-Z]$/.test(letter)?profileDoubleStruck[letter]||String.fromCodePoint(0x1d538+letter.charCodeAt(0)-65):null;
+}
+// These Unicode mathematical alphabets are drawn by KaTeX as ordinary
+// ASCII letters/digits in distinct fonts. The MathML must still independently
+// match the original Unicode scalar for any such visual glyph to be accepted.
+const profileMathFonts=[
+ [0x1d400,0x1d433,'textbf'],[0x1d434,0x1d467,'textit'],[0x1d468,0x1d49b,'boldsymbol'],
+ [0x1d49c,0x1d4cf,'textscr'],[0x1d504,0x1d537,'textfrak'],[0x1d538,0x1d56b,'textbb'],
+ [0x1d56c,0x1d59f,'textboldfrak'],[0x1d5a0,0x1d5d3,'textsf'],[0x1d5d4,0x1d607,'textboldsf'],[0x1d608,0x1d63b,'textitsf'],
+ [0x1d670,0x1d6a3,'texttt'],[0x1d7ce,0x1d7d7,'textbf'],[0x1d7d8,0x1d7e1,'textbb'],[0x1d7e2,0x1d7eb,'textsf'],
+ [0x1d7ec,0x1d7f5,'textboldsf'],[0x1d7f6,0x1d7ff,'texttt']
+];
+const profileMathFontNames=new Set(profileMathFonts.map(([, ,name])=>name));
+function profileRenderedLines(formula){
+ if(profileRenderCache.has(formula))return profileRenderCache.get(formula);
+ const renderer=creatorIndexKatex||(creatorIndexKatex=loadCreatorIndexKatex());
+ let lines=null;
+ try{
+  const html=renderer.renderToString(formula.slice(3,-3),{output:'htmlAndMathml',throwOnError:true,trust:false,strict:'ignore'});
+  const dom=new DOMParser().parseFromString(html,'text/html');
+  const math=[...dom.querySelectorAll('math mtable > mtr')],visible=[...dom.querySelectorAll('.katex-html .mtable > .col-align-l > .vlist-t > .vlist-r:first-child > .vlist > span')];
+  if(math.length===visible.length&&math.length)lines=math.map((row,i)=>{
+   const painted=visible[i],fonts=[];
+   // Recover a styled letter only from the renderer's precise font/MathML
+   // annotation, never from an unstyled ASCII lookalike.
+   for(const element of [...row.querySelectorAll('mi[mathvariant="double-struck"]'),...painted.querySelectorAll('.mord.mathbb,.mord.textbb')]){
+    const glyph=!element.children.length&&/^[A-Z]+$/.test(element.textContent)&&Array.from(element.textContent,profileDoubleStruckGlyph).join('');
+    if(glyph)element.textContent=glyph;
+   }
+   // KaTeX composes these two signs by overlaying the actual circle accent.
+   for(const accent of painted.querySelectorAll('.mord.accent')){
+    const circle=accent.querySelector('.accent-body.accent-full');
+    if(circle?.textContent!=='◯')continue;
+    if(accent.textContent==='c◯')accent.textContent='©';
+    else if(accent.textContent==='R◯')accent.textContent='®';
+   }
+   const walker=dom.createTreeWalker(painted,4);let offset=0,node;
+   while((node=walker.nextNode())){
+    const value=node.textContent;
+    for(const name of node.parentElement?.classList||[])if(profileMathFontNames.has(name)){fonts.push({from:offset,to:offset+value.length,name});break}
+    offset+=value.length;
+   }
+   return{math:row.textContent,visible:painted.textContent,fonts};
+  });
+ }catch{/* A different literal encoding can still be checked against both outputs. */}
+ if(profileRenderCache.size>=192)profileRenderCache.delete(profileRenderCache.keys().next().value);
+ profileRenderCache.set(formula,lines);return lines;
+}
+function profileLineMatches(line,render){
+ if(!render)return false;
+ const normalized=text=>text.replace(/\u00a0/g,' ').normalize('NFC');
+ const expected=normalized(line);
+ if(normalized(render.math)!==expected)return false;
+ if(normalized(render.visible)===expected)return true;
+ // Preserve the source only at the exact rendered position, with a font
+ // that really paints that glyph. Never accept a plain lookalike.
+ const wanted=Array.from(expected),painted=Array.from(render.visible.replace(/\u00a0/g,' '));
+ if(wanted.length!==painted.length)return false;
+ let offset=0;
+ return painted.every((glyph,i)=>{
+  const at=offset;offset+=glyph.length;
+  const original=wanted[i];if(glyph===original)return true;
+  const font=render.fonts.find(run=>run.from<=at&&at<run.to)?.name;
+  if(font==='texttt'&&(original==="'"&&glyph==='’'||original===String.fromCharCode(96)&&glyph==='‘'))return true;
+  const cp=original.codePointAt(0);
+  return /^[A-Za-z0-9]$/.test(glyph)&&original.normalize('NFKC')===glyph&&profileMathFonts.some(([from,to,name])=>cp>=from&&cp<=to&&font===name);
+ });
+}
+function creatorIndexProfileFrame(lines,segments,literalSegment){
+ const legacy=profileFrame(segments);
+ if(verifiedProfileFormulas.has(legacy))return legacy;
+ if(repairedProfileFormulas.has(legacy))return repairedProfileFormulas.get(legacy);
+ const painted=profileRenderedLines(legacy);
+ if(painted?.length===lines.length&&lines.every((line,i)=>profileLineMatches(line,painted[i])))return legacy;
+ const repaired=segments.map((segment,i)=>{
+  const actual=painted?.length===lines.length?painted[i]:profileRenderedLines(profileFrame([segment]))?.[0];
+  return profileLineMatches(lines[i],actual)?segment:literalSegment(lines[i]);
+ });
+ const result=profileFrame(repaired);
+ if(repairedProfileFormulas.size>=1500)repairedProfileFormulas.delete(repairedProfileFormulas.keys().next().value);
+ repairedProfileFormulas.set(legacy,result);return result;
+}
 // Parse the same standalone formula that note will receive. Check each rendered
 // row against the prepared profile so a successful parse cannot hide lost text.
 function verifyCreatorIndexFormula(row,text,layout){
- const fail=message=>{throw Object.assign(new Error('プロフィールの数式検査：'+message),{code:'CREATOR_INDEX_FORMULA'})};
+ const fail=message=>{throw Object.assign(new Error((row?.creator?row.creator+'｜':'')+'プロフィールの数式検査：'+message),{code:'CREATOR_INDEX_FORMULA'})};
  const content=owner.__MUMEI_PROFILE_CARD_CONTENT__;
  if(row?.presentation?.content!=='profile'||row.presentation.size!=='thin'||row.presentation.status!=='available')fail('プロフィールが未取得です');
  if(typeof text!=='string'||!text.startsWith('$${')||!text.endsWith('}$$')||text.slice(2,-2).includes('$$')||/[\r\n]/.test(text))fail('noteの数式区切りが壊れています');
@@ -38,13 +124,9 @@ function verifyCreatorIndexFormula(row,text,layout){
  const source=String(row.presentation.text).replace(/\r\n?/g,'\n').trim().normalize('NFC');
  if(/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069\uD800-\uDFFF]/u.test(source)||expected.lines.join('').normalize('NFC')!==source.replace(/\n/g,''))fail('原文の文字や改行を照合できません');
  if(verifiedProfileFormulas.get(text)===source)return true;
- const renderer=creatorIndexKatex||(creatorIndexKatex=loadCreatorIndexKatex());
- let html;
- try{html=renderer.renderToString(text.slice(3,-3),{output:'mathml',throwOnError:true,trust:false,strict:'ignore'});}
- catch{fail('KaTeXで表示できない式です');}
- const dom=new DOMParser().parseFromString(html,'text/html');
- const rendered=Array.from(dom.querySelectorAll('mtable > mtr'),tr=>tr.textContent.replace(/\u00a0/g,' ').normalize('NFC'));
- if(rendered.length!==expected.lines.length||expected.lines.some((line,i)=>line.replace(/\u00a0/g,' ').normalize('NFC')!==rendered[i]))fail('表示後の文字がプロフィール原文と一致しません');
+ const rendered=profileRenderedLines(text);
+ if(!rendered)fail('KaTeXで表示できない式です');
+ if(rendered.length!==expected.lines.length||expected.lines.some((line,i)=>!profileLineMatches(line,rendered[i])))fail('表示後の文字がプロフィール原文と一致しません');
  if(verifiedProfileFormulas.size>=1500)verifiedProfileFormulas.delete(verifiedProfileFormulas.keys().next().value);
  verifiedProfileFormulas.set(text,source);
  return true;
@@ -594,7 +676,12 @@ function excerpt(value,budget=220){
  const prefix=units.slice(0,budget-1).join('');
  const boundaries=[...prefix.matchAll(/[。！？.!?](?:[」』）)]|\s|$)?|\n/g)].map(match=>match.index+match[0].length);
  const end=boundaries.filter(index=>index>=Math.floor(budget*.5)).at(-1);
- return{text:prefix.slice(0,end||prefix.length).trim()+'…',truncated:true};
+ let cut=end||prefix.length;
+ // The character budget counts code points. An emoji or accented letter can
+ // span several of them, so keep the last complete grapheme at that boundary.
+ const cluster=graphemeSegmenter?.segment(text).containing?.(cut);
+ if(cluster&&cluster.index<cut)cut=cluster.index;
+ return{text:prefix.slice(0,cut).trim()+'…',truncated:true};
 }
 function freeBody(note={}){
  const explicit=['free_body','freeBody','free_body_html','freeBodyHtml','free_body_text','freeBodyText','free_content','freeContent'];
@@ -697,6 +784,34 @@ function responsiveWrap(value,budget){
  for(const original of String(value??'').replace(/\r\n?/g,'\n').split('\n'))segment(original);
  return{lines,wordSplitCandidate,kinsokuCandidate};
 }
+function indexTextLiteral(line){
+ return tex(line).replace(/ /g,'\\ ').replace(/-(?=-)/g,'-{}').replace(/['`]/g,ch=>'\\verb|'+ch+'|');
+}
+function indexVerbatimSegment(line){
+ // Emit the seven BMP double-struck capitals in math mode so the rendered
+ // letter has its original double-struck glyph, even in older KaTeX versions.
+ return line.split(/([ℂℍℕℙℚℝℤ])/u).map(part=>{
+  if(part.length===1&&'ℂℍℕℙℚℝℤ'.includes(part))return '\\mathbb{'+ 'CHNPQRZ'['ℂℍℕℙℚℝℤ'.indexOf(part)]+'}';
+  return part?indexVerbatimText(part):'';
+ }).join('')||'\\text{}';
+}
+function indexVerbatimText(line){
+ // Keep the ordinary Japanese and ASCII font. Literal tokens protect symbols
+ // KaTeX otherwise parses as TeX accents, math commands or variation-selector
+ // aliases. Split delimiter-sensitive characters out before constructing verbs.
+ let result='',plain='';
+ const flush=()=>{if(plain){result+=indexTextLiteral(plain);plain=''}};
+ for(const unit of graphemes(line.normalize('NFC'))){
+  if(/^[\x20-\x7e\u3041-\u3096\u30a1-\u30fa\u3400-\u4dbf\u4e00-\u9fff]$/u.test(unit)){plain+=unit;continue}
+  flush();
+  for(const part of unit.split(/([\\{}$&<>|])/)){
+   if(!part)continue;
+   result+=/^[\\{}$&<>|]$/.test(part)?indexTextLiteral(part):'\\verb|'+part+'|';
+  }
+ }
+ flush();
+ return '\\text{'+result+'}';
+}
 function aboveLayout(row,widthPx=288,fontBasePx=20){
  const value=row?.presentation;
  const bodyWidthPx=Number.isFinite(Number(widthPx))&&Number(widthPx)>0?Math.max(96,Math.min(1600,Number(widthPx))):288;
@@ -712,12 +827,8 @@ function aboveLayout(row,widthPx=288,fontBasePx=20){
  // immediately ABOVE the banner. No "profile", "summary" or "excerpt" label.
  const source=String(value.text||'');
  const body=responsiveWrap((row.creatorIndex?source:source.replace(/（抜粋）/g,'')).trim(),cellBudget);
- const segments=body.lines.map(line=>{
-  // Preserve repeated spaces and avoid TeX ligatures changing the creator's punctuation.
-  const literal=row.creatorIndex?tex(line).replace(/ /g,'\\ ').replace(/-(?=-)/g,'-{}').replace(/['`]/g,ch=>'\\verb|'+ch+'|'):tex(line);
-  return '\\text{'+literal+'}';
- });
- const formula='$$'+'{\\tiny\\boxed{\\begin{array}{l}'+segments.join('\\\\')+'\\end{array}}}$$';
+ const segments=body.lines.map(line=>'\\text{'+(row.creatorIndex?indexTextLiteral(line):tex(line))+'}');
+ const formula=row.creatorIndex?creatorIndexProfileFrame(body.lines,segments,indexVerbatimSegment):profileFrame(segments);
  return{...contract,text:formula,lines:body.lines,lineCount:body.lines.length,wordSplitCandidate:body.wordSplitCandidate,kinsokuCandidate:body.kinsokuCandidate,truncated:Boolean(value.truncated)};
 }
 function aboveText(row,widthPx,fontBasePx){return aboveLayout(row,widthPx,fontBasePx).text}
@@ -892,7 +1003,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.72';
+const VERSION='2.9.73';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -5636,7 +5747,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.72';
+const VERSION='2.9.73';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
@@ -9008,8 +9119,21 @@ async function pasteCreatorIndex(view,run,finishPendingOnly=false){
    let layout=null;
    if(!creatorIndexProfileMissing(row)){
     const context=contentApi.presentationContext(view);
-    layout=contentApi.aboveLayout(row,context.bodyWidthPx,context.fontBasePx);
-    verifyCreatorIndexFormula(row,layout.text,layout);
+    try{
+     layout=contentApi.aboveLayout(row,context.bodyWidthPx,context.fontBasePx);
+     verifyCreatorIndexFormula(row,layout.text,layout);
+    }catch(error){
+     // This creator hasn't been submitted. Before holding, save the complete
+     // entries added in this pass while the original draft is still mounted.
+     const current=readRun();
+     if(error?.code==='CREATOR_INDEX_FORMULA'&&current?.items.length>batch.items.length&&!current.pendingCreatorIndex){
+      indexRequireLiveView(view,batch);
+      let saved;
+      try{saved=await page.__MUMEI_PROFILE_CARD_SAVE_DRAFT__?.('検閲を通った分を下書き保存中…')}catch{}
+      error.message+=saved===true||saved?.confirmed===true?'｜完成分は下書き保存済み':'｜完成分の下書き保存は未確認';
+     }
+     throw error;
+    }
    }
    if(!dividerType(view)||!view.state.schema.nodes.heading)throw new Error('noteの見出し・区切り線を取得できません');
    const before=imageNodes(view).map(hit=>String(hit.node.attrs.id||'')).filter(Boolean),tail=view.state.doc.nodeAt(nextPos)?.toJSON()||null;
