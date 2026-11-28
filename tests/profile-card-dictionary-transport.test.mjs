@@ -34,8 +34,19 @@ test('Japanese creator index uses a credential-free browser request, not the per
 test('the dictionary can retry after a network failure without falling back to a permission tab', async () => {
   let calls = 0;
   const r = runtime(async () => (++calls === 1 ? new Response(null, { status: 503 }) : new Response(dictionary)));
-  await assert.rejects(r.load([{ creator: '日本' }]), /保存済みの位置から「再開」/);
+  await assert.rejects(r.load([{ creator: '日本' }]), { code: 'READING_NETWORK', message: /保存済みの位置から「再開」/ });
   assert.equal(r.lookup('日本'), undefined);
   await r.load([{ creator: '日本' }]);
   assert.match(r.lookup('日本'), /ニホン/);
+});
+
+test('a dropped connection can retry while a missing or damaged dictionary stops the batch', async () => {
+  const creators = [{ creator: '日本' }];
+  const disconnected = runtime(async () => { throw new TypeError('Failed to fetch'); });
+  await assert.rejects(disconnected.load(creators), { code: 'READING_NETWORK' });
+  for (const response of [new Response(null, { status: 404 }), new Response('broken gzip payload')]) {
+    const r = runtime(async () => response);
+    await assert.rejects(r.load(creators), error => error.code !== 'READING_NETWORK');
+    assert.equal(r.lookup('日本'), undefined);
+  }
 });

@@ -529,3 +529,278 @@ test('unavailable creator listings can recover from an RSS article and verify it
   assert.equal(run.rows[0].url, canonical);
   assert.ok(r.state.requests.some(value => new URL(value).pathname === '/api/v3/notes/n000000000001'));
 });
+
+test('switching drafts during a creator lookup preserves the original checkpoint and never writes into the new draft', { skip: !dependencies }, async t => {
+  let moved = false;
+  const r = await creatorRuntime(t, ['あい'], { requestMutator(url, payload) {
+    if (!moved && new URL(url).pathname.startsWith('/api/v3/notes/')) {
+      r.page.location.pathname = '/notes/nbbbbbbbbbbbb/edit';
+      moved = true;
+    }
+    return payload;
+  } });
+  const original = r.page.location.pathname;
+  const prep = r.page.__MUMEI_PROFILE_CARD_PREP_STORE__;
+  await r.editor.createFixed300(historyOptions);
+  assert.ok(moved);
+  assert.match(r.state.statuses.at(-1).text, /元の下書き/);
+  assert.equal(r.state.images.length, 0);
+  assert.equal(prep.read(), null);
+  assert.equal(r.editor.readRun(), null);
+  r.page.location.pathname = original;
+  assert.equal(prep.read().creatorIndexBridge.people[0].urlname, 'quality_person_0');
+});
+
+test('a long paste saves verified blocks when the tab goes into the background and periodically thereafter', { skip: !dependencies }, async t => {
+  const r = await creatorRuntime(t);
+  const saves = [];
+  r.page.__MUMEI_PROFILE_CARD_SAVE_DRAFT__ = async () => {
+    const run = r.editor.readRun();
+    assert.equal(run.pendingCreatorIndex, null);
+    const rules = r.doc().content.filter(node => node.type === 'horizontal_rule');
+    assert.equal(rules.length, run.items.length);
+    saves.push(rules.length);
+    return true;
+  };
+  r.editor.patch(`
+    nativeImageCommand = () => (...args) => {
+      const accepted = upload(...args);
+      document.hidden = true;
+      if (state.images.length === 3) state.clock += 60001;
+      return accepted;
+    };
+  `);
+  await r.editor.createFixed300(historyOptions);
+  checkDocument(r, r.editor.readRun());
+  assert.deepEqual(saves, [1, 3, 4]);
+});
+
+test('a confirmed partial save never confirms the completed body before its own save', { skip: !dependencies }, async t => {
+  const r = await creatorRuntime(t, ['あい', 'いお']);
+  r.c.document.hidden = true;
+  let saves = 0;
+  r.page.noteEditor.registerNoteDraft = () => {
+    saves++;
+    if (saves === 1) return { result: true };
+    return undefined;
+  };
+  const save = r.page.__MUMEI_PROFILE_CARD_SAVE_DRAFT__;
+  r.page.__MUMEI_PROFILE_CARD_SAVE_DRAFT__ = label => {
+    if (r.editor.readRun().stage === 'images_ready') assert.equal(r.editor.readRun().draftSaveState, 'pending');
+    return save(label);
+  };
+  await r.editor.createFixed300(historyOptions);
+  assert.equal(saves, 2);
+  assert.equal(r.editor.readRun().items.length, 2);
+  assert.equal(r.editor.readRun().draftSaveState, 'pending');
+  assert.match(r.state.statuses.at(-1).text, /下書き保存は未確認/);
+});
+
+// note can assign paragraph IDs from a ProseMirror appendTransaction after the
+// userscript dispatches, so the applied node can differ from the inserted object.
+function noteParagraphEditor(r, { paragraphs = [{ id: 'original-empty', text: '' }], cursor = 1, placement = 'before' } = {}) {
+  const { Schema, EditorState, TextSelection } = dependencies;
+  const { Plugin } = require(process.env.PM_STATE_TEST_MODULE || 'prosemirror-state');
+  const base = r.schema.nodes.paragraph.spec;
+  const nodes = r.schema.spec.nodes.update('paragraph', { ...base, attrs: { id: { default: null }, alignment: { default: 'left' } } });
+  const schema = new Schema({ nodes, marks: r.schema.spec.marks });
+  const controls = { attempts: 0, nextId: 0, assigned: 0, placement, block: null, throwAfterCall: false, filterEmptyInsert: false };
+  const normalize = new Plugin({
+    filterTransaction(tr, state) {
+      if (!controls.filterEmptyInsert || tr.doc.childCount !== state.doc.childCount + 1) return true;
+      let addedEmpty = false;
+      tr.doc.forEach(node => { if (node.type === schema.nodes.paragraph && !node.content.size) addedEmpty = true; });
+      return !addedEmpty;
+    },
+    appendTransaction(transactions, _old, state) {
+      if (!transactions.some(tr => tr.docChanged)) return null;
+      const tr = state.tr;
+      state.doc.forEach((node, pos) => {
+        if (node.type === schema.nodes.paragraph && !node.attrs.id) {
+          controls.assigned++;
+          tr.setNodeMarkup(pos, undefined, { ...node.attrs, id: 'note-generated-' + ++controls.nextId });
+        }
+      });
+      return tr.steps.length ? tr : null;
+    }
+  });
+  const doc = schema.nodes.doc.create(null, paragraphs.map(({ text, ...attrs }) => schema.nodes.paragraph.create(attrs, text ? schema.text(text) : null)));
+  r.view.state = EditorState.create({ schema, doc, selection: TextSelection.create(doc, cursor), plugins: [normalize] });
+  r.c.noteStyleUpload = (view, files, pos) => {
+    controls.attempts++;
+    assert.equal(files.length, 1);
+    if (controls.block) return false;
+    if (controls.throwAfterCall) throw Error('native uploader lost its response');
+    const prior = view.state.doc.nodeAt(pos);
+    assert.equal(prior.type, schema.nodes.paragraph);
+    assert.equal(prior.content.size, 0);
+    const id = 'uploaded-' + controls.attempts;
+    const image = schema.nodes.image.create({ id, src: 'https://assets.st-note.com/' + id + '.png' });
+    const tr = view.state.tr;
+    if (controls.placement === 'consume') tr.replaceWith(pos, pos + prior.nodeSize, image);
+    else tr.insert(pos + (controls.placement === 'after' ? prior.nodeSize : 0), image);
+    view.dispatch(tr);
+    return true;
+  };
+  r.editor.patch('nativeImageCommand = () => noteStyleUpload; globalThis.indexInstance = creatorIndexPage;');
+  return controls;
+}
+
+for (const placement of ['before', 'after', 'consume']) {
+  test(`the ${placement} native upload behavior preserves the existing editable paragraph in a zero-character article`, { skip: !dependencies }, async t => {
+    const r = await creatorRuntime(t, ['あい']);
+    const controls = noteParagraphEditor(r, { placement, paragraphs: [{id: 'typed-empty', alignment: 'center', text: ''}] });
+    const empty = r.doc().content[0];
+    assert.equal(r.view.state.doc.textContent, '');
+    await r.editor.createFixed300(historyOptions);
+    const run = r.editor.readRun();
+    assert.equal(run?.stage, 'images_ready', r.state.statuses.at(-1)?.text);
+    assert.equal(run.items.length, 1);
+    assert.ok(controls.assigned > 0, 'the applied transaction assigned a paragraph ID');
+    assert.equal(controls.attempts, 1);
+    assert.deepEqual(r.doc().content.map(n => n.type), ['heading', 'paragraph', 'image', 'horizontal_rule', 'paragraph']);
+    assert.deepEqual(r.doc().content.at(-1), empty);
+    assert.equal(r.doc().content[2].attrs.link, run.rows[0].url);
+  });
+}
+
+test('an inserted temporary paragraph can acquire a native ID between two existing blocks', { skip: !dependencies }, async t => {
+  const r = await creatorRuntime(t, ['あい']);
+  const controls = noteParagraphEditor(r, { paragraphs: [{ id: 'before', text: '大事な本文' }, { id: 'after', text: '末尾の本文' }], cursor: 1 });
+  const body = r.doc().content;
+  await r.editor.createFixed300(historyOptions);
+  assert.equal(r.editor.readRun()?.stage, 'images_ready', r.state.statuses.at(-1)?.text);
+  assert.ok(controls.assigned >= 2, 'both temporary and actual profile paragraphs received native IDs');
+  assert.equal(controls.attempts, 1);
+  assert.deepEqual([r.doc().content[0], r.doc().content.at(-1)], body);
+  assert.deepEqual(r.doc().content.map(n => n.type), ['paragraph', 'heading', 'paragraph', 'image', 'horizontal_rule', 'paragraph']);
+});
+
+async function emptyIndexPlan(t) {
+  const r = await creatorRuntime(t, ['あい']);
+  const controls = noteParagraphEditor(r, { paragraphs: [{ text: '' }] });
+  controls.block = true;
+  await r.editor.createFixed300(historyOptions);
+  const run = r.editor.readRun();
+  assert.ok(run?.rows.length && !run.items.length, r.state.statuses.at(-1)?.text);
+  controls.block = false;
+  return { r, controls, run };
+}
+
+test('a reloaded 2.9.71 zero-image checkpoint with a stale position reanchors only an empty draft', { skip: !dependencies }, async t => {
+  const { r, run } = await emptyIndexPlan(t);
+  const row = run.rows[0];
+  r.editor.writeRun({ ...run, version: '2.9.71', imageAnchorPos: 999,
+    pendingCreatorIndex: { pos: 999, url: row.url, page: 'old-editor-instance', beforeIds: [], tail: null } });
+  const fresh = await r.reload();
+  t.after(() => fresh.close());
+  const controls = noteParagraphEditor(fresh, { paragraphs: [{ text: '' }], placement: 'consume' });
+  await fresh.editor.createFixed300();
+  const recovered = fresh.editor.readRun();
+  assert.equal(recovered.stage, 'images_ready', fresh.state.statuses.at(-1)?.text);
+  assert.equal(recovered.imageAnchorPos, 0);
+  assert.equal(recovered.items.length, 1);
+  assert.equal(controls.attempts, 1);
+  await fresh.editor.createFixed300();
+  assert.equal(controls.attempts, 1);
+});
+
+test('an in-flight or unidentified native upload is never issued a second time', { skip: !dependencies }, async t => {
+  const { r, controls, run } = await emptyIndexPlan(t);
+  controls.throwAfterCall = true;
+  await r.editor.createFixed300();
+  const pending = r.editor.readRun().pendingCreatorIndex;
+  assert.equal(pending.uploadStage, 'submitting');
+  const started = controls.attempts;
+  controls.throwAfterCall = false;
+  await r.editor.createFixed300();
+  assert.equal(controls.attempts, started);
+  assert.equal(r.editor.readRun().items.length, 0);
+  const orphan = r.view.state.schema.nodes.image.create({ id: 'unknown', src: 'https://assets.st-note.com/unknown.png' });
+  r.view.dispatch(r.view.state.tr.insert(0, orphan));
+  const changed = r.doc();
+  r.editor.writeRun({ ...run, pendingCreatorIndex: { ...pending, page: 'older-instance', uploadStage: undefined } });
+  await r.editor.createFixed300();
+  assert.equal(controls.attempts, started);
+  assert.equal(r.state.statuses.at(-1).bad, true);
+  assert.deepEqual(r.doc(), changed);
+});
+
+test('a stale checkpoint on a nonempty draft never overwrites newly typed text', { skip: !dependencies }, async t => {
+  const { r, controls, run } = await emptyIndexPlan(t);
+  const pos = r.view.state.doc.content.size;
+  r.view.dispatch(r.view.state.tr.insertText('ここは消さないで', 1));
+  const persisted = r.doc();
+  r.editor.writeRun({ ...run, imageAnchorPos: pos + 99, pendingCreatorIndex: { pos: pos + 99, url: run.rows[0].url, tail: null, page: 'old-editor-instance', beforeIds: [] } });
+  const before = controls.attempts;
+  await r.editor.createFixed300();
+  assert.equal(controls.attempts, before);
+  assert.equal(r.state.statuses.at(-1).bad, true);
+  assert.deepEqual(r.doc(), persisted);
+});
+
+test('same-page preparation can continue before sending, and a delayed accepted upload is only observed again', { skip: !dependencies }, async t => {
+  const { r, controls, run } = await emptyIndexPlan(t);
+  const tail = r.doc().content[0];
+  r.editor.writeRun({ ...run, imageAnchorPos: 0, pendingCreatorIndex: {
+    pos: 0, url: run.rows[0].url, beforeIds: [], tail, page: r.c.indexInstance, uploadStage: 'preparing'
+  } });
+  r.c.waitsForNative = 0;
+  r.editor.patch(`const realWait = waitNewNoteImage; waitNewNoteImage = (...args) => {
+    if (++waitsForNative === 1) throw Error('45秒以内に画像を確認できません');
+    return realWait(...args);
+  };`);
+  const calls = controls.attempts;
+  await r.editor.createFixed300();
+  assert.equal(r.editor.readRun().stage, 'images_ready', r.state.statuses.at(-1)?.text);
+  assert.equal(r.c.waitsForNative, 2);
+  assert.equal(controls.attempts, calls + 1);
+  assert.equal(r.doc().content.filter(node => node.type === 'image').length, 1);
+});
+
+test('index images use only declared CDN hosts for privileged reads, including redirects and external covers', { skip: !dependencies }, async t => {
+  const r = await runtime();
+  t.after(() => r.close());
+  const gm = [], browser = [], bytes = { type: 'image/png' };
+  r.c.AbortController = AbortController;
+  r.c.indexImageGm = async (url, type, timeout, restrictRedirect) => {
+    gm.push([url, type, timeout, restrictRedirect]);
+    if (url.endsWith('/redirect')) throw Object.assign(Error('GET 302'), { status: 302 });
+    return bytes;
+  };
+  r.c.fetch = async (url, options) => {
+    browser.push([url, options]);
+    return { ok: !url.endsWith('/deleted'), status: url.endsWith('/deleted') ? 404 : 200, blob: async () => bytes };
+  };
+  r.editor.patch('xhr=indexImageGm; globalThis.readIndexImage=creatorIndexImageBlob;');
+  const cdn = 'https://d2l930y2yx77uc.cloudfront.net/photo.png', external = 'https://example.org/photo.png';
+  assert.equal(await r.c.readIndexImage(cdn), bytes);
+  assert.equal(await r.c.readIndexImage(external), bytes);
+  assert.equal(await r.c.readIndexImage('https://assets.st-note.com/redirect'), bytes);
+  await assert.rejects(r.c.readIndexImage('https://assets.st-note.com.example.org/deleted'), error => error.status === 404);
+  await assert.rejects(r.c.readIndexImage('https://somebody@example.org/secret'), /HTTPSリンク/);
+  assert.deepEqual(gm, [[cdn, 'blob', 45000, true], ['https://assets.st-note.com/redirect', 'blob', 45000, true]]);
+  assert.deepEqual(browser.map(([url]) => url), [external, 'https://assets.st-note.com/redirect', 'https://assets.st-note.com.example.org/deleted']);
+  for (const [, options] of browser) {
+    assert.equal(options.mode, 'cors');
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.referrerPolicy, 'no-referrer');
+  }
+});
+
+
+test('a rejected placeholder transaction cannot send an image or damage the draft, and a later accepted retry sends once', { skip: !dependencies }, async t => {
+  const r = await creatorRuntime(t, ['あい']);
+  const controls = noteParagraphEditor(r, { paragraphs: [{ id: 'body', text: 'もとの本文' }, { id: 'tail', text: '手書きの続き' }] });
+  controls.filterEmptyInsert = true;
+  const before = r.doc();
+  await r.editor.createFixed300(historyOptions);
+  assert.equal(controls.attempts, 0);
+  assert.deepEqual(r.doc(), before);
+  assert.equal(r.editor.readRun().pendingCreatorIndex.uploadStage, 'preparing');
+  controls.filterEmptyInsert = false;
+  await r.editor.createFixed300();
+  assert.equal(r.editor.readRun().stage, 'images_ready', r.state.statuses.at(-1)?.text);
+  assert.equal(controls.attempts, 1);
+  assert.deepEqual([r.doc().content[0], r.doc().content.at(-1)], before.content);
+});

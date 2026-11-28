@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.71
+// @version      2.9.72
 // @description  極薄・中型サムネイル単独版。#・記事のスキ・マガジンを複合指定。名前・プロフィール・無料本文の抜粋、手直し対応・画面点灯維持・連続貼付・通知カードに対応。
 // @match        https://editor.note.com/*
 // @noframes
@@ -12,6 +12,7 @@
 // @grant        unsafeWindow
 // @connect      note.com
 // @connect      assets.st-note.com
+// @connect      d2l930y2yx77uc.cloudfront.net
 // @connect      *
 // @updateURL    https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-profile-card-likes300-fix-v220.user.js
 // @downloadURL  https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-profile-card-likes300-fix-v220.user.js
@@ -21,8 +22,8 @@
 'use strict';
 const owner=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.71')return;
-owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.71';
+if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.72')return;
+owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.72';
 let creatorIndexKatex;
 const verifiedProfileFormulas=new Map();
 // Parse the same standalone formula that note will receive. Check each rendered
@@ -891,7 +892,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.71';
+const VERSION='2.9.72';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -5635,7 +5636,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.71';
+const VERSION='2.9.72';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
@@ -5933,6 +5934,132 @@ function setStatus(text,bad=false){
 }
 let exportWaiter=null;
 
+const creatorIntentPrefix='mumei_creator_index_start_v1:';
+let creatorIndexTask=null,creatorIndexRetryTimer=null;
+function readCreatorIndexIntent(articleKey=editorArticleKey()){
+ if(!articleKey)return null;
+ const key=creatorIntentPrefix+articleKey;
+ let value;
+ try{value=JSON.parse(localStorage.getItem(key)||'null')}catch{}
+ if(!value)try{value=GM_getValue(key,null)}catch{}
+ if(!value?.id||value.articleKey!==articleKey||!['active','blocked'].includes(value.state))return null;
+ try{creatorIndexOptions(value.historyFilter);return value}catch{return null}
+}
+function storeCreatorIndexIntent(value){
+ const key=creatorIntentPrefix+value.articleKey;
+ let stored=false;
+ try{localStorage.setItem(key,JSON.stringify(value));stored=true}catch{}
+ try{const result=GM_setValue(key,value);result?.catch?.(()=>{});stored=true}catch{}
+ if(!stored)throw new Error('この下書きに自動再開の記録を保存できません');
+}
+function clearCreatorIndexIntent(articleKey=editorArticleKey(),intentId=null){
+ const current=readCreatorIndexIntent(articleKey);
+ if(!current||intentId&&current.id!==intentId)return;
+ clearTimeout(creatorIndexRetryTimer);creatorIndexRetryTimer=null;
+ storeCreatorIndexIntent({articleKey,state:'cancelled'});
+ try{localStorage.removeItem(creatorIntentPrefix+articleKey+':tab')}catch{}
+ if(creatorIndexTask?.intent.id===current.id)creatorIndexTask.reconnected?.();
+}
+function scheduleCreatorIndexRecovery(wait=0){
+ clearTimeout(creatorIndexRetryTimer);
+ creatorIndexRetryTimer=setTimeout(()=>{creatorIndexRetryTimer=null;void recoverCreatorIndexIntent()},wait);
+}
+function handleCreatorIndexFailure(error,intent){
+ if(!intent||readCreatorIndexIntent(intent.articleKey)?.id!==intent.id)return;
+ if(error?.code==='PAUSED'){clearCreatorIndexIntent(intent.articleKey,intent.id);return}
+ if(editorArticleKey()!==intent.articleKey)return;
+ const reason=String(error?.message||error),attempts=(intent.attempts||0)+1;
+ const transient=['CREATOR_INDEX_EDITOR_CHANGED','CREATOR_INDEX_EDITOR_LOADING','REQUEST_TIMEOUT','REQUEST_FAILED','READING_NETWORK'].includes(error?.code)||/GET (?:408|425|429|5\d\d)\b|Failed to fetch|NetworkError|ネットワークに接続できません/.test(reason);
+ if(transient){
+  const initial=/\b429\b/.test(reason)?15000:error?.code==='CREATOR_INDEX_EDITOR_LOADING'?1500:3000;
+  const wait=Math.min(300000,initial*2**Math.min(8,attempts-1));
+  storeCreatorIndexIntent({...intent,state:'active',attempts,retryAt:Date.now()+wait});
+  setStatus('自動再開待ち｜'+reason+'｜'+Math.ceil(wait/1000)+'秒後に再確認');
+  scheduleCreatorIndexRecovery(wait);
+ }else{
+  storeCreatorIndexIntent({...intent,state:'blocked',lastError:reason,retryAt:0});
+  setStatus('名前目次を停止｜'+reason,true);
+ }
+}
+async function runCreatorIndexIntent(intent,manual){
+ if(creatorIndexTask||busy||exportWaiter||coreBusy())return;
+ const draftKey=intent.articleKey,options=creatorIndexOptions(intent.historyFilter);
+ const task={intent,reserved:null};creatorIndexTask=task;
+ const active=()=>readCreatorIndexIntent(draftKey)?.id===intent.id&&editorArticleKey()===draftKey;
+ const execute=async()=>{
+  await Promise.all([hydrateRunBackup(),hydratePrepBackup()]);
+  if(!active())return;
+  const run=readRun(),prep=readPrep();
+  if(run&&(!run.creatorIndex||!sameHistorySelection(run,options))||prep&&(!prep.creatorIndex||!sameHistoryFilter(prep.historyFilter,options.historyFilter)))throw new Error('この下書きには別の条件の途中記録があります。「再開」でその続きから作成できます');
+  if(run?.qualityHold&&!manual)throw new Error('品質検査で保留しています。対象を確認して「再開」を押してください');
+  if(page.navigator?.onLine===false){
+   setStatus('通信の復帰を待っています｜この下書きで自動再開');
+   await new Promise(resolve=>{task.reconnected=resolve;window.addEventListener('online',resolve,{once:true})});
+   window.removeEventListener?.('online',task.reconnected);task.reconnected=null;
+   if(!active())return;
+  }
+  if(!run?.creatorIndex&&!prep?.creatorIndexBridge){
+   if(!manual)throw new Error('スキ履歴の受け取り前に画面が閉じられました。「名前目次で開始」を押して取得してください');
+   await prepareLikesHistoryExport(options);
+   if(!active())return;
+  }
+  if(task.reserved){try{task.reserved.close()}catch{}task.reserved=null}
+  const view=findView();
+  if(!view)throw Object.assign(new Error('note本文編集欄の読み込み待ち'),{code:'CREATOR_INDEX_EDITOR_LOADING'});
+  if(run?.creatorIndexCoverage===2&&run.stage==='images_ready'&&!run.pendingCreatorIndex&&run.items?.length===run.rows.length&&run.draftSaveState==='confirmed'){
+   if(auditCreatorIndex(view,run).count!==run.rows.length)throw new Error('掲載済みの目次を照合できません');
+   clearCreatorIndexIntent(draftKey,intent.id);setStatus('掲載済み '+run.rows.length+'人｜本文を照合・下書き保存済み');return;
+  }
+  await createFixed300(options);
+ };
+ try{
+  if(manual&&!readRun()&&(!readPrep()||readPrep().creatorIndex&&!readPrep().creatorIndexBridge)){
+   try{task.reserved=window.open('about:blank','_blank')}catch{}
+  }
+  const locks=page.navigator?.locks;
+  if(locks?.request){
+   await locks.request(creatorIntentPrefix+draftKey,{ifAvailable:true},async lock=>{
+    if(lock)return execute();
+    if(active()){setStatus('同じ下書きの別のタブで作成中です');scheduleCreatorIndexRecovery(30000)}
+   });
+  }else{
+   // Keep automatic fallback confined to its initiating tab on older browsers.
+   // The normal Edge/Web Locks path supports reopening the draft in a new tab.
+   const key=creatorIntentPrefix+draftKey+':tab';
+   let ownerId='',tabId='';
+   try{
+    ownerId=localStorage.getItem(key)||'';tabId=sessionStorage.getItem(key)||'';
+    if(ownerId&&ownerId!==tabId){setStatus('この下書きを開始したタブで再開できます');return}
+    if(!tabId&&manual){tabId=Date.now()+'-'+Math.random().toString(36).slice(2);sessionStorage.setItem(key,tabId);localStorage.setItem(key,tabId)}
+    if(!tabId&&!manual)return;
+   }catch{if(page.navigator&&!manual)return}
+   await execute();
+  }
+ }catch(error){handleCreatorIndexFailure(error,intent)}
+ finally{
+  if(task.reserved)try{task.reserved.close()}catch{}
+  if(creatorIndexTask===task)creatorIndexTask=null;
+ }
+}
+function startCreatorIndexIntent(options){
+ const articleKey=editorArticleKey();
+ if(!articleKey){setStatus('保存済みのnote下書きを開いてください',true);return}
+ if(creatorIndexTask||busy||exportWaiter||coreBusy()){setStatus('現在の作成が進行中です');return}
+ const prior=readCreatorIndexIntent(articleKey);
+ if(prior?.state==='active'&&!sameHistoryFilter(prior.historyFilter,options.historyFilter)){setStatus('この下書きでは別の期間の名前目次が進行中です',true);return}
+ const id=prior&&sameHistoryFilter(prior.historyFilter,options.historyFilter)?prior.id:Date.now()+'-'+Math.random().toString(36).slice(2);
+ const intent={id,articleKey,historyFilter:options.historyFilter,state:'active',attempts:0,retryAt:0};
+ storeCreatorIndexIntent(intent);
+ return runCreatorIndexIntent(intent,true);
+}
+async function recoverCreatorIndexIntent(){
+ const intent=readCreatorIndexIntent();
+ if(!intent||intent.state!=='active'||document.hidden||page.navigator?.onLine===false||busy||exportWaiter||creatorIndexTask||coreBusy())return;
+ const wait=Number(intent.retryAt)-Date.now();
+ if(wait>0){scheduleCreatorIndexRecovery(wait);return}
+ return runCreatorIndexIntent(intent,false);
+}
+
 const HISTORY_FILTER_PREF='mumei_profile_card_history_filter_v297';
 function historyToday(){return new Date(Date.now()+9*3600000).toISOString().slice(0,10)}
 function validHistoryDate(text){return /^\d{4}-\d{2}-\d{2}$/.test(text)&&Number.isFinite(Date.parse(text+'T00:00:00Z'))&&new Date(text+'T00:00:00Z').toISOString().slice(0,10)===text}
@@ -6107,7 +6234,9 @@ function prepareLikesHistoryExport(options=historyOptions()){
  url.searchParams.set('request',requestId);url.searchParams.set('count',String(historyExportCount(options)));url.searchParams.set('unique','1');url.searchParams.set('scope',options.historyFilter?'filtered-likes':'recent-likes');
  if(options.creatorIndex)url.searchParams.set('creatorIndex','1');
  if(options.historyFilter)for(const [key,value]of Object.entries(options.historyFilter))url.searchParams.set(key,value);
- const popup=window.open(url.href,'_blank');
+ let popup=options.creatorIndex?creatorIndexTask?.reserved:null;
+ if(popup){creatorIndexTask.reserved=null;try{popup.location.replace(url.href)}catch(error){try{popup.close()}catch{}throw error}}
+ else popup=window.open(url.href,'_blank');
  if(!popup)return Promise.reject(new Error('スキ履歴取得画面を開けません。ブラウザのポップアップを確認してください'));
  let resolve,reject;const promise=new Promise((ok,fail)=>{resolve=ok;reject=fail});
  const timer=setTimeout(()=>{if(exportWaiter?.requestId===requestId){exportWaiter=null;notifyFixedState();try{popup.close()}catch{}reject(new Error('スキ履歴の取得待ちが時間切れになりました'));}},120000);
@@ -6155,14 +6284,14 @@ function mediaUrl(value){
  if(/^production\//i.test(raw))return'https://assets.st-note.com/'+raw;
  return raw
 }
-async function xhr(url,responseType='text',timeout=60000){
+async function xhr(url,responseType='text',timeout=60000,publicImage=false){
  // Retry only this read request, once. Native uploads and editor transactions
  // are never repeated, and a deliberate stop always takes precedence.
  for(let attempt=0;attempt<2;attempt++){
   if(stopRequested)throw new Error('停止しました');
   try{return await new Promise((resolve,reject)=>{
-   let request=null,completed=false;
-   const done=()=>{completed=true;if(request)activeRequests.delete(request)};
+   let request=null,completed=false,deadline=null;
+   const done=()=>{completed=true;if(deadline!==null)clearTimeout(deadline);if(request)activeRequests.delete(request)};
    const fail=(message,code)=>{
     done();
     const error=new Error(stopRequested?'停止しました':message+' '+url);
@@ -6170,10 +6299,12 @@ async function xhr(url,responseType='text',timeout=60000){
    };
    request=GM_xmlhttpRequest({
     method:'GET',url,responseType,timeout,
+    ...(publicImage?{redirect:'manual',anonymous:true}:{}),
     headers:{Accept:responseType==='blob'?'image/avif,image/webp,image/png,image/jpeg,*/*':'application/json,text/html,*/*'},
     onload:r=>{
      done();
      if(stopRequested){reject(new Error('停止しました'));return}
+     if(publicImage&&r.finalUrl&&!creatorIndexKnownImageHost(r.finalUrl)){reject(Object.assign(new Error('画像の配信先が変更されました'),{code:'PUBLIC_IMAGE_REDIRECT'}));return}
      if(r.status>=200&&r.status<300)resolve(r.response);
      else{
       const retryAfter=String(r.responseHeaders||'').match(/^retry-after:\s*(.+)$/im)?.[1]?.trim();
@@ -6185,7 +6316,11 @@ async function xhr(url,responseType='text',timeout=60000){
     ontimeout:()=>fail('通信タイムアウト','REQUEST_TIMEOUT'),
     onabort:()=>fail('通信が中断されました','REQUEST_ABORTED')
    });
-   if(request&&!completed)activeRequests.add(request)
+   if(request&&!completed){
+    activeRequests.add(request);
+    // Tampermonkey's manual redirect mode uses fetch and can ignore its timeout option.
+    if(publicImage)deadline=setTimeout(()=>{fail('通信タイムアウト','REQUEST_TIMEOUT');request.abort?.()},timeout);
+   }
   })}catch(error){
    if(stopRequested)throw new Error('停止しました');
    if(pauseRequested&&!nativeImageUploadActive)checkPause();
@@ -6255,11 +6390,11 @@ function nativeEditorFunction(kind){
  return matches.values().next().value;
 }
 function looksLikeView(value){
- try{return Boolean(value&&typeof value==='object'&&value.state?.doc&&value.state?.schema&&typeof value.dispatch==='function'&&value.dom&&typeof value.posAtDOM==='function')}
+ try{return Boolean(value&&typeof value==='object'&&!value.isDestroyed&&value.dom?.isConnected!==false&&value.state?.doc&&value.state?.schema&&typeof value.dispatch==='function'&&value.dom&&typeof value.posAtDOM==='function')}
  catch{return false}
 }
 function findView(){
- if(looksLikeView(viewCache)&&viewCache.dom?.isConnected)return viewCache;
+ if(looksLikeView(viewCache)&&!viewCache.isDestroyed&&viewCache.dom?.isConnected)return viewCache;
  const root=document.querySelector('.ProseMirror[contenteditable="true"]')||document.querySelector('.ProseMirror');
  if(!root)return null;
  const seen=new Set(),queue=[];
@@ -6357,16 +6492,16 @@ function warmContinuousAssets(row){
   if(!value)continue;
   const url=galleryAssetUrl(value,width);if(continuousAssets.has(url))continue;
   const entry={claimed:false,promise:null};
-  entry.promise=Promise.resolve().then(()=>bitmapFromUrl(url)).catch(()=>null);
+  entry.promise=Promise.resolve().then(()=>bitmapFromUrl(url,next.creatorIndex===true)).catch(()=>null);
   continuousAssets.set(url,entry);
  }
 }
-async function continuousBitmap(url){
+async function continuousBitmap(url,creatorIndex=false){
  const entry=continuousAssets.get(url);
- if(!entry)return bitmapFromUrl(url);
+ if(!entry)return bitmapFromUrl(url,creatorIndex);
  continuousAssets.delete(url);entry.claimed=true;
  const image=await entry.promise;
- return image||bitmapFromUrl(url);
+ return image||bitmapFromUrl(url,creatorIndex);
 }
 function completedContinuousCount(rows,records){
  const completed=new Set((Array.isArray(records)?records:[]).map(item=>norm(item.url)));
@@ -6497,13 +6632,17 @@ async function prepareCreatorIndexReadings(rows){
  // opening the userscript manager's cross-domain permission tab mid-run.
  const controller=new AbortController();
  const timer=setTimeout(()=>controller.abort(),30000);
- let data;
+ let data,httpStatus=0;
  try{
   const response=await fetch(url,{mode:'cors',credentials:'omit',redirect:'error',signal:controller.signal});
-  if(!response.ok)throw new Error('HTTP '+response.status);
+  if(!response.ok){httpStatus=response.status;throw new Error('HTTP '+httpStatus)}
   data=await response.arrayBuffer();
  }catch(error){
-  throw new Error('五十音順の読み辞書を取得できませんでした。保存済みの位置から「再開」できます。',{cause:error});
+  const failure=new Error('五十音順の読み辞書を取得できませんでした。保存済みの位置から「再開」できます。',{cause:error});
+  const retryable=httpStatus?[408,425,429].includes(httpStatus)||httpStatus>=500&&httpStatus<600:
+   controller.signal.aborted||['TypeError','NetworkError','TimeoutError'].includes(error?.name);
+  if(retryable)failure.code='READING_NETWORK';
+  throw failure;
  }finally{clearTimeout(timer)}
  if(stopRequested)throw new Error('停止しました');
  const stream=new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'));
@@ -6917,9 +7056,14 @@ function completedImagePrefix(rows,images,run=readRun()){
  }
  return images.length;
 }
+function assertCreatorIndexDraft(articleKey){
+ if(!articleKey||editorArticleKey()!==articleKey)throw new Error('貼り付け先が変わりました。元の下書きを開いて「再開」を押してください');
+}
 async function buildRows(target=300,selection=null){
+ const draftKey=editorArticleKey();
  const bridge=await historyBridge(selection);
  const creatorIndex=selection?.creatorIndex===true;
+ if(creatorIndex)assertCreatorIndexDraft(draftKey);
  const people=uniquePeople(Array.isArray(bridge?.people)?bridge.people:[],creatorIndex);
  if(!people.length)throw new Error('スキ履歴の取得データがありません。「① 最初から」で取得してください');
  const targetKey=target===Infinity?'all':target,choice=historyArticleChoice(selection?.choice);
@@ -6950,6 +7094,7 @@ async function buildRows(target=300,selection=null){
   legacyRetry=people.slice(0,index).filter(person=>!excludedCreator(person)&&priorFailures.some(other=>sameCreator(person,other)));
  }
  const checkpoint=async()=>{
+  if(creatorIndex)assertCreatorIndexDraft(draftKey);
   writePrep({signature,index,rows,skipped,choice,historyFilter:bridge.historyFilter||null,...(creatorIndex?{creatorIndex:true,creatorIndexBridge:bridge,...(legacyRetry.length?{creatorIndexRetry:legacyRetry.map(person=>({urlname:person.urlname,likerKey:creatorKey(person)}))}:{creatorIndexCoverage:2})}:{}),...(selection?.articleLikesDirect?{articleLikes:bridge}:{}),presentationOptions:contentOptions?{size:contentOptions.size,content:contentOptions.content}:null,updatedAt:Date.now()});
   await flushPrepBackup();
  };
@@ -7212,9 +7357,35 @@ async function enrichFinal(index=301){
  }catch{return{...row,finalMarker:true,index}}
 }
 
-async function bitmapFromUrl(url){
+function creatorIndexKnownImageHost(value){
+ try{
+  const url=new URL(value);
+  return url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&['note.com','assets.st-note.com','d2l930y2yx77uc.cloudfront.net'].includes(url.hostname);
+ }catch{return false}
+}
+async function creatorIndexImageBlob(value){
+ const url=new URL(value);
+ if(url.protocol!=='https:'||url.username||url.password)throw new Error('記事画像の公開HTTPSリンクを確認できません');
+ if(creatorIndexKnownImageHost(url.href)){
+  try{return await xhr(url.href,'blob',45000,true)}catch(error){
+   // Resolve redirects with browser CORS, without requesting extension access to the destination.
+   if(stopRequested||pauseRequested||error.code!=='PUBLIC_IMAGE_REDIRECT'&&error.status!==0&&!(error.status>=300&&error.status<400))throw error;
+  }
+ }
+ if(stopRequested)throw new Error('停止しました');
+ checkPause();
+ const controller=new AbortController();
+ activeRequests.add(controller);
+ const deadline=setTimeout(()=>controller.abort(),45000);
+ try{
+  const response=await fetch(url.href,{mode:'cors',credentials:'omit',referrerPolicy:'no-referrer',redirect:'follow',signal:controller.signal});
+  if(!response.ok)throw Object.assign(new Error('GET '+response.status+' '+url.href),{status:response.status});
+  return await response.blob();
+ }finally{clearTimeout(deadline);activeRequests.delete(controller)}
+}
+async function bitmapFromUrl(url,creatorIndex=false){
  if(!url)return null;
- const response=await xhr(url,'blob',45000);
+ const response=creatorIndex===true?await creatorIndexImageBlob(url):await xhr(url,'blob',45000);
  // Normalize the extension's Blob into the page realm before decoding.
  const blob=new page.Blob([await response.arrayBuffer()],{type:response.type||'image/jpeg'});
  if(typeof page.createImageBitmap==='function'){
@@ -7689,7 +7860,7 @@ async function creatorIndexBitmap(source,original){
  const urls=Array.from(new Set([source,original].filter(Boolean)));
  for(const url of urls){
   try{
-   const image=await continuousBitmap(url);
+   const image=await continuousBitmap(url,true);
    if(image)return image;
   }catch(error){
    if(!/^(?:GET (?:404|410)\b|画像読込失敗$)/.test(error?.message||''))throw error;
@@ -8115,6 +8286,7 @@ function showHistoryImagesReady(count,confirmed){
  setStatus('画像 '+count+'/'+count+'件｜本文で位置を選んで「② 通知カード」'+(confirmed?'':'｜保存は未確認'));
 }
 async function restartFixed300(requestedOptions=null){
+ if(requestedOptions?.creatorIndex)return startCreatorIndexIntent(requestedOptions);
  if(busy||exportWaiter||coreBusy()){setStatus('実行中です。先に「停止」を押してください',true);return;}
  try{
   await Promise.all([hydrateRunBackup(),hydratePrepBackup()]);
@@ -8140,7 +8312,11 @@ async function restartFixed300(requestedOptions=null){
 async function resumeFixed300(){
  if(busy||exportWaiter||coreBusy()){setStatus('実行中です。先に「停止」を押してください',true);return;}
  try{
+  const intent=readCreatorIndexIntent(),knownRun=readRun(),knownPrep=readPrep();
+  if(knownRun?.creatorIndex||!knownRun&&knownPrep?.creatorIndex||!knownRun&&!knownPrep&&intent)return startCreatorIndexIntent(creatorIndexOptions(knownRun?.historyFilter||knownPrep?.historyFilter||intent.historyFilter));
   await Promise.all([hydrateRunBackup(),hydratePrepBackup()]);
+  const hydrated=readRun()||readPrep();
+  if(hydrated?.creatorIndex)return startCreatorIndexIntent(creatorIndexOptions(hydrated.historyFilter));
   if(page.__MUMEI_PROFILE_CARD_RESUME_MIXED_TAGS__?.({appendOnly:true}))return;
   if(readRun()?.pendingTagAppend){setStatus('今回追加した画像は0件です。新着の取得は①から始められます');return}
   const view=findView();if(view&&!readRun()?.magazineCardsOnly&&!readRun()?.creatorIndex)await repairTrackedRawFormulas(view);
@@ -8483,6 +8659,8 @@ function assertGalleryPaste(view,rows){
 }
 function checkPause(){if(pauseRequested)throw Object.assign(new Error('一時停止しました｜途中記録を保存済み。「再開」で続けられます'),{code:'PAUSED'})}
 function pauseFix(){
+ clearCreatorIndexIntent();
+ if(exportWaiter?.creatorIndex){const waiting=exportWaiter;exportWaiter=null;clearTimeout(waiting.timer);try{waiting.popup.close()}catch{}waiting.reject(Object.assign(new Error('一時停止しました'),{code:'PAUSED'}));setStatus('一時停止しました｜再開で続けられます');notifyFixedState();return}
  if(busy||exportWaiter){
   pauseRequested=true;
   if(!nativeImageUploadActive)abortRequests();
@@ -8619,15 +8797,130 @@ function auditCreatorIndex(view,run){
  }
  return{count,nextPos:previous??run.imageAnchorPos};
 }
+function indexBlockMatches(node,wanted){
+ if(!wanted||!node)return !wanted&&!node;
+ if(node.eq(wanted))return true;
+ // note may assign its paragraph ID in an appended transaction, recreating
+ // the node. Only a previously unassigned ID may differ; preserve all marks,
+ // text, formatting and existing non-default IDs.
+ const spec=wanted.type.spec.attrs?.id;
+ return wanted.type===node.type&&wanted.type.name==='paragraph'&&spec&&wanted.attrs.id===spec.default&&
+  node.type.create({...node.attrs,id:wanted.attrs.id},node.content,node.marks).eq(wanted);
+}
 function indexTrailingMatches(view,node,json){
- return !json?!node:Boolean(node&&node.eq(view.state.schema.nodeFromJSON(json)));
+ return indexBlockMatches(node,json?view.state.schema.nodeFromJSON(json):null);
+}
+function indexDocMatches(doc,wanted){
+ if(doc===wanted||doc.eq(wanted))return true;
+ if(doc.childCount!==wanted.childCount)return false;
+ for(let i=0;i<doc.childCount;i++)if(!indexBlockMatches(doc.child(i),wanted.child(i)))return false;
+ return true;
 }
 function indexEmpty(node){return node?.type?.name==='paragraph'&&node.content.size===0}
+function indexUploadInProgress(doc){
+ let found=false;doc.descendants(node=>{if(node.type.name==='imageUploading')found=true;return !found});
+ return found;
+}
+function indexRequireLiveView(view,run){
+ if(!run||run.articleKey!==editorArticleKey()||readRun()?.createdAt!==run.createdAt||view.isDestroyed||view.dom?.matches?.('.ProseMirror')&&view.dom.isConnected===false)
+  throw Object.assign(new Error('編集中の下書きが切り替わりました。元の編集画面を待っています'),{code:'CREATOR_INDEX_EDITOR_CHANGED'});
+}
+// A suspended tab may miss a native completion notification. Continue observing
+// this page's already-accepted upload; never call the native sender a second time.
+const indexAcceptedUploads=new Map();
+function indexAcceptedUpload(view,run,pending){
+ const receipt=indexAcceptedUploads.get(run.articleKey);
+ return receipt?.view===view&&receipt.runId===run.createdAt&&receipt.url===pending.url?receipt:null;
+}
+function indexSubmittedNodeId(view,pos,before){
+ const doc=view.state.doc,front=doc.nodeAt(pos);
+ const positions=indexEmpty(front)?[pos,pos+front.nodeSize]:[pos];
+ for(const at of positions){
+  const node=doc.nodeAt(at),id=String(node?.attrs?.id||'');
+  if(id&&!before.includes(id)&&(node.type.name==='imageUploading'||node.type.name==='image'&&remoteImage(node)))return id;
+ }
+ return '';
+}
+async function indexWaitForAcceptedUpload(view,run,pending){
+ const before=new Set(pending.beforeIds);
+ let quietTimeouts=0;
+ for(;;){
+  indexRequireLiveView(view,run);
+  try{return await waitNewNoteImage(view,before)}catch(error){
+   if(stopRequested||pauseRequested){checkPause();throw error}
+   if(!/45秒以内/.test(String(error?.message))||!indexAcceptedUpload(view,run,pending))throw error;
+   indexRequireLiveView(view,run);
+   const doc=view.state.doc,front=doc.nodeAt(pending.pos);
+   const node=indexEmpty(front)?doc.nodeAt(pending.pos+front.nodeSize):front;
+   const marker=node?.type.name==='imageUploading';
+   if(marker&&(node.attrs?.error===true||['error','failed','rejected'].includes(node.attrs?.status)))throw Object.assign(new Error('noteが画像の保存失敗を返しました。下書きで失敗した画像を確認してください'),{code:'CREATOR_INDEX_UPLOAD_UNCONFIRMED'});
+   if(marker||document.hidden||page.navigator?.onLine===false)quietTimeouts=0;
+   else if(++quietTimeouts>=2)throw Object.assign(new Error('noteの画像保存を確認できません。完成分は保持しました。下書きを開き直して「再開」を押してください'),{code:'CREATOR_INDEX_UPLOAD_UNCONFIRMED'});
+   setStatus('noteの画像保存待ち｜'+(run.rows.find(row=>row.url===pending.url)?.creator||'')+'｜同じ画像を再送せずに確認中');
+  }
+ }
+}
+function indexAnchorOnBlankDraft(view,run,nextPos){
+ const doc=view.state.doc,first=doc.firstChild,pending=run.pendingCreatorIndex;
+ if(run.items.length||run.cardKeys?.length||!first||pending&&(pending.id||pending.beforeIds?.length||pending.page===creatorIndexPage&&pending.uploadStage!=='preparing'))return false;
+ const plain=view.state.schema.nodes.paragraph.create();
+ let empty=true;
+ doc.forEach(node=>{if(!indexBlockMatches(node,plain))empty=false});
+ return empty&&(doc.childCount===1&&nextPos===doc.content.size||!Number.isInteger(nextPos)||nextPos<0||nextPos>doc.content.size||doc.resolve(nextPos).depth!==0)&&
+  (!pending||!pending.tail||indexTrailingMatches(view,first,pending.tail));
+}
+function indexCaptureEmptyTail(view,pos){
+ const doc=view.state.doc,empty=[];
+ let node=doc.nodeAt(pos);
+ while(indexEmpty(node)){empty.push(node.toJSON());pos+=node.nodeSize;node=doc.nodeAt(pos)}
+ return{empty,tail:node?.toJSON()||null};
+}
+function indexEmptyTailMatches(view,pos,saved,start=0){
+ for(let i=start;i<saved.empty.length;i++){
+  const node=view.state.doc.nodeAt(pos);
+  if(!indexTrailingMatches(view,node,saved.empty[i]))return false;
+  pos+=node.nodeSize;
+ }
+ return indexTrailingMatches(view,view.state.doc.nodeAt(pos),saved.tail);
+}
+function indexImageReplacement(view,hit,pending){
+ const doc=view.state.doc,anchor=pending.pos,front=doc.nodeAt(anchor);
+ const leading=indexEmpty(front)&&hit.pos===anchor+front.nodeSize;
+ if(hit.pos!==anchor&&!leading)throw new Error('今回の画像が予定の位置から移動しています。完成分は保持しました');
+ let end=hit.pos+hit.node.nodeSize;
+ if(pending.existingEmpty){
+  // note can insert immediately before/after the selected empty paragraph,
+  // or consume that paragraph. Keep exactly the original editable paragraphs.
+  const saved=pending.existingEmpty;
+  if(leading&&!indexTrailingMatches(view,front,saved.empty[0]))throw new Error('画像の直前の段落が変更されています');
+  if(indexEmptyTailMatches(view,end,saved,leading?1:0))return{end,restore:leading?front:null};
+  if(!leading&&indexEmptyTailMatches(view,end,saved,1))return{end,restore:view.state.schema.nodeFromJSON(saved.empty[0])};
+ }else{
+  const blank=view.state.schema.nodes.paragraph.create(),after=doc.nodeAt(end);
+  if(leading&&!indexBlockMatches(front,blank))throw new Error('画像の挿入用段落が編集されています');
+  if(!leading&&indexBlockMatches(after,blank)&&indexTrailingMatches(view,doc.nodeAt(end+after.nodeSize),pending.tail))end+=after.nodeSize;
+  if(indexTrailingMatches(view,doc.nodeAt(end),pending.tail))return{end,restore:null};
+ }
+ throw new Error('アップロード中に本文が変更されました。完成分は保持しました');
+}
+function indexRestoreUnsentAnchor(view,pending){
+ const doc=view.state.doc,pos=pending.pos,current=doc.nodeAt(pos);
+ if(pending.existingEmpty)return indexEmptyTailMatches(view,pos,pending.existingEmpty);
+ if(indexTrailingMatches(view,current,pending.tail))return true;
+ if(indexBlockMatches(current,view.state.schema.nodes.paragraph.create())&&indexTrailingMatches(view,doc.nodeAt(pos+current.nodeSize),pending.tail)){
+  // Older journals did not record ownership of a temporary paragraph. Keep
+  // such a blank editable in place and reuse it on the next attempt.
+  if(pending.uploadStage)view.dispatch(view.state.tr.delete(pos,pos+current.nodeSize));
+  return true;
+ }
+ return false;
+}
 function finishCreatorIndexEntry(view,row,hit,pending){
  const run=readRun(),doc=view.state.doc;
  if(!run?.creatorIndex||run.articleKey!==editorArticleKey()||run.pendingCreatorIndex?.url!==row.url)throw new Error('プロフィールの貼り付け記録が変更されました');
  const beforeIds=new Set(pending.beforeIds),id=String(hit.node.attrs.id||'');
- if(!id||beforeIds.has(id)||!remoteImage(hit.node)||doc.nodeAt(hit.pos)!==hit.node)throw new Error('今回のアップロード画像を特定できません');
+ indexRequireLiveView(view,run);
+ if(!id||beforeIds.has(id)||!remoteImage(hit.node)||!doc.nodeAt(hit.pos)?.eq(hit.node))throw new Error('今回のアップロード画像を特定できません');
  const url=norm(row.url),text=pending.text,layout=pending.layout,hasProfile=!creatorIndexProfileMissing(row);
  if(hasProfile){
   if(!layout||!text)throw new Error(row.creator+'のプロフィールの途中記録がありません');
@@ -8638,20 +8931,17 @@ function finishCreatorIndexEntry(view,row,hit,pending){
  // On resume the editor can already contain the whole transaction while its
  // checkpoint still says "uploading". Verify the block in place in that case.
  if(doc.nodeAt(pending.pos)?.type.name!=='heading'||hit.pos===pending.pos){
-  const anchor=pending.pos,leading=hit.pos===anchor+2&&indexEmpty(doc.nodeAt(anchor));
-  if(hit.pos!==anchor&&!leading)throw new Error('今回の画像が予定の位置から移動しています。完成分は保持しました');
+  const anchor=pending.pos,{end,restore}=indexImageReplacement(view,hit,pending);
   if(hit.node.textContent||hit.node.attrs.link&&norm(hit.node.attrs.link)!==url)throw new Error('アップロード画像が編集されています');
-  let end=hit.pos+hit.node.nodeSize;
-  const after=doc.nodeAt(end);
-  if(!leading&&indexEmpty(after)&&indexTrailingMatches(view,doc.nodeAt(end+after.nodeSize),pending.tail))end+=after.nodeSize;
-  if(!indexTrailingMatches(view,doc.nodeAt(end),pending.tail))throw new Error('アップロード中に本文が変更されました。完成分は保持しました');
   const schema=view.state.schema,small=schema.marks.small;
   const heading=schema.nodes.heading.create({level:2},schema.text(row.creator));
   const profile=hasProfile?schema.nodes.paragraph.create(null,schema.text(text,small?[small.create()]:[])):null;
   const image=hit.node.type.create({...hit.node.attrs,link:row.url},null,hit.node.marks);
   const rule=dividerType(view)?.createAndFill();
   if(!rule)throw new Error('noteの区切り線を取得できません');
-  const transaction=view.state.tr.replaceWith(anchor,end,profile?[heading,profile,image,rule]:[heading,image,rule]);
+  const blocks=profile?[heading,profile,image,rule]:[heading,image,rule];
+  if(restore)blocks.push(restore);
+  const transaction=view.state.tr.replaceWith(anchor,end,blocks);
   const imagePos=anchor+heading.nodeSize+(profile?.nodeSize||0);
   if(!transaction.doc.nodeAt(imagePos)?.eq(image))throw new Error('見出し・プロフィール・画像の挿入位置を確認できません');
   view.dispatch(transaction);
@@ -8669,43 +8959,52 @@ function finishCreatorIndexEntry(view,row,hit,pending){
  return{...checked,hit:linkedHit};
 }
 async function pasteCreatorIndex(view,run,finishPendingOnly=false){
+ const batch=run;
  let {rows}=run;
  let {count,nextPos,sections}=auditCreatorIndex(view,run);
- if(!Number.isInteger(nextPos)||nextPos<0||nextPos>view.state.doc.content.size)throw new Error('目次用の挿入位置を確認できません');
+ indexRequireLiveView(view,batch);
+ if(indexAnchorOnBlankDraft(view,run,nextPos)){
+  nextPos=0;run={...run,imageAnchorPos:0,pendingCreatorIndex:null};writeRun(run);await flushRunBackup();
+ }
+ if(!Number.isInteger(nextPos)||nextPos<0||nextPos>view.state.doc.content.size||view.state.doc.resolve(nextPos).depth!==0)throw new Error('目次用の挿入位置を確認できません');
  if(!qualityAvailable())throw new Error('品質検査を有効にして「再開」を押してください');
  const prepare=row=>({url:row.url,promise:makeFile(row).then(file=>({file}),error=>({error}))});
  let prepared=null;
+ let lastDraftSaveAt=Date.now(),savedWhileHidden=false;
  while(count<rows.length){
   checkPause();if(stopRequested)throw new Error('停止しました');
+  indexRequireLiveView(view,batch);
   const row=rows[count];run=readRun();
   assertCreatorAllowed(row);
   await qualityGate(row,null,'images');
+  indexRequireLiveView(view,batch);
   let pending=run.pendingCreatorIndex,previousUpload=null;
   if(pending){
    if(pending.url!==row.url||pending.pos!==nextPos||!Array.isArray(pending.beforeIds))throw new Error('再開位置とアップロード記録が一致しません');
-   const before=new Set(pending.beforeIds);
+   const accepted=indexAcceptedUpload(view,batch,pending),before=new Set(pending.beforeIds);
    const arrived=imageNodes(view).filter(hit=>!before.has(String(hit.node.attrs.id||'')));
    if(arrived.length>1)throw new Error('中断後に複数の画像が追加されています。自動再送を止めました');
    previousUpload=arrived[0];
-   if(previousUpload&&(!remoteImage(previousUpload.node)||(!pending.id&&norm(previousUpload.node.attrs.link)!==norm(row.url))||pending.id&&String(previousUpload.node.attrs.id)!==pending.id))throw new Error('中断した画像の取得元を確認できません。二重送信を止めました');
+   if(!previousUpload&&accepted)previousUpload=await indexWaitForAcceptedUpload(view,batch,pending);
+   const expectedId=pending.id||accepted?.id;
+   if(previousUpload&&(!remoteImage(previousUpload.node)||(!expectedId&&norm(previousUpload.node.attrs.link)!==norm(row.url))||expectedId&&String(previousUpload.node.attrs.id)!==expectedId))throw new Error('中断した画像の取得元を確認できません。二重送信を止めました');
    if(!previousUpload){
-    const current=view.state.doc.nodeAt(nextPos);
-    if(pending.page===creatorIndexPage||current?.type.name==='imageUploading')throw new Error('前回の画像の応答待ちです。下書きを保存して開き直すと再確認できます');
-    // A fresh editor instance can retry only after confirming the pre-upload
-    // body and, when present, removing exactly its single temporary paragraph.
-    if(indexEmpty(current)&&indexTrailingMatches(view,view.state.doc.nodeAt(nextPos+current.nodeSize),pending.tail)){
-     view.dispatch(view.state.tr.delete(nextPos,nextPos+current.nodeSize));
-    }else if(!indexTrailingMatches(view,current,pending.tail))throw new Error('中断位置の本文が変更されています');
+    if(pending.id||pending.page===creatorIndexPage&&pending.uploadStage!=='preparing'||indexUploadInProgress(view.state.doc))throw new Error('前回の画像の応答待ちです。下書きを保存して開き直すと再確認できます');
+    if(!indexRestoreUnsentAnchor(view,pending))throw new Error('中断位置の本文が変更されています');
     pending=null;writeRun({...run,pendingCreatorIndex:null});await flushRunBackup();
    }
   }
   let file=null;
   if(!previousUpload){
+   const beforePreparation=view.state.doc;
    setStatus('極薄を準備中｜'+row.creator+'｜'+(count+1)+'/'+rows.length);
    const result=await(prepared?.url===row.url?prepared:prepare(row)).promise;prepared=null;
    if(result.error)throw result.error;
    file=result.file;
+   indexRequireLiveView(view,batch);
    await qualityGate(row,file,'images');
+   indexRequireLiveView(view,batch);
+   if(!indexDocMatches(view.state.doc,beforePreparation))throw new Error('画像の準備中に本文が変更されました。挿入位置を確認してください');
    let layout=null;
    if(!creatorIndexProfileMissing(row)){
     const context=contentApi.presentationContext(view);
@@ -8714,51 +9013,84 @@ async function pasteCreatorIndex(view,run,finishPendingOnly=false){
    }
    if(!dividerType(view)||!view.state.schema.nodes.heading)throw new Error('noteの見出し・区切り線を取得できません');
    const before=imageNodes(view).map(hit=>String(hit.node.attrs.id||'')).filter(Boolean),tail=view.state.doc.nodeAt(nextPos)?.toJSON()||null;
-   pending={url:row.url,pos:nextPos,beforeIds:before,tail,page:creatorIndexPage,text:layout?.text??null,layout:layout?contentApi.layoutContract(layout):null};
+   const existingEmpty=indexEmpty(view.state.doc.nodeAt(nextPos))?indexCaptureEmptyTail(view,nextPos):null;
+   pending={url:row.url,pos:nextPos,beforeIds:before,tail,existingEmpty,uploadStage:'preparing',page:creatorIndexPage,text:layout?.text??null,layout:layout?contentApi.layoutContract(layout):null};
    const initialDoc=view.state.doc;
-   writeRun({...readRun(),pendingCreatorIndex:pending});await flushRunBackup();
+   if(!existingEmpty){writeRun({...readRun(),pendingCreatorIndex:pending});await flushRunBackup()}
+   indexRequireLiveView(view,batch);
    if(stopRequested||pauseRequested){writeRun({...readRun(),pendingCreatorIndex:null});await flushRunBackup();checkPause();throw new Error('停止しました')}
-   if(view.state.doc!==initialDoc){writeRun({...readRun(),pendingCreatorIndex:null});await flushRunBackup();throw new Error('アップロード準備中に本文が変更されました。挿入位置を確認してください')}
-   const placeholder=view.state.schema.nodes.paragraph.create();
-   view.dispatch(view.state.tr.insert(nextPos,placeholder));
-   if(view.state.doc.nodeAt(nextPos)!==placeholder)throw new Error('画像の挿入位置を確保できません');
+   if(!indexDocMatches(view.state.doc,initialDoc)||indexUploadInProgress(view.state.doc))throw new Error('画像の準備中に本文が変更されました。挿入位置を確認してください');
+   if(!existingEmpty){
+    const placeholder=view.state.schema.nodes.paragraph.create(),transaction=view.state.tr.insert(nextPos,placeholder);
+    if(!indexBlockMatches(transaction.doc.nodeAt(nextPos),placeholder))throw new Error('本文の段落の境界を確認できません');
+    view.dispatch(transaction);
+    if(!indexDocMatches(view.state.doc,transaction.doc))throw new Error('画像を入れる段落に変更がありました。本文は保持しました');
+   }
    const dt=new page.DataTransfer();dt.items.add(file);
+   const anchorDoc=view.state.doc;
    nativeImageUploadActive=true;
    try{
-    const anchorDoc=view.state.doc;
+    let called=false;
     try{
-     if(setSelectionForInsert(view,nextPos+1)!==nextPos+1||nativeImageCommand()(view,dt.files,nextPos,'image')!==true)throw new Error('画像アップロードを開始できません');
+     pending={...pending,uploadStage:'submitting'};writeRun({...readRun(),pendingCreatorIndex:pending});await flushRunBackup();
+     indexRequireLiveView(view,batch);
+     checkPause();if(stopRequested)throw new Error('停止しました');
+     if(!indexDocMatches(view.state.doc,anchorDoc)||!indexEmpty(view.state.doc.nodeAt(nextPos))||setSelectionForInsert(view,nextPos+1)!==nextPos+1)throw new Error('画像を入れる段落にカーソルを合わせられません');
+     const send=nativeImageCommand();called=true;
+     if(send(view,dt.files,nextPos,'image')!==true){called=false;throw new Error('画像アップロードを開始できません')}
     }catch(error){
-     if(view.state.doc===anchorDoc&&view.state.doc.nodeAt(nextPos)===placeholder){view.dispatch(view.state.tr.delete(nextPos,nextPos+placeholder.nodeSize));writeRun({...readRun(),pendingCreatorIndex:null});await flushRunBackup()}
+     if(!called&&batch.articleKey===editorArticleKey()&&readRun()?.createdAt===batch.createdAt){
+      const restored=!view.isDestroyed&&!(view.dom?.matches?.('.ProseMirror')&&view.dom.isConnected===false)&&indexDocMatches(view.state.doc,anchorDoc)&&indexRestoreUnsentAnchor(view,pending);
+      writeRun({...readRun(),pendingCreatorIndex:restored?null:{...pending,uploadStage:'preparing'}});await flushRunBackup();
+     }
      throw error;
     }
+    indexAcceptedUploads.set(batch.articleKey,{view,runId:batch.createdAt,url:row.url,id:indexSubmittedNodeId(view,nextPos,before)});
     let next=count+1;while(sections?.has(next))next++;
     if(!finishPendingOnly&&next<rows.length)prepared=prepare(rows[next]);
-    previousUpload=await waitNewNoteImage(view,new Set(before));
+    previousUpload=await indexWaitForAcceptedUpload(view,batch,pending);
+    if(batch.articleKey!==editorArticleKey()||readRun()?.createdAt!==batch.createdAt)throw new Error('下書きが切り替わりました。元の下書きで「再開」を押してください');
     pending={...pending,id:String(previousUpload.node.attrs.id)};
     writeRun({...readRun(),pendingCreatorIndex:pending});await flushRunBackup();
    }finally{nativeImageUploadActive=false}
   }
   setStatus('検閲・貼り付け｜'+row.creator+'｜'+(count+1)+'/'+rows.length);
+  indexRequireLiveView(view,batch);
   const entry=finishCreatorIndexEntry(view,row,previousUpload,pending);
+  indexAcceptedUploads.delete(batch.articleKey);
   if(file)qualityCall('pasted',[row,file,{hit:entry.hit}]);
   await flushRunBackup();
   if(entry.profilePos!==null)inspectCreatorIndexRender(view,entry.profilePos,pending.text);
   if(finishPendingOnly)return;
   nextPos=entry.nextPos;count++;
   while(sections?.has(count)){const section=sections.get(count++);nextPos+=section.nextPos-section.from}
+  // The local upload journal can survive an Android tab discard before
+  // note's own autosave catches up. Save only completed, verified blocks.
+  const hidden=document.hidden===true;
+  if(count<rows.length&&!pauseRequested&&!stopRequested&&
+     (Date.now()-lastDraftSaveAt>=60000||hidden&&!savedWhileHidden)){
+   indexRequireLiveView(view,batch);
+   await page.__MUMEI_PROFILE_CARD_SAVE_DRAFT__?.('掲載済み '+count+'人の下書きを保存中…');
+   lastDraftSaveAt=Date.now();
+  }
+  savedWhileHidden=hidden;
  }
+ indexRequireLiveView(view,batch);
  run=readRun();
  if(auditCreatorIndex(view,run).count!==rows.length)throw new Error('本文と目次の最終照合が完了していません');
  if(run.creatorIndexHasGaps){
   const records=new Map(run.items.map(item=>[norm(item.url),item]));
   run={...run,items:rows.map(row=>records.get(norm(row.url))),sectionHeadings:rows.map(row=>row.creator),activityTexts:rows.map(row=>run.presentationTexts?.[norm(row.url)]).filter(Boolean),dividerUrls:rows.map(row=>row.url)};
  }
- writeRun({...run,creatorIndexHasGaps:false,stage:'images_ready',paused:false,pauseStage:null,imagesCompletedAt:Date.now(),updatedAt:Date.now()});
+ // A confirmed intermediate save covers only that prefix. Mark the final
+ // body pending atomically so re-opening during this flush cannot finish early.
+ writeRun({...run,creatorIndexHasGaps:false,stage:'images_ready',draftSaveState:'pending',paused:false,pauseStage:null,imagesCompletedAt:Date.now(),updatedAt:Date.now()});
  await flushRunBackup();
  const saved=await page.__MUMEI_PROFILE_CARD_SAVE_DRAFT__?.('目次用の本文を下書き保存中…');
  const prep=readPrep(),skipped=(prep?.skipped?.length||0)+(run.imageSkipped?.length||0);
- setStatus('本文を照合｜掲載 '+count+'人'+(skipped?'｜除外 '+skipped+'人':'')+(saved===true||saved?.confirmed?'｜下書き保存済み':'｜下書き保存は未確認'));
+ const confirmed=saved===true||saved?.confirmed===true;
+ setStatus('本文を照合｜掲載 '+count+'人'+(skipped?'｜除外 '+skipped+'人':'')+(confirmed?'｜下書き保存済み':'｜下書き保存は未確認'));
+ return confirmed;
 }
 async function recoverLegacyCreatorIndex(view,run,requested){
  if(run.creatorIndexCoverage===2)return run;
@@ -8796,13 +9128,14 @@ async function recoverLegacyCreatorIndex(view,run,requested){
 async function createFixed300(options=null){
  if(busy||exportWaiter||coreBusy()){setStatus('実行中です。先に「停止」を押してください',true);return;}
  busy=true;stopRequested=false;pauseRequested=false;notifyFixedState();
+ const firstDraftKey=editorArticleKey();
  let pendingAnchorMap=null;
  await keepAwake();
  try{
   await Promise.all([hydrateRunBackup(),hydratePrepBackup()]);
   if(stopRequested)throw new Error('停止しました');
   setStatus('修正版を開始｜実アイコン・記事サムネ・外部プロフィール文を確認中');
-  const view=findView();
+  let view=findView();
   if(!view)throw new Error('note本文編集欄を取得できません');
   nativeImageCommand();selectionApi();
 
@@ -8836,7 +9169,7 @@ async function createFixed300(options=null){
   const requested=gallery?{mode:'number',count:126,target:126}:existing?.likesHistoryFix230?historyOptions(existing):(options||historyOptions());
   const creatorIndex=!gallery&&requested.creatorIndex===true;
   if(creatorIndex){
-   if(!editorArticleKey())throw new Error('下書きの保存先を確認できません。保存して編集画面を開き直してください');
+   assertCreatorIndexDraft(firstDraftKey);
    contentOptions={size:'thin',content:'profile'};
    if(existing?.creatorIndex)existing=await recoverLegacyCreatorIndex(view,existing,requested);
   }
@@ -8864,6 +9197,13 @@ async function createFixed300(options=null){
   if(!gallery&&!existing?.likesHistoryFix230)rows=compactHistoryRows(rows);
   if(gallery&&existing?.gallery126){assertGalleryTracking(view,existing);repairGalleryProfileParagraphs(view,existing,rows);await flushRunBackup();existing=readRun();}
   const galleryCount=gallery?rows.length-1:0;
+  if(creatorIndex){
+   assertCreatorIndexDraft(firstDraftKey);
+   // The editor may have remounted while the phone was waiting for an image
+   // permission. Read selection and ownership from the currently mounted view.
+   view=findView();
+   if(!view||view.isDestroyed||view.dom?.isConnected===false)throw new Error('本文の編集欄を読み込み中です。同じ下書きで「再開」を押してください');
+  }
 
   let run=readRun();
   if(!gallery&&!creatorIndex&&run?.likesHistoryFix230&&!run.awaitingInsertion){
@@ -8900,7 +9240,15 @@ async function createFixed300(options=null){
   }
   await flushRunBackup();
 
-  if(creatorIndex)return await pasteCreatorIndex(view,run);
+  if(creatorIndex){
+   const confirmed=await pasteCreatorIndex(view,run);
+   const intent=creatorIndexTask?.intent;
+   if(intent&&readCreatorIndexIntent(intent.articleKey)?.id===intent.id){
+    if(confirmed)clearCreatorIndexIntent(intent.articleKey,intent.id);
+    else storeCreatorIndexIntent({...intent,state:'blocked',lastError:'本文の貼り付け完了・下書き保存は未確認',retryAt:0});
+   }
+   return;
+  }
   if(gallery)assertGalleryTracking(view,run);
   validateContinuousImageIds(view,run?.items);
   let doneImages=ownedImages(view);
@@ -9039,10 +9387,12 @@ async function createFixed300(options=null){
     }catch(saveError){pauseNotice='｜下書き保存を確認してください：'+(saveError?.message||String(saveError))}
    }
   }
-  setStatus(error?.code==='PAUSED'||pauseRequested&&!stopRequested?'一時停止｜完成分を保持。再開で続きから'+pauseNotice:'修正版停止：'+(error?.message||String(error)),error?.code!=='PAUSED'&&!pauseRequested)
+  setStatus(error?.code==='PAUSED'||pauseRequested&&!stopRequested?'一時停止｜完成分を保持。再開で続きから'+pauseNotice:'修正版停止：'+(error?.message||String(error)),error?.code!=='PAUSED'&&!pauseRequested);
+  if(creatorIndexTask)handleCreatorIndexFailure(error,creatorIndexTask.intent);
  }finally{busy=false;notifyFixedState();await releaseAwake()}
 }
 function stopFix(){
+ clearCreatorIndexIntent();
  pauseRequested=false;
  if(exportWaiter){const waiting=exportWaiter;exportWaiter=null;clearTimeout(waiting.timer);try{waiting.popup.close()}catch{}waiting.reject(new Error('停止しました'));}
  stopRequested=true;
@@ -9399,6 +9749,13 @@ ensureCardsRunReady=async function(view,anchors=null){
  return continuousEnsureCardsReady(view,anchors);
 };
 let attempts=0;
+const restoreCreatorIndex=()=>{if(readCreatorIndexIntent()?.state==='active')scheduleCreatorIndexRecovery(0)};
+window.addEventListener('pageshow',restoreCreatorIndex);
+window.addEventListener('online',restoreCreatorIndex);
+window.addEventListener('popstate',restoreCreatorIndex);
+window.addEventListener('focus',restoreCreatorIndex);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)restoreCreatorIndex()});
+restoreCreatorIndex();
 window.addEventListener('mumei-profile-card-start',()=>void restartFixed300());
 window.addEventListener('mumei-profile-card-stop',()=>stopFix());
 for(const type of ['pointerdown','touchstart','click'])window.addEventListener(type,pausePanelGesture,{capture:true,passive:false});
