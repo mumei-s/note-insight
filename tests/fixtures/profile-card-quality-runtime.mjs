@@ -19,11 +19,11 @@ export function baselineCode(){
  try{return execFileSync('git',['show','e2e1b3f8a4b37721f3ddc59b4fd7abc4c1419b1b:public/note-profile-card-likes300-fix-v220.user.js'],{encoding:'utf8',stdio:['ignore','pipe','ignore'],maxBuffer:2e6})}catch{return null}
 }
 const digest=value=>createHash('sha256').update(value).digest('hex');
-export async function runtime({baseline=false,count=3,record=true,reverse=false,render=true,realWaits=false,noArticleIndex=-2,noIconIndex=-2,noThumbIndex=-2,localStorageMap=new Map(),gmStorageMap=new Map(),restore=null,requestMutator=null,moduleCode=null,sourceFixtures=null,searchPageSize=20,apiLatencyMs=0,assetColors=null}={}){
+export async function runtime({baseline=false,count=3,record=true,reverse=false,render=true,realWaits=false,noArticleIndex=-2,noIconIndex=-2,noThumbIndex=-2,localStorageMap=new Map(),gmStorageMap=new Map(),restore=null,requestMutator=null,moduleCode=null,sourceFixtures=null,searchPageSize=20,apiLatencyMs=0,assetColors=null,editorSchema=null}={}){
  const {Schema,EditorState,Selection,TextSelection,createCanvas}=dependencies;
  let code=moduleCode??(baseline?baselineCode():readFileSync('public/note-profile-card-likes300-fix-v220.user.js','utf8'));
  if(!code)throw Error('Baseline commit is not available');
- const schema=new Schema({nodes:{doc:{content:'block+'},paragraph:{content:'inline*',group:'block'},heading:{content:'inline*',group:'block',attrs:{level:{default:2}}},image:{content:'text*',group:'block',attrs:{id:{default:''},src:{default:''},link:{default:''}}},embed:{group:'block',atom:true,attrs:{embeddedContentKey:{default:''},src:{default:''},htmlForEmbed:{default:''}}},horizontal_rule:{group:'block'},text:{group:'inline'}},marks:{strong:{},small:{}}});
+ const schema=editorSchema??new Schema({nodes:{doc:{content:'block+'},paragraph:{content:'inline*',group:'block'},heading:{content:'inline*',group:'block',attrs:{level:{default:2}}},image:{content:'text*',group:'block',attrs:{id:{default:''},src:{default:''},link:{default:''}}},embed:{group:'block',atom:true,attrs:{embeddedContentKey:{default:''},src:{default:''},htmlForEmbed:{default:''}}},horizontal_rule:{group:'block'},text:{group:'inline'}},marks:{strong:{},small:{}}});
  const para=value=>schema.nodes.paragraph.create(null,value?schema.text(value):null),original=para('元の文章です。'),doc=schema.nodes.doc.create(null,[original,para('挿入位置')]);
  const restoredDoc=restore?.doc?schema.nodeFromJSON(restore.doc):doc;
  const view={state:EditorState.create({schema,doc:restoredDoc,selection:TextSelection.create(restoredDoc,Math.min(restore?.selection??original.nodeSize+1,restoredDoc.content.size))}),focus(){},dispatch(tr){this.state=this.state.apply(tr)}};
@@ -116,7 +116,7 @@ export async function runtime({baseline=false,count=3,record=true,reverse=false,
   async reload(overrides={}){
    await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();quality?.flush?.();
    const persisted={};for(const name of ['images','imageDimensions','cards','nativeCardRequests','serial','clock','targetCount','fixturePrefix','keyOffset'])persisted[name]=JSON.parse(JSON.stringify(state[name]));
-   return runtime({baseline,count:state.targetCount,reverse,render,realWaits,noArticleIndex,noIconIndex,noThumbIndex,moduleCode,sourceFixtures,searchPageSize,apiLatencyMs,assetColors,localStorageMap:local,gmStorageMap:gm,restore:{doc:JSON.parse(JSON.stringify(view.state.doc.toJSON())),selection:view.state.selection.from,url:page.location.href,state:persisted},requestMutator:state.requestMutator,...overrides});
+   return runtime({baseline,count:state.targetCount,reverse,render,realWaits,noArticleIndex,noIconIndex,noThumbIndex,moduleCode,sourceFixtures,searchPageSize,apiLatencyMs,assetColors,editorSchema,localStorageMap:local,gmStorageMap:gm,restore:{doc:JSON.parse(JSON.stringify(view.state.doc.toJSON())),selection:view.state.selection.from,url:page.location.href,state:persisted},requestMutator:state.requestMutator,...overrides});
   },
   retarget({draft=2,count:nextCount=2,prefix='another_person_',replaceDoc=true}={}){
    state.fixturePrefix=prefix;state.keyOffset+=10000;state.targetCount=nextCount;state.clock+=1000;

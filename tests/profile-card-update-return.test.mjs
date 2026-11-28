@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { JSDOM } from 'jsdom';
 const script=readFileSync('public/note-profile-card-paster-update-return.js','utf8');
 const installer=readFileSync('public/note-profile-card-paster-install.html','utf8');
+const distribution=readFileSync('public/note-profile-card-likes300-fix-v220.user.js','utf8');
 const url='https://editor.note.com/notes/n123456abcdef/edit';
 function setup(t){
  const dom=new JSDOM('<body><main class="editor-scroll"><div class="ProseMirror">本文</div></main><aside id="panel"><div class="body"><details data-history><summary>履歴</summary></details></div></aside></body>',{url,runScripts:'outside-only',pretendToBeVisual:true});
@@ -53,5 +54,15 @@ test('the return helper remains inert outside the note editor',t=>{
 test('return URLs accept only canonical saved note drafts and installer never redirects on load',t=>{
  const r=setup(t);for(const bad of ['https://evil.test/notes/n123456abcdef/edit','https://editor.note.com.evil.test/notes/n123456abcdef/edit','https://user:pass@editor.note.com/notes/n123456abcdef/edit','https://editor.note.com:444/notes/n123456abcdef/edit','http://editor.note.com/notes/n123456abcdef/edit','https://editor.note.com/notes/n123/edit','javascript:alert(1)'])assert.equal(r.api.validDraftUrl(bad),null);
  assert.equal(r.api.validDraftUrl(url+'?token=secret#x'),url);assert.doesNotMatch(installer,/http-equiv=["']refresh|location\.replace\(/);
- for(const target of [url,'https://evil.test/notes/n123456abcdef/edit']){const dom=new JSDOM(installer,{url:'https://mumei-s.github.io/note-insight/public/note-profile-card-paster-install.html#return='+encodeURIComponent(target),runScripts:'dangerously'});t.after(()=>dom.window.close());const link=dom.window.document.getElementById('return');assert.equal(link.getAttribute('href'),target===url?url:null);assert.ok(dom.window.document.getElementById('install').href.includes('.user.js?v=2.9.74'));}
+ const version=distribution.match(/^\/\/ @version\s+(\d+\.\d+\.\d+)$/m)?.[1];
+ assert.ok(version,'the install target declares its userscript version');
+ for(const target of [url,'https://evil.test/notes/n123456abcdef/edit']){
+  const dom=new JSDOM(installer,{url:'https://mumei-s.github.io/note-insight/public/note-profile-card-paster-install.html#return='+encodeURIComponent(target),runScripts:'dangerously'});
+  t.after(()=>dom.window.close());
+  const document=dom.window.document,update=new URL(document.getElementById('install').href);
+  assert.equal(document.getElementById('return').getAttribute('href'),target===url?url:null);
+  assert.equal(update.pathname.split('/').pop(),'note-profile-card-likes300-fix-v220.user.js');
+  assert.equal(update.searchParams.get('v'),version);
+  assert.equal(document.querySelector('.version').textContent.trim(),'v'+version);
+ }
 });

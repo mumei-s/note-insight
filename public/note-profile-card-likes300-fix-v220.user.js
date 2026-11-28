@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.74
+// @version      2.9.75
 // @description  極薄・中型サムネイル単独版。#・記事のスキ・マガジンを複合指定。名前・プロフィール・無料本文の抜粋、手直し対応・画面点灯維持・連続貼付・通知カードに対応。
 // @match        https://editor.note.com/*
 // @noframes
@@ -24,8 +24,8 @@
 'use strict';
 const owner=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.74')return;
-owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.74';
+if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.75')return;
+owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.75';
 // BEGIN INCLUDED PROFILE UPDATE RETURN
 /* Save the originating editor view before handing control to the script manager. */
 (function(){
@@ -98,7 +98,7 @@ function create(environment={}){
    };
    w.addEventListener('focus',task.returned);w.addEventListener('blur',task.departed);d.addEventListener('visibilitychange',task.returned);
    const url=new URL('https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-profile-card-likes300-fix-v220.user.js');
-   url.searchParams.set('v',String(options.version||'2.9.74'));url.searchParams.set('ts',String(now()));
+   url.searchParams.set('v',String(options.version||'2.9.75'));url.searchParams.set('ts',String(now()));
    const handle=await open(url.href,{active:true,insert:true,setParent:true});
    if(!handle||typeof handle!=='object')throw Error('更新画面を開けませんでした。元の下書きは保持しています');
    task.tab=handle;
@@ -1113,7 +1113,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.74';
+const VERSION='2.9.75';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -5857,7 +5857,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.74';
+const VERSION='2.9.75';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
@@ -8980,13 +8980,31 @@ function inspectCreatorIndexRender(view,pos,formula){
  }
  return true;
 }
+// note saves headings as HTML. Reopening the draft can collapse HTML spaces
+// without changing the name shown in its table of contents.
+function indexHeadingName(text){return String(text??'').replace(/[ \t\r\n\f\u00a0]+/g,' ').replace(/^ | $/g,'')}
+function indexCreatorHeading(view,node){
+ return !!node&&node.type===view.state.schema.nodes.heading&&(node.attrs.level===2||node.attrs.level==='2');
+}
+function indexCreateHeading(view,text){
+ const schema=view.state.schema,node=schema.nodes.heading?.create({level:2},schema.text(text));
+ if(!indexCreatorHeading(view,node)||node.textContent!==text)throw new Error('noteの大見出しを取得できません');
+ return node;
+}
+function indexCreateRule(view){
+ const node=dividerType(view)?.createAndFill();
+ if(!node)throw new Error('noteの区切り線を取得できません');
+ return node;
+}
 function assertCreatorIndexEntry(view,row,hit,run){
  const doc=view.state.doc,resolved=doc.resolve(hit.pos),index=resolved.index(0),image=doc.nodeAt(hit.pos);
  const hasProfile=!creatorIndexProfileMissing(row),offset=hasProfile?2:1;
  const heading=index>=offset?doc.child(index-offset):null,profile=hasProfile&&index>=1?doc.child(index-1):null;
  const rule=doc.nodeAt(hit.pos+(image?.nodeSize||0)),url=norm(row.url),text=run.presentationTexts?.[url],layout=run.presentationLayouts?.[url];
  if(!image||resolved.depth!==0||image.type.name!=='image'||!remoteImage(image)||norm(image.attrs.link)!==url||image.textContent!=='')throw new Error(row.creator+'の画像または空のキャプションを確認できません');
- if(heading?.type.name!=='heading'||heading.attrs.level!==2||heading.textContent!==row.creator||!rule||rule.type!==dividerType(view))throw new Error(row.creator+'の見出し・区切り線を確認できません');
+ if(!indexCreatorHeading(view,heading))throw new Error(row.creator+'の大見出しを確認できません');
+ if(indexHeadingName(heading.textContent)!==indexHeadingName(row.creator))throw new Error(row.creator+'の見出しの名前が一致しません');
+ if(!rule||rule.type!==dividerType(view))throw new Error(row.creator+'の画像直後に区切り線を確認できません');
  let profilePos=null;
  if(hasProfile){
   if(!layout||!text||profile?.type.name!=='paragraph'||profile.textContent!==text)throw new Error(row.creator+'のプロフィール段落が一致しません');
@@ -9027,6 +9045,28 @@ function auditCreatorIndex(view,run){
   previous=entry.nextPos;
  }
  return{count,nextPos:previous??run.imageAnchorPos};
+}
+// HTML reparse can shorten an earlier native heading's whitespace. Recover
+// its shifted journal boundary only when the original upload is still present
+// exactly once, immediately after the verified prefix and before its saved tail.
+function indexRecoverPendingPosition(view,row,run,pending,hit,nextPos,count){
+ const error=()=>new Error('再開位置とアップロード記録が一致しません。本文は保持しました');
+ if(!count||run.creatorIndexHasGaps||!hit||!pending.id||String(hit.node.attrs.id)!==String(pending.id)||
+    pending.src&&pending.src!==hit.node.attrs.src||!remoteImage(hit.node)||hit.node.textContent)throw error();
+ const preceding=run.rows[count-1],record=run.items.find(item=>norm(item.url)===norm(preceding.url));
+ const previous=record&&imageNodes(view).find(item=>String(item.node.attrs.id)===String(record.id)&&item.node.attrs.src===record.src);
+ if(!previous||assertCreatorIndexEntry(view,preceding,previous,run).nextPos!==nextPos)throw error();
+ const adjusted={...pending,pos:nextPos},url=norm(row.url);
+ if(hit.node.attrs.link){
+  if(norm(hit.node.attrs.link)!==url)throw error();
+  const planned=pending.text?{...run,presentationTexts:{...run.presentationTexts,[url]:pending.text},presentationLayouts:{...run.presentationLayouts,[url]:pending.layout}}:run;
+  const section=assertCreatorIndexEntry(view,row,hit,planned);
+  const tail=pending.existingEmpty?indexEmptyTailMatches(view,section.nextPos,pending.existingEmpty):indexTrailingMatches(view,view.state.doc.nodeAt(section.nextPos),pending.tail);
+  if(section.from!==nextPos||!tail)throw error();
+ }else{
+  indexImageReplacement(view,hit,adjusted);
+ }
+ return adjusted;
 }
 function indexBlockMatches(node,wanted){
  if(!wanted||!node)return !wanted&&!node;
@@ -9151,7 +9191,7 @@ function finishCreatorIndexEntry(view,row,hit,pending){
  if(!run?.creatorIndex||run.articleKey!==editorArticleKey()||run.pendingCreatorIndex?.url!==row.url)throw new Error('プロフィールの貼り付け記録が変更されました');
  const beforeIds=new Set(pending.beforeIds),id=String(hit.node.attrs.id||'');
  indexRequireLiveView(view,run);
- if(!id||beforeIds.has(id)||!remoteImage(hit.node)||!doc.nodeAt(hit.pos)?.eq(hit.node))throw new Error('今回のアップロード画像を特定できません');
+ if(!id||beforeIds.has(id)||pending.id&&pending.id!==id||pending.src&&pending.src!==hit.node.attrs.src||!remoteImage(hit.node)||!doc.nodeAt(hit.pos)?.eq(hit.node))throw new Error('今回のアップロード画像を特定できません');
  const url=norm(row.url),text=pending.text,layout=pending.layout,hasProfile=!creatorIndexProfileMissing(row);
  if(hasProfile){
   if(!layout||!text)throw new Error(row.creator+'のプロフィールの途中記録がありません');
@@ -9161,22 +9201,26 @@ function finishCreatorIndexEntry(view,row,hit,pending){
  let linkedHit=hit;
  // On resume the editor can already contain the whole transaction while its
  // checkpoint still says "uploading". Verify the block in place in that case.
- if(doc.nodeAt(pending.pos)?.type.name!=='heading'||hit.pos===pending.pos){
+ const front=doc.nodeAt(pending.pos);
+ if(hit.pos===pending.pos||indexEmpty(front)&&hit.pos===pending.pos+front.nodeSize){
   const anchor=pending.pos,{end,restore}=indexImageReplacement(view,hit,pending);
   if(hit.node.textContent||hit.node.attrs.link&&norm(hit.node.attrs.link)!==url)throw new Error('アップロード画像が編集されています');
   const schema=view.state.schema,small=schema.marks.small;
-  const heading=schema.nodes.heading.create({level:2},schema.text(row.creator));
+  const heading=indexCreateHeading(view,row.creator);
   const profile=hasProfile?schema.nodes.paragraph.create(null,schema.text(text,small?[small.create()]:[])):null;
   const image=hit.node.type.create({...hit.node.attrs,link:row.url},null,hit.node.marks);
-  const rule=dividerType(view)?.createAndFill();
-  if(!rule)throw new Error('noteの区切り線を取得できません');
+  const rule=indexCreateRule(view);
   const blocks=profile?[heading,profile,image,rule]:[heading,image,rule];
   if(restore)blocks.push(restore);
   const transaction=view.state.tr.replaceWith(anchor,end,blocks);
   const imagePos=anchor+heading.nodeSize+(profile?.nodeSize||0);
   if(!transaction.doc.nodeAt(imagePos)?.eq(image))throw new Error('見出し・プロフィール・画像の挿入位置を確認できません');
   view.dispatch(transaction);
-  linkedHit={pos:imagePos,node:view.state.doc.nodeAt(imagePos)};
+  // An appended transaction can normalize text in the heading and shift
+  // the image. Resolve it by its unique native ID and original source.
+  const owned=imageNodes(view).filter(item=>String(item.node.attrs.id)===id);
+  if(owned.length!==1||owned[0].node.attrs.src!==hit.node.attrs.src)throw new Error('今回のアップロード画像を特定できません');
+  linkedHit=owned[0];
  }
  const checked=assertCreatorIndexEntry(view,row,linkedHit,planned);
  if(checked.from!==pending.pos)throw new Error('区切り線の後の貼り付け位置を確認できません');
@@ -9211,7 +9255,7 @@ async function pasteCreatorIndex(view,run,finishPendingOnly=false){
   indexRequireLiveView(view,batch);
   let pending=run.pendingCreatorIndex,previousUpload=null;
   if(pending){
-   if(pending.url!==row.url||pending.pos!==nextPos||!Array.isArray(pending.beforeIds))throw new Error('再開位置とアップロード記録が一致しません');
+   if(pending.url!==row.url||!Array.isArray(pending.beforeIds))throw new Error('再開位置とアップロード記録が一致しません');
    const accepted=indexAcceptedUpload(view,batch,pending),before=new Set(pending.beforeIds);
    const arrived=imageNodes(view).filter(hit=>!before.has(String(hit.node.attrs.id||'')));
    if(arrived.length>1)throw new Error('中断後に複数の画像が追加されています。自動再送を止めました');
@@ -9219,6 +9263,11 @@ async function pasteCreatorIndex(view,run,finishPendingOnly=false){
    if(!previousUpload&&accepted)previousUpload=await indexWaitForAcceptedUpload(view,batch,pending);
    const expectedId=pending.id||accepted?.id;
    if(previousUpload&&(!remoteImage(previousUpload.node)||(!expectedId&&norm(previousUpload.node.attrs.link)!==norm(row.url))||expectedId&&String(previousUpload.node.attrs.id)!==expectedId))throw new Error('中断した画像の取得元を確認できません。二重送信を止めました');
+   if(pending.pos!==nextPos){
+    pending=indexRecoverPendingPosition(view,row,run,pending,previousUpload,nextPos,count);
+    writeRun({...run,pendingCreatorIndex:pending});await flushRunBackup();
+    indexRequireLiveView(view,batch);
+   }
    if(!previousUpload){
     if(pending.id||pending.page===creatorIndexPage&&pending.uploadStage!=='preparing'||indexUploadInProgress(view.state.doc))throw new Error('前回の画像の応答待ちです。下書きを保存して開き直すと再確認できます');
     if(!indexRestoreUnsentAnchor(view,pending))throw new Error('中断位置の本文が変更されています');
@@ -9255,7 +9304,7 @@ async function pasteCreatorIndex(view,run,finishPendingOnly=false){
      throw error;
     }
    }
-   if(!dividerType(view)||!view.state.schema.nodes.heading)throw new Error('noteの見出し・区切り線を取得できません');
+   indexCreateHeading(view,row.creator);indexCreateRule(view);
    const before=imageNodes(view).map(hit=>String(hit.node.attrs.id||'')).filter(Boolean),tail=view.state.doc.nodeAt(nextPos)?.toJSON()||null;
    const existingEmpty=indexEmpty(view.state.doc.nodeAt(nextPos))?indexCaptureEmptyTail(view,nextPos):null;
    pending={url:row.url,pos:nextPos,beforeIds:before,tail,existingEmpty,uploadStage:'preparing',page:creatorIndexPage,text:layout?.text??null,layout:layout?contentApi.layoutContract(layout):null};
@@ -9294,7 +9343,7 @@ async function pasteCreatorIndex(view,run,finishPendingOnly=false){
     if(!finishPendingOnly&&next<rows.length)prepared=prepare(rows[next]);
     previousUpload=await indexWaitForAcceptedUpload(view,batch,pending);
     if(batch.articleKey!==editorArticleKey()||readRun()?.createdAt!==batch.createdAt)throw new Error('下書きが切り替わりました。元の下書きで「再開」を押してください');
-    pending={...pending,id:String(previousUpload.node.attrs.id)};
+    pending={...pending,id:String(previousUpload.node.attrs.id),src:previousUpload.node.attrs.src};
     writeRun({...readRun(),pendingCreatorIndex:pending});await flushRunBackup();
    }finally{nativeImageUploadActive=false}
   }

@@ -69,7 +69,7 @@ function create(environment={}){
    };
    w.addEventListener('focus',task.returned);w.addEventListener('blur',task.departed);d.addEventListener('visibilitychange',task.returned);
    const url=new URL('https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-profile-card-likes300-fix-v220.user.js');
-   url.searchParams.set('v',String(options.version||'2.9.74'));url.searchParams.set('ts',String(now()));
+   url.searchParams.set('v',String(options.version||'2.9.75'));url.searchParams.set('ts',String(now()));
    const handle=await open(url.href,{active:true,insert:true,setParent:true});
    if(!handle||typeof handle!=='object')throw Error('更新画面を開けませんでした。元の下書きは保持しています');
    task.tab=handle;

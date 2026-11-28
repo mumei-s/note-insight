@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
@@ -13,6 +15,15 @@ const plain = value => JSON.parse(JSON.stringify(value));
 const historyOptions = { creatorIndex: true, mode: 'all', count: 0, target: Infinity, choice: 'latest', historyFilter: period };
 const creatorNames = ['Beta', 'アオ', 'あかり', 'Alpha'];
 const profiles = ["日本語と記号 {猫} 50% #旅 $100・S's / `code` -- 文", 'A_B & C^2 \\ Z ~ 空', '一行目です。\n二行目です。', '四季の写真を撮ります。'];
+
+const scriptPath = 'public/note-profile-card-likes300-fix-v220.user.js';
+const headingWithSpaces = 'ケンジ.Ｓ  |  note副業で収益化に挑戦中';
+let release274;
+try {
+  release274 = execFileSync('git', ['show', '2fe188433af049fd072c34038c102ffc7a3d21d4:' + scriptPath], {
+    encoding: 'utf8', maxBuffer: 3_000_000, stdio: ['ignore', 'pipe', 'ignore'],
+  });
+} catch {}
 
 function withRealFormulaRenderer(r, transform = formula => formula) {
   const dom = new JSDOM('<!doctype html><main></main>');
@@ -45,6 +56,12 @@ async function creatorRuntime(t, names = creatorNames, { requestMutator, ...opti
     return requestMutator ? requestMutator(url, payload) : payload;
   } });
   t.after(() => r.close());
+  if (names.some(name => /\p{Script=Han}/u.test(name))) {
+    Object.assign(r.c, { AbortController, Blob, DecompressionStream, Response, fetch: async url => {
+      assert.equal(new URL(url).pathname, '/mumei-s/note-insight/main/public/note-profile-card-paster-kana-readings-v1.txt.gz');
+      return new Response(readFileSync('public/note-profile-card-paster-kana-readings-v1.txt.gz'));
+    } });
+  }
   const people = r.people.slice(0, names.length).map((person, index) => ({ ...person,
     creator: names[index], likedArticleKey: 'n123456789abc', likedAt: '2026-11-24T02:00:00.000Z' }));
   people.push({ ...people[0], likedArticleKey: 'n987654321abc', likedAt: '2026-11-25T09:30:00.000Z' });
@@ -942,3 +959,206 @@ for (const layer of ['visible HTML', 'MathML']) {
     assert.equal(changed, true, `the fixture must have removed the ${layer} glyph evidence`);
   });
 }
+
+function headingSaveFixture(t) {
+  const { DOMParser, Schema } = require(process.env.PM_MODEL_TEST_MODULE || 'prosemirror-model');
+  const { Plugin } = require(process.env.PM_STATE_TEST_MODULE || 'prosemirror-state');
+  const dom = new JSDOM('<article></article>');
+  t.after(() => dom.window.close());
+  const article = dom.window.document.querySelector('article');
+  // The public note editor uses these block types and nullable IDs for
+  // paragraphs, headings and horizontalRule. Its native TOC reads H2/H3.
+  const id = { default: null }, align = { default: null };
+  const schema = new Schema({ nodes: {
+    doc: { content: 'block+' },
+    paragraph: { content: 'inline*', group: 'block', attrs: { id, align }, marks: 'strong strike link',
+      parseDOM: [{ tag: 'p' }], toDOM: node => ['p', { id: node.attrs.id }, 0] },
+    heading: { content: 'inline*', group: 'block', marks: 'link', defining: true, attrs: { level: { default: 2 }, align, id },
+      parseDOM: [2, 3].map(level => ({ tag: 'h' + level, attrs: { level } })),
+      toDOM: node => ['h' + node.attrs.level, { id: node.attrs.id, name: node.attrs.id }, 0] },
+    image: { content: 'inline*', group: 'block', marks: 'strong strike link',
+      attrs: { id, src: { default: '' }, link: { default: '' } } },
+    horizontalRule: { group: 'block', attrs: { id }, parseDOM: [{ tag: 'hr' }],
+      toDOM: node => ['hr', { id: node.attrs.id, name: node.attrs.id }] },
+    text: { group: 'inline' },
+  }, marks: { strong: {}, strike: {}, link: {} } });
+  const parser = DOMParser.fromSchema(schema);
+  function roundTrip(text) {
+    const heading = dom.window.document.createElement('h2');
+    heading.textContent = text;
+    article.replaceChildren(heading);
+    return parser.parse(article).firstChild.textContent;
+  }
+  function rewrite(state, transform) {
+    const tr = state.tr;
+    state.doc.forEach((node, pos) => {
+      if (node.type.name !== 'heading') return;
+      const written = transform(node.textContent);
+      if (written !== node.textContent) {
+        tr.insertText(written, tr.mapping.map(pos + 1), tr.mapping.map(pos + node.nodeSize - 1));
+      }
+    });
+    return tr.steps.length ? tr : null;
+  }
+  function onDispatch(r, transform) {
+    let assigned = 0;
+    r.view.state.doc.forEach(node => {
+      assigned = Math.max(assigned, Number(String(node.attrs.id).match(/^note-block-(\d+)$/)?.[1] ?? 0));
+    });
+    const plugin = new Plugin({
+      appendTransaction(transactions, _, state) {
+        if (!transactions.some(tr => tr.docChanged)) return null;
+        const tr = rewrite(state, transform) ?? state.tr;
+        const ids = new Set();
+        tr.doc.forEach((node, pos) => {
+          if (!['heading', 'paragraph', 'horizontalRule'].includes(node.type.name)) return;
+          let id = node.attrs.id;
+          if (!id || ids.has(id)) {
+            do { id = 'note-block-' + ++assigned; } while (ids.has(id));
+            tr.setNodeMarkup(pos, undefined, { ...node.attrs, id });
+          }
+          ids.add(id);
+        });
+        return tr.steps.length ? tr : null;
+      },
+    });
+    r.view.state = r.view.state.reconfigure({ plugins: [...r.view.state.plugins, plugin] });
+  }
+  return { schema, roundTrip, rewrite, onDispatch };
+}
+
+function headingEntries(r) {
+  const entries = [];
+  r.view.state.doc.forEach((node, pos) => {
+    if (node.type.name === 'heading') entries.push({ node, pos });
+  });
+  return entries;
+}
+
+function assertDraftPrefix(r, body, total) {
+  const run = r.editor.readRun();
+  assert.equal(run?.stage, 'images_ready', r.state.statuses.at(-1)?.text);
+  assert.equal(run.items.length, total);
+  assert.equal(run.pendingCreatorIndex, null);
+  assert.equal(r.state.serial, total);
+  const blocks = r.doc().content;
+  const prefixLastRule = body.findLastIndex(node => node.type === 'horizontalRule');
+  assert.deepEqual(blocks.slice(0, prefixLastRule + 1), body.slice(0, prefixLastRule + 1));
+  const images = blocks.filter(node => node.type === 'image');
+  assert.deepEqual(images.map(node => node.attrs.link), Array.from(run.rows, row => row.url));
+  assert.deepEqual(images.map(node => node.attrs.id), Array.from(run.items, item => item.id));
+  assert.equal(new Set(images.map(node => node.attrs.id)).size, total);
+  assert.equal(blocks.filter(node => node.type === 'heading').length, total);
+  assert.equal(blocks.filter(node => node.type === 'horizontalRule').length, total);
+  for (const [i, node] of blocks.entries()) {
+    if (node.type !== 'image') continue;
+    assert.equal(node.content?.length ?? 0, 0);
+    assert.equal(blocks[i + 1].type, 'horizontalRule');
+  }
+  const tail = body.slice(prefixLastRule + 1);
+  if (tail.length) assert.deepEqual(blocks.slice(-tail.length), tail);
+}
+
+test('v2.9.74 visible H2 with collapsed spaces and an intact native rule resumes with every existing link intact', { skip: !dependencies || !release274 }, async t => {
+  const save = headingSaveFixture(t);
+  const r = await creatorRuntime(t, ['あい', headingWithSpaces, 'りん'], { moduleCode: release274, editorSchema: save.schema });
+  save.onDispatch(r, text => text);
+  r.state.pauseAt = 2;
+  await r.editor.createFixed300(historyOptions);
+  const run = r.editor.readRun();
+  assert.equal(run?.items?.length, 2, r.state.statuses.at(-1)?.text);
+  assert.equal(run.rows[1].creator, headingWithSpaces);
+  const collapsed = save.roundTrip(headingWithSpaces);
+  assert.equal(collapsed, 'ケンジ.Ｓ | note副業で収益化に挑戦中');
+  r.view.dispatch(save.rewrite(r.view.state, save.roundTrip));
+  const body = r.doc().content;
+  assert.equal(headingEntries(r)[1].node.textContent, collapsed);
+  assert.equal(body.filter(node => node.type === 'horizontalRule').length, 2);
+  const old = await r.reload();
+  t.after(() => old.close());
+  await old.editor.createFixed300();
+  assert.match(old.state.statuses.at(-1)?.text, /の見出し・区切り線を確認できません/);
+  assert.equal(old.state.serial, 2);
+  assert.deepEqual(old.doc().content, body);
+
+  const fresh = await old.reload({ moduleCode: readFileSync(scriptPath, 'utf8') });
+  t.after(() => fresh.close());
+  save.onDispatch(fresh, save.roundTrip);
+  await fresh.editor.createFixed300();
+  assertDraftPrefix(fresh, body, 3);
+  const finished = fresh.doc();
+  await fresh.editor.createFixed300();
+  assert.deepEqual(fresh.doc(), finished);
+  assert.equal(fresh.state.serial, 3);
+});
+
+test('HTML whitespace normalization during the section transaction moves the new image without duplicating it', { skip: !dependencies }, async t => {
+  const save = headingSaveFixture(t);
+  const r = await creatorRuntime(t, ['あい', headingWithSpaces, 'りん'], { editorSchema: save.schema });
+  save.onDispatch(r, save.roundTrip);
+  await r.editor.createFixed300(historyOptions);
+  const run = r.editor.readRun();
+  assert.equal(run?.stage, 'images_ready', r.state.statuses.at(-1)?.text);
+  const actual = headingEntries(r);
+  assert.equal(actual[1].node.textContent, save.roundTrip(headingWithSpaces));
+  assert.equal(run.rows[1].creator, headingWithSpaces);
+  assert.equal(run.presentationPositions[run.rows[1].url], actual[1].pos + actual[1].node.nodeSize);
+  assertDraftPrefix(r, r.doc().content, 3);
+});
+
+test('v2.9.74 uploaded section survives a shortened earlier heading on reload without sending either image again', { skip: !dependencies || !release274 }, async t => {
+  const first = 'あい  |  旅';
+  const save = headingSaveFixture(t);
+  const r = await creatorRuntime(t, [first, headingWithSpaces, 'りん'], { moduleCode: release274, editorSchema: save.schema });
+  save.onDispatch(r, text => text === headingWithSpaces ? save.roundTrip(text) : text);
+  await r.editor.createFixed300(historyOptions);
+  const journal = r.editor.readRun();
+  assert.equal(journal?.items?.length, 1, r.state.statuses.at(-1)?.text);
+  assert.equal(journal.pendingCreatorIndex.id, 'generated-2');
+  assert.equal(r.state.serial, 2);
+  assert.equal(journal.pendingCreatorIndex.pos, headingEntries(r)[1].pos);
+  r.view.dispatch(save.rewrite(r.view.state, save.roundTrip));
+  assert.equal(headingEntries(r)[1].pos, journal.pendingCreatorIndex.pos - 2);
+  const body = r.doc().content;
+  const fresh = await r.reload({ moduleCode: readFileSync(scriptPath, 'utf8') });
+  t.after(() => fresh.close());
+  save.onDispatch(fresh, save.roundTrip);
+  await fresh.editor.createFixed300();
+  assertDraftPrefix(fresh, body, 3);
+});
+
+test('native heading levels and HTML spacing preserve names while real edits hold the original draft', { skip: !dependencies }, async t => {
+  const save = headingSaveFixture(t);
+  const r = await creatorRuntime(t, [headingWithSpaces, 'りん'], { editorSchema: save.schema });
+  save.onDispatch(r, text => text);
+  r.state.pauseAt = 1;
+  await r.editor.createFixed300(historyOptions);
+  assert.equal(r.editor.readRun()?.items?.length, 1, r.state.statuses.at(-1)?.text);
+  const freshDoc = r.doc(), original = headingEntries(r)[0];
+  for (const [description, level, name, error] of [
+    ['fullwidth glyph replaced', 2, headingWithSpaces.replace('Ｓ', 'S'), /見出し|掲載名/],
+    ['separator removed', 2, headingWithSpaces.replace('|', ''), /見出し|掲載名/],
+    ['fullwidth ideographic space inserted', 2, headingWithSpaces.replace('|', '　|'), /見出し|掲載名/],
+    ['heading downgraded', 3, headingWithSpaces, /見出し/],
+  ]) {
+    const current = r.view.state.doc.nodeAt(original.pos);
+    r.view.dispatch(r.view.state.tr.replaceWith(original.pos, original.pos + current.nodeSize,
+      current.type.create({ level }, r.schema.text(name))));
+    const modified = r.doc();
+    await r.editor.createFixed300();
+    assert.equal(r.state.statuses.at(-1)?.bad, true, description);
+    assert.match(r.state.statuses.at(-1).text, error, description);
+    assert.deepEqual(r.doc(), modified, description);
+    assert.equal(r.editor.readRun()?.items?.length, 1, r.state.statuses.at(-1)?.text);
+    assert.equal(r.state.serial, 1);
+  }
+  const current = r.view.state.doc.nodeAt(original.pos);
+  const shown = save.roundTrip(headingWithSpaces).replaceAll(' ', '\u00a0');
+  r.view.dispatch(r.view.state.tr.replaceWith(original.pos, original.pos + current.nodeSize,
+    current.type.create({ level: '2' }, r.schema.text(shown))));
+  const before = r.doc().content;
+  assert.deepEqual(before.filter(node => node.type === 'image'), freshDoc.content.filter(node => node.type === 'image'));
+  await r.editor.createFixed300();
+  assertDraftPrefix(r, before, 2);
+  assert.equal(headingEntries(r)[0].node.textContent, shown);
+});
