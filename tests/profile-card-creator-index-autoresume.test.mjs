@@ -131,6 +131,48 @@ for (const signal of ['online', 'visibilitychange', 'pageshow']) {
   });
 }
 
+test('pending update blocks direct and event recovery, then resumes the original draft exactly once after release', { skip: !dependencies }, async t => {
+  const { r } = await startBeforeExport(t);
+  await prepared(r);
+  const fresh = await openEditor(t, r);
+  let pending = true;
+  fresh.page.__MUMEI_PROFILE_CARD_UPDATE_RETURN__ = { hasPending: () => pending };
+  const before = fresh.doc();
+  const pendingIntent = JSON.parse(JSON.stringify(fresh.auto.read()));
+  const requestsBefore = fresh.state.requests.length;
+
+  wake(fresh);
+  fresh.page.dispatchEvent(new Event('focus'));
+  // A retry timer calls recover directly, bypassing the wake event guard.
+  await fresh.auto.recover();
+  await fresh.auto.recover();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(fresh.doc(), before, 'updates must not race with native editor changes');
+  assert.equal(fresh.state.serial, 0, 'no image is uploaded while the update is pending');
+  assert.equal(fresh.state.requests.length, requestsBefore, 'no creator or article fetch starts');
+  assert.equal(fresh.popups.length, 0, 'no second history acquisition tab is opened');
+  assert.deepEqual(JSON.parse(JSON.stringify(fresh.auto.read())), pendingIntent, 'the resumable intent stays intact');
+
+  pending = false;
+  wake(fresh);
+  fresh.page.dispatchEvent(new Event('focus'));
+  await fresh.auto.recover();
+  await until(() => fresh.editor.readRun()?.stage === 'images_ready', 'releasing the pending update permits normal recovery');
+  assert.equal(fresh.state.serial, 2);
+  assert.deepEqual(fresh.doc().content.filter(node => node.type === 'heading').map(node => node.content[0].text), ['あい', 'いお']);
+  assert.ok(!fresh.auto.read(), 'completion disarms the original intent');
+  assert.equal(fresh.popups.length, 0, 'the saved history is reused');
+
+  const finished = fresh.doc(), completedRequests = fresh.state.requests.length;
+  wake(fresh);
+  fresh.page.dispatchEvent(new Event('focus'));
+  await fresh.auto.recover();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(fresh.doc(), finished);
+  assert.equal(fresh.state.serial, 2, 'repeated wake signals cannot paste the images twice');
+  assert.equal(fresh.state.requests.length, completedRequests, 'completed work is not fetched again');
+});
+
 test('an explicit pause survives reload and a late history response cannot start pasting', { skip: !dependencies }, async t => {
   const { r, start } = await startBeforeExport(t);
   const before = r.doc();

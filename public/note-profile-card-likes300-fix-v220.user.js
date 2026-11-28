@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.73
+// @version      2.9.74
 // @description  極薄・中型サムネイル単独版。#・記事のスキ・マガジンを複合指定。名前・プロフィール・無料本文の抜粋、手直し対応・画面点灯維持・連続貼付・通知カードに対応。
 // @match        https://editor.note.com/*
 // @noframes
@@ -9,6 +9,8 @@
 // @grant        GM_xmlhttpRequest
 // @grant        GM_setValue
 // @grant        GM_getValue
+// @grant        GM_openInTab
+// @grant        window.focus
 // @grant        unsafeWindow
 // @connect      note.com
 // @connect      assets.st-note.com
@@ -22,8 +24,116 @@
 'use strict';
 const owner=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.73')return;
-owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.73';
+if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.74')return;
+owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.74';
+// BEGIN INCLUDED PROFILE UPDATE RETURN
+/* Save the originating editor view before handing control to the script manager. */
+(function(){
+'use strict';
+const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
+if(page.location.hostname!=='editor.note.com')return;
+function create(environment={}){
+ const w=environment.window||page,d=environment.document||w.document;
+ let storage;try{storage=environment.storage||w.sessionStorage}catch{}
+ const now=environment.now||(()=>Date.now());
+ const open=environment.openTab||((url,options)=>{if(typeof GM_openInTab!=='function')throw Error('更新画面を開く機能がありません');return GM_openInTab(url,options)});
+ const focus=environment.focus||(()=>window.focus());
+ const reload=environment.reload||(()=>w.location.reload());
+ const hash=environment.hash||async function(value){
+  if(!w.crypto?.subtle)throw Error('保存した画面の照合を準備できません');
+  const bytes=await w.crypto.subtle.digest('SHA-256',new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,'0')).join('');
+ };
+ const prefix='mumei_profile_card_update_return_v1:',ttl=30*60*1000;
+ let active=null;
+ function draft(value){try{const u=new URL(value);return u.protocol==='https:'&&u.hostname==='editor.note.com'&&!u.port&&!u.username&&!u.password&&/^\/notes\/n[0-9a-f]{12}\/edit$/.test(u.pathname)?u.origin+u.pathname:null}catch{return null}}
+ const current=()=>draft(w.location.href);
+ const key=url=>prefix+url;
+ function read(){const url=current();if(!url)return null;try{const r=JSON.parse(storage.getItem(key(url))||'null');return r?.schema===1&&r.url===url&&Number.isFinite(r.at)&&now()-r.at>=0&&now()-r.at<ttl&&typeof r.fingerprint==='string'?r:null}catch{return null}}
+ function write(r){storage.setItem(key(r.url),JSON.stringify(r));if(storage.getItem(key(r.url))!==JSON.stringify(r))throw Error('元の画面を記録できません')}
+ function clear(url=current()){try{if(url)storage.removeItem(key(url))}catch{}}
+ function status(options,text,bad=false){try{options.status?.(text,bad)}catch{}}
+ function cleanup(task){if(!task)return;w.removeEventListener('focus',task.returned);w.removeEventListener('blur',task.departed);d.removeEventListener('visibilitychange',task.returned);if(active===task)active=null;}
+ function cancel(reason){const task=active;cleanup(task);clear(task?.url||current());if(reason&&task)status(task.options,reason,true);return true}
+ const finite=value=>Number.isFinite(Number(value))?Math.max(0,Number(value)):0;
+ function path(element){const result=[];let node=element;while(node&&node!==d.body&&result.length<24){const parent=node.parentElement;if(!parent)return null;result.unshift(Array.prototype.indexOf.call(parent.children,node));node=parent}return node===d.body?result:null}
+ function locate(parts){if(!Array.isArray(parts)||parts.length>24)return null;let node=d.body;for(const index of parts){if(!Number.isInteger(index)||index<0)return null;node=node?.children?.[index]}return node||null}
+ function identity(element){return element.tagName+'|'+element.id+'|'+element.className}
+ function detailsKey(element){return element.id||Array.from(element.attributes).filter(a=>a.name.startsWith('data-')).map(a=>a.name+'='+a.value).sort().join('|')+'|'+element.querySelector('summary')?.textContent}
+ function snapshot(panel){
+  const containers=[];let node=d.querySelector('.ProseMirror')?.parentElement;
+  while(node&&node!==d.body&&node!==d.documentElement){if(node.scrollHeight>node.clientHeight||node.scrollWidth>node.clientWidth){const p=path(node);if(p)containers.push({path:p,identity:identity(node),top:finite(node.scrollTop),left:finite(node.scrollLeft)})}node=node.parentElement}
+  return{window:{x:finite(w.scrollX),y:finite(w.scrollY)},containers,panel:{top:finite(panel?.querySelector('.body')?.scrollTop),left:finite(panel?.querySelector('.body')?.scrollLeft),collapsed:!!panel?.classList.contains('collapsed'),tiny:!!panel?.classList.contains('tiny'),details:Array.from(panel?.querySelectorAll('details')||[],element=>({key:detailsKey(element),open:element.open}))}};
+ }
+ function state(options){const value=options.documentState?.();if(typeof value!=='string'||!value.length)throw Error('本文の編集状態を確認できません');return value}
+ function unchanged(task){return current()===task.url&&!task.options.isBusy?.()&&state(task.options)===task.document}
+ function hasPending(){return !!active||!!read()}
+ async function begin(panel,options={}){
+  if(active||read()){status(options,'更新画面の確認中です。元の下書きへ戻るまでお待ちください');return false}
+  const task={url:current(),options,closed:false,left:false,reloaded:false,document:null,returned:null,departed:null};
+  if(!task.url){status(options,'保存済みの下書きで更新してください',true);return false}
+  active=task;
+  try{
+   if(options.isBusy?.())throw Error('作成を一時停止してから更新してください');
+   task.document=state(options);
+   status(options,'元の下書きを保存しています…');
+   await options.flush?.();
+   if(!unchanged(task))throw Error('編集内容や画面が変わったため、更新を開きませんでした');
+   const saved=await options.save?.();
+   if(saved!==true&&saved?.confirmed!==true)throw Error('下書き保存を確認できません。保存完了後に更新してください');
+   if(!unchanged(task))throw Error('保存中に編集内容が変わりました。もう一度保存して更新してください');
+   const fingerprint=await hash(task.document);
+   if(active!==task||!unchanged(task))throw Error('編集内容や画面が変わったため、更新を開きませんでした');
+   const record={schema:1,url:task.url,at:now(),fromVersion:String(options.version||''),targetVersion:options.targetVersion?String(options.targetVersion):null,fingerprint,view:snapshot(panel),phase:'opened'};
+   write(record);
+   task.departed=()=>{task.left=true};
+   task.returned=()=>{
+    if(d.visibilityState==='hidden'){task.left=true;return}
+    if((!task.closed&&!task.left)||task.reloaded||active!==task||!d.hasFocus())return;
+    try{
+     if(!unchanged(task)){cancel('更新前と編集内容が変わったため、再読み込みを止めました。本文を保存してください');return}
+     task.reloaded=true;write({...record,phase:'reload'});cleanup(task);
+     status(options,'元の下書きで更新内容を確認します…');reload();
+    }catch{cancel('元の下書きの状態を確認できないため、再読み込みを止めました')}
+   };
+   w.addEventListener('focus',task.returned);w.addEventListener('blur',task.departed);d.addEventListener('visibilitychange',task.returned);
+   const url=new URL('https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-profile-card-likes300-fix-v220.user.js');
+   url.searchParams.set('v',String(options.version||'2.9.74'));url.searchParams.set('ts',String(now()));
+   const handle=await open(url.href,{active:true,insert:true,setParent:true});
+   if(!handle||typeof handle!=='object')throw Error('更新画面を開けませんでした。元の下書きは保持しています');
+   task.tab=handle;
+   handle.onclose=()=>{if(active!==task)return;try{if(!unchanged(task)){cancel('更新前と編集内容が変わったため、元の画面への移動を止めました。本文を保存してください');return}}catch{cancel('元の下書きを確認できないため、画面の移動を止めました');return}task.closed=true;try{focus()}catch{}task.returned()};
+   if(handle.closed)handle.onclose();
+   if(active===task)status(options,'更新画面を開きました。閉じると元の下書きへ戻ります');
+   return true;
+  }catch(error){cleanup(task);clear(task.url);status(options,error?.message||'更新画面を開けませんでした',true);return false}
+ }
+ function compare(a,b){if(!/^\d+(?:\.\d+){1,3}$/.test(a)||!/^\d+(?:\.\d+){1,3}$/.test(b))return null;const aa=a.split('.').map(Number),bb=b.split('.').map(Number);for(let i=0;i<Math.max(aa.length,bb.length);i++){const diff=(aa[i]||0)-(bb[i]||0);if(diff)return Math.sign(diff)}return 0}
+ function scroll(element,left,top){if(!element)return;element.scrollLeft=Math.min(finite(left),Math.max(0,element.scrollWidth-element.clientWidth));element.scrollTop=Math.min(finite(top),Math.max(0,element.scrollHeight-element.clientHeight))}
+ async function restore(panel,options={}){
+  if(active)return false;const record=read();if(!record)return true;
+  if(options.isBusy?.()||!panel?.isConnected)return false;
+  let document;try{document=state(options)}catch{return false}
+  let fingerprint;try{fingerprint=await hash(document);if(active||current()!==record.url||options.isBusy?.()||state(options)!==document||fingerprint!==record.fingerprint)return false}catch{return false}
+  clear(record.url);
+  for(const saved of record.view?.containers||[]){const element=locate(saved.path);if(element&&identity(element)===saved.identity)scroll(element,saved.left,saved.top)}
+  const p=record.view?.panel||{};
+  panel.classList.toggle('collapsed',p.collapsed===true);panel.classList.toggle('tiny',p.tiny===true);
+  const details=Array.from(panel.querySelectorAll('details'));
+  for(const saved of p.details||[]){const matching=details.filter(element=>detailsKey(element)===saved.key);if(matching.length===1)matching[0].open=saved.open===true}
+  scroll(panel.querySelector('.body'),p.left,p.top);
+  const root=d.scrollingElement||d.documentElement,position=record.view?.window||{};
+  w.scrollTo(Math.min(finite(position.x),Math.max(0,root.scrollWidth-w.innerWidth)),Math.min(finite(position.y),Math.max(0,root.scrollHeight-w.innerHeight)));
+  const version=String(options.version||''),newer=compare(version,record.fromVersion),target=record.targetVersion?compare(version,record.targetVersion):0;
+  if(newer===1&&target!==null&&target>=0)status(options,'v'+version+'を確認しました。元の下書きと表示位置へ戻りました');
+  else status(options,'元の下書きと表示位置へ戻りました。更新の適用は確認できません',true);
+  return true;
+ }
+ return{begin,restore,cancel,hasPending,isUpdating:()=>!!active,validDraftUrl:draft};
+}
+const api=create();api.create=create;page.__MUMEI_PROFILE_CARD_UPDATE_RETURN__=api;
+})();
+// END INCLUDED PROFILE UPDATE RETURN
 let creatorIndexKatex;
 const verifiedProfileFormulas=new Map();
 const repairedProfileFormulas=new Map(),profileRenderCache=new Map();
@@ -1003,7 +1113,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.73';
+const VERSION='2.9.74';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -5747,7 +5857,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.73';
+const VERSION='2.9.74';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
@@ -6164,6 +6274,7 @@ function startCreatorIndexIntent(options){
  return runCreatorIndexIntent(intent,true);
 }
 async function recoverCreatorIndexIntent(){
+ if(page.__MUMEI_PROFILE_CARD_UPDATE_RETURN__?.hasPending?.())return;
  const intent=readCreatorIndexIntent();
  if(!intent||intent.state!=='active'||document.hidden||page.navigator?.onLine===false||busy||exportWaiter||creatorIndexTask||coreBusy())return;
  const wait=Number(intent.retryAt)-Date.now();
@@ -6339,10 +6450,18 @@ async function historyBridge(selection){
  return article&&sameHistoryFilter(article.historyFilter,selection.historyFilter)?article:null;
 }
 function historyExportCount(options){return options.historyFilter||options.mode==='all'?HISTORY_CANDIDATE_CAP:Math.min(HISTORY_CANDIDATE_CAP,Math.max(options.count+20,options.count*3));}
+function acknowledgeHistoryExport(waiting,ok,error=''){
+ if(waiting.ackVersion!==1)return;
+ try{waiting.popup.postMessage({type:'MUMEI_INSIGHT_LIKES_ACK_V1',requestId:waiting.requestId,ok,...(!ok?{error}: {})},'https://mumei-s.github.io')}catch{}
+ if(ok)try{window.focus()}catch{}
+}
 function prepareLikesHistoryExport(options=historyOptions()){
  if(exportWaiter)return exportWaiter.promise;
  const requestId='likes300-'+Date.now()+'-'+Math.random().toString(36).slice(2),url=new URL('https://mumei-s.github.io/note-insight/note-profile-card-paster-history-export.html');
  url.searchParams.set('request',requestId);url.searchParams.set('count',String(historyExportCount(options)));url.searchParams.set('unique','1');url.searchParams.set('scope',options.historyFilter?'filtered-likes':'recent-likes');
+ url.searchParams.set('ackVersion','1');
+ const returnPath=location.pathname.match(/^\/notes\/n[a-f0-9]{12}\/edit\/?$/i);
+ if(location.origin==='https://editor.note.com'&&returnPath)url.searchParams.set('returnTo',location.origin+returnPath[0].replace(/\/$/,''));
  if(options.creatorIndex)url.searchParams.set('creatorIndex','1');
  if(options.historyFilter)for(const [key,value]of Object.entries(options.historyFilter))url.searchParams.set(key,value);
  let popup=options.creatorIndex?creatorIndexTask?.reserved:null;
@@ -6351,7 +6470,7 @@ function prepareLikesHistoryExport(options=historyOptions()){
  if(!popup)return Promise.reject(new Error('スキ履歴取得画面を開けません。ブラウザのポップアップを確認してください'));
  let resolve,reject;const promise=new Promise((ok,fail)=>{resolve=ok;reject=fail});
  const timer=setTimeout(()=>{if(exportWaiter?.requestId===requestId){exportWaiter=null;notifyFixedState();try{popup.close()}catch{}reject(new Error('スキ履歴の取得待ちが時間切れになりました'));}},120000);
- exportWaiter={requestId,popup,promise,resolve,reject,timer,historyFilter:options.historyFilter||null,choice:historyArticleChoice(options.choice),creatorIndex:options.creatorIndex===true,draftKey:options.creatorIndex?editorArticleKey():null};notifyFixedState();setStatus('スキ履歴だけを取得中｜取得後、この編集画面で貼り付け');return promise;
+ exportWaiter={requestId,popup,promise,resolve,reject,timer,ackVersion:1,historyFilter:options.historyFilter||null,choice:historyArticleChoice(options.choice),creatorIndex:options.creatorIndex===true,draftKey:options.creatorIndex?editorArticleKey():null};notifyFixedState();setStatus('スキ履歴だけを取得中｜取得後、この編集画面で貼り付け');return promise;
 }
 window.addEventListener('message',async event=>{
  const waiting=exportWaiter,payload=event.data;
@@ -6372,8 +6491,9 @@ window.addEventListener('message',async event=>{
    await flushPrepBackup();
    if(editorArticleKey()!==waiting.draftKey)throw new Error('取得した下書きに戻って「再開」を押してください');
   }else await Promise.resolve(GM_setValue(BRIDGE_KEY,bridge));
+  acknowledgeHistoryExport(waiting,true);
   setStatus('スキ履歴 '+people.length+'人を受け取りました');waiting.resolve(people);
- }catch(error){waiting.reject(error);}
+ }catch(error){acknowledgeHistoryExport(waiting,false,String(error?.message||error));waiting.reject(error);}
  finally{if(exportWaiter===waiting)exportWaiter=null;notifyFixedState()}
 });
 function startFixed300(options=historyOptions()){
@@ -9534,6 +9654,20 @@ function bindPanelAction(control,key,listener,options){
  let keys=panelBindings.get(control);if(!keys){keys=new Set();panelBindings.set(control,keys)}
  if(keys.has(key))return;keys.add(key);control.addEventListener(key.split(':')[0],listener,options);
 }
+function profileCardUpdateOptions(){
+ return {
+  version:VERSION,
+  isBusy:()=>Boolean(busy||exportWaiter||coreBusy()||creatorIndexTask),
+  save:()=>page.__MUMEI_PROFILE_CARD_SAVE_DRAFT__?.('更新前の下書きを保存中…'),
+  flush:()=>Promise.all([page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.(),page.__MUMEI_PROFILE_CARD_PREP_STORE__?.flush?.()]),
+  documentState:()=>{
+   const view=findView();if(!view)throw new Error('本文の編集欄を読み込み中です');
+   const title=document.querySelector('textarea[placeholder*="タイトル"],input[placeholder*="タイトル"],[data-testid="title-input"]');
+   return JSON.stringify({body:view.state.doc.toJSON(),title:title?.value??title?.textContent??''});
+  },
+  status:setStatus
+ };
+}
 function patchPanel(){
  const panel=document.getElementById(PANEL),body=panel?.querySelector('.body');
  if(!panel||!body)return false;
@@ -9551,6 +9685,18 @@ function patchPanel(){
  for(const [action,label] of [['resume','再開'],['pause','一時停止']])if(!panel.querySelector('[data-a="'+action+'"]')){
   const button=document.createElement('button');button.dataset.a=action;button.textContent=label;resumePhase.append(button);
  }
+ let updateTool=panel.querySelector('[data-a="update-tool"]');
+ if(!updateTool){
+  updateTool=document.createElement('button');updateTool.type='button';updateTool.dataset.a='update-tool';
+  updateTool.textContent='更新してここへ戻る';updateTool.style.cssText='width:100%;margin-top:3px;background:#14394b;border-color:#66c7df';
+  const maintenance=body.querySelector('[data-maintenance]');if(maintenance)maintenance.before(updateTool);else body.append(updateTool);
+ }
+ bindPanelAction(updateTool,'click:update-tool',event=>{
+  event.preventDefault();event.stopPropagation();
+  const updater=page.__MUMEI_PROFILE_CARD_UPDATE_RETURN__;
+  if(updater)void updater.begin(panel,profileCardUpdateOptions());
+  else setStatus('更新操作を読み込めません。同じ下書きを開き直してください',true);
+ });
  // Old destructive "start over" duplicates deletion; remove it from UI.
  panel.querySelector('[data-fresh-phase]')?.remove();
  panel.querySelector('[data-gallery126]')?.remove();
@@ -9873,7 +10019,7 @@ ensureCardsRunReady=async function(view,anchors=null){
  return continuousEnsureCardsReady(view,anchors);
 };
 let attempts=0;
-const restoreCreatorIndex=()=>{if(readCreatorIndexIntent()?.state==='active')scheduleCreatorIndexRecovery(0)};
+const restoreCreatorIndex=()=>{if(page.__MUMEI_PROFILE_CARD_UPDATE_RETURN__?.hasPending?.())return;if(readCreatorIndexIntent()?.state==='active')scheduleCreatorIndexRecovery(0)};
 window.addEventListener('pageshow',restoreCreatorIndex);
 window.addEventListener('online',restoreCreatorIndex);
 window.addEventListener('popstate',restoreCreatorIndex);
@@ -9884,6 +10030,30 @@ window.addEventListener('mumei-profile-card-start',()=>void restartFixed300());
 window.addEventListener('mumei-profile-card-stop',()=>stopFix());
 for(const type of ['pointerdown','touchstart','click'])window.addEventListener(type,pausePanelGesture,{capture:true,passive:false});
 let observedPanel=null,observedBody=null,observedGallery=null,repairQueued=false;
+let updateRestoreTimer=null,updateRestoreDeadline=0,updateRestoreRunning=false;
+function queueUpdateReturnRestore(){
+ const updater=page.__MUMEI_PROFILE_CARD_UPDATE_RETURN__;
+ if(!updater?.hasPending()||updater.isUpdating?.()||updateRestoreTimer||updateRestoreRunning)return;
+ if(!updateRestoreDeadline)updateRestoreDeadline=Date.now()+30000;
+ if(Date.now()>updateRestoreDeadline){
+  updater.cancel();updateRestoreDeadline=0;
+  setStatus('元の下書きは開いています。表示位置の照合ができなかったため、自動スクロールを止めました',true);
+  restoreCreatorIndex();
+  return;
+ }
+ updateRestoreTimer=setTimeout(async()=>{
+  updateRestoreTimer=null;updateRestoreRunning=true;
+  try{
+   const panel=document.getElementById(PANEL);
+   if(panel&&findView())await updater.restore(panel,profileCardUpdateOptions());
+  }catch{}
+  finally{
+   updateRestoreRunning=false;
+   if(updater.hasPending())queueUpdateReturnRestore();
+   else{updateRestoreDeadline=0;restoreCreatorIndex()}
+  }
+ },200);
+}
 function rememberPanel(){
  observedPanel=document.getElementById(PANEL);observedBody=observedPanel?.querySelector('.body');observedGallery=observedPanel?.querySelector('[data-gallery126]');
 }
@@ -9893,6 +10063,7 @@ function restorePanelControls(reveal=false){
  rememberPanel();
  if(reveal&&observedBody)observedBody.scrollTop=0;
  page.__MUMEI_PROFILE_CARD_REFRESH_UI__?.();
+ queueUpdateReturnRestore();
  return true;
 }
 function panelControlsMissing(){

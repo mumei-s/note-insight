@@ -9,11 +9,11 @@
     html,body{margin:0;min-height:100%;background:#071018;color:#e8f5ff;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
     main{min-height:100vh;display:grid;place-items:center;padding:22px;box-sizing:border-box}
     .card{width:min(460px,100%);border:1px solid #244158;border-radius:18px;padding:20px;background:#0b1723;box-shadow:0 18px 50px rgba(0,0,0,.35)}
-    h1{font-size:18px;margin:0 0 10px;color:#8feaff}.status{font-size:13px;line-height:1.65;color:#c9d8e4}.bad{color:#ffb6b6}.ok{color:#cfff64}button{width:100%;margin-top:14px;padding:11px;border:0;border-radius:11px;background:#cfff64;color:#172104;font-weight:900}
+    h1{font-size:18px;margin:0 0 10px;color:#8feaff}.status{font-size:13px;line-height:1.65;color:#c9d8e4}.bad{color:#ffb6b6}.ok{color:#cfff64}button{width:100%;margin-top:14px;padding:11px;border:0;border-radius:11px;background:#cfff64;color:#172104;font-weight:900}#return:not([hidden]){display:block;margin-top:14px;color:#8feaff;text-align:center}
   </style>
 </head>
 <body>
-<main><section class="card"><h1>極薄｜スキ履歴取得</h1><div id="status" class="status">直近のスキ履歴を人物重複なしで取得しています…</div><button id="close" type="button" hidden>閉じる</button></section></main>
+<main><section class="card"><h1>極薄｜スキ履歴取得</h1><div id="status" class="status">直近のスキ履歴を人物重複なしで取得しています…</div><button id="close" type="button" hidden>元の編集画面へ戻る</button><a id="return" hidden>戻れない場合は同じ下書きを開く</a></section></main>
 <script>
 (() => {
   'use strict';
@@ -22,8 +22,17 @@
   const EDITOR_ORIGIN = 'https://editor.note.com';
   const status = document.getElementById('status');
   const close = document.getElementById('close');
+  const returnLink = document.getElementById('return');
   const q = new URLSearchParams(location.search);
   const requestId = String(q.get('request') || '');
+  const expectsAck = q.get('ackVersion') === '1';
+  let waitingForAck = false, ackTimer = null, receivedCount = 0;
+  let returnUrl = '';
+  try {
+    const candidate = new URL(q.get('returnTo'));
+    if(candidate.origin===EDITOR_ORIGIN&&!candidate.username&&!candidate.password&&!candidate.search&&!candidate.hash&&/^\/notes\/n[a-f0-9]{12}\/edit$/i.test(candidate.pathname))returnUrl=candidate.href;
+  } catch (_) {}
+  if(returnUrl)returnLink.href=returnUrl;
   const count = Math.max(1, Math.min(1500, Number(q.get('count') || 200)));
   const unique = q.get('unique') !== '0';
   const recentArticles = false;
@@ -46,7 +55,32 @@
     } catch (_) {}
     return false;
   }
-  close.onclick = () => window.close();
+  function returnToEditor() {
+    try { if(window.opener&&!window.opener.closed)window.opener.focus(); } catch (_) {}
+    try { window.close(); } catch (_) {}
+    // If the browser refuses automatic tab focus/close, keep a direct link
+    // to the exact draft; never navigate to an arbitrary returnTo URL.
+    close.hidden=false;
+    returnLink.hidden=!returnUrl;
+  }
+  function stopAckWait() {
+    waitingForAck=false;
+    if(ackTimer!==null)clearTimeout(ackTimer);
+    ackTimer=null;
+  }
+  close.onclick = returnToEditor;
+  window.addEventListener('message',event=>{
+    const payload=event.data;
+    if(!expectsAck||!waitingForAck||event.origin!==EDITOR_ORIGIN||event.source!==window.opener||payload?.type!=='MUMEI_INSIGHT_LIKES_ACK_V1'||payload.requestId!==requestId)return;
+    if(payload.ok!==true&&payload.ok!==false)return;
+    stopAckWait();
+    if(payload.ok!==true){
+      show('元の編集画面で受け取りを完了できませんでした：'+String(payload.error||'受け取り未確認'),'bad');
+      close.hidden=false;returnLink.hidden=!returnUrl;return;
+    }
+    show(receivedCount+'人の履歴の受け取りを確認しました。元の編集画面へ戻します。','ok');
+    returnToEditor();
+  });
 
   function savedMemberToken() {
     const selected = String(localStorage.getItem('mumei-insight-active-account-v3') || '').toLowerCase();
@@ -88,16 +122,32 @@
       if(filtered && payload.truncated) throw new Error('対象が多すぎます。日付の範囲か対象記事を絞ってください（上限1500人）');
       const rows = Array.isArray(payload?.rows) ? payload.rows : [];
       if (!rows.length) throw new Error(filtered ? '指定した日付・記事に、人物を確認できるスキ履歴がありません' : 'INSIGHT_LIKES_EMPTY');
+      receivedCount=rows.length;
+      if(expectsAck){
+        waitingForAck=true;
+        ackTimer=setTimeout(()=>{
+          ackTimer=null;
+          if(!waitingForAck)return;
+          show('履歴は取得しましたが、元の編集画面での受け取りはまだ確認できません。元の編集画面の状態を確認してください。','bad');
+          close.hidden=false;returnLink.hidden=!returnUrl;
+        },15000);
+      }
       const delivered = send({ ok:true, rows, count:rows.length, member:payload.member || null, sourceArticles:payload.sourceArticles || [], ...(filtered?{apiVersion:2,scope,filter,total:payload.total}:{}) });
       if (!delivered) {
+        stopAckWait();
         show(`取得は完了しました（${rows.length}人）が、元のnote編集画面へ返せませんでした。note編集画面へ戻ってもう一度押してください。`,'bad');
-        close.hidden = false;
+        close.hidden = false;returnLink.hidden=!returnUrl;
+        return;
+      }
+      if(expectsAck){
+        if(waitingForAck)show(rows.length+'人の履歴を取得しました。元の編集画面の受け取りを確認中…');
         return;
       }
       const articleCount = Array.isArray(payload?.sourceArticles) ? payload.sourceArticles.length : 0;
       show(filtered ? `${filterLabel}：重複なし ${rows.length}人を取得しました。note編集画面へ戻します。` : recentArticles ? `最近の記事 ${articleCount}本から ${rows.length}人 取得完了。note編集画面へ戻します。` : `スキ履歴から ${rows.length}人 取得完了。note編集画面へ戻します。`,'ok');
-      setTimeout(() => window.close(), 650);
+      setTimeout(returnToEditor, 650);
     } catch (error) {
+      stopAckWait();
       const message = error?.message || String(error);
       send({ ok:false, error:message });
       show(`取得失敗：${message}`,'bad');
