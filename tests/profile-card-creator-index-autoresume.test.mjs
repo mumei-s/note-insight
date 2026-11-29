@@ -256,3 +256,148 @@ test('two open tabs for the same draft acquire history only once while a browser
   assert.equal(other.state.serial, 0);
   assert.equal(r.popups.filter(popup => popup.url.searchParams.has('request')).length, 1);
 });
+
+test('same-draft generic resume finishes the paused notification cards and retries their final save without re-uploading images', { skip: !dependencies }, async t => {
+  const r = await openEditor(t);
+  await prepared(r);
+  await r.auto.start(options);
+  const originalImageCount = r.state.serial;
+  assert.equal(originalImageCount, 2);
+  r.core.patch(`const makeCardBeforePause = createNativeCard;
+    createNativeCard = async (...args) => {
+      const result = await makeCardBeforePause(...args);
+      if (state.nativeCardRequests.length === 1) pauseCards();
+      return result;
+    };`);
+  await r.core.createCardsAtTap();
+  const paused = r.editor.readRun();
+  assert.equal(paused.pauseStage, 'cards', r.state.statuses.at(-1)?.text);
+  assert.equal(paused.cardKeys.length, 1);
+  const blocks = r.doc().content.map(node => node.type);
+  assert.equal(blocks[blocks.lastIndexOf('image') + 1], 'horizontal_rule');
+  assert.equal(blocks[blocks.lastIndexOf('image') + 2], 'embed');
+  const reopened = await openEditor(t, r);
+  reopened.state.saveResult = { confirmed: false };
+  await reopened.editor.patch('resumeFixed300()');
+  const finished = reopened.editor.readRun();
+  assert.equal(finished.cardKeys.length, 2, reopened.state.statuses.at(-1)?.text);
+  assert.equal(reopened.state.serial, originalImageCount);
+  assert.equal(new Set(reopened.state.nativeCardRequests).size, 2);
+  assert.equal(reopened.state.nativeCardRequests.length, 2);
+  assert.equal(finished.draftSaveState, 'pending');
+  reopened.state.saveResult = true;
+  await reopened.editor.patch('resumeFixed300()');
+  assert.equal(reopened.editor.readRun().draftSaveState, 'confirmed');
+  assert.equal(reopened.editor.readRun().stage, 'complete');
+  assert.equal(reopened.state.nativeCardRequests.length, 2);
+  assert.equal(reopened.state.serial, originalImageCount);
+  assert.equal(reopened.auto.read(), null);
+});
+
+test('a stale automatic image intent yields to the saved card phase and a matching explicit preset resumes it', { skip: !dependencies }, async t => {
+  const r = await openEditor(t);
+  await prepared(r);
+  await r.auto.start(options);
+  r.editor.writeRun({ ...r.editor.readRun(), stage: 'cards_building', paused: true, pauseStage: 'cards' });
+  r.c.periodForTest = period;
+  r.editor.patch(`storeCreatorIndexIntent({ id:'stale-image-phase',articleKey:editorArticleKey(),historyFilter:periodForTest,state:'active',attempts:0,retryAt:0 });`);
+  const before = r.doc();
+  await r.auto.recover();
+  assert.equal(r.auto.read(), null);
+  assert.deepEqual(r.doc(), before);
+  assert.equal(r.state.nativeCardRequests.length, 0);
+  assert.equal(r.state.serial, 2);
+  await r.auto.start(options);
+  assert.equal(r.editor.readRun().stage, 'complete', r.state.statuses.at(-1)?.text);
+  assert.equal(r.state.nativeCardRequests.length, 2);
+  assert.equal(r.state.serial, 2);
+});
+
+async function legacySplitCardDraft(t) {
+  const r = await openEditor(t);
+  await prepared(r);
+  await r.auto.start(options);
+  // Version .76 audited the headings but left the cursor directly after the
+  // last image, where note's native conversion put the first card before the rule.
+  r.page.__MUMEI_PROFILE_CARD_ENSURE_CARDS_READY__ = () => {};
+  r.core.patch(`const beforePause = createNativeCard;
+    createNativeCard = async (...args) => {
+      const result = await beforePause(...args);
+      if (state.nativeCardRequests.length === 1) pauseCards();
+      return result;
+    };`);
+  await r.core.createCardsAtTap();
+  const run = r.editor.readRun();
+  const blocks = r.doc().content.map(node => node.type);
+  const lastImage = blocks.lastIndexOf('image');
+  assert.deepEqual(blocks.slice(lastImage, lastImage + 3), ['image', 'embed', 'horizontal_rule']);
+  const { creatorIndexCardOrigin, creatorIndexCardSaved, ...legacy } = run;
+  r.editor.writeRun({ ...legacy, version: '2.9.76', cardKeys: run.cardKeys.map(({ key, url, creator }) => ({ key, url, creator })) });
+  return r;
+}
+
+test('a .76 default card embedded before the original final divider is preserved when resuming', { skip: !dependencies }, async t => {
+  const r = await legacySplitCardDraft(t);
+  const original = r.doc().content;
+  const firstCard = original.find(node => node.type === 'embed');
+  const reopened = await openEditor(t, r);
+  await reopened.editor.patch('resumeFixed300()');
+  assert.equal(reopened.editor.readRun().stage, 'complete', reopened.state.statuses.at(-1)?.text);
+  const current = reopened.doc().content;
+  assert.deepEqual(current.filter(node => node.type !== 'embed'), original.filter(node => node.type !== 'embed'));
+  assert.deepEqual(current.filter(node => node.type === 'embed')[0], firstCard);
+  const types = current.map(node => node.type);
+  assert.deepEqual(types.slice(types.lastIndexOf('image'), types.lastIndexOf('image') + 4), ['image', 'horizontal_rule', 'embed', 'embed']);
+  assert.equal(reopened.state.nativeCardRequests.length, 2);
+});
+
+test('a manual paragraph between a .76 card and the original divider holds the entire draft unchanged', { skip: !dependencies }, async t => {
+  const r = await legacySplitCardDraft(t);
+  const pos = r.editor.readRun().cardAnchorPos;
+  r.view.dispatch(r.view.state.tr.insert(pos + r.view.state.doc.nodeAt(pos).nodeSize, r.para('手動で書いた段落')));
+  const reopened = await openEditor(t, r), original = reopened.doc();
+  await reopened.editor.patch('resumeFixed300()');
+  assert.deepEqual(reopened.doc(), original);
+  assert.equal(reopened.state.nativeCardRequests.length, 1);
+  assert.match(reopened.state.statuses.at(-1).text, /区切り線/);
+});
+
+test('a manual duplicate elsewhere in a .76 draft also prevents moving its final divider', { skip: !dependencies }, async t => {
+  const r = await legacySplitCardDraft(t);
+  const run = r.editor.readRun(), originalCard = r.view.state.doc.nodeAt(run.cardAnchorPos);
+  const manual = r.schema.nodes.embed.create({ ...originalCard.attrs, embeddedContentKey: 'embmanualdifferent' });
+  r.view.dispatch(r.view.state.tr.insert(r.view.state.doc.content.size, manual));
+  const reopened = await openEditor(t, r), original = reopened.doc();
+  await reopened.editor.patch('resumeFixed300()');
+  assert.deepEqual(reopened.doc(), original);
+  assert.equal(reopened.state.nativeCardRequests.length, 1);
+});
+
+test('the original .76 end-of-image anchor is recoverable when the unsaved card has vanished', { skip: !dependencies }, async t => {
+  const r = await legacySplitCardDraft(t);
+  const pos = r.editor.readRun().cardAnchorPos;
+  r.view.dispatch(r.view.state.tr.delete(pos, pos + r.view.state.doc.nodeAt(pos).nodeSize));
+  const original = r.doc().content;
+  const reopened = await openEditor(t, r);
+  await reopened.editor.patch('resumeFixed300()');
+  assert.equal(reopened.editor.readRun().stage, 'complete', reopened.state.statuses.at(-1)?.text);
+  const current = reopened.doc().content, types = current.map(node => node.type);
+  assert.deepEqual(current.filter(node => node.type !== 'embed'), original);
+  assert.deepEqual(types.slice(types.lastIndexOf('image'), types.lastIndexOf('image') + 4), ['image', 'horizontal_rule', 'embed', 'embed']);
+  assert.equal(reopened.state.nativeCardRequests.length, 3);
+});
+
+test('a cursor between consecutive creators cannot split their audited sections', { skip: !dependencies }, async t => {
+  const r = await openEditor(t);
+  await prepared(r);
+  await r.auto.start(options);
+  let secondHeading;
+  r.view.state.doc.forEach((node, pos) => { if (node.type.name === 'heading' && node.textContent === 'いお') secondHeading = pos; });
+  const anchors = { tappedAnchor: secondHeading };
+  await r.page.__MUMEI_PROFILE_CARD_ENSURE_CARDS_READY__(r.view, anchors);
+  const lastImageEnd = r.editor.patch('ownedImagesForRun(view,readRun()).at(-1).pos + ownedImagesForRun(view,readRun()).at(-1).node.nodeSize');
+  assert.equal(anchors.tappedAnchor, lastImageEnd + r.view.state.doc.nodeAt(lastImageEnd).nodeSize);
+  const beforeIndex = { tappedAnchor: 0 };
+  await r.page.__MUMEI_PROFILE_CARD_ENSURE_CARDS_READY__(r.view, beforeIndex);
+  assert.equal(beforeIndex.tappedAnchor, 0);
+});
