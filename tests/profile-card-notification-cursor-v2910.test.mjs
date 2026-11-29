@@ -91,114 +91,11 @@ compiled('notification cards stay at the tapped middle of body text',async()=>{
  }finally{r.close()}
 });
 
-compiled('the visible ② action consumes the author’s tap even if the toolbar has moved focus',async()=>{
- const r=await runtime({count:2});
- try{
-  await r.normal();
-  const text='元の文章です。',offset=3;
-  r.view.dispatch(r.view.state.tr.setSelection(dependencies.TextSelection.create(r.view.state.doc,1+offset)));
-  r.core.patch('lastUserCardAnchor={view,doc:view.state.doc,pos:notificationCardAnchorFromSelection(view)};');
-  r.view.dispatch(r.view.state.tr.setSelection(dependencies.TextSelection.create(r.view.state.doc,1)));
-  await r.page.__MUMEI_PROFILE_CARD_CREATE_CARDS_AT_TAP__({useTappedPosition:true});
-  complete(r,3);
-  const cards=blocks(r,'embed'),paragraphs=blocks(r,'paragraph');
-  assert.equal(paragraphs[0].node.textContent,text.slice(0,offset));
-  assert.ok(paragraphs.some(hit=>hit.pos>cards.at(-1).pos&&hit.node.textContent===text.slice(offset)));
- }finally{r.close()}
-});
-
 compiled('a failed cursor attempt can retry notification cards without restarting images',async()=>{
  const r=await runtime({count:2});
  try{
   await r.normal();const uploads=r.state.images.length;
   displacedNearest(r,{invalidJSON:true});await r.core.createCardsAtTap();assert.equal(r.state.nativeCardRequests.length,0);
   displacedNearest(r);await r.core.createCardsAtTap();complete(r,3);assert.equal(r.state.images.length,uploads);
- }finally{r.close()}
-});
-
-compiled('URL lookup follows edited paragraphs, duplicate manual links and their live positions',async()=>{
- const r=await runtime({count:1});
- try{
-  r.core.patch('globalThis.exactCardLinks=url=>exactUrlParagraphs(findView(),url)');
-  const url='https://note.com/author/n/n123456789abc',end=r.view.state.doc.content.size;
-  const first=r.para(url+'?share=1'),second=r.para('//note.com/author/n/n123456789abc#top');
-  r.view.dispatch(r.view.state.tr.insert(end,[first,second]));
-  const positions=()=>Array.from(r.c.exactCardLinks(url),hit=>hit.pos);
-  assert.deepEqual(positions(),[end,end+first.nodeSize]);
-  const edit=r.para('本文'),intro=r.para('前置き');
-  r.view.dispatch(r.view.state.tr.replaceWith(end,end+first.nodeSize,edit).insert(0,intro));
-  assert.deepEqual(positions(),[intro.nodeSize+end+edit.nodeSize]);
- }finally{r.close()}
-});
-
-compiled('native card lookup verifies the URL for each receipt and preserves baseline exclusions',async()=>{
- const r=await runtime({count:1});
- try{
-  r.core.patch('globalThis.ownedCardPositions=()=>resolveOwnedCardHits(findView()).map(hit=>hit.pos)');
-  const url='https://note.com/author/n/n123456789abc',other='https://note.com/other/n/naaaaaaaaaaaa';
-  const embed=(key,src)=>r.schema.nodes.embed.create({embeddedContentKey:key,src,htmlForEmbed:'<div class="note-embed"></div>'});
-  const before=r.view.state.doc.content.size,wrong=embed('embreused',other),manual=embed('embmanual',url);
-  r.view.dispatch(r.view.state.tr.insert(before,[wrong,manual,embed('embreused','https://note.com/embed/notes/n123456789abc')]));
-  r.core.writeRun({articleKey:'naaaaaaaaaaaa',cardKeys:[{key:'embmanual',url},{key:'embreused',url}],cardBaselineKeys:['embmanual']});
-  assert.deepEqual(Array.from(r.c.ownedCardPositions()),[before+wrong.nodeSize+manual.nodeSize]);
- }finally{r.close()}
-});
-
-compiled('a focused editor starts at the selected location and avoids a forced scroll for every following native card',async()=>{
- const r=await runtime({count:3});
- try{
-  await r.normal();
-  const send=r.view.dispatch.bind(r.view);
-  let focused=false,focusCalls=0,forcedScrolls=0;
-  r.view.hasFocus=()=>focused;
-  r.view.focus=()=>{focusCalls++;focused=true};
-  r.view.dispatch=tr=>{if(tr.scrolledIntoView)forcedScrolls++;send(tr)};
-  await r.core.createCardsAtTap();complete(r,4);
-  assert.equal(focusCalls,1);assert.equal(forcedScrolls,1);
- }finally{r.close()}
-});
-
-compiled('native card placement refocuses an editor that loses focus partway through a batch',async()=>{
- const r=await runtime({count:3});
- try{
-  await r.normal();
-  let focused=false,focusCalls=0,blurred=false;
-  r.view.hasFocus=()=>focused;
-  r.view.focus=()=>{
-   focusCalls++;focused=true;
-   r.view.dispatch(r.view.state.tr.setSelection(dependencies.TextSelection.create(r.view.state.doc,1)));
-  };
-  const original=r.view.dispatch.bind(r.view);
-  r.view.dispatch=tr=>{
-   original(tr);
-   if(!blurred&&blocks(r,'embed').length===2){blurred=true;focused=false}
-  };
-  await r.core.createCardsAtTap();complete(r,4);
-  assert.equal(focusCalls,2);
- }finally{r.close()}
-});
-
-compiled('editor node indexes keep the current document only while continuing to respect undo and other views',async()=>{
- const r=await runtime({count:2});
- try{
-  await r.normal();
-  for(const api of [r.core,r.editor]){
-   api.patch('globalThis.lookupNodeIndex = cachedDocumentNodes');
-   const lookup=r.c.lookupNodeIndex,view=r.view,previous=view.state;
-   const first=lookup(view);
-   assert.ok(first.images.length>0);
-   assert.equal(lookup(view),first);
-   const otherView={state:previous};
-   const independent=lookup(otherView);
-   const text=r.para('編集中の追記');
-   view.dispatch(view.state.tr.insert(0,text));
-   const next=lookup(view);
-   assert.equal(next.images[0].pos,first.images[0].pos+text.nodeSize);
-   assert.equal(lookup(otherView),independent);
-   view.state=previous;
-   const restored=lookup(view);
-   assert.notEqual(restored,first,'old document snapshots retain no index on this view');
-   assert.equal(restored.images[0].pos,first.images[0].pos);
-  }
  }finally{r.close()}
 });

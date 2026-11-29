@@ -5,33 +5,13 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Cache-Control" content="no-store,no-cache,must-revalidate,max-age=0">
 <title>極薄サムネイル 更新</title>
-<style>
-:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100svh;display:grid;place-items:center;padding:24px;background:#101d25;color:#edf7fb;font:16px/1.75 system-ui,sans-serif}main{width:min(100%,440px);padding:28px;background:#182c38;border:1px solid #406576;border-radius:20px}h1{font-size:24px;line-height:1.4;margin:0 0 10px}.version{color:#a4d8e9;font-weight:700}.actions{display:grid;gap:14px;margin:24px 0}a{display:block;text-align:center;padding:14px 16px;border-radius:12px;font-weight:700;text-decoration:none;color:white;background:#236c83;border:1px solid #7db8ca}#return{background:#223a47}a:focus-visible{outline:3px solid #f0c78a;outline-offset:4px}a[aria-disabled=true]{opacity:.6;cursor:default}p{margin:12px 0}#status{font-size:15px;color:#c6d8e1}
-</style>
+<meta http-equiv="refresh" content="0;url=https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-profile-card-likes300-fix-v220.user.js?v=2.9.81">
 </head>
 <body>
-<main>
-<div class="version">v2.9.80</div>
-<h1>極薄サムネイルを更新</h1>
-<p>更新画面で「更新」を押してください。元の下書きは残したまま進められます。</p>
-<div class="actions">
-<a id="install" referrerpolicy="no-referrer" href="https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-profile-card-likes300-fix-v220.user.js?v=2.9.80">更新する</a>
-<a id="return" aria-disabled="true" role="link" tabindex="0">元の編集画面へ戻る</a>
-</div>
-<p id="status" role="status">更新後もコードが表示されていたら、ブラウザの「戻る」でこの画面に戻れます。</p>
-</main>
 <script>
-(function(){
-'use strict';
-function validDraft(value){try{const u=new URL(value);return u.protocol==='https:'&&u.hostname==='editor.note.com'&&!u.port&&!u.username&&!u.password&&/^\/notes\/n[0-9a-f]{12}\/edit$/.test(u.pathname)?u.origin+u.pathname:null}catch{return null}}
-const params=new URLSearchParams(location.hash.slice(1));
-const target=validDraft(params.get('return'))||validDraft(document.referrer);
-const back=document.getElementById('return'),status=document.getElementById('status');
-if(target){back.href=target;back.removeAttribute('aria-disabled');status.textContent='更新後、この画面で「元の編集画面へ戻る」を押すと同じ下書きを開けます。'}
-else back.addEventListener('click',event=>{event.preventDefault();status.textContent='元の下書きのURLをこのページから確認できません。開いているnoteの編集タブへ戻ってください。'});
-document.getElementById('install').addEventListener('click',()=>{status.textContent='更新画面を開きます。更新の完了は、編集画面のバージョン表示で確認できます。'});
-})();
+location.replace('https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-profile-card-likes300-fix-v220.user.js?v=2.9.81&ts='+Date.now());
 </script>
+<a href="https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-profile-card-likes300-fix-v220.user.js?v=2.9.81">修正版の更新画面を開く</a>
 </body>
 </html>
 

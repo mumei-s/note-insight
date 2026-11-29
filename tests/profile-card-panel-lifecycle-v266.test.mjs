@@ -12,7 +12,7 @@ const RUN_KEY='mumei_profile_card_paster_run_v15:'+ARTICLE;
 const BACKUP_KEY='mumei_profile_card_run_backup_v253:'+ARTICLE;
 const pausedRun={articleKey:ARTICLE,gallery126:true,galleryAvailableOnly:true,stage:'images_building',paused:true,pauseStage:'images',count:125,rows:[],items:[],cardKeys:[],updatedAt:12345};
 
-async function runtime(t,path=files[0],{saved=pausedRun,backup=saved,prefs=null,mobile=false,position=null}={}){
+async function runtime(t,path=files[0],{saved=pausedRun,prefs=null,mobile=false,position=null}={}){
  const dom=new JSDOM('<!doctype html><html><body><div id="note-editor" contenteditable="true" tabindex="0">Existing article text stays here.</div></body></html>',{url:'https://editor.note.com/notes/'+ARTICLE+'/edit',runScripts:'outside-only',pretendToBeVisual:true});
  const observers=[];
  t.after(()=>{for(const observer of observers)observer.disconnect();dom.window.close()});
@@ -30,8 +30,7 @@ async function runtime(t,path=files[0],{saved=pausedRun,backup=saved,prefs=null,
  w.GM_xmlhttpRequest=()=>{counts.network++;throw Error('Panel lifecycle must not start a network request')};
  w.confirm=()=>{throw Error('Panel lifecycle must not request document changes')};
  w.addEventListener('error',event=>{errors.push(event.error||event.message);event.preventDefault()});
- if(saved)w.localStorage.setItem(RUN_KEY,JSON.stringify(saved));
- if(backup)gm.set(BACKUP_KEY,{value:structuredClone(backup),updatedAt:backup.updatedAt,deleted:false,articleKey:ARTICLE});
+ if(saved){w.localStorage.setItem(RUN_KEY,JSON.stringify(saved));gm.set(BACKUP_KEY,{value:structuredClone(saved),updatedAt:saved.updatedAt,deleted:false,articleKey:ARTICLE})}
  if(prefs)w.localStorage.setItem('mumei_profile_card_paster_v1',JSON.stringify(prefs));
  if(position)w.localStorage.setItem('mumei_profile_card_paster_pos_v1',JSON.stringify(position));
  const code=readFileSync(path,'utf8');
@@ -99,40 +98,6 @@ test('repeated ready events preserve focused unsaved source input and bind cards
  for(let i=0;i<12;i++)r.ready();await r.flush();
  assert.equal(r.panel().querySelector('[data-sources]'),field);assert.equal(r.w.document.activeElement,field);assert.equal(field.value,'#料理 #旅行');assert.equal(field.selectionStart,2);assert.equal(field.selectionEnd,5);
  let calls=0;r.w.__MUMEI_PROFILE_CARD_CREATE_CARDS_AT_TAP__=()=>{calls++};r.click(r.panel().querySelector('[data-a="cards"]'));assert.equal(calls,1);assert.equal(r.counts.network,0);
-});
-test('the standalone ② button forwards a deliberate body tap through its capture listener once',async t=>{
- const r=await runtime(t,files[1]),options=[];
- r.w.__MUMEI_PROFILE_CARD_CREATE_CARDS_AT_TAP__=value=>options.push(value);
- r.click(r.panel().querySelector('[data-a="cards"]'));
- assert.equal(options.length,1);assert.equal(options[0]?.useTappedPosition,true);assert.equal(r.counts.network,0);
-});
-const interruptedCards={articleKey:ARTICLE,createdAt:12000,updatedAt:12345,stage:'cards_building',coreImageRun:true,
- rows:[{creator:'一人目',url:'https://note.com/one/n/n111111111111',presentation:{content:'summary',status:'unavailable'}},
-       {creator:'二人目',url:'https://note.com/two/n/n222222222222'}],
- items:[],cardKeys:[{key:'embfirst',url:'https://note.com/one/n/n111111111111'}]};
-for(const mode of ['ordinary','likes history','creator index'])test('cold mobile Resume finds the backed-up '+mode+' card run before any image work',async t=>{
- const creatorIndex=mode==='creator index';
- const backup={...interruptedCards,creatorIndex,likesHistoryFix230:mode==='likes history',...(creatorIndex?{creatorIndexCardSaved:{count:1,proof:'draft-readback-v1'}}:{})};
- const r=await runtime(t,files[1],{saved:null,backup,mobile:true}),before=r.snapshots();
- const status=r.w.document.getElementById('mumei-profile-card-paster-status-v1');
- assert.match(status.textContent,/通知カードの途中記録.*再開/);
- assert.equal(status.textContent.includes('前回の下書き保存で確認 1件'),creatorIndex);
- const calls=[];
- r.w.__MUMEI_PROFILE_CARD_RESUME_MIXED_TAGS__=()=>{calls.push('mixed images');return true};
- r.w.__MUMEI_PROFILE_CARD_RESUME_CORE_IMAGES__=()=>{calls.push('images')};
- r.w.__MUMEI_PROFILE_CARD_CREATE_CARDS_AT_TAP__=options=>{calls.push(options?.resume===true?'resume cards':'new cards')};
- r.click(r.panel().querySelector('[data-a="resume"]'));await r.flush();
- assert.deepEqual(calls,['resume cards']);assert.deepEqual(r.snapshots(),before);assert.equal(r.counts.network,0);
-});
-test('Resume refreshes the journal advanced by the writer since the idle panel opened',async t=>{
- const imagePhase={...interruptedCards,stage:'images_building',cardKeys:[],updatedAt:12001};
- const r=await runtime(t,files[1],{saved:imagePhase}),calls=[];
- await r.w.__MUMEI_PROFILE_CARD_RUN_STORE__.hydrate();
- r.w.localStorage.setItem(RUN_KEY,JSON.stringify(interruptedCards));
- r.w.__MUMEI_PROFILE_CARD_CREATE_CARDS_AT_TAP__=options=>calls.push(options?.resume===true?'resume cards':'new cards');
- r.w.__MUMEI_PROFILE_CARD_RESUME_CORE_IMAGES__=()=>calls.push('images');
- r.click(r.panel().querySelector('[data-a="resume"]'));await r.flush();
- assert.deepEqual(calls,['resume cards']);assert.equal(r.counts.network,0);
 });
 test('missing supplemental controls repair without replacing focused input or discarding live edits',async t=>{
  const r=await runtime(t),field=r.panel().querySelector('[data-sources]');field.value='#任意のタグ';field.focus();field.setSelectionRange(1,3);

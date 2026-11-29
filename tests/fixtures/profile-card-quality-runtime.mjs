@@ -19,51 +19,21 @@ export function baselineCode(){
  try{return execFileSync('git',['show','e2e1b3f8a4b37721f3ddc59b4fd7abc4c1419b1b:public/note-profile-card-likes300-fix-v220.user.js'],{encoding:'utf8',stdio:['ignore','pipe','ignore'],maxBuffer:2e6})}catch{return null}
 }
 const digest=value=>createHash('sha256').update(value).digest('hex');
-export async function runtime({baseline=false,count=3,record=true,reverse=false,render=true,realWaits=false,noArticleIndex=-2,noIconIndex=-2,noThumbIndex=-2,localStorageMap=new Map(),gmStorageMap=new Map(),restore=null,requestMutator=null,moduleCode=null,sourceFixtures=null,searchPageSize=20,apiLatencyMs=0,assetColors=null,editorSchema=null}={}){
+export async function runtime({baseline=false,count=3,record=true,reverse=false,render=true,realWaits=false,noArticleIndex=-2,noIconIndex=-2,noThumbIndex=-2,localStorageMap=new Map(),gmStorageMap=new Map(),restore=null,requestMutator=null,moduleCode=null,sourceFixtures=null,searchPageSize=20,apiLatencyMs=0,assetColors=null}={}){
  const {Schema,EditorState,Selection,TextSelection,createCanvas}=dependencies;
  let code=moduleCode??(baseline?baselineCode():readFileSync('public/note-profile-card-likes300-fix-v220.user.js','utf8'));
  if(!code)throw Error('Baseline commit is not available');
- const schema=editorSchema??new Schema({nodes:{doc:{content:'block+'},paragraph:{content:'inline*',group:'block'},heading:{content:'inline*',group:'block',attrs:{level:{default:2}}},image:{content:'text*',group:'block',attrs:{id:{default:''},src:{default:''},link:{default:''}}},embed:{group:'block',atom:true,attrs:{embeddedContentKey:{default:''},src:{default:''},htmlForEmbed:{default:''}}},horizontal_rule:{group:'block'},text:{group:'inline'}},marks:{strong:{},small:{}}});
+ const schema=new Schema({nodes:{doc:{content:'block+'},paragraph:{content:'inline*',group:'block'},heading:{content:'inline*',group:'block',attrs:{level:{default:2}}},image:{content:'text*',group:'block',attrs:{id:{default:''},src:{default:''},link:{default:''}}},embed:{group:'block',atom:true,attrs:{embeddedContentKey:{default:''},src:{default:''},htmlForEmbed:{default:''}}},horizontal_rule:{group:'block'},text:{group:'inline'}},marks:{strong:{},small:{}}});
  const para=value=>schema.nodes.paragraph.create(null,value?schema.text(value):null),original=para('元の文章です。'),doc=schema.nodes.doc.create(null,[original,para('挿入位置')]);
  const restoredDoc=restore?.doc?schema.nodeFromJSON(restore.doc):doc;
  const view={state:EditorState.create({schema,doc:restoredDoc,selection:TextSelection.create(restoredDoc,Math.min(restore?.selection??original.nodeSize+1,restoredDoc.content.size))}),focus(){},dispatch(tr){this.state=this.state.apply(tr)}};
  const state={requests:[],returned:[],statuses:[],waits:[],waitEvents:[],images:[],imageDimensions:[],cards:[],nativeCardRequests:[],requestEvents:[],apiStats:{started:0,completed:0,active:0,peakActive:0,byKind:{},scheduledLatencyMs:0},measurement:null,clock:Date.UTC(2026,9,30),saves:0,saveResult:true,saveError:null,serial:0,canvasCount:0,pauseAt:0,failAt:0,targetCount:count,fixturePrefix:'quality_person_',keyOffset:0,...restore?.state,requestMutator};
  const local=localStorageMap,gm=gmStorageMap,events=new Map();
  if(!record)local.set('mumei_profile_quality_mode_v1','off');
- const page={Event,navigator:{},location:new URL(restore?.url||'https://editor.note.com/notes/naaaaaaaaaaaa/edit'),addEventListener(type,fn){if(!events.has(type))events.set(type,[]);events.get(type).push(fn)},dispatchEvent(event){for(const fn of events.get(event.type)||[])fn(event)},noteEditor:{registerNoteDraft(){state.saves++;if(state.saveError)throw state.saveError;if(state.saveResult===true||state.saveResult?.result===true)storeDraft();return state.saveResult}}};
+ const page={Event,navigator:{},location:new URL(restore?.url||'https://editor.note.com/notes/naaaaaaaaaaaa/edit'),addEventListener(type,fn){if(!events.has(type))events.set(type,[]);events.get(type).push(fn)},dispatchEvent(event){for(const fn of events.get(event.type)||[])fn(event)},noteEditor:{registerNoteDraft(){state.saves++;if(state.saveError)throw state.saveError;return state.saveResult}}};
  const tiny=new Map();for(const kind of ['icon','thumb']){const canvas=createCanvas(kind==='icon'?96:320,kind==='icon'?96:168);const ctx=canvas.getContext('2d');ctx.fillStyle=assetColors?.[kind]||(kind==='icon'?'#327':'#dc7');ctx.fillRect(0,0,canvas.width,canvas.height);tiny.set(kind,canvas)}
- const document={readyState:'loading',addEventListener(){},getElementById(){return null},querySelector(){return null},querySelectorAll(){return[]},createElement(tag){if(tag==='template')return dom.window.document.createElement(tag);if(tag!=='canvas')throw Error('Unexpected DOM creation '+tag);state.canvasCount++;const canvas=createCanvas(860,140);canvas.toBlob=callback=>callback({bytes:canvas.toBuffer('image/png')});return canvas}};
+ const document={readyState:'loading',addEventListener(){},getElementById(){return null},querySelector(){return null},querySelectorAll(){return[]},createElement(tag){if(tag!=='canvas')throw Error('Unexpected DOM creation '+tag);state.canvasCount++;const canvas=createCanvas(860,140);canvas.toBlob=callback=>callback({bytes:canvas.toBuffer('image/png')});return canvas}};
  const dom=new JSDOM('');
- const persistedDrafts=new Map();
- function storeDraft(){
-  const article=page.location.pathname.match(/^\/notes\/(n[a-f0-9]+)\/edit$/)?.[1];
-  const holder=dom.window.document.createElement('div');
-  view.state.doc.forEach(node=>{
-   const attrs=node.attrs;
-   const tag={embed:'figure',image:'figure',heading:'h'+attrs.level,horizontal_rule:'hr',horizontalRule:'hr'}[node.type.name]||'p';
-   const el=dom.window.document.createElement(tag);
-   if(attrs.id)el.id=attrs.id;
-   if(node.type.name==='embed'){
-    el.setAttribute('embedded-content-key',attrs.embeddedContentKey);
-    el.setAttribute('data-src',attrs.src);
-    if(attrs.src)el.setAttribute('data-identifier',String(attrs.src).split('/').pop().split(/[?#]/,1)[0]);
-    el.setAttribute('embedded-service','note');
-   }else if(node.type.name==='image'){
-    const link=dom.window.document.createElement('a'),image=dom.window.document.createElement('img');
-    link.href=attrs.link;image.src=attrs.src;link.appendChild(image);el.appendChild(link);
-   }else el.textContent=node.textContent;
-   holder.appendChild(el);
-  });
-  persistedDrafts.set(article,{data:{key:article,id:12345,name:'下書き',body:holder.innerHTML}});
- }
- storeDraft();
- page.fetch=async(rawUrl,options={})=>{
-  const url=new URL(rawUrl);
-  const key=url.pathname.match(/^\/api\/v3\/notes\/(n[a-f0-9]+)$/)?.[1];
-  if(url.origin!=='https://note.com'||url.searchParams.get('draft')!=='true'||!key||(options.method||'GET')!=='GET'||options.credentials!=='include'||options.cache!=='no-store')throw Error('Unexpected fixture draft read');
-  const payload=persistedDrafts.get(key);
-  return{ok:!!payload,status:payload?200:404,json:async()=>structuredClone(payload)};
- };
  class FixtureFile{constructor(parts,name,options){this.parts=parts;this.name=name;this.type=options.type}}
  class Transfer{constructor(){this.files=[];this.items={add:file=>this.files.push(file)}}}
  page.File=FixtureFile;page.DataTransfer=Transfer;
@@ -127,7 +97,7 @@ export async function runtime({baseline=false,count=3,record=true,reverse=false,
  const outerEnd=code.lastIndexOf('})();'),editorEnd=code.lastIndexOf('})();',outerEnd-1);
  code=code.slice(0,editorEnd)+`globalThis.editorApi={patch:code=>eval(code),createFixed300,pauseFix,readRun,writeRun,buildRows,preparePerson,prepareGalleryPerson,makeFile,assignDesigns,activityText,validateFixedRows};\n`+code.slice(editorEnd);
  vm.runInContext(code,c);
- const patch=`findView=()=>view;selectionApi=()=>Selection;nativeImageCommand=()=>upload;xhrJSON=requestJSON;xhr=async url=>new URL(url).pathname.startsWith('/api/')?JSON.stringify(await requestJSON(url)):'<article>自己紹介と子育て、ワーママの日常です。</article>';bitmapFromUrl=bitmap;setStatus=(text,bad)=>state.statuses.push({text,bad});sleep=wait;`;
+ const patch=`findView=()=>view;selectionApi=()=>Selection;nativeImageCommand=()=>upload;xhrJSON=requestJSON;xhr=async url=>'<article>自己紹介と子育て、ワーママの日常です。</article>';bitmapFromUrl=bitmap;setStatus=(text,bad)=>state.statuses.push({text,bad});sleep=wait;`;
  c.coreApi.patch(patch);c.editorApi.patch(patch);
  c.coreApi.patch(`const fixtureOriginalBuildRows=buildRows;buildRows=async function(...args){const rows=await fixtureOriginalBuildRows(...args);if(state.measurement)state.measurement.rowsReadyAt=fixtureNow();return rows};`);
  // Only external note capabilities are simulated; conversion/ownership/save/
@@ -146,7 +116,7 @@ export async function runtime({baseline=false,count=3,record=true,reverse=false,
   async reload(overrides={}){
    await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();quality?.flush?.();
    const persisted={};for(const name of ['images','imageDimensions','cards','nativeCardRequests','serial','clock','targetCount','fixturePrefix','keyOffset'])persisted[name]=JSON.parse(JSON.stringify(state[name]));
-   return runtime({baseline,count:state.targetCount,reverse,render,realWaits,noArticleIndex,noIconIndex,noThumbIndex,moduleCode,sourceFixtures,searchPageSize,apiLatencyMs,assetColors,editorSchema,localStorageMap:local,gmStorageMap:gm,restore:{doc:JSON.parse(JSON.stringify(view.state.doc.toJSON())),selection:view.state.selection.from,url:page.location.href,state:persisted},requestMutator:state.requestMutator,...overrides});
+   return runtime({baseline,count:state.targetCount,reverse,render,realWaits,noArticleIndex,noIconIndex,noThumbIndex,moduleCode,sourceFixtures,searchPageSize,apiLatencyMs,assetColors,localStorageMap:local,gmStorageMap:gm,restore:{doc:JSON.parse(JSON.stringify(view.state.doc.toJSON())),selection:view.state.selection.from,url:page.location.href,state:persisted},requestMutator:state.requestMutator,...overrides});
   },
   retarget({draft=2,count:nextCount=2,prefix='another_person_',replaceDoc=true}={}){
    state.fixturePrefix=prefix;state.keyOffset+=10000;state.targetCount=nextCount;state.clock+=1000;

@@ -112,16 +112,13 @@ uploadOne=async()=>({hit:{},nextPos:302});recordImage=()=>{};sleep=async()=>{};
 `);
  await c.api.createFixed300();assert.deepEqual(Array.from(c.events),[301]);
 });
-test('explicit installer preserves the fix identity and all entries load the same guarded implementation',()=>{
+test('direct installer preserves the fix identity and all entries load the same guarded implementation',()=>{
  const installer=readFileSync('public/note-profile-card-paster-install.html','utf8');
  const fix=readFileSync('public/note-profile-card-likes300-fix-v220.user.js','utf8');
  const version=fix.match(/^\/\/ @version[ \t]+(\d+\.\d+\.\d+)[ \t]*$/m)?.[1];
  assert.ok(version,'standalone version must be declared');
  const releaseURL='https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-profile-card-likes300-fix-v220.user.js?v='+version;
- assert.ok(installer.includes('href="'+releaseURL+'"'),'installer must offer the current standalone release');
- assert.doesNotMatch(installer,/location\.replace\(|http-equiv=["']refresh/,'opening the guide must not immediately navigate away');
- assert.match(installer,/id="return"/,'the return action must stay visible');
- assert.match(installer,/function validDraft/,'return destinations must be restricted to saved note drafts');
+ assert.ok(installer.includes("location.replace('"+releaseURL+"&ts='+Date.now())"),'installer must refresh the current standalone release');
  assert.match(source,/@namespace\s+https:\/\/github.com\/mumei-s\/note-insight\/profile-card-paster\n/);
  assert.doesNotMatch(readFileSync('public/note-profile-card-likes300-fix-v220.user.js','utf8'),/@require/);
 });

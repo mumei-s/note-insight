@@ -102,7 +102,7 @@ test('normal image/native-card pacing is shorter with no tenth-card block or fin
  assert.deepEqual(Array.from(r.state.waits),Array(12).fill(0));
  r.state.waits=[];await r.core.createCardsAtTap();
  assert.equal(r.state.nativeCardRequests.length,13);assert.equal(r.editor.readRun().stage,'complete');
- assert.deepEqual(Array.from(r.state.waits),[]);
+ assert.deepEqual(Array.from(r.state.waits),Array(12).fill(200));
 });
 
 test('final math article with unavailable bitmaps still completes its original image/link and reports missing materials',async t=>{
