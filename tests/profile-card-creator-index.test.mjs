@@ -71,11 +71,11 @@ async function creatorRuntime(t, names = creatorNames, { requestMutator, ...opti
   return r;
 }
 
-function checkDocument(r, run) {
+function checkDocument(r, run, expectedNames = ['アオ', 'あかり', 'Alpha', 'Beta']) {
   assert.equal(run.stage, 'images_ready', r.state.statuses.at(-1)?.text);
   assert.equal(run.creatorIndex, true);
-  assert.equal(run.items.length, creatorNames.length);
-  assert.deepEqual(Array.from(run.rows, row => row.creator), ['アオ', 'あかり', 'Alpha', 'Beta']);
+  assert.equal(run.items.length, expectedNames.length);
+  assert.deepEqual(Array.from(run.rows, row => row.creator), expectedNames);
   const document = r.doc().content;
   const headings = document.map((node, index) => ({ node, index })).filter(({ node }) => node.type === 'heading');
   assert.deepEqual(headings.map(({ node }) => node.content[0].text), Array.from(run.rows, row => row.creator));
@@ -892,6 +892,53 @@ test('ordinary Japanese profiles retain their previously saved boxed formula', {
   const stored = '$${\\tiny\\boxed{\\begin{array}{l}\\text{会社員の日々。}\\\\\\text{}\\\\\\text{noteで書いています。}\\end{array}}}$$';
   assert.equal(layout.text, stored);
   assert.equal(verify(row, stored, layout), true);
+});
+
+test('Unicode line and paragraph separators give the same boxed rows as native newlines', { skip: !dependencies }, async t => {
+  const r = await runtime();
+  t.after(() => r.close());
+  const { content, katex: renderer, verify } = shippedFormulaTools(r);
+  const dom = new JSDOM();
+  t.after(() => dom.window.close());
+  const text = '一行目には50% & $。\u2028二行目は写真です。\u2029\u2028次は三段目。\r\n最後は☺️';
+  const lines = text.replace(/\r\n|[\u2028\u2029]/g, '\n');
+  for (const width of [144, 288, 600]) {
+    const row = profileFormulaRow(text);
+    const layout = content.aboveLayout(row, width, 20);
+    assert.equal(layout.text, content.aboveLayout(profileFormulaRow(lines), width, 20).text);
+    assert.deepEqual(renderedMathRows(dom, renderer, layout.text), Array.from(layout.lines));
+    assert.ok(layout.lines.includes(''));
+    assert.equal(verify(row, layout.text, layout), true);
+    assert.equal(row.presentation.text, text);
+  }
+});
+
+test('a saved v2.9.75 Unicode profile hold resumes in place with the original thin section intact', { skip: !dependencies || !katex }, async t => {
+  let oldCode;
+  try {
+    oldCode = execFileSync('git', ['show', 'a2a52d99f47ed77d8ade5a5418f0e399edfc3812:' + scriptPath], {
+      encoding: 'utf8', maxBuffer: 3_000_000, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch { return t.skip('Released v2.9.75 is unavailable'); }
+  const old = await creatorRuntime(t, ['あい', 'いお'], { moduleCode: oldCode, requestMutator(url, payload) {
+    if (new URL(url).pathname.endsWith('/creators/quality_person_1')) payload.data.creator.profile = '散歩の記録。\u2028今日の空。\nまた明日。\u2028ゆっくり。';
+    return payload;
+  } });
+  await old.editor.createFixed300(historyOptions);
+  assert.match(old.state.statuses.at(-1).text, /プロフィールの数式検査：KaTeXで表示できない式です/);
+  assert.equal(old.state.serial, 1);
+  const firstSection = sectionNodes(old.doc().content, 'あい');
+  const fresh = await old.reload({ moduleCode: readFileSync(scriptPath, 'utf8') });
+  t.after(() => fresh.close());
+  fresh.editor.patch('globalThis.continueExisting = resumeFixed300;');
+  await fresh.c.continueExisting();
+  const run = fresh.editor.readRun();
+  assert.equal(run.stage, 'images_ready', fresh.state.statuses.at(-1)?.text);
+  assert.deepEqual(sectionNodes(fresh.doc().content, 'あい'), firstSection);
+  checkDocument(fresh, run, ['あい', 'いお']);
+  assert.deepEqual(Array.from(run.items, item => item.id), ['generated-1', 'generated-2']);
+  await fresh.c.continueExisting();
+  assert.equal(fresh.state.serial, 2);
 });
 
 test('corrupt rendered text stops the next native upload and its pending profile resumes without duplicating the preceding creator', { skip: !dependencies }, async t => {
