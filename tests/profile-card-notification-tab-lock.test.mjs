@@ -2,6 +2,22 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { dependencies, runtime } from './fixtures/profile-card-quality-runtime.mjs';
 
+for(const outcome of ['ready','pagehide','stop','new draft'])test('one Resume while the editor is mounting: '+outcome,{skip:!dependencies},async t=>{
+  const r=await runtime();t.after(()=>r.close());
+  let wake,starts=0;
+  r.c.waitUntilEditor=()=>new Promise(resolve=>{wake=resolve});
+  r.c.startWorker=options=>{assert.equal(options.resume,true);starts++};
+  r.core.patch('findView=()=>globalThis.mounted?view:null;sleep=waitUntilEditor;createCardsInDraft=startWorker');
+  const resumed=r.core.createCardsAtTap({resume:true});
+  assert.equal(typeof wake,'function');assert.equal(starts,0);
+  await r.core.createCardsAtTap({resume:true});
+  if(outcome==='pagehide')r.page.dispatchEvent(new Event('pagehide'));
+  if(outcome==='stop')r.page.dispatchEvent(new Event('mumei-profile-card-stop'));
+  if(outcome==='new draft')r.retarget({draft:2});
+  r.c.mounted=true;wake();await resumed;
+  assert.equal(starts,outcome==='ready'?1:0);
+});
+
 test('a second tab cannot start notification cards while the original draft is converting them', { skip: !dependencies }, async t => {
   const first = await runtime();
   const second = await runtime();

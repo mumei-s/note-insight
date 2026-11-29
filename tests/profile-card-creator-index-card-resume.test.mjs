@@ -165,11 +165,18 @@ test('confirmed native card receipts restore discarded cards without another sub
   const docs = watchNativeCards(r, 3);
   await beginCards(r);
   assert.match(r.state.statuses.at(-1).text, /fixture interrupted/);
-  assert.equal(r.editor.readRun().cardKeys.length, 3);
+  const partial = r.editor.readRun();
+  assert.equal(partial.creatorIndexCardSaved.count, 1);
+  assert.equal(partial.cardKeys[0].nativeNode, undefined, 'note already returned this exact key');
+  assert.equal(partial.cardKeys[0].nodeId, generated(docs[1])[0].attrs.id || '');
+  assert.equal(partial.cardKeys[0].proof, 'draft-readback-v1');
+  assert.deepEqual(Array.from(partial.cardKeys.slice(1), rec => JSON.parse(JSON.stringify(rec.nativeNode))), generated(docs[3]).slice(1),
+    'the unsaved tail retains the original native nodes');
   const fresh = await reopen(t, r, docs[1]);
   await fresh.core.createCardsAtTap({ resume: true });
   completed(fresh, outsideCards(docs[0]), generated(docs[3]));
   assert.deepEqual(fresh.state.nativeCardRequests, Array.from(fresh.editor.readRun().rows, row => row.url));
+  assert.ok(fresh.editor.readRun().cardKeys.every(rec => rec.proof === 'draft-readback-v1' && !rec.nativeNode));
 });
 
 test('a missing interior card never advances the checkpoint or consumes authored prose on resume', { skip: !dependencies }, async t => {
@@ -719,3 +726,237 @@ test('two legacy native attempts before the last divider preserve the currently 
   assert.deepEqual(repaired.content.slice(image, image + 6).map(node => node.type), ['image', 'horizontal_rule', 'embed', 'embed', 'embed', 'embed']);
   assert.deepEqual(candidate.state.nativeCardRequests, held.state.nativeCardRequests);
 });
+
+const release278 = releasedScript('c24bb21e8ca9f313dc09bee5aed5a4aff10d4eab');
+const skipCrashCases = !dependencies || !release278;
+
+function withCardLock(r) {
+  r.page.navigator.locks = {
+    request(name, options, fn) {
+      assert.equal(name, 'mumei-notification-cards:naaaaaaaaaaaa');
+      assert.equal(options.ifAvailable, true);
+      return fn({ name, mode: 'exclusive' });
+    },
+  };
+}
+
+async function interruptedBeforeNativeReceipt(t, code = release278, { atEnd = false } = {}) {
+  const old = await draft(t, code, 4);
+  withCardLock(old);
+  const snapshots = watchNativeCards(old);
+  old.c.interruptedTarget = old.editor.readRun().rows[2].url;
+  old.core.patch(`
+    const nativeBeforeCrash = noteUrlCommandFactory;
+    noteUrlCommandFactory = () => (url, onError) => url === interruptedTarget
+      ? () => { throw Error('renderer terminated before native receipt'); }
+      : nativeBeforeCrash()(url, onError);
+  `);
+  if (atEnd) {
+    const dispatch = old.view.dispatch.bind(old.view);
+    old.view.dispatch = tr => {
+      dispatch(tr);
+      if (old.view.state.doc.lastChild.type.name === 'embed') {
+        dispatch(old.view.state.tr.insert(old.view.state.doc.content.size, old.para('')));
+      }
+    };
+    const doc = old.view.state.doc;
+    await old.core.createCardsAtTap({ clickedAnchor: { view: old.view, doc, pos: doc.content.size } });
+  } else await beginCards(old);
+  const run = old.editor.readRun();
+  assert.equal(run.stage, 'cards_building');
+  assert.equal(run.creatorIndexCardSaved.proof, 'draft-readback-v1');
+  assert.equal(run.cardKeys.length, 2);
+  assert.equal(run.pendingCard.url, old.c.interruptedTarget);
+  assert.ok(!run.pendingCard.receiptKey);
+  assert.equal(run.creatorIndexCardSaved.key, run.cardKeys[0].key);
+  old.state.clock += 1000; // a new renderer starts one second after the fault
+  return { old, snapshots, raw: old.doc() };
+}
+
+for (const hasTemporaryUrl of [true, false]) {
+  test('one resume immediately after a v2.9.78 renderer crash continues a saved prefix with ' +
+      (hasTemporaryUrl ? 'the exact temporary URL' : 'no temporary URL'), { skip: skipCrashCases }, async t => {
+    const { old, snapshots, raw } = await interruptedBeforeNativeReceipt(t);
+    const savedDoc = hasTemporaryUrl ? raw : snapshots[2], already = generated(savedDoc);
+    const broken = await reopen(t, old, savedDoc, release278);
+    withCardLock(broken);
+    await broken.core.createCardsAtTap({ resume: true });
+    assert.match(broken.state.statuses.at(-1).text, hasTemporaryUrl ? /URL行が本文に残っています/ : /前のカード変換を確認中/);
+    assert.deepEqual(broken.doc(), savedDoc);
+    assert.equal(broken.state.nativeCardRequests.length, 2);
+    const fresh = await reopen(t, broken, savedDoc);
+    withCardLock(fresh);
+    const before = [...fresh.state.nativeCardRequests], clock = fresh.state.clock;
+    await fresh.core.createCardsAtTap({ resume: true });
+    completed(fresh, outsideCards(snapshots[0]), already);
+    assert.equal(fresh.editor.readRun().pendingCard, null);
+    assert.deepEqual(fresh.state.nativeCardRequests.slice(before.length), Array.from(fresh.editor.readRun().rows.slice(2), row => row.url));
+    assert.ok(fresh.state.clock - clock < 45000, 'no fixed 45-second sleep on an exclusively owned reloaded draft');
+  });
+}
+
+for (const change of ['foreign card', 'moved URL', 'formatted URL', 'modified right neighbor']) {
+  test('a crashed v2.9.78 conversion preserves the reopened body on ' + change, { skip: skipCrashCases }, async t => {
+    const { old, raw } = await interruptedBeforeNativeReceipt(t);
+    const url = old.editor.readRun().pendingCard.url;
+    const altered = structuredClone(raw), i = altered.content.findIndex(node => node.type === 'paragraph' && node.content?.[0]?.text === url);
+    assert.ok(i > 0);
+    if (change === 'foreign card') {
+      altered.content[i] = { type: 'embed', attrs: { ...generated(raw)[0].attrs, src: url, embeddedContentKey: 'embmanualthird' } };
+    } else if (change === 'moved URL') {
+      altered.content.push(...altered.content.splice(i, 1));
+    } else if (change === 'formatted URL') {
+      altered.content[i].content[0].marks = [{ type: 'strong' }];
+    } else {
+      altered.content.splice(i + 1, 0, old.para('カードのすぐ下に自分で書いた文章').toJSON());
+    }
+    const fresh = await reopen(t, old, altered);
+    withCardLock(fresh);
+    const before = [...fresh.state.nativeCardRequests], saved = fresh.editor.readRun().creatorIndexCardSaved;
+    await fresh.core.createCardsAtTap({ resume: true });
+    assert.equal(fresh.state.statuses.at(-1).bad, true);
+    assert.deepEqual(fresh.doc(), altered);
+    assert.deepEqual(fresh.state.nativeCardRequests, before);
+    assert.equal(fresh.editor.readRun().pendingCard.url, url);
+    assert.equal(fresh.editor.readRun().creatorIndexCardSaved.key, saved.key);
+  });
+}
+
+test('a v2.9.78 pending native receipt which survived in note is adopted exactly once', { skip: skipCrashCases }, async t => {
+  const old = await draft(t, release278);
+  withCardLock(old);
+  const snapshots = watchNativeCards(old, 0, n => { if (n === 3) throw Error('renderer terminated after native dispatch'); });
+  await beginCards(old);
+  const receipt = old.editor.readRun().pendingCard.receiptKey;
+  const prefix = generated(snapshots[3]);
+  assert.equal(receipt, prefix[2].attrs.embeddedContentKey);
+  old.state.clock += 1000;
+  const fresh = await reopen(t, old, snapshots[3]);
+  withCardLock(fresh);
+  const before = [...fresh.state.nativeCardRequests];
+  await fresh.core.createCardsAtTap({ resume: true });
+  completed(fresh, outsideCards(snapshots[0]), prefix);
+  assert.deepEqual(fresh.state.nativeCardRequests.slice(before.length), [fresh.editor.readRun().rows[3].url]);
+});
+
+for (const conflict of ['a stored target card absent from this editor', 'newer authored prose', 'replacement authored prose', 'a different saved draft', 'an unavailable draft read']) {
+  test('pending card reconciliation cannot resubmit when note reports ' + conflict, { skip: skipCrashCases }, async t => {
+    const { old, snapshots } = await interruptedBeforeNativeReceipt(t);
+    const fresh = await reopen(t, old, snapshots[2]);
+    withCardLock(fresh);
+    const before = [...fresh.state.nativeCardRequests], expected = fresh.editor.readRun().pendingCard.url;
+    const fetchDraft = fresh.page.fetch.bind(fresh.page);
+    let checked = 0;
+    fresh.page.fetch = async (...args) => {
+      checked++;
+      const response = await fetchDraft(...args);
+      if (conflict === 'an unavailable draft read') return { ok: false, status: 503 };
+      const payload = await response.json();
+      if (conflict === 'a different saved draft') payload.data.key = 'n0000cafefeed';
+      else if (conflict === 'newer authored prose') payload.data.body += '<p>別の端末で追加した文章</p>';
+      else if (conflict === 'replacement authored prose') {
+        assert.ok(payload.data.body.includes('著者が残した終わりの文章'));
+        payload.data.body = payload.data.body.replace('著者が残した終わりの文章', '別の端末で編集した文章');
+      } else payload.data.body += '<figure embedded-content-key="embotherwriter" embedded-service="note" data-src="' + expected + '" data-identifier="' + expected.split('/').at(-1) + '"></figure>';
+      return { ...response, json: async () => payload };
+    };
+    await fresh.core.createCardsAtTap({ resume: true });
+    assert.ok(checked, 'the new renderer read the stored draft before deciding whether to send');
+    assert.equal(fresh.state.statuses.at(-1)?.bad, true);
+    assert.deepEqual(fresh.state.nativeCardRequests, before);
+    assert.deepEqual(fresh.doc(), snapshots[2]);
+    assert.equal(fresh.editor.readRun().pendingCard.url, expected);
+  });
+}
+
+test('a lost renderer restores its journaled in-flight native card without issuing that conversion a second time', { skip: !dependencies }, async t => {
+  const r = await draft(t, current);
+  withCardLock(r);
+  const snapshots = watchNativeCards(r, 0, n => { if (n === 3) throw Error('renderer terminated after native dispatch'); });
+  await beginCards(r);
+  const originalCards = generated(snapshots[3]);
+  assert.equal(r.editor.readRun().pendingCard?.receiptKey, originalCards[2].attrs.embeddedContentKey);
+  assert.equal(r.editor.readRun().cardKeys.length, 2);
+  r.state.clock += 1000;
+  const fresh = await reopen(t, r, snapshots[2]);
+  withCardLock(fresh);
+  const before = [...fresh.state.nativeCardRequests];
+  await fresh.core.createCardsAtTap({ resume: true });
+  completed(fresh, outsideCards(snapshots[0]), originalCards);
+  assert.deepEqual(fresh.state.nativeCardRequests.slice(before.length), [fresh.editor.readRun().rows[3].url]);
+});
+
+for (const extraProse of [false, true]) {
+  test('v2.9.78 recovery at the end of a draft ' + (extraProse ? 'protects prose following the empty paragraph' : 'preserves note’s single trailing empty paragraph'), { skip: skipCrashCases }, async t => {
+    const { old, raw, snapshots } = await interruptedBeforeNativeReceipt(t, release278, { atEnd: true });
+    assert.equal(old.editor.readRun().creatorIndexCardOrigin.after, null);
+    const saved = structuredClone(raw);
+    assert.equal(saved.content.at(-1).type, 'paragraph');
+    assert.equal(saved.content.at(-1).content, undefined);
+    assert.equal(saved.content.at(-2).content[0].text, old.editor.readRun().pendingCard.url);
+    if (extraProse) saved.content.push(old.para('空行のあとの追加本文').toJSON());
+    const fresh = await reopen(t, old, saved);
+    withCardLock(fresh);
+    const before = [...fresh.state.nativeCardRequests];
+    await fresh.core.createCardsAtTap({ resume: true });
+    if (extraProse) {
+      assert.equal(fresh.state.statuses.at(-1)?.bad, true);
+      assert.deepEqual(fresh.doc(), saved);
+      assert.deepEqual(fresh.state.nativeCardRequests, before);
+      return;
+    }
+    const run = fresh.editor.readRun(), cards = generated(fresh.doc());
+    assert.equal(run.stage, 'complete', fresh.state.statuses.at(-1)?.text);
+    assert.deepEqual(cards.slice(0, 2), generated(snapshots[2]));
+    assert.deepEqual(cards.map(card => card.attrs.src), Array.from(run.rows, row => row.url));
+    assert.deepEqual(fresh.state.nativeCardRequests.slice(before.length), Array.from(run.rows.slice(2), row => row.url));
+    assert.deepEqual(fresh.doc().content, [...snapshots[0].content, ...cards, saved.content.at(-1)]);
+  });
+}
+
+for (const conflict of ['', 'duplicate key', 'wrong service', 'wrong iframe target', 'iframe srcdoc', 'inline handler', 'another key for the target']) {
+  test('a lost v2.9.78 native receipt ' + (conflict ? 'holds on ' + conflict : 'restores the exact stored embed metadata without resending'), { skip: skipCrashCases }, async t => {
+    const old = await draft(t, release278);
+    withCardLock(old);
+    const snapshots = watchNativeCards(old, 0, n => { if (n === 3) throw Error('renderer terminated after receiving the key'); });
+    await beginCards(old);
+    const pending = old.editor.readRun().pendingCard;
+    assert.ok(pending.receiptKey && !pending.receiptNode);
+    const key = pending.receiptKey, url = pending.url, id = url.split('/').at(-1);
+    old.state.clock += 1000;
+    const fresh = await reopen(t, old, snapshots[2]), fetchDraft = fresh.page.fetch.bind(fresh.page);
+    withCardLock(fresh);
+    let iframe = '<iframe class="note-embed" src="https://note.com/embed/notes/' + id + '" height="227" scrolling="no"></iframe>';
+    if (conflict === 'wrong iframe target') iframe = iframe.replace(id, 'nffffffffffff');
+    if (conflict === 'iframe srcdoc') iframe = iframe.replace('<iframe ', '<iframe srcdoc="alternate content" ');
+    if (conflict === 'inline handler') iframe = iframe.replace('<iframe ', '<iframe onload="void 0" ');
+    const metadata = { key, url, identifier: id, service: conflict === 'wrong service' ? 'other-provider' : 'note', html_for_embed: iframe };
+    const candidates = [metadata];
+    if (conflict === 'duplicate key') candidates.push({ ...metadata });
+    if (conflict === 'another key for the target') candidates.push({ ...metadata, key: 'embotherattempt' });
+    fresh.page.fetch = async (...args) => {
+      const response = await fetchDraft(...args), payload = await response.json();
+      payload.data.embedded_contents = candidates;
+      return { ...response, json: async () => payload };
+    };
+    const before = [...fresh.state.nativeCardRequests];
+    await fresh.core.createCardsAtTap({ resume: true });
+    const run = fresh.editor.readRun();
+    if (conflict) {
+      assert.equal(fresh.state.statuses.at(-1)?.bad, true);
+      assert.deepEqual(fresh.doc(), snapshots[2]);
+      assert.deepEqual(fresh.state.nativeCardRequests, before);
+      assert.equal(run.pendingCard?.receiptKey, key);
+      return;
+    }
+    const cards = generated(fresh.doc());
+    assert.equal(run.stage, 'complete', fresh.state.statuses.at(-1)?.text);
+    assert.deepEqual(cards.slice(0, 2), generated(snapshots[2]));
+    assert.equal(cards[2].attrs.embeddedContentKey, key);
+    assert.match(cards[2].attrs.htmlForEmbed, /height="227"/);
+    assert.equal(run.cardKeys[2].key, key);
+    assert.equal(run.cardKeys[2].url, url);
+    assert.deepEqual(outsideCards(fresh.doc()), outsideCards(snapshots[0]));
+    assert.deepEqual(fresh.state.nativeCardRequests.slice(before.length), [run.rows[3].url]);
+  });
+}
