@@ -30,10 +30,40 @@ export async function runtime({baseline=false,count=3,record=true,reverse=false,
  const state={requests:[],returned:[],statuses:[],waits:[],waitEvents:[],images:[],imageDimensions:[],cards:[],nativeCardRequests:[],requestEvents:[],apiStats:{started:0,completed:0,active:0,peakActive:0,byKind:{},scheduledLatencyMs:0},measurement:null,clock:Date.UTC(2026,9,30),saves:0,saveResult:true,saveError:null,serial:0,canvasCount:0,pauseAt:0,failAt:0,targetCount:count,fixturePrefix:'quality_person_',keyOffset:0,...restore?.state,requestMutator};
  const local=localStorageMap,gm=gmStorageMap,events=new Map();
  if(!record)local.set('mumei_profile_quality_mode_v1','off');
- const page={Event,navigator:{},location:new URL(restore?.url||'https://editor.note.com/notes/naaaaaaaaaaaa/edit'),addEventListener(type,fn){if(!events.has(type))events.set(type,[]);events.get(type).push(fn)},dispatchEvent(event){for(const fn of events.get(event.type)||[])fn(event)},noteEditor:{registerNoteDraft(){state.saves++;if(state.saveError)throw state.saveError;return state.saveResult}}};
+ const page={Event,navigator:{},location:new URL(restore?.url||'https://editor.note.com/notes/naaaaaaaaaaaa/edit'),addEventListener(type,fn){if(!events.has(type))events.set(type,[]);events.get(type).push(fn)},dispatchEvent(event){for(const fn of events.get(event.type)||[])fn(event)},noteEditor:{registerNoteDraft(){state.saves++;if(state.saveError)throw state.saveError;if(state.saveResult===true||state.saveResult?.result===true)storeDraft();return state.saveResult}}};
  const tiny=new Map();for(const kind of ['icon','thumb']){const canvas=createCanvas(kind==='icon'?96:320,kind==='icon'?96:168);const ctx=canvas.getContext('2d');ctx.fillStyle=assetColors?.[kind]||(kind==='icon'?'#327':'#dc7');ctx.fillRect(0,0,canvas.width,canvas.height);tiny.set(kind,canvas)}
- const document={readyState:'loading',addEventListener(){},getElementById(){return null},querySelector(){return null},querySelectorAll(){return[]},createElement(tag){if(tag!=='canvas')throw Error('Unexpected DOM creation '+tag);state.canvasCount++;const canvas=createCanvas(860,140);canvas.toBlob=callback=>callback({bytes:canvas.toBuffer('image/png')});return canvas}};
+ const document={readyState:'loading',addEventListener(){},getElementById(){return null},querySelector(){return null},querySelectorAll(){return[]},createElement(tag){if(tag==='template')return dom.window.document.createElement(tag);if(tag!=='canvas')throw Error('Unexpected DOM creation '+tag);state.canvasCount++;const canvas=createCanvas(860,140);canvas.toBlob=callback=>callback({bytes:canvas.toBuffer('image/png')});return canvas}};
  const dom=new JSDOM('');
+ const persistedDrafts=new Map();
+ function storeDraft(){
+  const article=page.location.pathname.match(/^\/notes\/(n[a-f0-9]+)\/edit$/)?.[1];
+  const holder=dom.window.document.createElement('div');
+  view.state.doc.forEach(node=>{
+   const attrs=node.attrs;
+   const tag={embed:'figure',image:'figure',heading:'h'+attrs.level,horizontal_rule:'hr',horizontalRule:'hr'}[node.type.name]||'p';
+   const el=dom.window.document.createElement(tag);
+   if(attrs.id)el.id=attrs.id;
+   if(node.type.name==='embed'){
+    el.setAttribute('embedded-content-key',attrs.embeddedContentKey);
+    el.setAttribute('data-src',attrs.src);
+    if(attrs.src)el.setAttribute('data-identifier',String(attrs.src).split('/').pop().split(/[?#]/,1)[0]);
+    el.setAttribute('embedded-service','note');
+   }else if(node.type.name==='image'){
+    const link=dom.window.document.createElement('a'),image=dom.window.document.createElement('img');
+    link.href=attrs.link;image.src=attrs.src;link.appendChild(image);el.appendChild(link);
+   }else el.textContent=node.textContent;
+   holder.appendChild(el);
+  });
+  persistedDrafts.set(article,{data:{key:article,id:12345,name:'下書き',body:holder.innerHTML}});
+ }
+ storeDraft();
+ page.fetch=async(rawUrl,options={})=>{
+  const url=new URL(rawUrl);
+  const key=url.pathname.match(/^\/api\/v3\/notes\/(n[a-f0-9]+)$/)?.[1];
+  if(url.origin!=='https://note.com'||url.searchParams.get('draft')!=='true'||!key||(options.method||'GET')!=='GET'||options.credentials!=='include'||options.cache!=='no-store')throw Error('Unexpected fixture draft read');
+  const payload=persistedDrafts.get(key);
+  return{ok:!!payload,status:payload?200:404,json:async()=>structuredClone(payload)};
+ };
  class FixtureFile{constructor(parts,name,options){this.parts=parts;this.name=name;this.type=options.type}}
  class Transfer{constructor(){this.files=[];this.items={add:file=>this.files.push(file)}}}
  page.File=FixtureFile;page.DataTransfer=Transfer;

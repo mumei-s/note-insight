@@ -99,6 +99,12 @@ test('repeated ready events preserve focused unsaved source input and bind cards
  assert.equal(r.panel().querySelector('[data-sources]'),field);assert.equal(r.w.document.activeElement,field);assert.equal(field.value,'#料理 #旅行');assert.equal(field.selectionStart,2);assert.equal(field.selectionEnd,5);
  let calls=0;r.w.__MUMEI_PROFILE_CARD_CREATE_CARDS_AT_TAP__=()=>{calls++};r.click(r.panel().querySelector('[data-a="cards"]'));assert.equal(calls,1);assert.equal(r.counts.network,0);
 });
+test('the standalone ② button forwards a deliberate body tap through its capture listener once',async t=>{
+ const r=await runtime(t,files[1]),options=[];
+ r.w.__MUMEI_PROFILE_CARD_CREATE_CARDS_AT_TAP__=value=>options.push(value);
+ r.click(r.panel().querySelector('[data-a="cards"]'));
+ assert.equal(options.length,1);assert.equal(options[0]?.useTappedPosition,true);assert.equal(r.counts.network,0);
+});
 test('missing supplemental controls repair without replacing focused input or discarding live edits',async t=>{
  const r=await runtime(t),field=r.panel().querySelector('[data-sources]');field.value='#任意のタグ';field.focus();field.setSelectionRange(1,3);
  for(const selector of ['[data-a="resume"]','[data-a="cards"]','details[data-like300]']){

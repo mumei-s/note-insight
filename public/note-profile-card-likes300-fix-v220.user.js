@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.77
+// @version      2.9.78
 // @description  極薄・中型サムネイル単独版。#・記事のスキ・マガジンを複合指定。名前・プロフィール・無料本文の抜粋、手直し対応・画面点灯維持・連続貼付・通知カードに対応。
 // @match        https://editor.note.com/*
 // @noframes
@@ -23,8 +23,8 @@
 'use strict';
 const owner=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.77')return;
-owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.77';
+if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.78')return;
+owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.78';
 // BEGIN INCLUDED PROFILE UPDATE RETURN
 /* Save the originating editor view before handing control to the script manager. */
 (function(){
@@ -121,7 +121,7 @@ function create(environment={}){
    task.shown=event=>{if(event.persisted)task.left=true;task.returned()};
    w.addEventListener('focus',task.returned);w.addEventListener('pageshow',task.shown);w.addEventListener('pagehide',task.departed);d.addEventListener('visibilitychange',task.returned);
    const url=new URL('https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-profile-card-likes300-fix-v220.user.js');
-   url.searchParams.set('v',String(options.version||'2.9.77'));url.searchParams.set('ts',String(now()));
+   url.searchParams.set('v',String(options.version||'2.9.78'));url.searchParams.set('ts',String(now()));
    task.handoff=true;
    status(options,'このタブから更新します。更新後は「戻る」で元の下書きへ。編集画面のままなら更新ボタンで適用を確認できます');
    await navigate(url.href);
@@ -1146,7 +1146,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.77';
+const VERSION='2.9.78';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -1412,7 +1412,6 @@ const SPEED_FACTOR=4.0;
 const IMAGE_PASTE_GAP=0;
 const CARD_GAP_FAST=120;
 const CARD_GAP_SLOW=Math.round(10000/SPEED_FACTOR);
-const CARD_BLOCK_PAUSE=0;
 function excludedCreator(row){
  const ids=[String(row?.urlname||'').trim().toLowerCase()];
  for(const value of [row?.urlname,row?.actorUrl,row?.url])try{const url=new URL(String(value||''));if(url.protocol==='https:'&&(url.hostname==='note.com'||url.hostname==='www.note.com'))ids.push(decodeURIComponent(url.pathname.split('/')[1]||'').trim().toLowerCase())}catch{}
@@ -1639,16 +1638,27 @@ function cardUrl(hit){return norm(hit?.node?.attrs?.src)}
 function genuineCard(hit,url){
  const key=cardKey(hit),html=String(hit?.node?.attrs?.htmlForEmbed||'');
  if(!/^emb[a-z0-9]+$/i.test(key)||!html.includes('note-embed'))return false;
- if(cardUrl(hit)===norm(url))return true;
+ const actual=cardUrl(hit);
+ if(actual===norm(url))return true;
+ if(!/\/embed\/notes\//i.test(actual))return false;
  try{
-  const src=new URL(cardUrl(hit)),wanted=noteKey(url),embedded=src.pathname.match(/^\/embed\/notes\/(n[a-f0-9]{12})\/?$/i)?.[1];
+  const src=new URL(actual),wanted=noteKey(url),embedded=src.pathname.match(/^\/embed\/notes\/(n[a-f0-9]{12})\/?$/i)?.[1];
   return src.origin==='https://note.com'&&Boolean(embedded)&&embedded===wanted
  }catch{return false}
 }
+const paragraphUrlCache=new WeakMap();
 function exactUrlParagraphs(view,url){
- const wanted=norm(url),out=[];
+ const wanted=norm(url),base=location.href,out=[];
  view.state.doc.forEach((node,pos)=>{
-  if(node.type===view.state.schema.nodes.paragraph&&norm((node.textContent||'').trim())===wanted)out.push({node,pos})
+  if(node.type!==view.state.schema.nodes.paragraph)return;
+  // ProseMirror keeps the same paragraph object until its contents change.
+  // Each card still checks the current document order, including manual URLs.
+  let cached=paragraphUrlCache.get(node);
+  if(!cached||cached.base!==base){
+   cached={base,url:norm((node.textContent||'').trim())};
+   paragraphUrlCache.set(node,cached);
+  }
+  if(cached.url===wanted)out.push({node,pos});
  });
  return out
 }
@@ -1857,10 +1867,44 @@ function creatorIndexCardOriginMatches(view,origin){
  const matches=(node,json)=>json?!!node&&node.eq(view.state.schema.nodeFromJSON(json)):!node;
  return matches(edge.nodeBefore,origin.before)&&matches(edge.nodeAfter,origin.after);
 }
-async function reconcileCreatorIndexCards(view,run,rows){
+function orderedCreatorCardReceipts(view,run,rows){
+ const records=run.cardKeys||[];
+ if(records.every((record,i)=>rows[i]&&(record?.url===rows[i].url||norm(record?.url)===norm(rows[i].url))))return records;
+ // v2.9.76 retained old opaque keys when it regenerated a discarded suffix.
+ // A receipt is evidence of one native conversion; array insertion order is
+ // not the displayed order after a second conversion of that article.
+ const fail=reason=>{throw new Error('通知カードの再開：'+reason+'。本文は保持しました')};
+ const byUrl=new Map(rows.map((row,i)=>[norm(row.url),i])),byKey=new Map(),groups=new Map(),baseline=new Set(run.cardBaselineKeys||[]);
+ for(const record of records){
+  const i=byUrl.get(norm(record?.url)),key=record?.key;
+  if(i===undefined||typeof key!=='string'||!/^emb[a-z0-9]+$/i.test(key)||byKey.has(key)||baseline.has(key))fail('古い作成記録の記事または識別子を照合できません');
+  byKey.set(key,record);
+  if(!groups.has(i))groups.set(i,[]);
+  groups.get(i).push(record);
+ }
+ const shown=new Map();
+ for(const hit of embedNodes(view)){
+  const record=byKey.get(cardKey(hit));if(!record)continue;
+  const i=byUrl.get(norm(record.url));
+  if(shown.has(i)||!genuineCard(hit,rows[i].url))fail('同じ記事のカードが重複しているか、識別子が別の記事を指しています');
+  shown.set(i,record);
+ }
+ const ordered=[];
+ for(let i=0;i<groups.size;i++){
+  const candidates=groups.get(i);
+  if(!candidates)fail('古い作成記録の途中に掲載記事がありません');
+  const live=shown.get(i),durable=candidates.filter(record=>record.nativeNode||record.nodeId||record.proof);
+  if(durable.length>1||durable.length&&live&&durable[0]!==live)fail('保存済みのカードと現在の識別子が一致しません');
+  // Missing old keys cannot create a card. The normal prefix audit below
+  // handles a missing suffix only with its independent insertion proof.
+  ordered.push(live||durable[0]||candidates[candidates.length-1]);
+ }
+ return ordered;
+}
+async function reconcileCreatorIndexCards(view,run,rows,chosenOrigin=null){
  const hold=reason=>{throw new Error('通知カードの再開：'+reason+'。本文は保持しました')};
  assertCreatorCardView(view,run);
- const records=[...(run.cardKeys||[])],pending=run.pendingCard,baseline=new Set(run.cardBaselineKeys||[]);
+ const records=orderedCreatorCardReceipts(view,run,rows),pending=run.pendingCard,baseline=new Set(run.cardBaselineKeys||[]);
  const expected=new Map(),byKey=new Map(),byUrl=new Map();
  rows.forEach((row,index)=>{byKey.set(noteKey(row.url),index);byUrl.set(norm(row.url),index)});
  for(const [i,record] of records.entries()){
@@ -1902,7 +1946,7 @@ async function reconcileCreatorIndexCards(view,run,rows){
   const next=Number.isInteger(boundary)&&boundary>=0&&boundary<=view.state.doc.content.size?view.state.doc.nodeAt(boundary):null;
   if(next?.type===view.state.schema.nodes.paragraph&&missing.some(record=>norm(record.url)===norm(next.textContent.trim())))hold('復元位置に掲載記事のURL行があります');
  }
- let changed=false,clearPending=false;
+ let changed=records!==run.cardKeys&&Boolean(run.cardKeys?.length),clearPending=false,restartLegacy=false;
  if(live.length>records.length){
   const hit=live.at(-1),row=rows[records.length];
   retained.push({url:row.url,creator:row.creator,key:cardKey(hit),nativeNode:hit.node.toJSON()});
@@ -1911,7 +1955,21 @@ async function reconcileCreatorIndexCards(view,run,rows){
  if(missing.length||pending&&!clearPending){
   const last=live.at(-1);
   if(!last&&!creatorIndexCardOriginMatches(view,run.creatorIndexCardOrigin))hold('先頭の挿入位置を確認できません。元の下書きで挿入したい段落の先頭か末尾を選び、②を押してください');
-  if(run.stage==='complete'&&run.draftSaveState==='confirmed'||saved&&live.length<saved.count)hold('保存後に本文のカードが変更されています');
+  const lostSavedPrefix=saved&&live.length<saved.count,wasComplete=run.stage==='complete'&&run.draftSaveState==='confirmed';
+  if(lostSavedPrefix||wasComplete){
+   // Earlier releases could acknowledge the save before note persisted the
+   // cards. Only an explicitly chosen new position may recover a wholly
+   // absent batch. A remotely verified save remains authoritative.
+   const whollyMissing=!pending&&!live.length&&missing.length>0;
+   const backed=whollyMissing&&saved&&!saved.proof&&missing.every(record=>record.nativeNode);
+   const legacy=whollyMissing&&!saved&&missing.length===rows.length&&missing.every(record=>!record.nativeNode&&!record.nodeId&&!record.proof);
+   if(!backed&&!legacy)hold('保存後に本文のカードが変更されています');
+   if(!creatorIndexCardOriginMatches(view,chosenOrigin))hold('以前の通知カードが本文にありません。挿入したい段落の先頭か末尾を選び、②を押してください');
+   view.state.doc.descendants(node=>{
+    if(magazineCardLoading(node)||node.type===view.state.schema.nodes.paragraph&&byUrl.has(norm(node.textContent.trim())))hold('掲載記事のURL行または変換中のカードがあります');
+   });
+   restartLegacy=true;
+  }
   if(pending&&(!pending.sessionId||pending.sessionId===CARD_SESSION||!Number.isFinite(pending.startedAt)||Date.now()-pending.startedAt<45000))hold('前のカード変換を確認中です');
   if(pending){clearPending=true;changed=true}
   const restore=[],ids=new Set();
@@ -1932,11 +1990,14 @@ async function reconcileCreatorIndexCards(view,run,rows){
     if(!tr.doc.nodeAt(at)?.eq(node))hold('退避したカードの挿入位置を確認できません');
     at+=node.nodeSize;
    }
+   if(!tr.doc.slice(0,pos).eq(view.state.doc.slice(0,pos))||!tr.doc.slice(at).eq(view.state.doc.slice(pos)))hold('復元位置の前後で本文が変更されています');
    assertCreatorCardView(view,run);view.dispatch(tr);
    at=pos;
    for(const [i,node] of restore.entries()){
     const result=view.state.doc.nodeAt(at);
-    if(!result||cardKey({node:result})!==cardKey({node})||!genuineCard({node:result},missing[i].url))hold('復元したカードの照合に失敗しました');
+    const assigned=result&&result.type===node.type&&node.type.spec.attrs?.id&&node.attrs.id===node.type.spec.attrs.id.default&&result.attrs.id&&
+     result.type.create({...result.attrs,id:node.attrs.id},result.content,result.marks).eq(node);
+    if(!result||!result.eq(node)&&!assigned||!genuineCard({node:result},missing[i].url))hold('復元したカードの照合に失敗しました');
     at+=result.nodeSize;
    }
   }
@@ -1944,12 +2005,12 @@ async function reconcileCreatorIndexCards(view,run,rows){
  }
  const anchor=live[0]?.pos??(missing.length?run.creatorIndexCardOrigin?.pos:run.cardAnchorPos);
  if(!changed&&anchor===run.cardAnchorPos)return run;
- const updated={...run,cardKeys:retained,cardAnchorPos:anchor,pendingCard:clearPending?null:pending,updatedAt:Date.now()};
+ const updated={...run,cardKeys:retained,cardAnchorPos:anchor,pendingCard:clearPending?null:pending,...(restartLegacy?{stage:'cards_building',cardsCompletedAt:null}:{}),updatedAt:Date.now()};
  writeRun(updated);await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
  assertCreatorCardView(view,run);return readRun();
 }
-async function reconcileCompletedCards(view,run,rows){
- if(run.creatorIndex)return reconcileCreatorIndexCards(view,run,rows);
+async function reconcileCompletedCards(view,run,rows,chosenOrigin=null){
+ if(run.creatorIndex)return reconcileCreatorIndexCards(view,run,rows,chosenOrigin);
  if(run.appendTagBatch&&run.pendingCard&&!run.pendingCard.receiptKey){
   const done=appendBatchCardHits(view,run,rows,false).length;
   if(!rows[done]||norm(run.pendingCard.url)!==norm(rows[done].url))throw new Error('中断したカードと今回の貼り付け対象を照合できません');
@@ -4252,8 +4313,13 @@ async function saveOnce(label='貼り付け完了｜下書き保存を1回だけ
  }
  await checkpoint('pending',null,false);
  try{
-  const result=await saveNativeDraftOnce(label,options.stayInEditor===true,()=>target(true));
+  let result=await saveNativeDraftOnce(label,options.stayInEditor===true,()=>target(true));
   target(true);
+  if(options.readSavedDraft){
+   await options.readSavedDraft();
+   target(true);
+   result=true;
+  }
   if(result===true||result?.confirmed===true)await checkpoint('confirmed');
   target(true);
   qualityCall('saved',[result]);
@@ -4313,9 +4379,16 @@ async function saveNativeDraftOnce(label,stayInEditor,verify){
 function resolveOwnedCardHits(view){
  const run=readRun(),cards=Array.isArray(run?.cardKeys)?run.cardKeys:[],baseline=new Set(run?.cardBaselineKeys||[]),hits=new Map();
  if(run?.appendTagBatch)return appendBatchCardHits(view,run,run.rows||[],false);
+ if(!cards.length)return [];
+ const byKey=new Map();
+ for(const hit of embedNodes(view)){
+  const key=cardKey(hit),matches=byKey.get(key);
+  if(matches)matches.push(hit);else byKey.set(key,[hit]);
+ }
  for(const rec of cards){
-  if(baseline.has(String(rec.key||'')))continue;
-  const hit=embedNodes(view).find(h=>cardKey(h)===String(rec.key||'')&&genuineCard(h,rec.url));
+  const key=String(rec.key||'');
+  if(baseline.has(key))continue;
+  const hit=byKey.get(key)?.find(h=>genuineCard(h,rec.url));
   if(hit)hits.set(cardKey(hit),hit)
  }
  return[...hits.values()]
@@ -5204,18 +5277,50 @@ function verifyCreatorCardSaveContent(view,run,count){
  if(count===run.rows.length&&page.__MUMEI_PROFILE_CARD_AUDIT_INDEX_BODY__?.(view,run)!==count)
   throw new Error('目次用の見出し・プロフィール・極薄画像・区切り線の最終検閲を完了できません');
 }
+async function verifyStoredCreatorCards(view,run){
+ const article=run.articleKey,records=new Map(run.cardKeys.map(record=>[record.key,record.url]));
+ const expected=embedNodes(view).map(cardKey);
+ const controller=typeof page.AbortController==='function'?new page.AbortController():null;
+ const timer=controller?setTimeout(()=>controller.abort(),10000):null;
+ try{
+  const url='https://note.com/api/v3/notes/'+encodeURIComponent(article)+'?draft=true&_card_verify='+Date.now();
+  const response=await page.fetch(url,{credentials:'include',cache:'no-store',...(controller?{signal:controller.signal}:{})});
+  if(!response.ok)throw new Error('HTTP '+response.status);
+  const payload=await response.json(),draft=payload?.data;
+  if(!draft||draft.key!==article||!/^\d+$/.test(String(draft.id||''))||typeof draft.body!=='string'||
+     [payload,draft].some(data=>data.error||data.success===false||data.status==='error'||Object.keys(data.errors||{}).length))
+   throw new Error('下書きの記事を照合できません');
+  // A template is inert: reading saved figures must never load embedded images or iframes.
+  const template=document.createElement('template');
+  template.innerHTML=draft.body;
+  const figures=template.content.querySelectorAll('figure[embedded-content-key]');
+  if(figures.length!==expected.length)throw new Error('保存先のカード枚数が編集画面と一致しません');
+  for(let i=0;i<expected.length;i++){
+   const figure=figures[i],key=figure.getAttribute('embedded-content-key');
+   if(key!==expected[i])throw new Error('保存先のカードの識別子または掲載順が一致しません');
+   if(!records.has(key))continue;
+   const url=records.get(key),id=noteKey(url),src=figure.getAttribute('data-src');
+   const identifier=figure.getAttribute('data-identifier'),service=figure.getAttribute('embedded-service');
+   if(!id||(!src&&!identifier)||service&&service!=='note'||identifier&&identifier!==id||
+      src&&norm(src)!==norm(url)&&norm(src)!=='https://note.com/embed/notes/'+id)
+    throw new Error('保存先の通知カードの記事が一致しません');
+  }
+ }catch(error){
+  throw new Error('通知カードの下書き保存は未確認です（'+(error?.message||String(error))+'）。元の下書きで「再開」できます');
+ }finally{if(timer!==null)clearTimeout(timer)}
+}
 async function saveCreatorCardPrefix(view,run,count,label){
  assertCreatorCardView(view,run);
  const doc=view.state.doc,current=readRun(),last=current.cardKeys?.[count-1];
  verifyCreatorCardSaveContent(view,current,count);
  const verify=()=>{assertCreatorCardView(view,run);if(!creatorCardSaveBodyMatches(doc,view.state.doc))throw new Error('保存中に本文が変更されました。元のカードは保持しました')};
- const result=await saveOnce(label,{stayInEditor:true,verify});
+ const result=await saveOnce(label,{stayInEditor:true,verify,readSavedDraft:()=>verifyStoredCreatorCards(view,current)});
  verify();
  if(result!==true&&result?.confirmed!==true)throw new Error('通知カード '+count+'件の下書き保存をまだ確認できません。元の下書きで再開できます');
  const latest=readRun();
  if(latest.cardKeys!==current.cardKeys||latest.rows!==current.rows||view.state.doc!==doc)verifyCreatorCardSaveContent(view,latest,count);
  if(latest.pendingCard||latest.cardKeys?.at(-1)?.key!==last?.key)throw new Error('保存後の通知カードの記録が変わりました');
- writeRun({...latest,creatorIndexCardSaved:{count,key:last?.key||null,at:Date.now()},updatedAt:Date.now()});
+ writeRun({...latest,creatorIndexCardSaved:{count,key:last?.key||null,proof:'draft-readback-v1',at:Date.now()},updatedAt:Date.now()});
  await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
  return result;
 }
@@ -5283,6 +5388,10 @@ async function collectMagazineCards(source,fetchPage,status=()=>{}){
  throw new Error('掲載記事の上限に達しました。カードは貼っていません');
 }
 async function createCardsAtTap(options={}){
+ if(options.useTappedPosition){
+  options={...options,clickedAnchor:lastUserCardAnchor};
+  lastUserCardAnchor=null;
+ }
  const articleKey=editorArticleKey(),locks=page.navigator?.locks;
  if(!articleKey||!locks?.request)return createCardsInDraft(options);
  const view=findView();
@@ -5301,7 +5410,7 @@ async function createCardsInDraft({resume=false,magazineSource=null,clickedAncho
  try{
   if(!view||!draftKey)throw new Error('note本文編集欄を取得できません');
   const chosen=clickedAnchor?.view===view&&clickedAnchor.doc===view.state.doc;
-  const anchors={tappedAnchor:chosen?clickedAnchor.pos:notificationCardAnchorFromSelection(view),isNativeCard:genuineCard};
+  const anchors={tappedAnchor:chosen?clickedAnchor.pos:notificationCardAnchorFromSelection(view),isNativeCard:genuineCard,orderedCreatorCardReceipts,chosenCardPosition:chosen&&!resume};
   const initialRun=readRun();
   await keepAwake();
   // The previous writer may have saved while this editor tab was idle.
@@ -5364,16 +5473,17 @@ async function createCardsInDraft({resume=false,magazineSource=null,clickedAncho
   if(!run||!rows.length)throw new Error('先に紹介する記事を読み込んでください');
   if(run.articleKey!==editorArticleKey())throw new Error('別の記事の保存記録です');
 
-  if(run.creatorIndex&&!run.creatorIndexCardOrigin&&(run.cardKeys?.length||run.pendingCard)&&!resolveOwnedCardHits(view).length){
-   let origin=anchors.creatorIndexLegacyOrigin;
-   if(!origin&&chosen&&!resume&&clickedAnchor.doc===view.state.doc){
+  let chosenOrigin=null;
+  if(run.creatorIndex&&(run.cardKeys?.length||run.pendingCard)&&!resolveOwnedCardHits(view).length){
+   if(anchors.chosenCardPosition&&clickedAnchor.doc===view.state.doc&&Number.isInteger(tappedAnchor)&&tappedAnchor>=0&&tappedAnchor<=view.state.doc.content.size){
     const edge=view.state.doc.resolve(tappedAnchor);
-    if(!edge.depth)origin={pos:tappedAnchor,before:edge.nodeBefore?.toJSON()||null,after:edge.nodeAfter?.toJSON()||null};
+    if(!edge.depth)chosenOrigin={pos:tappedAnchor,before:edge.nodeBefore?.toJSON()||null,after:edge.nodeAfter?.toJSON()||null};
    }
+   const origin=chosenOrigin||run.creatorIndexCardOrigin||anchors.creatorIndexLegacyOrigin;
    if(origin)run={...run,cardAnchorPos:origin.pos,creatorIndexCardOrigin:origin};
   }
   if(run.cardAnchorPos==null||run.cardAnchorPos===''||!Number.isFinite(Number(run.cardAnchorPos)))run={...run,cardAnchorPos:tappedAnchor};
-  run=await reconcileCompletedCards(view,run,rows);
+  run=await reconcileCompletedCards(view,run,rows,chosenOrigin);
 
   let existing=resolveOwnedCardHits(view).sort((a,b)=>a.pos-b.pos);
   if(existing.length>rows.length||existing.some((hit,index)=>!genuineCard(hit,rows[index]?.url)))throw new Error('保存済みカードの途中に欠落または順序の違いがあります。今あるカードは保持しました');
@@ -5385,7 +5495,7 @@ async function createCardsInDraft({resume=false,magazineSource=null,clickedAncho
   if(!done&&!run.pendingCard&&!resume)run={...run,cardAnchorPos:tappedAnchor};
 
   if(done>=rows.length){
-   if(run.stage==='complete'&&run.draftSaveState==='confirmed'&&(!run.creatorIndex||run.creatorIndexCardSaved?.count===rows.length)){
+   if(run.stage==='complete'&&run.draftSaveState==='confirmed'&&(!run.creatorIndex||run.creatorIndexCardSaved?.count===rows.length&&run.creatorIndexCardSaved.proof==='draft-readback-v1')){
     setStatus('通知カードはすでに '+done+'/'+rows.length+' 件あります ✅');
    }else await saveCompletedCards(rows.length,'通知カードは作成済み｜下書き保存を再確認中…',view);
    return
@@ -5412,9 +5522,8 @@ async function createCardsInDraft({resume=false,magazineSource=null,clickedAncho
   const existingRecs=Array.isArray(run.cardKeys)?run.cardKeys:[];
   writeRun({...run,stage:'cards_building',paused:false,pauseStage:null,cardAnchorPos:cardAnchor(run,insertPos,view),cardKeys:existingRecs,updatedAt:Date.now()});
   await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
-  // Indexed cards already wait for the native receipt and durable checkpoint
-  // before advancing. These acknowledgements determine their sending pace.
-  const cardGapMs=run.creatorIndex?0:CARD_GAP_FAST;
+  // Ordinary and index batches advance when note has converted the previous URL.
+  const cardGapMs=run.appendTagBatch||run.magazineCardsOnly?CARD_GAP_FAST:0;
   let saveOnHide=document.hidden===true;
   if(run.creatorIndex){
    visibility=()=>{if(document.hidden===true){saveOnHide=true;cardWaitWake?.()}};
@@ -5423,7 +5532,7 @@ async function createCardsInDraft({resume=false,magazineSource=null,clickedAncho
   const checkpointCards=async count=>{
    if(!run.creatorIndex)return;
    assertCreatorCardView(view,run);
-   const saved=readRun()?.creatorIndexCardSaved,previous=saved?.count||0;
+   const saved=readRun()?.creatorIndexCardSaved,previous=saved?.proof==='draft-readback-v1'?saved.count:0;
    if(count>previous&&(!previous||count-previous>=10||Date.now()-saved.at>=60000||saveOnHide||document.hidden===true)){
     await saveCreatorCardPrefix(view,run,count,'通知カード '+count+'/'+rows.length+' 件を下書き保存中…');
    }
@@ -5451,11 +5560,6 @@ async function createCardsInDraft({resume=false,magazineSource=null,clickedAncho
    }
    if(await pauseCardsAtBoundary(i+1,rows.length,view))return;
 
-   if(CARD_BLOCK_PAUSE>0&&(i+1)%10===0&&i+1<rows.length){
-    setStatus('② 正規通知カード '+(i+1)+'/'+rows.length+'｜403回避 '+(CARD_BLOCK_PAUSE/1000).toFixed(1)+'秒休止');
-    await waitCardDelay(CARD_BLOCK_PAUSE);
-    if(await pauseCardsAtBoundary(i+1,rows.length,view))return;
-   }
   }
 
   assertUniqueGeneratedCards(view,readRun()||run,rows);
@@ -5464,7 +5568,9 @@ async function createCardsInDraft({resume=false,magazineSource=null,clickedAncho
   if(actualCards!==rows.length)throw new Error('通知カード実数 '+actualCards+'/'+rows.length+'｜不足を検出。もう一度②を押せば続きから再開します');
   await saveCompletedCards(rows.length,'② 正規通知カード '+rows.length+'/'+rows.length+' 完了｜最終保存中…',view);
  }catch(e){
-  setStatus('通知カード停止：'+(e?.message||String(e))+'｜完成分は保持。もう一度②で続きから再開できます',true)
+  const receipt=readRun()?.creatorIndexCardSaved;
+  const saved=receipt?.proof==='draft-readback-v1'?'｜下書きで確認済み '+receipt.count+'件':'';
+  setStatus('通知カード停止：'+(e?.message||String(e))+saved,true)
  }finally{if(visibility)document.removeEventListener?.('visibilitychange',visibility);cardRunActive=false;await releaseAwake();busy=false;update()}
 }
 
@@ -5880,8 +5986,7 @@ function mount(){
  p.querySelector('[data-a="like300-images"]').addEventListener('click',e=>{e.preventDefault();window.dispatchEvent(new Event('mumei-profile-card-start'))});
  p.querySelector('[data-a="cards"]').addEventListener('click',e=>{
   e.preventDefault();
-  const selected=lastUserCardAnchor;lastUserCardAnchor=null;
-  void createCardsAtTap({clickedAnchor:selected});
+  void createCardsAtTap({useTappedPosition:true});
  });
  p.querySelector('[data-a="scan-stats"]')?.addEventListener('click',e=>{e.preventDefault();const scan=readScan(),r=scan?.rejects||{};const msg=Object.entries(r).sort((a,b)=>b[1]-a[1]).map(([k,v])=>k+' '+v+'件').join('｜')||'除外内訳なし';setStatus('確認 '+(scan?.tested?.length||0)+'｜採用 '+(scan?.out?.length||0)+'｜'+msg)});
  p.querySelector('[data-a="paste-saved"]')?.addEventListener('click',e=>{e.preventDefault();void pasteSavedSpecial()});
@@ -6179,7 +6284,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.77';
+const VERSION='2.9.78';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
@@ -7851,16 +7956,19 @@ async function recoverCompatibleRun(view,existing){
  return{...existing,version:VERSION,articleKey:editorArticleKey(),likesHistoryFix230:true,likesHistory:true,rows,items:records,count:rows.length-1,choice:options.choice,mode:options.mode,stage:owned.length===rows.length?(['images_ready','cards_building','complete'].includes(existing.stage)?existing.stage:'images_ready'):'images_building',imageAnchorPos:Number.isFinite(Number(existing.imageAnchorPos))&&Number(existing.imageAnchorPos)>=0&&Number(existing.imageAnchorPos)<=anchor?Number(existing.imageAnchorPos):anchor,sectionHeadings:[...headings],activityTexts:[...activities],dividerUrls:[...dividers],cardKeys:Array.isArray(existing.cardKeys)?existing.cardKeys:[],cardBaselineKeys:Array.isArray(existing.cardBaselineKeys)?existing.cardBaselineKeys:embedNodes(view).map(cardKey).filter(Boolean),sources:existing.sources||'スキ履歴（読み取りのみ）',recoveredAt:Date.now(),updatedAt:Date.now()}
 }
 async function prepareCreatorIndexCardAnchor(view,run,anchors){
- const rows=validateCreatorIndexRows(run.rows),records=run.cardKeys||[],baseline=new Set(run.cardBaselineKeys||[]);
- const legacy=!run.creatorIndexCardOrigin&&(records.length||run.pendingCard);
+ const rows=validateCreatorIndexRows(run.rows),receipts=run.cardKeys||[],baseline=new Set(run.cardBaselineKeys||[]);
+ const legacy=!run.creatorIndexCardOrigin&&(receipts.length||run.pendingCard);
  const finalItem=legacy&&run.items?.find(item=>norm(item.url)===norm(rows.at(-1).url));
  const last=finalItem&&ownedImagesForRun(view,{items:[finalItem]})[0],doc=view.state.doc;
  const imageEnd=last?last.pos+last.node.nodeSize:null,ruleType=dividerType(view);
  let at=imageEnd,matched=0;
  // .76 could start ② just inside the last creator's separator. Move only the
  // original separator, only across the native embeds uniquely owned by this run.
- if(last&&run.dividerUrls?.includes(rows.at(-1).url)&&run.cardAnchorPos===imageEnd&&records.length&&
+ if(last&&run.dividerUrls?.includes(rows.at(-1).url)&&run.cardAnchorPos===imageEnd&&receipts.length&&
     doc.nodeAt(at)?.type===view.state.schema.nodes.embed&&typeof anchors?.isNativeCard==='function'){
+  // .76 could register a new native key for a retried article. The native
+  // cards still in the draft identify the receipts that can flank this rule.
+  const records=anchors.orderedCreatorCardReceipts?.(view,run,rows)||receipts;
   const embeds=embedNodes(view),counts=new Map();
   for(const hit of embeds){const key=cardKey(hit);counts.set(key,(counts.get(key)||0)+1)}
   while(matched<records.length&&doc.nodeAt(at)?.type===view.state.schema.nodes.embed){
@@ -7898,15 +8006,15 @@ async function prepareCreatorIndexCardAnchor(view,run,anchors){
  if(anchors&&inside(anchors.tappedAnchor))anchors.tappedAnchor=index.nextPos;
  if(anchors&&legacy&&last&&
     (run.cardAnchorPos===imageEnd||run.cardAnchorPos===index.nextPos)){
-  const keys=new Set(records.map(record=>record.key));
+  const keys=new Set(receipts.map(record=>record.key));
   if(run.pendingCard?.receiptKey)keys.add(run.pendingCard.receiptKey);
   if(!embedNodes(view).some(hit=>keys.has(cardKey(hit)))){
    const edge=view.state.doc.resolve(index.nextPos);
-   anchors.tappedAnchor=index.nextPos;
+   if(!anchors.chosenCardPosition)anchors.tappedAnchor=index.nextPos;
    anchors.creatorIndexLegacyOrigin={pos:index.nextPos,before:edge.nodeBefore?.toJSON()||null,after:edge.nodeAfter?.toJSON()||null};
   }
  }
- if(!run.pendingCard&&!records.length&&inside(run.cardAnchorPos)){
+ if(!run.pendingCard&&!receipts.length&&inside(run.cardAnchorPos)){
   run={...run,cardAnchorPos:index.nextPos};writeRun(run);await flushRunBackup();
  }
  return run;
@@ -10176,7 +10284,7 @@ function patchPanel(){
   if(cards.textContent!=='② 通知カード')cards.textContent='② 通知カード';
   if(!panelBindings.get(cards)?.has('click:cards'))bindPanelAction(cards,'click:cards',event=>{
    const create=page.__MUMEI_PROFILE_CARD_CREATE_CARDS_AT_TAP__;if(typeof create!=='function')return;
-   event.preventDefault();event.stopImmediatePropagation();void create();
+   event.preventDefault();event.stopImmediatePropagation();void create({useTappedPosition:true});
   },{capture:true});
  }
  let audit=detail.querySelector('[data-a="check-duplicates"]');

@@ -93,7 +93,7 @@ function create(environment={}){
    task.shown=event=>{if(event.persisted)task.left=true;task.returned()};
    w.addEventListener('focus',task.returned);w.addEventListener('pageshow',task.shown);w.addEventListener('pagehide',task.departed);d.addEventListener('visibilitychange',task.returned);
    const url=new URL('https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-profile-card-likes300-fix-v220.user.js');
-   url.searchParams.set('v',String(options.version||'2.9.77'));url.searchParams.set('ts',String(now()));
+   url.searchParams.set('v',String(options.version||'2.9.78'));url.searchParams.set('ts',String(now()));
    task.handoff=true;
    status(options,'このタブから更新します。更新後は「戻る」で元の下書きへ。編集画面のままなら更新ボタンで適用を確認できます');
    await navigate(url.href);

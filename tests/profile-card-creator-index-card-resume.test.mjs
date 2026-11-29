@@ -6,12 +6,15 @@ import { dependencies, runtime } from './fixtures/profile-card-quality-runtime.m
 
 const path = 'public/note-profile-card-likes300-fix-v220.user.js';
 const current = readFileSync(path, 'utf8');
-let release276;
-try {
-  release276 = execFileSync('git', ['show', '3e843245d31a997da0dc0b612596a823838d70b7:' + path], {
-    encoding: 'utf8', maxBuffer: 3_000_000, stdio: ['ignore', 'pipe', 'ignore'],
-  });
-} catch {}
+function releasedScript(commit) {
+  try {
+    return execFileSync('git', ['show', commit + ':' + path], {
+      encoding: 'utf8', maxBuffer: 3_000_000, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch { return null; }
+}
+const release276 = releasedScript('3e843245d31a997da0dc0b612596a823838d70b7');
+const release277 = releasedScript('7fd98def4689768d2650a79e51aa8e0fadf78337');
 const period = { fromDate: '2026-11-24', toDate: '2026-11-25', articleKey: '', timezone: 'Asia/Tokyo' };
 const manualKey = 'emboriginal';
 const isGenerated = node => node.type === 'embed' && node.attrs.embeddedContentKey !== manualKey;
@@ -186,15 +189,97 @@ test('a missing interior card never advances the checkpoint or consumes authored
   assert.equal(fresh.state.nativeCardRequests.length, 3);
 });
 
+const savedDraftUrl = 'https://note.com/api/v3/notes/naaaaaaaaaaaa?draft=true';
+const readOptions = { credentials: 'include', cache: 'no-store' };
+const stored = async r => (await (await r.page.fetch(savedDraftUrl, readOptions)).json()).data.body;
+
+test('an accepted native save with no cards stored on note stays pending; resume saves the same card in place', { skip: !dependencies }, async t => {
+  const r = await draft(t, current, 3);
+  const original = outsideCards(r.doc());
+  const persistedBeforeCards = await stored(r);
+  const persist = r.page.noteEditor.registerNoteDraft;
+  let saves = 0;
+  r.page.noteEditor.registerNoteDraft = () => { saves++; return { result: true }; };
+  await beginCards(r);
+  assert.equal(saves, 1);
+  assert.equal(await stored(r), persistedBeforeCards, 'the simulated server never received the cards');
+  const failed = r.editor.readRun();
+  assert.equal(failed.stage, 'cards_building');
+  assert.equal(failed.draftSaveState, 'pending');
+  assert.equal(failed.creatorIndexCardSaved?.count ?? 0, 0);
+  assert.equal(failed.cardKeys.length, 1, 'the local conversion still has its own distinct receipt');
+  const first = generated(r.doc())[0];
+  assert.equal(failed.cardKeys[0].key, first.attrs.embeddedContentKey);
+  r.page.noteEditor.registerNoteDraft = persist;
+  await r.core.createCardsAtTap({ resume: true });
+  completed(r, original, [first]);
+  const savedBody = await stored(r);
+  for (const record of r.editor.readRun().cardKeys) assert.ok(savedBody.includes('embedded-content-key="' + record.key + '"'));
+  assert.equal(r.state.nativeCardRequests.length, 3);
+});
+
+for (const invalid of ['another draft', 'wrong source', 'wrong order', 'HTTP 403']) {
+  test('server readback cannot confirm ' + invalid + ' as the final saved card batch', { skip: !dependencies }, async t => {
+    const r = await draft(t, current, 2);
+    const fetch = r.page.fetch.bind(r.page);
+    r.page.fetch = async (...args) => {
+      const response = await fetch(...args);
+      if (generated(r.doc()).length !== 2) return response;
+      if (invalid === 'HTTP 403') return { ok: false, status: 403, json: async () => ({ error: 'no access' }) };
+      const payload = await response.json();
+      if (invalid === 'another draft') payload.data.key = 'nffffffffffff';
+      else {
+        const template = r.c.document.createElement('template');
+        template.innerHTML = payload.data.body;
+        const cards = [...template.content.querySelectorAll('figure[embedded-content-key]')].filter(el => el.getAttribute('embedded-content-key') !== manualKey);
+        assert.equal(cards.length, 2);
+        if (invalid === 'wrong source') {
+          cards[1].setAttribute('data-src', 'https://note.com/other/n/n000000000012');
+          cards[1].setAttribute('data-identifier', 'n000000000012');
+        } else cards[0].before(cards[1]);
+        payload.data.body = template.innerHTML;
+      }
+      return { ...response, json: async () => payload };
+    };
+    await beginCards(r);
+    const run = r.editor.readRun();
+    assert.equal(run.stage, 'cards_building', r.state.statuses.at(-1)?.text);
+    assert.equal(run.draftSaveState, 'pending');
+    assert.equal(run.creatorIndexCardSaved?.count, 1);
+    assert.equal(generated(r.doc()).length, 2, 'retain both native cards in the editor for recovery');
+    assert.equal(r.state.nativeCardRequests.length, 2);
+  });
+}
+
+test('upgrading a partially pasted v2.9.77 draft verifies the surviving prefix before requesting another card', { skip: !dependencies || !release277 }, async t => {
+  const old = await draft(t, release277, 4);
+  const snapshots = watchNativeCards(old, 2);
+  await beginCards(old);
+  const saved = old.editor.readRun().creatorIndexCardSaved;
+  assert.equal(saved.count, 1);
+  assert.equal(saved.proof, undefined);
+  const r = await reopen(t, old, snapshots[2]);
+  const reads = [], fetch = r.page.fetch.bind(r.page);
+  r.page.fetch = (...args) => {
+    reads.push(r.state.nativeCardRequests.length);
+    return fetch(...args);
+  };
+  await r.core.createCardsAtTap({ resume: true });
+  completed(r, outsideCards(snapshots[0]), generated(snapshots[2]));
+  assert.equal(reads[0], 2, 'before the third native conversion, independently read back the two surviving cards');
+  assert.equal(r.editor.readRun().creatorIndexCardSaved.proof, 'draft-readback-v1');
+});
+
 test('a long notification run saves verified native cards at the first checkpoint and periodically before completion', { skip: !dependencies }, async t => {
   const r = await draft(t, current, 12);
   const before = outsideCards(r.doc()), saves = [];
+  const persist = r.page.noteEditor.registerNoteDraft;
   r.page.noteEditor.registerNoteDraft = () => {
     const cards = generated(r.doc()), run = r.editor.readRun();
     assert.equal(run.pendingCard, null);
     assert.deepEqual(cards.map(node => node.attrs.embeddedContentKey), Array.from(run.cardKeys, rec => rec.key));
     saves.push(cards.length);
-    return true;
+    return persist('manual');
   };
   await beginCards(r);
   completed(r, before);
@@ -220,10 +305,11 @@ test('another native card with the same URL cannot take over the missing publish
 test('when the page backgrounds or a minute elapses, the next verified card is saved without another tap', { skip: !dependencies }, async t => {
   const r = await draft(t, current, 7);
   const saves = [];
+  const persist = r.page.noteEditor.registerNoteDraft;
   r.page.noteEditor.registerNoteDraft = () => {
     assert.equal(r.editor.readRun().pendingCard, null);
     saves.push(generated(r.doc()).length);
-    return true;
+    return persist('manual');
   };
   const visibility = new EventTarget();
   r.c.document.addEventListener = visibility.addEventListener.bind(visibility);
@@ -256,6 +342,7 @@ test('when the page backgrounds or a minute elapses, the next verified card is s
   assert.equal(wasHidden, true);
   assert.ok(saves.includes(3), `verified hidden card missing from saves ${saves}`);
   assert.ok(saves.includes(5), `timed checkpoint missing from saves ${saves}`);
+  assert.ok(r.state.waits.every(ms => ms < 60000), 'elapsed active work triggers a save without a fixed one-minute rest');
   assert.equal(saves.at(-1), 7);
 });
 
@@ -351,6 +438,7 @@ for (const mutation of ['assign native IDs', 'change paragraph alignment', 'assi
     const r = await draft(t, current, 3, { editorSchema: noteIdSchema() });
     const original = outsideCards(r.doc());
     let serial = 0, changed = false;
+    const persist = r.page.noteEditor.registerNoteDraft;
     r.page.noteEditor.registerNoteDraft = () => {
       const tr = r.view.state.tr;
       r.view.state.doc.forEach((node, pos) => {
@@ -364,7 +452,7 @@ for (const mutation of ['assign native IDs', 'change paragraph alignment', 'assi
         tr.setNodeMarkup(pos, undefined, attrs);
       });
       if (tr.steps.length) r.view.dispatch(tr);
-      return true;
+      return persist('manual');
     };
     await beginCards(r);
     const run = r.editor.readRun();
@@ -389,3 +477,245 @@ for (const mutation of ['assign native IDs', 'change paragraph alignment', 'assi
     }
   });
 }
+
+const skipLegacyCards = !dependencies || !release276 || !release277 ? 'Requires the v2.9.76 and v2.9.77 releases and ProseMirror fixtures' : false;
+
+async function legacyCardStop(t, partial = false) {
+  // Both attempts use the released v2.9.76. Note first reopens at one saved
+  // card while the userscript still remembers three acknowledged conversions.
+  const original = await draft(t, release276);
+  const docs = watchNativeCards(original, 3);
+  await beginCards(original);
+  assert.equal(original.editor.readRun().cardKeys.length, 3);
+  const retry = await reopen(t, original, docs[1], release276);
+  if (partial) watchNativeCards(retry, 5);
+  await retry.core.createCardsAtTap({ resume: true });
+  const run = retry.editor.readRun(), urls = Array.from(run.rows, row => row.url);
+  const oldSequence = [urls[0], urls[1], urls[2], urls[1], urls[2], ...(partial ? [] : [urls[3]])];
+  assert.deepEqual(Array.from(run.cardKeys, record => record.url), oldSequence);
+  assert.equal(run.stage, partial ? 'cards_building' : 'complete');
+  const body = retry.doc();
+  assert.deepEqual(generated(body).map(node => node.attrs.src), urls.slice(0, partial ? 3 : 4));
+  const held = await reopen(t, retry, body, release277);
+  await held.core.createCardsAtTap({ resume: true });
+  assert.match(held.state.statuses.at(-1)?.text, /通知カードの再開：作成記録と掲載順が一致しません/);
+  assert.deepEqual(held.doc(), body);
+  assert.equal(held.state.nativeCardRequests.length, oldSequence.length);
+  return { held, body, originalBody: outsideCards(docs[0]) };
+}
+
+for (const partial of [false, true]) {
+  test('a genuine v2.9.76 journal blocked by v2.9.77 resumes from its ' + (partial ? 'partial' : 'complete') + ' live prefix', { skip: skipLegacyCards }, async t => {
+    const { held, body, originalBody } = await legacyCardStop(t, partial);
+    const before = [...held.state.nativeCardRequests], cards = generated(body);
+    const candidate = await reopen(t, held, body);
+    await candidate.core.createCardsAtTap({ resume: true });
+    completed(candidate, originalBody, cards);
+    assert.notEqual(candidate.state.statuses.at(-1)?.bad, true);
+    const finalUrl = candidate.editor.readRun().rows[3].url;
+    assert.deepEqual(candidate.state.nativeCardRequests.slice(before.length), partial ? [finalUrl] : []);
+    if (!partial) assert.deepEqual(candidate.doc(), body, 'the complete note needs only a journal repair');
+    const requests = [...candidate.state.nativeCardRequests], done = candidate.doc();
+    const again = await reopen(t, candidate, done);
+    await again.core.createCardsAtTap({ resume: true });
+    completed(again, originalBody, generated(done));
+    assert.deepEqual(again.doc(), done);
+    assert.deepEqual(again.state.nativeCardRequests, requests);
+  });
+}
+
+test('out-of-order legacy records may be sorted only by verified live card keys and article URLs', { skip: skipLegacyCards }, async t => {
+  const { held, body, originalBody } = await legacyCardStop(t);
+  const stale = held.editor.readRun();
+  const records = generated(body).map(node => stale.cardKeys.find(record => record.key === node.attrs.embeddedContentKey));
+  const shuffled = [records[2], records[0], records[3], records[1]];
+  held.editor.writeRun({ ...stale, cardKeys: shuffled });
+  const candidate = await reopen(t, held, body);
+  const before = [...candidate.state.nativeCardRequests];
+  await candidate.core.createCardsAtTap({ resume: true });
+  completed(candidate, originalBody, generated(body));
+  assert.notEqual(candidate.state.statuses.at(-1)?.bad, true);
+  assert.deepEqual(candidate.doc(), body);
+  assert.deepEqual(candidate.state.nativeCardRequests, before);
+});
+
+for (const damage of ['unknown native key', 'foreign target of a stale key', 'reordered live cards', 'two visible native keys for one article']) {
+  test('legacy journal repair preserves the draft and holds on ' + damage, { skip: skipLegacyCards }, async t => {
+    const { held, body } = await legacyCardStop(t, true);
+    const edited = structuredClone(body), cards = generated(edited), journal = held.editor.readRun();
+    const oldSecond = journal.cardKeys[1];
+    assert.equal(oldSecond.url, cards[1].attrs.src);
+    assert.notEqual(oldSecond.key, cards[1].attrs.embeddedContentKey);
+    if (damage === 'unknown native key') {
+      cards[1].attrs.embeddedContentKey = 'embmanuallyrecreated';
+    } else if (damage === 'foreign target of a stale key') {
+      edited.content.push({ type: 'embed', attrs: { ...cards[1].attrs, embeddedContentKey: oldSecond.key, src: 'https://note.com/another/n/nffffffffffff' } });
+    } else if (damage === 'reordered live cards') {
+      const pos = edited.content.indexOf(cards[1]);
+      edited.content.splice(pos, 2, cards[2], cards[1]);
+    } else {
+      const duplicate = { type: 'embed', attrs: { ...cards[1].attrs, embeddedContentKey: oldSecond.key } };
+      edited.content.splice(edited.content.indexOf(cards[1]), 0, duplicate);
+    }
+    const candidate = await reopen(t, held, edited);
+    const before = [...candidate.state.nativeCardRequests], keys = JSON.parse(JSON.stringify(journal.cardKeys));
+    await candidate.core.createCardsAtTap({ resume: true });
+    assert.equal(candidate.state.statuses.at(-1)?.bad, true);
+    assert.deepEqual(candidate.doc(), edited, 'no change to any user-authored or generated block');
+    assert.deepEqual(JSON.parse(JSON.stringify(candidate.editor.readRun().cardKeys)), keys, 'no partial repair');
+    assert.deepEqual(candidate.state.nativeCardRequests, before);
+  });
+}
+
+test('native note embed URLs retain their exact keys and DOM when a complete legacy journal is repaired', { skip: skipLegacyCards }, async t => {
+  const { held, body } = await legacyCardStop(t);
+  const restored = structuredClone(body), cards = generated(restored);
+  for (const card of cards) {
+    const articleKey = new URL(card.attrs.src).pathname.split('/').at(-1);
+    card.attrs.src = 'https://note.com/embed/notes/' + articleKey;
+  }
+  const candidate = await reopen(t, held, restored), requests = [...candidate.state.nativeCardRequests];
+  await candidate.core.createCardsAtTap({ resume: true });
+  const run = candidate.editor.readRun();
+  assert.notEqual(candidate.state.statuses.at(-1)?.bad, true, candidate.state.statuses.at(-1)?.text);
+  assert.equal(run.stage, 'complete');
+  assert.deepEqual(Array.from(run.cardKeys, rec => rec.key), cards.map(card => card.attrs.embeddedContentKey));
+  assert.deepEqual(Array.from(run.cardKeys, rec => rec.url), Array.from(run.rows, row => row.url));
+  assert.deepEqual(candidate.doc(), restored);
+  assert.deepEqual(candidate.state.nativeCardRequests, requests);
+});
+
+test('a confirmed receipt for the older duplicate cannot be silently replaced by its newer live key', { skip: skipLegacyCards }, async t => {
+  const { held, body } = await legacyCardStop(t, true);
+  const old = held.editor.readRun(), acknowledged = { count: 2, key: old.cardKeys[1].key, at: old.updatedAt };
+  assert.notEqual(acknowledged.key, generated(body)[1].attrs.embeddedContentKey);
+  held.editor.writeRun({ ...old, creatorIndexCardSaved: acknowledged });
+  const candidate = await reopen(t, held, body), before = [...candidate.state.nativeCardRequests];
+  await candidate.core.createCardsAtTap({ resume: true });
+  assert.equal(candidate.state.statuses.at(-1)?.bad, true);
+  const run = candidate.editor.readRun();
+  assert.deepEqual(Array.from(run.cardKeys, rec => rec.key), Array.from(old.cardKeys, rec => rec.key));
+  assert.deepEqual(JSON.parse(JSON.stringify(run.creatorIndexCardSaved)), acknowledged);
+  assert.deepEqual(candidate.doc(), body);
+  assert.deepEqual(candidate.state.nativeCardRequests, before);
+});
+
+test('all former v2.9.76 cards absent requires a fresh card placement and respects the chosen authored boundary', { skip: skipLegacyCards }, async t => {
+  const { held, body } = await legacyCardStop(t);
+  const imageDraft = { ...body, content: outsideCards(body) };
+  const candidate = await reopen(t, held, imageDraft);
+  const before = [...candidate.state.nativeCardRequests];
+  await candidate.core.createCardsAtTap({ resume: true });
+  assert.equal(candidate.state.statuses.at(-1)?.bad, true, 'automatic resume has no fresh placement');
+  assert.deepEqual(candidate.doc(), imageDraft);
+  assert.deepEqual(candidate.state.nativeCardRequests, before);
+
+  const view = candidate.view, doc = view.state.doc, tail = '著者が残した終わりの文章';
+  let pos = null;
+  doc.forEach((node, at) => { if (node.textContent === tail) pos = at; });
+  const index = imageDraft.content.findIndex(node => node.content?.[0]?.text === tail);
+  assert.ok(pos > doc.firstChild.nodeSize && index > 1, 'test a new boundary other than the old card anchor');
+  await candidate.core.createCardsAtTap({ clickedAnchor: { view, doc, pos } });
+  const run = candidate.editor.readRun(), result = candidate.doc(), cards = generated(result);
+  assert.notEqual(candidate.state.statuses.at(-1)?.bad, true, candidate.state.statuses.at(-1)?.text);
+  assert.equal(run.stage, 'complete');
+  assert.deepEqual(candidate.state.nativeCardRequests.slice(before.length), Array.from(run.rows, row => row.url));
+  assert.deepEqual(cards.map(node => node.attrs.src), Array.from(run.rows, row => row.url));
+  assert.deepEqual(Array.from(run.cardKeys, rec => rec.key), cards.map(node => node.attrs.embeddedContentKey));
+  assert.deepEqual(result.content.slice(index, index + cards.length), cards);
+  assert.deepEqual(outsideCards(result), imageDraft.content);
+  const again = await reopen(t, candidate, result);
+  await again.core.createCardsAtTap({ resume: true });
+  assert.deepEqual(again.state.nativeCardRequests, candidate.state.nativeCardRequests);
+  assert.deepEqual(again.doc(), result);
+});
+
+for (const count of [3, 4]) {
+  test('an explicit fresh placement restores ' + count + ' v2.9.77 native records from zero visible cards without resending them', { skip: !dependencies || !release277 }, async t => {
+    const old = await draft(t, release277, 4);
+    const docs = watchNativeCards(old, count < 4 ? count : 0);
+    await beginCards(old);
+    const oldRun = old.editor.readRun(), recorded = generated(docs[count]);
+    assert.equal(oldRun.stage, count === 4 ? 'complete' : 'cards_building');
+    assert.equal(oldRun.cardKeys.length, count);
+    assert.equal(oldRun.creatorIndexCardSaved.proof, undefined);
+    assert.deepEqual(Array.from(oldRun.cardKeys, rec => JSON.parse(JSON.stringify(rec.nativeNode))), recorded);
+    const imageOnly = structuredClone(docs[0]);
+    imageOnly.content.splice(1, 0, JSON.parse(JSON.stringify(old.para('前回の挿入位置で書き足した本文').toJSON())));
+    const candidate = await reopen(t, old, imageOnly), before = [...candidate.state.nativeCardRequests];
+    await candidate.core.createCardsAtTap({ resume: true });
+    assert.equal(candidate.state.statuses.at(-1)?.bad, true, 'an automatic resume cannot move old saved cards');
+    assert.deepEqual(candidate.doc(), imageOnly);
+    assert.deepEqual(candidate.state.nativeCardRequests, before);
+
+    const view = candidate.view, doc = view.state.doc, tail = '著者が残した終わりの文章';
+    let pos;
+    doc.forEach((node, at) => { if (node.textContent === tail) pos = at; });
+    const index = imageOnly.content.findIndex(node => node.content?.[0]?.text === tail);
+    assert.ok(index > 1 && pos > oldRun.cardAnchorPos, 'choose a new paragraph outside the lost group');
+    await candidate.core.createCardsAtTap({ clickedAnchor: { view, doc, pos } });
+    const run = candidate.editor.readRun(), body = candidate.doc(), cards = generated(body);
+    assert.notEqual(candidate.state.statuses.at(-1)?.bad, true, candidate.state.statuses.at(-1)?.text);
+    assert.equal(run.stage, 'complete');
+    const urls = Array.from(run.rows, row => row.url);
+    assert.deepEqual(candidate.state.nativeCardRequests.slice(before.length), urls.slice(count));
+    assert.deepEqual(cards.slice(0, count), recorded, 'reuse the exact old native nodes and opaque keys');
+    assert.deepEqual(body.content.slice(index, index + cards.length), cards);
+    assert.deepEqual(outsideCards(body), imageOnly.content);
+    assert.deepEqual(Array.from(run.cardKeys, rec => rec.key), cards.map(node => node.attrs.embeddedContentKey));
+    assert.deepEqual(cards.map(node => node.attrs.src), urls);
+    assert.equal(run.creatorIndexCardSaved.proof, 'draft-readback-v1');
+    assert.equal(run.creatorIndexCardSaved.count, urls.length);
+    assert.equal(candidate.state.serial, 4);
+    const again = await reopen(t, candidate, body);
+    await again.core.createCardsAtTap({ resume: true });
+    assert.deepEqual(again.doc(), body);
+    assert.deepEqual(again.state.nativeCardRequests, candidate.state.nativeCardRequests);
+  });
+}
+
+test('a fresh native card placement cannot override a real complete server readback whose cards are missing', { skip: !dependencies }, async t => {
+  const verified = await draft(t, current);
+  const imageOnly = verified.doc();
+  await beginCards(verified);
+  const proof = verified.editor.readRun().creatorIndexCardSaved;
+  assert.equal(proof.proof, 'draft-readback-v1');
+  assert.equal(proof.count, 4);
+  const candidate = await reopen(t, verified, imageOnly), before = [...candidate.state.nativeCardRequests];
+  await beginCards(candidate);
+  assert.equal(candidate.state.statuses.at(-1)?.bad, true);
+  assert.deepEqual(candidate.doc(), imageOnly);
+  assert.deepEqual(candidate.state.nativeCardRequests, before);
+  assert.deepEqual(JSON.parse(JSON.stringify(candidate.editor.readRun().creatorIndexCardSaved)), JSON.parse(JSON.stringify(proof)));
+});
+
+test('two legacy native attempts before the last divider preserve the currently visible card keys', { skip: skipLegacyCards }, async t => {
+  const old = await draft(t, release276);
+  const docs = watchNativeCards(old, 3);
+  let end;
+  old.view.state.doc.forEach((node, pos) => { if (node.type.name === 'image') end = pos + node.nodeSize; });
+  await old.core.createCardsAtTap({ clickedAnchor: { view: old.view, doc: old.view.state.doc, pos: end } });
+  assert.equal(old.editor.readRun().cardKeys.length, 3, old.state.statuses.at(-1)?.text);
+  const retry = await reopen(t, old, docs[0], release276);
+  await retry.core.createCardsAtTap({ resume: true });
+  const run = retry.editor.readRun(), urls = Array.from(run.rows, row => row.url);
+  assert.deepEqual(Array.from(run.cardKeys, rec => rec.url), [...urls.slice(0, 3), ...urls]);
+  const body = retry.doc(), before = generated(body), types = body.content.map(node => node.type);
+  const image = types.lastIndexOf('image');
+  assert.deepEqual(types.slice(image, image + 6), ['image', 'embed', 'embed', 'embed', 'embed', 'horizontal_rule']);
+  const held = await reopen(t, retry, body, release277);
+  await held.core.createCardsAtTap({ resume: true });
+  assert.match(held.state.statuses.at(-1)?.text, /区切り線/);
+  assert.deepEqual(held.doc(), body);
+  const candidate = await reopen(t, held, body);
+  await candidate.core.createCardsAtTap({ resume: true });
+  assert.notEqual(candidate.state.statuses.at(-1)?.bad, true, candidate.state.statuses.at(-1)?.text);
+  const result = candidate.editor.readRun(), repaired = candidate.doc();
+  assert.equal(result.stage, 'complete');
+  assert.deepEqual(Array.from(result.cardKeys, rec => rec.url), urls);
+  assert.deepEqual(Array.from(result.cardKeys, rec => rec.key), before.map(node => node.attrs.embeddedContentKey));
+  assert.deepEqual(generated(repaired), before);
+  assert.deepEqual(outsideCards(repaired), outsideCards(docs[0]));
+  assert.deepEqual(repaired.content.slice(image, image + 6).map(node => node.type), ['image', 'horizontal_rule', 'embed', 'embed', 'embed', 'embed']);
+  assert.deepEqual(candidate.state.nativeCardRequests, held.state.nativeCardRequests);
+});
