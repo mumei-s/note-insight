@@ -960,3 +960,317 @@ for (const conflict of ['', 'duplicate key', 'wrong service', 'wrong iframe targ
     assert.deepEqual(fresh.state.nativeCardRequests.slice(before.length), [run.rows[3].url]);
   });
 }
+
+const release279 = releasedScript('0f744d1624f8a86e0d71f9edaca41ad2e1ac384e');
+const skipRollback = !dependencies || !release279;
+
+async function partiallyCertified279(t) {
+  const r = await draft(t, release279, 4);
+  withCardLock(r);
+  const snapshots = watchNativeCards(r, 0, count => {
+    if (count === 3) r.state.clock += 61000;
+  });
+  r.core.patch(`const savePrefixBeforeInterruption = saveCreatorCardPrefix;
+    saveCreatorCardPrefix = async (...args) => {
+      const saved = await savePrefixBeforeInterruption(...args);
+      if (args[2] === 3) throw Error('renderer terminated after three saved cards');
+      return saved;
+    };`);
+  await beginCards(r);
+  const run = r.editor.readRun();
+  assert.equal(run.stage, 'cards_building');
+  assert.equal(run.creatorIndexCardSaved.proof, 'draft-readback-v1');
+  assert.equal(run.creatorIndexCardSaved.count, 3);
+  assert.ok(run.cardKeys.every(rec => !rec.nativeNode), 'actual .79 compacts its confirmed cards');
+  return { r, snapshots };
+}
+
+function noteEmbedMetadata(record) {
+  const identifier = record.url.split('/').at(-1);
+  return { key: record.key, url: record.url, identifier, service: 'note',
+    html_for_embed: '<iframe class="note-embed" height="227" scrolling="no" src="https://note.com/embed/notes/' + identifier + '"></iframe>' };
+}
+
+function remoteDraft(r, alter) {
+  const read = r.page.fetch.bind(r.page);
+  r.page.fetch = async (...args) => {
+    const response = await read(...args);
+    const payload = await response.json();
+    const template = r.c.document.createElement('template');
+    template.innerHTML = payload.data.body;
+    payload.data.embedded_contents = Array.from(template.content.querySelectorAll('figure[embedded-service="note"]'), figure =>
+      noteEmbedMetadata({ key: figure.getAttribute('embedded-content-key'), url: figure.getAttribute('data-src') }));
+    await alter(payload.data, args);
+    return { ...response, json: async () => payload };
+  };
+}
+
+async function resumeFromPanel(r) {
+  withCardLock(r);
+  await r.editor.patch('resumeFixed300()');
+}
+
+test('v2.9.79 partial confirmed prefix lost one card; an authenticated orphan restores its old key and submits only the remaining creator', { skip: skipRollback }, async t => {
+  const { r, snapshots } = await partiallyCertified279(t);
+  const saved = snapshots[2], records = r.editor.readRun().cardKeys;
+  const old = await reopen(t, r, saved, release279);
+  await resumeFromPanel(old);
+  assert.match(old.state.statuses.at(-1).text, /保存後に本文のカードが変更されています.*下書きで確認済み 3件/);
+  assert.deepEqual(old.doc(), saved);
+  const fresh = await reopen(t, old, saved);
+  remoteDraft(fresh, draft => { draft.embedded_contents = records.map(noteEmbedMetadata); });
+  const before = fresh.state.nativeCardRequests.length;
+  await resumeFromPanel(fresh);
+  const run = fresh.editor.readRun(), cards = generated(fresh.doc());
+  completed(fresh, outsideCards(saved), generated(saved));
+  assert.equal(cards[2].attrs.embeddedContentKey, records[2].key);
+  assert.deepEqual(fresh.state.nativeCardRequests.slice(before), [run.rows[3].url]);
+  assert.equal(run.creatorIndexCardSaved.count, 4);
+});
+
+for (const defect of ['interior deletion', 'a different native key', 'manual prose in the gap', 'remote prose changed', 'missing metadata list', 'HTTP 503', 'edit during readback']) {
+  test('certified partial rollback keeps the original draft and proof on ' + defect, { skip: skipRollback }, async t => {
+    const { r, snapshots } = await partiallyCertified279(t);
+    const visible = structuredClone(defect === 'interior deletion' ? snapshots[3] : snapshots[2]);
+    if (defect === 'interior deletion') visible.content.splice(visible.content.indexOf(generated(visible)[1]), 1);
+    if (defect === 'a different native key') generated(visible)[1].attrs.embeddedContentKey = 'embmanualreplacement';
+    if (defect === 'manual prose in the gap') visible.content.splice(visible.content.indexOf(generated(visible)[1]) + 1, 0, r.para('ここには著者が文章を追加しました。').toJSON());
+    const fresh = await reopen(t, r, visible);
+    const saved = JSON.parse(JSON.stringify(fresh.editor.readRun().creatorIndexCardSaved));
+    const before = [...fresh.state.nativeCardRequests];
+    let expected = visible, reads = 0;
+    if (defect === 'HTTP 503') fresh.page.fetch = async () => { reads++; return { ok: false, status: 503 }; };
+    else remoteDraft(fresh, data => {
+      reads++;
+      if (defect === 'missing metadata list') delete data.embedded_contents;
+      if (defect === 'remote prose changed') data.body = data.body.replace('元の文章です。', '別のタブで書き加えた文章。');
+      if (defect === 'edit during readback' && reads === 1) {
+        fresh.view.dispatch(fresh.view.state.tr.insert(fresh.view.state.doc.content.size, fresh.para('照合中に著者が追記しました。')));
+        expected = fresh.doc();
+      }
+    });
+    await resumeFromPanel(fresh);
+    assert.equal(fresh.state.statuses.at(-1).bad, true, fresh.state.statuses.at(-1).text);
+    if (['HTTP 503', 'remote prose changed', 'edit during readback'].includes(defect)) assert.ok(reads);
+    assert.deepEqual(fresh.doc(), expected);
+    assert.deepEqual(fresh.state.nativeCardRequests, before);
+    assert.deepEqual(JSON.parse(JSON.stringify(fresh.editor.readRun().creatorIndexCardSaved)), saved);
+  });
+}
+
+// Exercise the observed counter with .79's real save/readback and compaction,
+// without repeatedly rendering hundreds of irrelevant image assets in a unit test.
+test('229 certified on v2.9.79, 228 retained in note: Resume preserves 228 IDs and finishes 230 once', { skip: skipRollback }, async t => {
+  const r = await runtime({ moduleCode: release279, count: 2 });
+  t.after(() => r.close());
+  await r.normal();
+  const base = r.editor.readRun();
+  const rows = Array.from({ length: 230 }, (_, index) => {
+    const key = 'n' + (1000 + index).toString(16).padStart(12, '0'), urlname = 'person_' + index;
+    return { key, urlname, creator: urlname, url: 'https://note.com/' + urlname + '/n/' + key, index: index + 1 };
+  });
+  const records = rows.slice(0, 229).map((row, index) => {
+    const key = 'embcertified' + index;
+    const node = r.schema.nodes.embed.create({ embeddedContentKey: key, src: row.url, htmlForEmbed: '<div class="note-embed"></div>' });
+    return { url: row.url, key, creator: row.creator, nativeNode: node.toJSON() };
+  });
+  const doc = r.view.state.doc, pos = doc.firstChild.nodeSize;
+  const origin = { pos, before: doc.firstChild.toJSON(), after: doc.child(1).toJSON() };
+  r.view.dispatch(r.view.state.tr.insert(pos, records.map(rec => r.schema.nodeFromJSON(rec.nativeNode))));
+  r.editor.writeRun({ ...base, rows, count: rows.length, stage: 'cards_building', creatorIndexCardOrigin: origin, cardAnchorPos: pos, cardKeys: records });
+  await r.core.patch('saveCreatorCardPrefix(view,readRun(),229,"229枚目を下書き保存")');
+  const certified = r.editor.readRun();
+  assert.equal(certified.creatorIndexCardSaved.count, 229);
+  assert.ok(certified.cardKeys.every(entry => !entry.nativeNode));
+  const rollback = r.doc();
+  const lost = rollback.content.findIndex(node => node.attrs?.embeddedContentKey === records[228].key);
+  rollback.content.splice(lost, 1);
+  const old = await reopen(t, r, rollback, release279);
+  await resumeFromPanel(old);
+  assert.match(old.state.statuses.at(-1).text, /保存後に本文のカードが変更されています.*下書きで確認済み 229件/);
+  const fresh = await reopen(t, old, rollback);
+  remoteDraft(fresh, data => { data.embedded_contents = [noteEmbedMetadata(records[228])]; });
+  const originalCards = rollback.content.filter(node => node.type === 'embed');
+  const before = [...fresh.state.nativeCardRequests];
+  await resumeFromPanel(fresh);
+  const result = fresh.editor.readRun(), after = fresh.doc().content.filter(node => node.type === 'embed');
+  assert.equal(result.stage, 'complete', fresh.state.statuses.at(-1).text);
+  assert.equal(result.creatorIndexCardSaved.count, 230);
+  assert.deepEqual(after.slice(0, 228), originalCards);
+  assert.equal(after[228].attrs.embeddedContentKey, records[228].key);
+  assert.deepEqual(after.map(node => node.attrs.src), rows.map(row => row.url));
+  assert.deepEqual(fresh.doc().content.filter(node => node.type !== 'embed'), rollback.content.filter(node => node.type !== 'embed'));
+  assert.deepEqual(fresh.state.nativeCardRequests.slice(before.length), [rows[229].url]);
+});
+
+test('when note still has the certified third card, a stale two-card editor restores it before its first write', { skip: skipRollback }, async t => {
+  const { r, snapshots } = await partiallyCertified279(t);
+  const serverBody = await stored(r), original = generated(snapshots[3]);
+  const records = Array.from(r.editor.readRun().cardKeys);
+  const fresh = await reopen(t, r, snapshots[2]);
+  const persist = fresh.page.noteEditor.registerNoteDraft;
+  let savedOnce = false;
+  fresh.page.noteEditor.registerNoteDraft = mode => {
+    const cards = generated(fresh.doc());
+    assert.ok(cards.length >= 3, 'the stale editor must not save its shorter body over the authenticated draft');
+    assert.equal(cards[2].attrs.embeddedContentKey, records[2].key);
+    savedOnce = true;
+    return persist(mode);
+  };
+  remoteDraft(fresh, data => {
+    if (!savedOnce) data.body = serverBody.replace('元の文章です。', '<span>元の</span><span>文章です。</span>');
+    data.embedded_contents = records.map(noteEmbedMetadata);
+  });
+  const before = [...fresh.state.nativeCardRequests];
+  await resumeFromPanel(fresh);
+  const run = fresh.editor.readRun(), cards = generated(fresh.doc());
+  completed(fresh, outsideCards(snapshots[2]), original.slice(0, 2));
+  assert.equal(cards[2].attrs.embeddedContentKey, original[2].attrs.embeddedContentKey);
+  assert.equal(savedOnce, true);
+  assert.deepEqual(fresh.state.nativeCardRequests.slice(before.length), [run.rows[3].url]);
+});
+
+test('a confirmed card absent on note and from receipts is recreated only after rechecking the retained prefix; a second cold Resume is idempotent', { skip: skipRollback }, async t => {
+  const { r, snapshots } = await partiallyCertified279(t);
+  const fresh = await reopen(t, r, snapshots[2]), seen = [...fresh.state.nativeCardRequests];
+  let checked = false;
+  remoteDraft(fresh, () => { checked = true; });
+  fresh.c.confirmFreshCheck = () => assert.ok(checked, 'verify the current server copy before any native conversion');
+  fresh.core.patch(`const originalNative = noteUrlCommandFactory;
+    noteUrlCommandFactory = () => (...args) => { confirmFreshCheck(); return originalNative()(...args); };`);
+  await resumeFromPanel(fresh);
+  const run = fresh.editor.readRun();
+  completed(fresh, outsideCards(snapshots[2]), generated(snapshots[2]));
+  assert.deepEqual(fresh.state.nativeCardRequests.slice(seen.length), [run.rows[2].url, run.rows[3].url]);
+  assert.equal(run.creatorIndexCardSaved.count, 4);
+  const body = fresh.doc(), count = fresh.state.nativeCardRequests.length;
+  const again = await reopen(t, fresh, body);
+  await resumeFromPanel(again);
+  assert.equal(again.editor.readRun().stage, 'complete');
+  assert.deepEqual(again.doc(), body);
+  assert.equal(again.state.nativeCardRequests.length, count);
+});
+
+test('if a rolled-back compact card precedes a newer locally backed card, Resume keeps the later native ID', { skip: skipRollback }, async t => {
+  const old = await draft(t, release279, 5);
+  withCardLock(old);
+  const snapshots = watchNativeCards(old, 4, n => { if (n === 3) old.state.clock += 61000; });
+  await beginCards(old);
+  const receipts = old.editor.readRun().cardKeys;
+  assert.equal(receipts.length, 4);
+  assert.equal(old.editor.readRun().creatorIndexCardSaved.count, 3);
+  assert.ok(!receipts[2].nativeNode && receipts[3].nativeNode);
+  const fresh = await reopen(t, old, snapshots[2]), before = [...fresh.state.nativeCardRequests];
+  remoteDraft(fresh, () => {});
+  await resumeFromPanel(fresh);
+  const run = fresh.editor.readRun(), actual = generated(fresh.doc());
+  completed(fresh, outsideCards(snapshots[2]), generated(snapshots[2]));
+  assert.equal(actual[3].attrs.embeddedContentKey, receipts[3].key);
+  assert.deepEqual(fresh.state.nativeCardRequests.slice(before.length), [run.rows[2].url, run.rows[4].url]);
+});
+
+test('a second renderer crash after recreating the gap keeps both the new receipt and the later original receipt', { skip: skipRollback }, async t => {
+  const old = await draft(t, release279, 5);
+  withCardLock(old);
+  const docs = watchNativeCards(old, 4, n => { if (n === 3) old.state.clock += 61000; });
+  await beginCards(old);
+  const oldLaterKey = old.editor.readRun().cardKeys[3].key;
+  const fresh = await reopen(t, old, docs[2]), requests = [...fresh.state.nativeCardRequests];
+  remoteDraft(fresh, () => {});
+  afterVerifiedCard(fresh, 3, () => { throw Error('second renderer exit before restored gap reaches note'); });
+  await resumeFromPanel(fresh);
+  const interrupted = fresh.editor.readRun(), gap = interrupted.cardKeys[2];
+  assert.equal(interrupted.creatorIndexCardSaved.count, 2);
+  assert.equal(interrupted.creatorIndexCardSaved.key, interrupted.cardKeys[1].key);
+  assert.equal(interrupted.stage, 'cards_building');
+  assert.ok(gap.nativeNode);
+  assert.deepEqual(fresh.state.nativeCardRequests.slice(requests.length), [gap.url]);
+  const resumed = await reopen(t, fresh, docs[2]);
+  await resumeFromPanel(resumed);
+  const result = resumed.editor.readRun(), cards = generated(resumed.doc());
+  completed(resumed, outsideCards(docs[2]), generated(docs[2]));
+  assert.equal(cards[2].attrs.embeddedContentKey, gap.key);
+  assert.equal(cards[3].attrs.embeddedContentKey, oldLaterKey);
+  assert.deepEqual(resumed.state.nativeCardRequests.slice(requests.length), [gap.url, result.rows[4].url]);
+});
+
+for (const change of ['same-text link in prose', 'same-text bold in prose', 'foreign image link', 'duplicate server card', 'stored card moved']) {
+  test('newer server-owned ' + change + ' prevents overwriting it with the shorter editor', { skip: skipRollback }, async t => {
+    const { r, snapshots } = await partiallyCertified279(t);
+    const serverBody = await stored(r), receipt = r.editor.readRun().cardKeys[2];
+    const fresh = await reopen(t, r, snapshots[2]), requests = [...fresh.state.nativeCardRequests], saves = fresh.state.saves;
+    remoteDraft(fresh, data => {
+      const template = fresh.c.document.createElement('template');
+      template.innerHTML = serverBody;
+      const card = template.content.querySelector('[embedded-content-key="' + receipt.key + '"]');
+      if (change === 'same-text link in prose') {
+        const p = template.content.firstElementChild;
+        p.innerHTML = '<a href="https://note.com/edited-link">' + p.textContent + '</a>';
+      } else if (change === 'same-text bold in prose') {
+        const p = template.content.firstElementChild;
+        p.innerHTML = '<strong>' + p.textContent + '</strong>';
+      } else if (change === 'foreign image link') {
+        template.content.querySelector('figure a').href = 'https://note.com/edited-image';
+      } else if (change === 'duplicate server card') {
+        card.after(card.cloneNode(true));
+      } else template.content.append(card);
+      data.body = template.innerHTML;
+      data.embedded_contents = [noteEmbedMetadata(receipt)];
+    });
+    await resumeFromPanel(fresh);
+    assert.equal(fresh.state.statuses.at(-1).bad, true);
+    assert.equal(fresh.state.saves, saves);
+    assert.deepEqual(fresh.state.nativeCardRequests, requests);
+    assert.deepEqual(fresh.doc(), snapshots[2]);
+    assert.equal(fresh.editor.readRun().creatorIndexCardSaved.count, 3);
+  });
+}
+
+for (const noteStillHasAllCards of [true, false]) {
+  test('a previously completed .79 batch with three live cards and ' +
+      (noteStillHasAllCards ? 'four' : 'three') + ' cards on note does not send cards or overwrite a manual deletion', { skip: skipRollback }, async t => {
+    const r = await draft(t, release279);
+    const docs = watchNativeCards(r);
+    await beginCards(r);
+    assert.equal(r.editor.readRun().stage, 'complete');
+    const savedBody = await stored(r), records = Array.from(r.editor.readRun().cardKeys);
+    const fresh = await reopen(t, r, docs[3]), saves = fresh.state.saves, before = [...fresh.state.nativeCardRequests];
+    let promptCount = 0;
+    fresh.page.confirm = () => { promptCount++; return false; };
+    remoteDraft(fresh, data => {
+      if (noteStillHasAllCards) data.body = savedBody;
+      data.embedded_contents = records.map(noteEmbedMetadata);
+    });
+    await resumeFromPanel(fresh);
+    assert.deepEqual(fresh.state.nativeCardRequests, before);
+    assert.equal(fresh.state.saves, saves);
+    assert.equal(promptCount, noteStillHasAllCards ? 0 : 1);
+    if (noteStillHasAllCards) {
+      const cards = generated(fresh.doc());
+      completed(fresh, outsideCards(docs[3]), generated(docs[3]));
+      assert.equal(cards[3].attrs.embeddedContentKey, records[3].key);
+    } else {
+      assert.deepEqual(fresh.doc(), docs[3]);
+      const diagnostic = fresh.state.statuses.at(-1).text;
+      assert.match(diagnostic, /3\s*(?:件|枚|\/)/);
+      assert.match(diagnostic, /4\s*(?:件|枚)/);
+    }
+    assert.equal(fresh.editor.readRun().creatorIndexCardSaved.count, 4);
+  });
+}
+
+test('confirming recovery for a finished batch rebuilds only the missing tail and preserves the three remaining cards', { skip: skipRollback }, async t => {
+  const r = await draft(t, release279);
+  const docs = watchNativeCards(r);
+  await beginCards(r);
+  const fresh = await reopen(t, r, docs[3]), before = [...fresh.state.nativeCardRequests];
+  remoteDraft(fresh, () => {});
+  let promptCount = 0;
+  fresh.page.confirm = () => { promptCount++; return true; };
+  await resumeFromPanel(fresh);
+  assert.equal(promptCount, 1);
+  const run = fresh.editor.readRun();
+  completed(fresh, outsideCards(docs[3]), generated(docs[3]));
+  assert.deepEqual(fresh.state.nativeCardRequests.slice(before.length), [run.rows[3].url]);
+  assert.equal(run.creatorIndexCardSaved.count, 4);
+});

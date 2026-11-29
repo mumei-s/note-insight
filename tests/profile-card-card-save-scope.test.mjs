@@ -131,3 +131,15 @@ test('a newer save receipt owns confirmation when two saves overlap on the same 
   assert.equal(r.editor.readRun().draftSaveState, 'confirmed');
   assert.equal(r.editor.readRun().draftSaveRequestId, receipt);
 });
+
+test('the update button cannot save a shorter reopened draft over a certified card prefix', { skip: !dependencies }, async t => {
+  const r = await editor(t);
+  const url = 'https://note.com/someone/n/n0123456789ab', key = 'embcertified';
+  r.editor.writeRun({ ...firstRun, rows: [{url}], cardKeys: [{url,key}], creatorIndexCardSaved: {count:1,key,proof:'draft-readback-v1'} });
+  await r.page.__MUMEI_PROFILE_CARD_RUN_STORE__.flush();
+  const before = r.state.saves, doc = r.doc();
+  await assert.rejects(r.editor.patch('profileCardUpdateOptions().save()'), /配布URL/);
+  assert.equal(r.state.saves,before);
+  assert.deepEqual(r.doc(),doc);
+  assert.equal(r.editor.readRun().creatorIndexCardSaved.key,key);
+});
