@@ -4,13 +4,13 @@ on:
     paths:
       - 'public/note-profile-card-likes300-fix-v220.user.js'
       - 'tests/profile-card-policy.cjs'
-      - 'tests/profile-card-autumn-image-recovery.test.mjs'
+      - 'tests/profile-card-autumn-*.test.mjs'
       - '.github/workflows/profile-card-regression.yml'
   pull_request:
     paths:
       - 'public/note-profile-card-likes300-fix-v220.user.js'
       - 'tests/profile-card-policy.cjs'
-      - 'tests/profile-card-autumn-image-recovery.test.mjs'
+      - 'tests/profile-card-autumn-*.test.mjs'
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,11 +23,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
       - name: Syntax
         run: node --check public/note-profile-card-likes300-fix-v220.user.js
       - name: Run policy regression
         run: node tests/profile-card-policy.cjs
       - name: Verify note image captions, layout and recovery in ProseMirror
         run: |
-          npm install --prefix "$RUNNER_TEMP/thumbnail-editor" --ignore-scripts --no-audit --no-fund --no-save prosemirror-model@1.25.13 prosemirror-state@1.4.4
-          NODE_PATH="$RUNNER_TEMP/thumbnail-editor/node_modules" node --test tests/profile-card-autumn-image-recovery.test.mjs
+          npm ci --prefer-offline --no-audit --no-fund
+          npm install --prefix "$RUNNER_TEMP/thumbnail-editor" --ignore-scripts --no-audit --no-fund --no-save prosemirror-model@1.25.13 prosemirror-state@1.4.4 @napi-rs/canvas@1.2.1
+          NODE_PATH="$RUNNER_TEMP/thumbnail-editor/node_modules" node --test tests/profile-card-autumn-image-recovery.test.mjs tests/profile-card-autumn-draft-rollbacks.test.mjs

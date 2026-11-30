@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.83
+// @version      2.9.84
 // @description  極薄・中型サムネイル単独版。#・記事のスキ・マガジンを複合指定。名前・プロフィール・無料本文の抜粋、手直し対応・画面点灯維持・連続貼付・通知カードに対応。
 // @match        https://editor.note.com/*
 // @noframes
@@ -55,8 +55,8 @@ function syncThumbnailPanelAccess(){
  }
  return active;
 }
-if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.83')return;
-owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.83';
+if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.84')return;
+owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.84';
 function parseLiker(item,mediaUrl){
  const u=item?.user||{},urlname=String(u.urlname||'').trim(),id=String(u.key??u.id??urlname).trim();
  if(!id||!urlname)return null;
@@ -894,7 +894,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.83';
+const VERSION='2.9.84';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -1359,6 +1359,8 @@ async function runContestImages(){
   if(!run)run={schema:1,articleKey,createdAt:Date.now(),items:[],pending:null,complete:false,saved:false};
   if(run.contestCards?.pendingCard)throw new Error('先に②で途中の通知カードを確認してください');
   if(run.contestCards?.appendCardDeleteSavePending)throw new Error('「今回のカードだけ一括削除」で削除の下書き保存を確認してください');
+  run=await reconcileContestDraft(view,rows,run);
+  target();
   const needsImageUpgrade=run.contestImageUpgrade||run.items.some(item=>item.layoutVersion!==2);
   if(run.items.length||run.contestImageUpgrade){
    run=await migrateContestImages(view,rows,run);
@@ -1375,6 +1377,11 @@ async function runContestImages(){
    const row=rows[i];
    setStatus('秋の陣 '+(i+1)+'/'+rows.length+'｜'+contestDisplayName(row));
    await appendContestRow(view,row,()=>makeContestFile(row),store.read());
+   const done=i+1;
+   if(done<rows.length&&(done===1||done%24===0)&&!stopRequested&&!imagePauseRequested){
+    target();
+    await saveNativeDraftOnce('秋の陣 '+done+'/'+rows.length+'枚｜途中の下書きを保存中…');
+   }
   }
   target();
   const finished=store.read(),count=verifyContestPrefix(view,rows,finished),all=count===rows.length;
@@ -4037,7 +4044,9 @@ async function reconcilePendingCoreImage(view){
 }
 
 async function migrateContestImages(view,rows,initialRun){
+ if(!initialRun.items?.length)return initialRun;
  const store=contestStore(),schema=view.state.schema,divider=coreDividerType(view);
+ if(!divider)throw new Error('noteの標準区切り線を取得できません');
  const current=()=>{
   requireThumbnailEditor();
   const run=store.read();
@@ -4047,121 +4056,301 @@ async function migrateContestImages(view,rows,initialRun){
  };
  const checkpoint=async patch=>{store.write({...current(),...patch,saved:false,updatedAt:Date.now()});await store.flush()};
  const snapshot=()=>{
-  const blocks=[],doc=view.state.doc;
+  current();const doc=view.state.doc,blocks=[];
   doc.forEach((node,pos)=>blocks.push({node,pos}));
   return {doc,blocks};
  };
+ const idOf=node=>String(node?.attrs?.id||'');
  const stopped=()=>stopRequested||imagePauseRequested;
- if(!initialRun.items?.length)return initialRun;
- if(!divider)throw new Error('noteの標準区切り線を取得できません');
- const identities=()=>new Set(imageNodes(view).map(hit=>String(hit.node.attrs.id||'')).filter(Boolean));
- const visible=identities();
- // A draft restored from before the last native save still contains its old
- // image. Keep that receipt until the new draft can be verified on reload.
- const work=initialRun.items.filter(record=>record.layoutVersion!==2||
-  (record.upgradeSource&&!visible.has(record.id))||initialRun.contestImageUpgrade?.index===record.index);
- if(!work.length)return initialRun;
- // A restored note draft may have rolled back even earlier migrated rows.
- // Finish the surviving in-flight transaction before opening another one.
+ const work=[...initialRun.items];
  const inFlight=work.findIndex(record=>record.index===initialRun.contestImageUpgrade?.index);
  if(inFlight>0)work.unshift(...work.splice(inFlight,1));
- if(initialRun.contestCards?.pendingCard||initialRun.contestCards?.appendCardDeleteSavePending)
-  throw new Error('先に②で途中の通知カードの処理を完了してください');
  for(const prior of work){
   if(stopped()){
    await saveNativeDraftOnce('極薄の修正を一時停止｜下書き保存中…');
    throw Object.assign(new Error('極薄の修正を一時停止しました。「再開」で続けられます'),{code:'PAUSED'});
   }
-  let run=current(),record=run.items[prior.index-1],upgrade=run.contestImageUpgrade;
-  const row=rows[prior.index-1],source=record?.upgradeSource||record;
-  if(!row||!record||!source?.id||!source.src||record.index!==row.index||record.contestNumber!==row.contestNumber||record.url!==row.url||
-    upgrade&&(upgrade.index!==record.index||upgrade.oldId!==source.id))
-   throw new Error('No.'+prior.contestNumber+'の旧画像の作成記録を確認できません');
-  const error=()=>new Error('No.'+row.contestNumber+'の旧画像と番号・名前・区切り線の位置を確認できません。本文を保持しました');
-  const locate=()=>{
-   current();const {doc,blocks}=snapshot(),positions=id=>blocks.map((block,i)=>block.node.type===schema.nodes.image&&String(block.node.attrs.id||'')===id?i:-1).filter(i=>i>=0);
-   const old=positions(source.id),fresh=upgrade?.newId?positions(upgrade.newId):[];
-   if(!old.length&&fresh.length===1){
-    const i=fresh[0],node=blocks[i].node;
-    if(String(node.attrs.src)!==upgrade.newSrc||norm(node.attrs.link)!==norm(row.url)||node.textContent!==contestDisplayName(row)||blocks[i+1]?.node.type!==divider)throw error();
-    return {complete:node};
+  const run=current(),record=run.items[prior.index-1],row=rows[prior.index-1],source=record?.upgradeSource||record;
+  let upgrade=run.contestImageUpgrade;
+  const fail=reason=>{throw new Error('No.'+prior.contestNumber+'｜'+reason)};
+  if(!row||!record||!source?.src||record.index!==row.index||record.contestNumber!==row.contestNumber||record.url!==row.url||
+    upgrade&&(upgrade.index!==record.index||upgrade.oldId!==source.id))fail('参加番号とこの下書きの作成記録が一致しません');
+  const byReceipt=(blocks,receipt)=>{
+   if(!receipt?.src)return -1;
+   const images=blocks.map((b,i)=>b.node.type===schema.nodes.image?i:-1).filter(i=>i>=0);
+   const ids=receipt.id?images.filter(i=>idOf(blocks[i].node)===receipt.id):[];
+   if(ids.length>1)fail('同じ画像IDが本文に'+ids.length+'件あります。所有画像を特定できません');
+   if(ids.length){
+    if(!contestSameUpload(blocks[ids[0]].node.attrs.src,receipt.src))fail('保存された画像IDは別の画像に使用されています');
+    return ids[0];
    }
-   if(old.length!==1||fresh.length>1)throw error();
-   const i=old[0],node=blocks[i].node;
-   if(String(node.attrs.src)!==source.src||norm(node.attrs.link)!==norm(row.url)||node.textContent||blocks[i+1]?.node.type!==divider)throw error();
-   const blank=node=>node.type===schema.nodes.paragraph&&!node.content.size;
-   // The only permitted staging space is between this proven old image and
-   // its own name, on the left. Never touch other blocks with the same URL.
-   for(let name=i-1;name>=Math.max(1,i-4);name--){
-    const label=blocks[name].node,no=blocks[name-1].node;
-    if(label.type!==schema.nodes.paragraph||label.textContent!==record.creator||no.type!==schema.nodes.paragraph||no.textContent!=='No.'+row.contestNumber)continue;
-    const gap=blocks.slice(name+1,i),candidates=gap.filter(block=>!blank(block.node));
-    if(!upgrade&&gap.length||candidates.length>1)throw error();
-    const candidate=candidates[0]?.node;
-    if(fresh.length&&blocks[fresh[0]].node!==candidate)throw error();
-    if(candidate){
-     const id=String(candidate.attrs.id||'');
-     if(!upgrade||upgrade.phase!=='upload'||candidate.type!==schema.nodes.image||candidate.attrs.link||candidate.textContent||!id||!remoteImage(candidate)||
-        upgrade.beforeIds.includes(id)||positions(id).length!==1||upgrade.newId&&id!==upgrade.newId)throw error();
-    }
-    return{doc,sourceAt:blocks[i].pos,from:blocks[name-1].pos,to:blocks[i].pos+node.nodeSize,startIndex:name-1,gap,candidate};
-   }
-   throw error();
+   const assets=images.filter(i=>contestSameUpload(blocks[i].node.attrs.src,receipt.src));
+   if(assets.length>1)fail('同じアップロード画像の候補が'+assets.length+'件あります。既存画像を保持しました');
+   return assets[0]??-1;
   };
-  const finish=async node=>{
+  const blank=node=>node?.type===schema.nodes.paragraph&&!node.content.size;
+  const plain=node=>node?.type===schema.nodes.paragraph&&node.childCount===1&&node.firstChild?.isText&&!node.firstChild.marks?.length;
+  const validLink=node=>{const url=contestImageArticle(node);return !url||norm(url)===norm(row.url)};
+  const nextContent=(blocks,i)=>{while(i<blocks.length&&blank(blocks[i].node))i++;return i};
+  const preceding=(blocks,i)=>{while(i>=0&&blank(blocks[i].node))i--;return i};
+  const locate=()=>{
+   const {doc,blocks}=snapshot();
+   const freshReceipt=upgrade?.newId?{id:upgrade.newId,src:upgrade.newSrc}:null;
+   let fresh=byReceipt(blocks,freshReceipt);
+   if(!upgrade&&record.layoutVersion===2){
+    const i=byReceipt(blocks,record);
+    if(i>=0)return{doc,blocks,modern:i};
+   }
+   const old=byReceipt(blocks,source);
+   if(old<0){
+    if(fresh>=0)return{doc,blocks,modern:fresh};
+    fail('記録に対応する画像が本文に見当たりません。追加位置を再確認します');
+   }
+   const original=blocks[old].node;
+   if(!validLink(original))fail('記録した画像の記事リンクが別の記事に変更されています');
+   if(original.textContent&&original.textContent!==contestDisplayName(row))fail('記録した画像のキャプションが編集されています');
+   const left=preceding(blocks,old-1);
+   let staged=-1;
+   if(upgrade?.phase==='upload'&&left>=0){
+    const node=blocks[left].node,id=idOf(node);
+    if(node.type===schema.nodes.image&&id&&remoteImage(node)&&!node.textContent&&!contestImageArticle(node)&&!upgrade.beforeIds?.includes(id)){
+     if(blocks.filter(b=>b.node.type===schema.nodes.image&&idOf(b.node)===id).length!==1)fail('修正版の画像IDが重複しています');
+     if(fresh>=0&&fresh!==left)fail('修正版画像が送信位置から移動しています');
+     staged=left;
+    }
+   }
+   if(fresh>=0&&fresh!==staged)fail('修正版画像を作成位置に照合できません');
+   const label=preceding(blocks,(staged>=0?staged:old)-1),number=preceding(blocks,label-1);
+   const name=blocks[label]?.node,no=blocks[number]?.node;
+   // A lone name or number can be a manually written paragraph. Only remove
+   // the paired legacy labels alongside the positively identified old asset.
+   const labels=plain(name)&&[record.creator,row.creator,contestDisplayName(row)].includes(name.textContent.trim())&&
+    plain(no)&&no.textContent.normalize('NFKC').trim().replace(/\s+/g,'')==='No.'+row.contestNumber?[number,label]:[];
+   if(idOf(original)!==source.id&&!contestImageArticle(original)&&!labels.length&&original.textContent!==contestDisplayName(row))
+    fail('同じ画像はありますが、変更後の画像IDと記事リンク・見出しを照合できません。既存画像を保持しました');
+   const blanks=blocks.slice(label+1,old).filter(block=>blank(block.node));
+   const after=nextContent(blocks,old+1);
+   return{doc,blocks,old,staged,labels,blanks,after,hasRule:blocks[after]?.node.type===divider,
+    startIndex:labels[0]??old};
+  };
+  const finish=async(node,delta=0)=>{
    const live=current(),items=live.items.slice();
-   items[row.index-1]={...record,id:String(node.attrs.id),src:String(node.attrs.src),layoutVersion:2,upgradeSource:{id:source.id,src:source.src}};
+   items[row.index-1]={...record,id:idOf(node),src:String(node.attrs.src),layoutVersion:2,
+    ...(record.layoutVersion===2?{}:{upgradeSource:{id:source.id,src:source.src}})};
    let pending=live.pending;
-   if(pending&&record.layoutVersion!==2&&Number.isInteger(pending.blockCount)&&pending.blockCount>=upgrade.startIndex+4)
-    pending={...pending,blockCount:pending.blockCount-2};
+   if(pending&&record.layoutVersion!==2&&Number.isInteger(pending.blockCount)&&pending.blockCount>=(upgrade?.startIndex??0)+1)
+    pending={...pending,blockCount:Math.max(0,pending.blockCount+delta)};
    await checkpoint({items,pending,contestImageUpgrade:null});
   };
+  const normalizeModern=async state=>{
+   const {blocks,modern}=state,hit=blocks[modern],image=hit.node;
+   if(!idOf(image)||!validLink(image)||image.textContent!==contestDisplayName(row))fail('修正版画像のリンクまたはキャプションを確認できません');
+   const after=nextContent(blocks,modern+1),hasRule=blocks[after]?.node.type===divider;
+   if(after!==modern+1||!hasRule||image.attrs.link!==row.url){
+    const linked=image.type.create({...image.attrs,link:row.url},image.content,image.marks);
+    let tr=view.state.tr;
+    if(hasRule&&after>modern+1){
+     tr=tr.delete(hit.pos,hit.pos+image.nodeSize);
+     tr=tr.insert(tr.mapping.map(blocks[after].pos),linked);
+    }else tr=tr.replaceWith(hit.pos,hit.pos+image.nodeSize,hasRule?linked:[linked,divider.create()]);
+    view.dispatch(tr);
+    const {blocks:actual}=snapshot(),i=byReceipt(actual,{id:idOf(image),src:image.attrs.src});
+    if(i<0||actual[i].node.textContent!==contestDisplayName(row)||actual[i+1]?.node.type!==divider)fail('修正版画像の直後に標準区切り線を確認できません');
+    return actual[i].node;
+   }
+   return image;
+  };
   let state=locate();
-  if(state.complete){await finish(state.complete);continue}
+  if(state.modern!==undefined){
+   const normalized=await normalizeModern(state);
+   if(upgrade||record.id!==idOf(normalized)||record.src!==normalized.attrs.src||record.layoutVersion!==2||state.doc!==view.state.doc)
+    await finish(normalized,upgrade?.delta??-2);
+   continue;
+  }
+  if(run.contestCards?.pendingCard||run.contestCards?.appendCardDeleteSavePending)fail('先に②で途中の通知カードを確認してください');
   setStatus('極薄の修正 '+row.index+'/'+rows.length+'｜No.'+row.contestNumber+' '+contestDisplayName(row));
   if(!upgrade){
-   upgrade={index:row.index,oldId:source.id,startIndex:state.startIndex,phase:'ready'};
+   upgrade={index:row.index,oldId:source.id,startIndex:state.startIndex,phase:'ready',originalBlanks:state.blanks.length};
    await checkpoint({contestImageUpgrade:upgrade});state=locate();
   }
-  if(!state.candidate){
-   if(upgrade.phase==='upload'&&upgrade.session===CARD_SESSION)throw new Error('No.'+row.contestNumber+'の修正版画像をアップロード中です。下書き保存後に開き直して再開できます');
+  if(state.staged<0){
+   if(upgrade.phase==='upload'&&upgrade.session===CARD_SESSION)fail('修正版のアップロードを待っています。下書き保存後に開き直して再開できます');
    const file=await makeContestFile(row);
    if(stopped())throw Object.assign(new Error('極薄の修正を一時停止しました'),{code:'PAUSED'});
    state=locate();
-   if(!state.candidate){
-    if(!state.gap.length){
-     view.dispatch(view.state.tr.insert(state.sourceAt,schema.nodes.paragraph.create()));state=locate();
-    }
-    if(state.gap.length!==1||state.gap[0].node.type!==schema.nodes.paragraph||state.gap[0].node.content.size)throw error();
-    const before=identities();
+   if(state.staged<0){
+    const base=upgrade.originalBlanks??0;
+    if(state.blanks.length<=base){view.dispatch(view.state.tr.insert(state.blocks[state.old].pos,schema.nodes.paragraph.create()));state=locate()}
+    const slot=state.blocks[state.old-1];
+    if(!blank(slot?.node))fail('修正版画像の挿入段落を確認できません');
+    const before=new Set(imageNodes(view).map(hit=>idOf(hit.node)).filter(Boolean));
     upgrade={...upgrade,phase:'upload',session:CARD_SESSION,beforeIds:[...before],newId:null,newSrc:null};
     await checkpoint({contestImageUpgrade:upgrade});state=locate();
-    if(state.gap.length!==1||state.candidate)throw error();
+    const work=state.blocks[state.old-1];
+    if(!blank(work?.node))fail('画像送信前に挿入場所が変更されました');
     const doc=state.doc;let requested=false;
     try{
-     const cursor=setSelectionForInsert(view,state.gap[0].pos+1,true),transfer=new page.DataTransfer();transfer.items.add(file);
-     current();
+     const cursor=setSelectionForInsert(view,work.pos+1,true),transfer=new page.DataTransfer();transfer.items.add(file);current();
      if(stopped())throw Object.assign(new Error('極薄の修正を一時停止しました'),{code:'PAUSED'});
      requested=nativeImageCommand()(view,transfer.files,cursor-1,'image')===true;
-     if(!requested)throw new Error('No.'+row.contestNumber+'の画像送信を開始できません');
+     if(!requested)fail('修正版の画像送信を開始できません');
     }catch(cause){
      if(!requested&&view.state.doc.eq(doc)){upgrade={...upgrade,phase:'ready'};await checkpoint({contestImageUpgrade:upgrade})}
      throw cause;
     }
     const hit=await waitNewNoteImage(view,before,45000);state=locate();
-    if(!state.candidate||String(state.candidate.attrs.id)!==String(hit.node.attrs.id))throw error();
+    if(state.staged<0||idOf(state.blocks[state.staged].node)!==idOf(hit.node))fail('新しい画像を修正箇所に照合できません');
    }
   }
-  if(!state.candidate)throw error();
-  upgrade={...upgrade,newId:String(state.candidate.attrs.id),newSrc:String(state.candidate.attrs.src)};
+  const replacement=state.blocks[state.staged]?.node;
+  if(!replacement)fail('修正版の画像が見当たりません');
+  const delta=(state.hasRule?0:1)-state.labels.length;
+  upgrade={...upgrade,newId:idOf(replacement),newSrc:String(replacement.attrs.src),delta};
   await checkpoint({contestImageUpgrade:upgrade});state=locate();
-  if(!state.candidate)throw error();
-  const image=state.candidate.type.create({...state.candidate.attrs,link:row.url},schema.text(contestDisplayName(row)),state.candidate.marks);
-  view.dispatch(view.state.tr.replaceWith(state.from,state.to,image));
-  const result=locate();if(!result.complete)throw error();
-  await finish(result.complete);
+  const art=state.blocks[state.staged]?.node;
+  if(!art)fail('確定前に修正版の画像が変更されました');
+  const linked=art.type.create({...art.attrs,link:row.url},schema.text(contestDisplayName(row)),art.marks);
+  // Delete only verified image receipts, the known pair of labels, and the
+  // newly introduced staging blanks. Keep original blank paragraphs/grouping.
+  const removal=[...state.labels.map(i=>state.blocks[i]),state.blocks[state.staged],state.blocks[state.old],...state.blanks.slice(upgrade.originalBlanks??0)];
+  const insertAt=state.hasRule?state.blocks[state.after].pos:state.blocks[state.old].pos;
+  let tr=view.state.tr;
+  for(const block of removal.sort((a,b)=>b.pos-a.pos))tr=tr.delete(block.pos,block.pos+block.node.nodeSize);
+  tr=tr.insert(tr.mapping.map(insertAt),state.hasRule?linked:[linked,divider.create()]);
+  view.dispatch(tr);
+  state=locate();
+  if(state.modern===undefined)fail('差し替え後の画像を作成記録に確認できません');
+  const result=await normalizeModern(state);await finish(result,delta);
  }
  return current();
+}
+function contestSameUpload(a,b){
+ if(!a||!b)return false;
+ if(String(a)===String(b))return true;
+ const canonical=value=>{
+  const url=new URL(String(value),'https://note.com');
+  if(url.origin!=='https://assets.st-note.com'||!url.pathname||url.pathname==='/')return null;
+  for(const field of ['width','height','w','h','fit','crop','rect','ar','quality','q','dpr','auto','fm','format'])url.searchParams.delete(field);
+  url.searchParams.sort();url.hash='';return url.href;
+ };
+ try{const first=canonical(a);return first!==null&&first===canonical(b)}catch{return false}
+}
+function contestImageArticle(node){
+ const values=[node?.attrs?.link,node?.attrs?.href,node?.attrs?.linkUrl,...(node?.marks||[]).filter(mark=>mark.type?.name==='link').map(mark=>mark.attrs)];
+ const urls=new Set();
+ for(const link of values){
+  if(!link)continue;
+  const raw=typeof link==='string'?link:link?.href||link?.url;
+  if(!raw)return '#unknown-link';
+  const value=norm(String(raw));
+  try{
+   const u=new URL(value);
+   if(['https://note.com','https://www.note.com'].includes(u.origin)&&/^\/[a-z0-9_-]+\/n\/n[a-f0-9]{12}\/?$/i.test(u.pathname)){
+    urls.add('https://note.com'+u.pathname.replace(/\/$/,''));continue;
+   }
+  }catch{}
+  urls.add(value);
+ }
+ return urls.size>1?'#conflicting-link':Array.from(urls)[0]||'';
+}
+
+// The browser checkpoint can be newer than note's last saved draft. A matching
+// article URL is not evidence of a generated image: readers often already have
+// manual cards and illustrations linking to the same contestant.
+async function reconcileContestDraft(view,rows,run){
+ if(!run.items?.length)return run;
+ const doc=view.state.doc,schema=view.state.schema,store=contestStore(),blocks=[],images=[];
+ doc.forEach((node,pos)=>{
+  const block={node,pos,index:blocks.length};blocks.push(block);
+  if(node.type===schema.nodes.image)images.push(block);
+ });
+ const upgrade=run.contestImageUpgrade;
+ const id=node=>String(node?.attrs?.id||'');
+ const matches=(node,proof)=>proof&&((proof.id&&id(node)===String(proof.id))||(proof.src&&contestSameUpload(node.attrs.src,proof.src)));
+ const visible=run.items.map((receipt,i)=>{
+  const row=rows[i];
+  if(!row||receipt.index!==i+1||receipt.contestNumber!==row.contestNumber||receipt.url!==row.url||!receipt.id||!receipt.src)
+   throw new Error('参加順と保存済みの画像記録を照合できません');
+  const staged=upgrade?.index===receipt.index?{id:upgrade.newId,src:upgrade.newSrc}:null;
+  return images.find(({node})=>matches(node,receipt)||matches(node,receipt.upgradeSource)||matches(node,staged));
+ });
+ if(visible.every(Boolean))return run;
+ if(blocks.some(({node})=>node.type.name==='imageUploading'))throw new Error('noteの画像アップロードが完了してから再開してください');
+ const last=visible.findLastIndex(Boolean),pending=run.pending;
+ const blank=node=>node?.type===schema.nodes.paragraph&&!node.content.size;
+ const fail=number=>new Error('No.'+number+'の途中の画像が本文に残っています。次の画像を送る前に下書き保存後の「再開」で照合できます');
+ if(upgrade&&!visible[upgrade.index-1]&&upgrade.phase==='upload'){
+  const possible=images.filter(({node})=>!contestImageArticle(node)&&!node.textContent&&!upgrade.beforeIds?.includes(id(node)));
+  if(possible.length||upgrade.session===CARD_SESSION)throw fail(rows[upgrade.index-1]?.contestNumber||upgrade.index);
+ }
+ let pendingStart=null;
+ if(pending&&last<visible.length-1){
+  const row=rows[run.items.length];
+  if(!row||pending.index!==row.index||pending.url!==row.url)throw new Error('続きの参加者と保存記録が一致しません');
+  const legacy=(pending.layoutVersion!==2)||pending.legacy?.length;
+  const labelIndex=legacy?blocks.findLastIndex(({node},i)=>node.type===schema.nodes.paragraph&&node.textContent==='No.'+row.contestNumber&&
+   blocks[i+1]?.node.type===schema.nodes.paragraph&&blocks[i+1].node.textContent===(pending.legacy?.[1]?.content?.map(t=>t.text||'').join('')||pending.creator)):-1;
+  const candidates=pending.stage==='upload'?images.filter(({node})=>{
+   if(pending.imageId)return pending.imageId===id(node);
+   if(!Array.isArray(pending.beforeIds)||pending.beforeIds.includes(id(node)))return false;
+   const link=contestImageArticle(node);
+   return !link&&!node.textContent||link===row.url&&node.textContent===contestDisplayName(row);
+  }):[];
+  if(candidates.length>1)throw fail(row.contestNumber);
+  const art=candidates[0];
+  const shifted=pending.blockCount-visible.reduce((total,hit,i)=>total+(hit?0:run.items[i].layoutVersion===2?2:4),0);
+  if(labelIndex>=0&&(art&&art.index>labelIndex||Math.abs(labelIndex-shifted)<=1)){
+   const tail=blocks.slice(labelIndex+2);
+   if(tail.every(({node})=>blank(node)||node===art?.node||node.type===coreDividerType(view)||pending.legacy?.some(json=>sameContestAnchor(node,json,schema))))
+    pendingStart=labelIndex;
+  }else if(art&&!legacy&&blocks.slice(art.index+1).every(({node})=>blank(node)||node.type===coreDividerType(view)))pendingStart=art.index;
+  if(pendingStart==null&&(art||pending.sessionId===CARD_SESSION&&pending.stage==='upload'))throw fail(row.contestNumber);
+ }
+ // A surviving partial upload must retain its original order. Gaps before
+ // it or a later owned row can use the *receipt's* already uploaded note asset.
+ // A completely missing suffix goes through the normal image uploader anew.
+ const keep=pendingStart==null?last+1:visible.length;
+ const divider=coreDividerType(view);
+ let tr=view.state.tr,following=pendingStart==null?blocks.length:pendingStart;
+ const posAt=index=>blocks[index]?.pos??doc.content.size;
+ for(let i=keep-1;i>=0;i--){
+  const receipt=run.items[i],row=rows[i],hit=visible[i];
+  if(hit){
+   following=hit.index;
+   // A surviving legacy row can still have separate No./name paragraphs.
+   let name=following-1;
+   while(name>=0&&blank(blocks[name].node))name--;
+   if(name>0&&blocks[name].node.type===schema.nodes.paragraph&&blocks[name].node.textContent===receipt.creator&&
+      blocks[name-1].node.type===schema.nodes.paragraph&&blocks[name-1].node.textContent==='No.'+row.contestNumber)following=name-1;
+   continue;
+  }
+  if(!/^https:\/\/assets\.st-note\.com\//i.test(receipt.src)||!divider)throw new Error('No.'+row.contestNumber+'の保存済み画像の配信元を確認できません');
+  if(blocks.some(({node})=>id(node)===receipt.id))throw new Error('No.'+row.contestNumber+'の画像IDが他の段落で使われています。本文を保持しました');
+  const modern=receipt.layoutVersion===2;
+  const image=schema.nodes.image.create({id:receipt.id,src:receipt.src,link:row.url},modern?schema.text(contestDisplayName(row)):null);
+  const restored=[image,divider.create()];
+  if(!modern)restored.unshift(...contestRowLabels({...row,creator:receipt.creator}).map(label=>schema.nodes.paragraph.create(null,schema.text(label))));
+  tr=tr.insert(tr.mapping.map(posAt(following),-1),restored);
+ }
+ const nextPending=pending&&(pendingStart!=null||keep===visible.length)?{...pending}:null;
+ if(nextPending&&tr.docChanged){
+  // Rebase a positively identified staging row. Without one, offset only
+  // when its old boundary still exists in this snapshot.
+  const at=pendingStart??pending.blockCount;
+  if(Number.isInteger(at)&&at>=0&&at<=blocks.length){
+   const mapped=tr.doc.resolve(tr.mapping.map(posAt(at),1)).index(0);
+   if(pendingStart!=null||sameContestAnchor(blocks[at-1]?.node,pending.previous,schema)){
+    nextPending.blockCount=mapped;nextPending.previous=mapped?tr.doc.child(mapped-1).toJSON():null;
+   }
+  }
+ }
+ requireThumbnailEditor();
+ if(findView()!==view||view.state.doc!==doc||editorArticleKey()!==run.articleKey||store.read()?.createdAt!==run.createdAt)throw new Error('画像の照合中に編集画面が変わりました');
+ if(tr.docChanged)view.dispatch(tr);
+ const repaired={...run,items:run.items.slice(0,keep),pending:nextPending,contestImageUpgrade:upgrade&&visible[upgrade.index-1]?upgrade:null,
+  complete:false,saved:false,updatedAt:Date.now()};
+ store.write(repaired);await store.flush();
+ return store.read();
 }
 
 async function makeContestFile(row){
@@ -5479,7 +5668,40 @@ function contestCardAnchor(view,items,anchor,selection){
  }
  return anchor;
 }
+async function reconcileContestCards(view,store,run){
+ if(!run||run.appendCardDeleteSavePending)return run;
+ const rows=run.rows||[],records=run.cardKeys||[],pending=run.pendingCard;
+ const embeds=embedNodes(view),visible=appendBatchCardHits(view,run,rows);
+ const visibleKeys=new Set(visible.map(cardKey)),allKeys=new Set(embeds.map(cardKey));
+ const nodeIds=new Set(embeds.map(hit=>String(hit.node.attrs?.id||'')).filter(Boolean));
+ const kept=(key,nodeId)=>{
+  if(visibleKeys.has(key))return true;
+  if(!key||allKeys.has(key)||nodeId&&nodeIds.has(nodeId))throw new Error('保存済み通知カードの識別番号と本文が一致しません。カードを保持しました');
+  return false;
+ };
+ // A restored draft can predate the native card receipts held in local storage.
+ // Remove only absent receipts. An identical URL never proves an embed belongs to this run.
+ const cardKeys=records.filter(record=>kept(record.key,record.nodeId));
+ const pendingGone=pending?.receiptKey&&!kept(pending.receiptKey,pending.receiptNodeId);
+ if(cardKeys.length!==records.length||pendingGone){
+  run={...run,cardKeys,pendingCard:pendingGone?null:pending,stage:'cards_building'};
+  store.write(run);await store.flush();
+ }
+ if(!run.pendingCard)return run;
+ const row=rows.find(row=>norm(row.url)===norm(run.pendingCard.url));
+ if(!row)throw new Error('中断した通知カードに対応する記事を確認できません');
+ if(run.pendingCard.receiptKey){
+  const hit=visible.find(hit=>cardKey(hit)===run.pendingCard.receiptKey);
+  recordNativeCard(hit,row,{},store);await store.flush();
+ }else if(await recoverEmptyMagazineCardAttempt(view,run,cardKeys.length,store)){
+  await createNativeCard(view,row,run.pendingCard.pos,store);await store.flush();
+ }
+ return store.read();
+}
 async function pasteContestCards(view,store,images,tappedAnchor,selection=view.state.selection){
+ let run=store.read();
+ if(run?.appendCardDeleteSavePending)throw new Error('通知カード削除の保存を確認するため、もう一度「今回のカードだけ一括削除」を押してください');
+ run=await reconcileContestCards(view,store,run);
  if(images.pending||images.contestImageUpgrade)throw new Error('作成中の画像を①または「再開」で確定してから、②を押してください');
  verifyContestPrefix(view,images.rows,images);
  const pasted=images.rows.slice(0,images.items.length);
@@ -5488,32 +5710,35 @@ async function pasteContestCards(view,store,images,tappedAnchor,selection=view.s
  }));
  const skipped=pasted.length-rows.length,skipText=skipped?'｜No.6は記事非公開のためカード対象外':'';
  if(!rows.length)throw new Error('今回貼り付けた画像のうち、通知カードにできる記事がありません');
- let run=store.read();
- if(run?.appendCardDeleteSavePending)throw new Error('通知カード削除の保存を確認するため、もう一度「今回のカードだけ一括削除」を押してください');
  if(!run)run={contestEdition:true,appendTagBatch:true,createdAt:images.createdAt,articleKey:images.articleKey,cardKeys:[],cardBaselineKeys:embedNodes(view).map(cardKey).filter(Boolean)};
- if(run.rows?.some((old,i)=>old.key!==rows[i]?.key||old.index!==rows[i]?.index))throw new Error('カードを作成した参加順と今回の画像を照合できません');
- if(run.stage==='complete'&&run.rows?.length===rows.length&&appendBatchCardHits(view,run,rows).length===rows.length){
+ const allRows=images.rows.filter(row=>!(row.contestNumber===6&&row.key==='nb3f450df6d68'));
+ if(run.rows?.some((old,i)=>old.key!==allRows[i]?.key||old.index!==allRows[i]?.index))throw new Error('カードを作成した参加順と今回の画像を照合できません');
+ const catalog=(run.rows?.length||0)>rows.length?run.rows:rows;
+ const order=new Map(catalog.map((row,i)=>[norm(row.url),i]));
+ let hits=appendBatchCardHits(view,run,catalog);
+ const byUrl=new Map(hits.map(hit=>[hit.targetUrl,cardKey(hit)]));
+ if(hits.length!==run.cardKeys.length||byUrl.size!==hits.length||hits.some((hit,i)=>i&&order.get(hits[i-1].targetUrl)>=order.get(hit.targetUrl)))throw new Error('今回の通知カードの識別番号と参加順を照合できません。本文を保持しました');
+ if(run.stage==='complete'&&rows.every(row=>byUrl.has(norm(row.url)))){
   setStatus('通知カード '+rows.length+'件は貼り付け済みです'+skipText);return;
  }
- if(!run.pendingCard&&!run.cardKeys.length){
+ if(!hits.length){
   if(selection?.$from?.doc&&!selection.$from.doc.eq(view.state.doc))throw new Error('本文が変わりました。カードを置く位置をもう一度タップしてください');
   run={...run,cardAnchorPos:contestCardAnchor(view,images.items,tappedAnchor,selection)};
  }
- run={...run,rows,stage:'cards_building'};store.write(run);await store.flush();
- if(run.pendingCard&&!run.pendingCard.receiptKey)await recoverEmptyMagazineCardAttempt(view,run,run.cardKeys.length,store);
- run=store.read();
- let hits=appendBatchCardHits(view,run,rows);
- if(hits.length!==run.cardKeys.length+(run.pendingCard?.receiptKey?1:0)||hits.some((hit,i)=>!rows[i]||!genuineCard(hit,rows[i].url)))throw new Error('今回の通知カードの識別番号と参加順を照合できません。本文を保持しました');
- if(run.pendingCard?.receiptKey){
-  const pending=hits.at(-1);
-  if(!pending||cardKey(pending)!==run.pendingCard.receiptKey)throw new Error('中断したカードの順番が変わっています');
-  recordNativeCard(pending,rows[hits.length-1],{},store);await store.flush();
- }
- const last=hits.at(-1);
- let insertPos=last?last.pos+last.node.nodeSize:(run.pendingCard?.pos??run.cardAnchorPos??tappedAnchor);
- for(let i=hits.length;i<rows.length;i++){
+ const anchorDoc=view.state.doc;
+ run={...run,rows:catalog,stage:'cards_building'};store.write(run);await store.flush();
+ if(!view.state.doc.eq(anchorDoc))throw new Error('記録中に本文が変わりました。カードを置く位置を確認して②を押してください');
+ // A missing middle card is inserted between surviving receipts, without moving either.
+ let insertPos=hits[0]?.pos??run.cardAnchorPos??tappedAnchor;
+ for(let i=0;i<rows.length;i++){
   if(stopRequested||cardPauseRequested)break;
-  const row=rows[i],started=Date.now();
+  const row=rows[i],key=byUrl.get(norm(row.url));
+  if(key){
+   const existing=embedNodes(view).find(hit=>cardKey(hit)===key&&genuineCard(hit,row.url));
+   if(!existing)throw new Error('途中で通知カードの位置が変わりました。②で続けられます');
+   insertPos=existing.pos+existing.node.nodeSize;continue;
+  }
+  const started=Date.now();
   setStatus('② 秋の陣 '+(i+1)+'/'+rows.length+'｜No.'+row.contestNumber+' '+row.creator+skipText);
   const made=await createNativeCard(view,row,insertPos,store);insertPos=made.nextPos;
   await store.flush();
@@ -5522,13 +5747,14 @@ async function pasteContestCards(view,store,images,tappedAnchor,selection=view.s
    if(CARD_BLOCK_PAUSE>0&&(i+1)%10===0)await waitCardDelay(CARD_BLOCK_PAUSE);
   }
  }
- run=store.read();hits=appendBatchCardHits(view,run,rows);
- const all=hits.length===rows.length;
- if(run.cardKeys.length!==hits.length||hits.some((hit,i)=>!genuineCard(hit,rows[i]?.url)))throw new Error('今回の通知カードを照合できません。再開時に確認します');
- const result=await saveNativeDraftOnce('秋の陣 通知カード '+hits.length+'/'+rows.length+'件｜下書き保存中…');
+ run=store.read();hits=appendBatchCardHits(view,run,catalog);
+ const requestedUrls=new Set(rows.map(row=>norm(row.url))),present=hits.filter(hit=>requestedUrls.has(hit.targetUrl));
+ const all=present.length===rows.length;
+ if(run.cardKeys.length!==hits.length||hits.some((hit,i)=>i&&order.get(hits[i-1].targetUrl)>=order.get(hit.targetUrl)))throw new Error('今回の通知カードを照合できません。再開時に確認します');
+ const result=await saveNativeDraftOnce('秋の陣 通知カード '+present.length+'/'+rows.length+'件｜下書き保存中…');
  const saved=result===true||result?.confirmed===true;
- store.write({...store.read(),stage:all&&saved?'complete':'cards_building',draftSaveState:saved?'confirmed':'pending'});await store.flush();
- setStatus((all?'通知カード '+hits.length+'件を貼り付け完了':'通知カード '+hits.length+'/'+rows.length+'件で一時停止。②で再開できます')+skipText+(saved?'｜下書き保存済み':'｜下書きの保存を確認してください'));
+ store.write({...store.read(),stage:all&&saved&&rows.length===catalog.length?'complete':'cards_building',draftSaveState:saved?'confirmed':'pending'});await store.flush();
+ setStatus((all?'通知カード '+hits.length+'件を貼り付け完了':'通知カード '+present.length+'/'+rows.length+'件で一時停止。②で再開できます')+skipText+(saved?'｜下書き保存済み':'｜下書きの保存を確認してください'));
 }
 
 async function createCardsAtTap({resume=false,magazineSource=null,clickedAnchor=null}={}){
@@ -6374,7 +6600,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.83';
+const VERSION='2.9.84';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
