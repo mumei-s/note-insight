@@ -22,7 +22,9 @@ function editor(){
  assert.ok(identityStart>=0&&identityEnd>identityStart&&identityEnd<start);
  const choiceStart=distribution.lastIndexOf("function historyChoiceValid(",start),choiceEnd=distribution.indexOf("function historyAssertSelection(",choiceStart);
  assert.ok(choiceStart>=0&&choiceEnd>choiceStart&&choiceEnd<start);
- let code=distribution.slice(identityStart,identityEnd)+distribution.slice(choiceStart,choiceEnd)+distribution.slice(start,end);
+ const route=distribution.match(/^const onThumbnailDraft=.*;$/m)[0];
+ const gate=distribution.slice(distribution.indexOf('function thumbnailEditorAvailable()'),distribution.indexOf('function syncThumbnailPanelAccess()'));
+ let code=route+gate+distribution.slice(identityStart,identityEnd)+distribution.slice(choiceStart,choiceEnd)+distribution.slice(start,end);
  code=code.slice(0,code.indexOf("window.addEventListener('message'"));
  w.unsafeWindow=w;w.Date=class extends Date{static now(){return Date.parse('2026-11-08T15:00:01Z')}};
  w.eval(`const PANEL='mumei-profile-card-paster-v1',HISTORY_CANDIDATE_CAP=1500;let exportWaiter=null;const notifyFixedState=()=>{},setStatus=()=>{};function bindPanelAction(button,key,fn){button.addEventListener(key.split(':')[0],fn)};${code};window.api={historyToday,selectedHistoryFilter,historyOptions,checkpointHistoryOptions,historyFilterContains,patchHistoryFilterPanel,prepareLikesHistoryExport};`);

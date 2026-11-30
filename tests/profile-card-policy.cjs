@@ -99,6 +99,7 @@ async function testAppendCardOwnership(){
   }
  });
  const cardCode=[
+  section('const nativeCardStore=','function recordNativeCard('),
   section('function cardKey(hit)','function exactUrlParagraphs('),
   section('function appendBatchCardHits(','function generatedCardHits('),
   section('async function deleteMagazineBatchCards(','async function deleteNotificationCards(')

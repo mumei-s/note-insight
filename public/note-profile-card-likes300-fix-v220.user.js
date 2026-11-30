@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.81
+// @version      2.9.82
 // @description  極薄・中型サムネイル単独版。#・記事のスキ・マガジンを複合指定。名前・プロフィール・無料本文の抜粋、手直し対応・画面点灯維持・連続貼付・通知カードに対応。
 // @match        https://editor.note.com/*
 // @noframes
@@ -17,12 +17,46 @@
 // @downloadURL  https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-profile-card-likes300-fix-v220.user.js
 // ==/UserScript==
 
-(function(){
+(function initializeThumbnails(){
 'use strict';
 const owner=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
-if(location.hostname!=='editor.note.com')return;
-if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.81')return;
-owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.81';
+const onThumbnailDraft=()=>/^\/notes\/n[a-z0-9]{8,}\/edit\/?$/i.test(location.pathname);
+if(location.hostname!=='editor.note.com'||(owner.top&&owner.top!==owner.self))return;
+if(!onThumbnailDraft()){
+ // A single-page login can return to an editor without reloading the userscript.
+ // Watch only for the route change until the user actually reaches a draft.
+ const enter=()=>{
+  if(!onThumbnailDraft())return;
+  observer?.disconnect();
+  window.removeEventListener('pageshow',enter);window.removeEventListener('popstate',enter);
+  window.navigation?.removeEventListener?.('currententrychange',enter);
+  initializeThumbnails();
+ };
+ const observer=window.MutationObserver?new window.MutationObserver(enter):null;
+ observer?.observe(document.documentElement,{childList:true,subtree:true});
+ window.addEventListener('pageshow',enter);window.addEventListener('popstate',enter);
+ window.navigation?.addEventListener?.('currententrychange',enter);
+ return;
+}
+function thumbnailEditorAvailable(){
+ if(!onThumbnailDraft())return false;
+ // Some hosts keep the editor URL and its old DOM mounted behind a sign-in dialog.
+ const selector='input[type="password"],form[action*="/login"],form[action*="/signin"],[role="dialog"] a[href*="/login"],dialog a[href*="/login"],iframe[src*="/login"]';
+ return !Array.from(document.querySelectorAll?.(selector)||[]).some(el=>
+  !el.closest('.ProseMirror,[hidden],[aria-hidden="true"]')&&el.getClientRects().length>0);
+}
+function requireThumbnailEditor(){
+ if(!thumbnailEditorAvailable())throw new Error('noteのログイン状態と編集画面を確認してから「再開」を押してください');
+}
+function syncThumbnailPanelAccess(){
+ const active=thumbnailEditorAvailable();
+ for(const id of ['mumei-profile-card-paster-v1','mumei-profile-card-paster-v1-mini']){
+  const node=document.getElementById(id);if(node)node.toggleAttribute('data-mumei-auth-suspended',!active);
+ }
+ return active;
+}
+if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.82')return;
+owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.82';
 function parseLiker(item,mediaUrl){
  const u=item?.user||{},urlname=String(u.urlname||'').trim(),id=String(u.key??u.id??urlname).trim();
  if(!id||!urlname)return null;
@@ -860,7 +894,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.81';
+const VERSION='2.9.82';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -1142,6 +1176,219 @@ let busy=false,stopRequested=false,viewCache=null,imageCommandCache=null,noteUrl
 let cardPauseRequested=false,cardRunActive=false,cardWaitWake=null;
 let imagePauseRequested=false,imageRunActive=false;
 const CARD_SESSION='card-'+Date.now()+'-'+Math.random().toString(36).slice(2);
+const CONTEST_ROWS=/* AUTUMN_ARTICLE_METADATA */[
+ {"index":1,"contestNumber":1,"creator":"ちびたぬき","officialLabel":"ちびたぬきさん","urlname":"prettyracoon_c","url":"https://note.com/prettyracoon_c/n/n4e3fe1953502","key":"n4e3fe1953502","title":"魔王ちびたぬき、まさかの開眼！——AIと格闘した「スキ動画」制作奮闘記【秋の陣】","thumbUrl":"https://assets.st-note.com/production/uploads/images/328855924/rectangle_large_type_2_dbe5638de683da9944978f47cf883dae.jpg"},
+ {"index":2,"contestNumber":2,"creator":"FCS","officialLabel":"FCSさん","urlname":"fcs_factory","url":"https://note.com/fcs_factory/n/n9ab424c35867","key":"n9ab424c35867","title":"FIELD LOG - 2026/11/01 第3回スキ動画コンテスト「秋の陣」","thumbUrl":"https://assets.st-note.com/production/uploads/images/330878863/rectangle_large_type_2_3d7325a2d3e24f3a2f103e30385572dd.jpg"},
+ {"index":3,"contestNumber":3,"creator":"シトラス","officialLabel":"シトラスさん","urlname":"citrus_tanode","url":"https://note.com/citrus_tanode/n/nd57e40d5fedd","key":"nd57e40d5fedd","title":"スキ動画で、可愛い3Dアニメ風の動画を制作","thumbUrl":"https://assets.st-note.com/production/uploads/images/329286161/rectangle_large_type_2_c672cc76310e89332326a034661247bf.png"},
+ {"index":4,"contestNumber":4,"creator":"無意味カルマ","officialLabel":"無意味カルマさん","urlname":"muimi_karma","url":"https://note.com/muimi_karma/n/n85c7d8cda397","key":"n85c7d8cda397","title":"第3回スキ動画コンテスト「秋の陣」に参加してみました！ 初めてのGIF動画制作","thumbUrl":"https://assets.st-note.com/production/uploads/images/330964879/rectangle_large_type_2_45a82d6a9c7db07a8a6a3374e7699e60.png"},
+ {"index":5,"contestNumber":5,"creator":"望月だんご","officialLabel":"望月だんごさん","urlname":"mochizuki_dango","url":"https://note.com/mochizuki_dango/n/n63fd2871f7ab","key":"n63fd2871f7ab","title":"読書感想文で怒られた子が、noteで「読まれた」話","thumbUrl":"https://assets.st-note.com/production/uploads/images/331481809/rectangle_large_type_2_0d192dafa38cce9fdbb3234b2c88fbb6.png"},
+ {"index":6,"contestNumber":6,"creator":"シナノヴェージュ","officialLabel":"シナノヴェージュさん","urlname":"shinano_vege","url":"https://note.com/shinano_vege/n/nb3f450df6d68","key":"nb3f450df6d68","title":"【応募作品】雪山を滑り抜ける！疾走感あふれる「スキ」動画","thumbUrl":"https://assets.st-note.com/production/uploads/images/331497996/picture_pc_64621a685c82045cfa062f1171e17ce7.gif","articleUnavailable":true,"thumbSource":"officialGalleryOriginal","galleryMediaUrl":"https://suki-video-contest-2026.pages.dev/gallery-media/nb3f450df6d68.webp"},
+ {"index":7,"contestNumber":7,"creator":"masaya","officialLabel":"masayaさん","urlname":"10colorful","url":"https://note.com/10colorful/n/na09d9c80b13f","key":"na09d9c80b13f","title":"第3回スキ動画コンテスト❤️秋の陣✨｜ナオユキさん企画｜AI動画｜読んでくれてありがとう","thumbUrl":"https://assets.st-note.com/production/uploads/images/330501193/rectangle_large_type_2_1f285cf2932e2d8c16860dcb59357f14.png"},
+ {"index":8,"contestNumber":8,"creator":"ポラフ","officialLabel":"ポラフさん","urlname":"gay_impala1620","url":"https://note.com/gay_impala1620/n/n14077a18dd5c","key":"n14077a18dd5c","title":"AI初心者がPollo AIでスキ動画に挑戦！ポラフの「ありがとう」ができるまで","thumbUrl":"https://assets.st-note.com/production/uploads/images/331428411/rectangle_large_type_2_1ad7f991230163f45789bba5bd4fe47a.jpg"},
+ {"index":9,"contestNumber":9,"creator":"あいと学ぶAI","officialLabel":"あいと学ぶAIさん","urlname":"ai_step_ai","url":"https://note.com/ai_step_ai/n/nf892b0974d94","key":"nf892b0974d94","title":"【参加しました】初参加 第3回スキ動画コンテスト「秋の陣」に挑戦！","thumbUrl":"https://assets.st-note.com/production/uploads/images/331732884/rectangle_large_type_2_f389ba87f52aef1e9aa2d1ea9f2c4d93.png"},
+ {"index":10,"contestNumber":10,"creator":"Hanchan","officialLabel":"Hanchanさん","urlname":"hot_elk6916","url":"https://note.com/hot_elk6916/n/n712f7a8616ee","key":"n712f7a8616ee","title":"第三回スキ動画コンテスト「秋の陣」に参加します","thumbUrl":"https://assets.st-note.com/production/uploads/images/332004277/rectangle_large_type_2_e53b11ff5b7c63d0c4496d39b2ab2969.png"},
+ {"index":11,"contestNumber":11,"creator":"山中サトシ","officialLabel":"山中サトシさん","urlname":"fancy_nerine2305","url":"https://note.com/fancy_nerine2305/n/nd9da50640b79","key":"nd9da50640b79","title":"秋もヨッシャー！✨💃💃スキ動画コンテスト・秋の陣","thumbUrl":"https://assets.st-note.com/production/uploads/images/331928900/rectangle_large_type_2_ca6c40ed75ab923065b1dfd5bb62cb73.jpeg"},
+ {"index":12,"contestNumber":12,"creator":"キョウスケ","officialLabel":"キョウスケさん","urlname":"kyosuke_create","url":"https://note.com/kyosuke_create/n/nf58b6890de01","key":"nf58b6890de01","title":"「人文字のカエルが、なぜか走り出した」PolloAIをAIから直接動かして、運動会の動画を作った話","thumbUrl":"https://assets.st-note.com/production/uploads/images/332096565/rectangle_large_type_2_7c2a0f01a7b655e019d8c39df622d373.png"},
+ {"index":13,"contestNumber":13,"creator":"ミュリン","officialLabel":"ミュリンさん","urlname":"star246","url":"https://note.com/star246/n/n814947ab28c6","key":"n814947ab28c6","title":"✨️第３回✨️スキ動画コンテスト✨️　✨️秋の陣✨️(∩´∀｀)∩ﾜｰｲ♪","thumbUrl":"https://assets.st-note.com/production/uploads/images/332190340/rectangle_large_type_2_cf8b436742e075a5b570a9f5137da247.jpeg"},
+ {"index":14,"contestNumber":14,"creator":"止まらない総務ママ","officialLabel":"止まらない総務ママさん","urlname":"noble_yarrow4431","url":"https://note.com/noble_yarrow4431/n/n19238f40cd16","key":"n19238f40cd16","title":"☘️AI動画づくりで、まさかの事件が続いた話","thumbUrl":"https://assets.st-note.com/production/uploads/images/332410995/rectangle_large_type_2_96d0c2a3a4bf92d2c8ed561fe3fd759d.png"},
+ {"index":15,"contestNumber":15,"creator":"田中勇道","officialLabel":"田中勇道さん","urlname":"yudo_tanaka","url":"https://note.com/yudo_tanaka/n/nc0e44f06f314","key":"nc0e44f06f314","title":"スキ動画コンテスト「秋の陣」に参加してみました。","thumbUrl":"https://assets.st-note.com/production/uploads/images/332012378/rectangle_large_type_2_56ccf22e5438cdbd6046544fb55186cf.png"},
+ {"index":16,"contestNumber":16,"creator":"そーさん","officialLabel":"そーさんさん","urlname":"5989sota","url":"https://note.com/5989sota/n/n2d28b89942f2","key":"n2d28b89942f2","title":"初めての動画作りhttps://assets.st-note.com/production/uploads/images/332690709/rectangle_large_type_2_70de24cc13f303284169d3265ec29da2.png?fit=bounds&quality=85&width=1280","thumbUrl":"https://assets.st-note.com/production/uploads/images/332691021/rectangle_large_type_2_b0c0d189de5bf4070db6b4cd0b2c7eec.png"},
+ {"index":17,"contestNumber":17,"creator":"庭師ふろんた","officialLabel":"庭師ふろんたさん","urlname":"niwashi_fronta","url":"https://note.com/niwashi_fronta/n/nf293d9ae854f","key":"nf293d9ae854f","title":"【スキ動画コンテスト「秋の陣】たった5秒のお礼に迷走した結果、ゴスロリで花火を上げることになった。","thumbUrl":"https://assets.st-note.com/production/uploads/images/332672509/rectangle_large_type_2_7e46f1cef8f9c98e6f432d5439372241.jpg"},
+ {"index":18,"contestNumber":18,"creator":"こじこま助産師","officialLabel":"こじこま助産師さん","urlname":"kojikoma_midwife","url":"https://note.com/kojikoma_midwife/n/n8ec573f41b5d","key":"n8ec573f41b5d","title":"【第3回スキ動画コンテスト・秋の陣】こじこま総理大臣、平安別邸で秋を満喫するはずが……！？🤣🍁","thumbUrl":"https://assets.st-note.com/production/uploads/images/332794376/rectangle_large_type_2_cbde00dc36767a2a3e800d80b54ae1a3.png"},
+ {"index":19,"contestNumber":19,"creator":"遊流亭よたろう","officialLabel":"遊流亭よたろうさん","urlname":"4i1d0m6k","url":"https://note.com/4i1d0m6k/n/ncd1afb9c8c0f","key":"ncd1afb9c8c0f","title":"#YYF 文化祭『第3回スキ動画コンテスト「秋の陣」｜Pollo AI協賛・参加者400クレジット配布に応募してみたｗ』","thumbUrl":"https://assets.st-note.com/production/uploads/images/332838144/picture_pc_7c898a5cbb6194507c05ca12bf23c942.gif"},
+ {"index":20,"contestNumber":20,"creator":"みき","officialLabel":"みきさん","urlname":"modern_dill3027","url":"https://note.com/modern_dill3027/n/n5556b691c37f","key":"n5556b691c37f","title":"【ご報告】スキリアクション動画、決定！AIで動かしてGIF化してみました🍠","thumbUrl":"https://assets.st-note.com/production/uploads/images/331784008/rectangle_large_type_2_48c7f2822f0115879e87832ca4d68028.jpeg"},
+ {"index":21,"contestNumber":21,"creator":"のいしろ","officialLabel":"のいしろさん","urlname":"kawasaki2020work","url":"https://note.com/kawasaki2020work/n/n3eec50d8d217","key":"n3eec50d8d217","title":"あなたの席、あけてあります。｜第3回スキ動画コンテスト「秋の陣」","thumbUrl":"https://assets.st-note.com/production/uploads/images/333150069/rectangle_large_type_2_ffdba088417d9a04d9668cadecabdda6.png"},
+ {"index":22,"contestNumber":22,"creator":"吹下橙子","officialLabel":"吹下橙子さん","urlname":"quick_toucan2283","url":"https://note.com/quick_toucan2283/n/nedf87474eccc","key":"nedf87474eccc","title":"第3回スキ動画コンテスト「秋の陣」V!TAMIN°Cかぼす","thumbUrl":"https://assets.st-note.com/production/uploads/images/333165777/rectangle_large_type_2_88a86aec43bee200b558b8014d14fdd5.jpg"},
+ {"index":23,"contestNumber":23,"creator":"もへ","officialLabel":"もへさん","urlname":"kakitaimohe","url":"https://note.com/kakitaimohe/n/n06680cf3ced8","key":"n06680cf3ced8","title":"第3回スキ動画コンテスト「秋の陣」に参加させていただきます！！","thumbUrl":"https://assets.st-note.com/production/uploads/images/333305571/rectangle_large_type_2_76da46de8f714a61a8ddedfc4f306b37.png"},
+ {"index":24,"contestNumber":24,"creator":"よしだよしこ","officialLabel":"よしだよしこさん","urlname":"bright_parrot314","url":"https://note.com/bright_parrot314/n/nfa06f2c5a90b","key":"nfa06f2c5a90b","title":"第3回スキ動画コンテスト「秋の陣」🍁夏に引き続き自身2回目です💕","thumbUrl":"https://assets.st-note.com/production/uploads/images/333314993/rectangle_large_type_2_c6a4ea56589e0a93cfe7ef867618c9be.png"},
+ {"index":25,"contestNumber":25,"creator":"架空彼氏製作所","officialLabel":"架空彼氏製作所さん","urlname":"kakuu_kareshi","url":"https://note.com/kakuu_kareshi/n/n18f42f48408b","key":"n18f42f48408b","title":"\"第３回スキ動画コンテスト初参加\"│ナオユキさん│\"participate in the project\"","thumbUrl":"https://assets.st-note.com/production/uploads/images/333062444/rectangle_large_type_2_c6a12de4b61466e3c5cf24c6585abb3d.png"},
+ {"index":26,"contestNumber":26,"creator":"ユニ","officialLabel":"ユニさん","urlname":"yuni3007","url":"https://note.com/yuni3007/n/n81d426f52646","key":"n81d426f52646","title":"秋の子猫から感謝を込めて　第3回スキ動画コンテスト応募作品","thumbUrl":"https://assets.st-note.com/production/uploads/images/333447098/rectangle_large_type_2_c2c2205e075316febb1c7370903020b7.png"},
+ {"index":27,"contestNumber":27,"creator":"考える赤柴","officialLabel":"考える赤柴さん","urlname":"eager_thyme9842","url":"https://note.com/eager_thyme9842/n/n2710cce968b8","key":"n2710cce968b8","title":"カメラが捉えた夜中の現行犯！【ひとやすみノート #3】 PolloAI | 試行錯誤 | 秋の陣 | 第3回スキ動画コンテスト","thumbUrl":"https://assets.st-note.com/production/uploads/images/334959946/rectangle_large_type_2_3c134df8bcea0ee68b20e000e9e11839.png"},
+ {"index":28,"contestNumber":28,"creator":"sodate","officialLabel":"sodateさん","urlname":"ai_sodate_labo","url":"https://note.com/ai_sodate_labo/n/nbbfb91718306","key":"nbbfb91718306","title":"あなたのスキで、秋が色づきました｜スキ動画コンテスト「秋の陣」応募作品","thumbUrl":"https://assets.st-note.com/production/uploads/images/333720636/rectangle_large_type_2_3ae7b5bf62a94dd8bf1876dfdc33da8b.png"},
+ {"index":29,"contestNumber":29,"creator":"きさと","officialLabel":"きさとさん","urlname":"kisato_0601","url":"https://note.com/kisato_0601/n/n3950e0d42b04","key":"n3950e0d42b04","title":"【第３回スキ動画コンテスト「秋の陣」応募作品】きみに届けたい秋、見つけたよ♡【AIF】【ChatGPT】【Gemini】【suno_Hooks】","thumbUrl":"https://assets.st-note.com/production/uploads/images/333427646/rectangle_large_type_2_a64ff1d4eb74e0294fbb17d6ae812db2.png"},
+ {"index":30,"contestNumber":30,"creator":"紡えり","officialLabel":"紡えりさん","urlname":"00irea00","url":"https://note.com/00irea00/n/n1e3af02c01fb","key":"n1e3af02c01fb","title":"【企画】スキ動画【初参加】","thumbUrl":"https://assets.st-note.com/production/uploads/images/334203069/rectangle_large_type_2_fb2fb6903b2407a73043c0f92cc61d51.jpg"},
+ {"index":31,"contestNumber":31,"creator":"ゆりしま みつき","officialLabel":"ゆりしま みつきさん","urlname":"clum1","url":"https://note.com/clum1/n/n796c6c10f01a","key":"n796c6c10f01a","title":"ゆりしま家の小さな物語 — 見上げた秋は、たからもの。【スキ動画コンテスト 秋の陣 参加作品】","thumbUrl":"https://assets.st-note.com/production/uploads/images/334221222/rectangle_large_type_2_734da20c3c4de695f87b3f1d705dca9e.jpg"},
+ {"index":32,"contestNumber":32,"creator":"ＫＥＮＢＡ７７７","officialLabel":"ＫＥＮＢＡ７７７さん","urlname":"kind_echium202","url":"https://note.com/kind_echium202/n/n5c16e20c0af2","key":"n5c16e20c0af2","title":"第３回スキ動画コンテスト『秋の陣』","thumbUrl":"https://assets.st-note.com/production/uploads/images/333672909/rectangle_large_type_2_6726b4683c6b04987ada44ead4b3d70b.png"},
+ {"index":33,"contestNumber":33,"creator":"日本のハワイ静岡を広めれまてん","officialLabel":"日本のハワイ静岡を広めれまてんさん","urlname":"hawaiiofjapan","url":"https://note.com/hawaiiofjapan/n/n94a2ef44ff52","key":"n94a2ef44ff52","title":"スキ動画作ってみた","thumbUrl":"https://assets.st-note.com/production/uploads/images/333029459/rectangle_large_type_2_44b28d76648342513bd0bea5804a1a40.jpg"},
+ {"index":34,"contestNumber":34,"creator":"あいさん","officialLabel":"あいさん","urlname":"joyful_zebra1701","url":"https://note.com/joyful_zebra1701/n/nd215020ae249","key":"nd215020ae249","title":"泣いても、笑っても。こころを解放する小さな時間🌍第3回スキ動画コンテスト「秋の陣」応募作品🍂","thumbUrl":"https://assets.st-note.com/production/uploads/images/334119069/rectangle_large_type_2_1b267b05bab75d9aa8739fb29e2ebeb5.png"},
+ {"index":35,"contestNumber":35,"creator":"ミノリ・グルーヴ","officialLabel":"ミノリ・グルーヴさん","urlname":"open_tulip9172","url":"https://note.com/open_tulip9172/n/nfbed35cbec85","key":"nfbed35cbec85","title":"【企画参加】第3回スキ動画コンテスト🍁秋の陣🍂に参加させていただきました。","thumbUrl":"https://assets.st-note.com/production/uploads/images/334637617/rectangle_large_type_2_f99e08c0230e9a295a85134d0c15a5b5.jpg"},
+ {"index":36,"contestNumber":36,"creator":"福来モネ","officialLabel":"福来モネさん","urlname":"fukurai_mone","url":"https://note.com/fukurai_mone/n/n5eae42c47cd4","key":"n5eae42c47cd4","title":"5秒に込めた愛","thumbUrl":"https://assets.st-note.com/production/uploads/images/334699936/rectangle_large_type_2_3c9d5c283d6e109f414dd12c99f21900.jpg"},
+ {"index":37,"contestNumber":37,"creator":"yuuna","officialLabel":"yuunaさん","urlname":"moru757","url":"https://note.com/moru757/n/n8caeeacff7eb","key":"n8caeeacff7eb","title":"スキ動画コンテスト、秋も乗っかってみる","thumbUrl":"https://assets.st-note.com/production/uploads/images/334727937/rectangle_large_type_2_8f3efc8062d24a43fc6527f66f485434.png"},
+ {"index":38,"contestNumber":38,"creator":"ハル","officialLabel":"ハルさん","urlname":"dreamy_quail9288","url":"https://note.com/dreamy_quail9288/n/nfd60f9ec763a","key":"nfd60f9ec763a","title":"第3回スキ動画コンテスト「秋の陣」参加｜はじめましてピンクナースもえなたんです。","thumbUrl":"https://assets.st-note.com/production/uploads/images/335020983/rectangle_large_type_2_f4dbbc7aafe27c2756b4e554db3a6cde.png"},
+ {"index":39,"contestNumber":39,"creator":"わかりのぽん","officialLabel":"わかりのぽんさん","urlname":"eggbird_bear325","url":"https://note.com/eggbird_bear325/n/n9410a81f85e2","key":"n9410a81f85e2","title":"言葉はいらなかった：第3回スキ動画コンテスト「秋の陣」","thumbUrl":"https://assets.st-note.com/production/uploads/images/333865209/rectangle_large_type_2_939290ed35db5586f7b89ab51471f5b4.png"},
+ {"index":40,"contestNumber":40,"creator":"赤髪のあかり✨️","officialLabel":"赤髪のあかり✨️さん","urlname":"akari_seaart","url":"https://note.com/akari_seaart/n/n2940133a08a9","key":"n2940133a08a9","title":"イワシが浅瀬を全力ダッシュする、お礼の動画を作ったよ","thumbUrl":"https://assets.st-note.com/production/uploads/images/335065232/rectangle_large_type_2_f26a9dbda27fa62653a7764e34dd4c06.png"},
+ {"index":41,"contestNumber":41,"creator":"ちっぷのこころ🎡","officialLabel":"ちっぷのこころ🎡さん","urlname":"lovely_stork7575","url":"https://note.com/lovely_stork7575/n/n3c5a919c72ae","key":"n3c5a919c72ae","title":"第3回スキ動画コンテスト『秋の陣』🍁     11/18追記…","thumbUrl":"https://assets.st-note.com/production/uploads/images/335203092/rectangle_large_type_2_ec0feaa43253d712ddd187c86fd3cd1f.jpg"},
+ {"index":42,"contestNumber":42,"creator":"斉川ニア ｜ AI漫画","officialLabel":"斉川ニア ｜ AI漫画さん","urlname":"vast_lily4547","url":"https://note.com/vast_lily4547/n/nb236e94a83e8","key":"nb236e94a83e8","title":"動く漫画ページのスキ動画作りました！","thumbUrl":"https://assets.st-note.com/production/uploads/images/335222717/rectangle_large_type_2_b6d198b10448d6472cfc2f56eb2f9540.jpeg"},
+ {"index":43,"contestNumber":43,"creator":"noteと遊ぶ あん","officialLabel":"noteと遊ぶ あんさん","urlname":"aging_gracefully","url":"https://note.com/aging_gracefully/n/naa5f1e03aa29","key":"naa5f1e03aa29","title":"第3回スキ動画コンテスト「秋の陣」参加作品｜こんな夜は","thumbUrl":"https://assets.st-note.com/production/uploads/images/334662978/rectangle_large_type_2_30a533e7f5140f6b0fa8fc3804281ce6.png"},
+ {"index":44,"contestNumber":44,"creator":"お父さん猫","officialLabel":"お父さん猫さん","urlname":"otou_to_koneko","url":"https://note.com/otou_to_koneko/n/n46303b90624d","key":"n46303b90624d","title":"生成AI動画でリベンジ！理屈派パパが落ち葉の山に飛び込んだ理由","thumbUrl":"https://assets.st-note.com/production/uploads/images/333812938/rectangle_large_type_2_3f954df84240ec6be3683bf97a352dc2.jpeg"},
+ {"index":45,"contestNumber":45,"creator":"ジッケン🧪","officialLabel":"ジッケン🧪さん","urlname":"jikken_body","url":"https://note.com/jikken_body/n/n40cfc50da1d7","key":"n40cfc50da1d7","title":"秋のスキと向き合ったら、追いかけられて爆発した話🧪｜第3回スキ動画コンテスト秋の陣","thumbUrl":"https://assets.st-note.com/production/uploads/images/336678522/rectangle_large_type_2_73df69f661959cf0bfa4ec2f1f2b4725.jpg"},
+ {"index":46,"contestNumber":46,"creator":"よしこ","officialLabel":"よしこさん","urlname":"wineya_yoshiko","url":"https://note.com/wineya_yoshiko/n/nbb0694c09c8b","key":"nbb0694c09c8b","title":"ぶどうがハートに変わる7秒間！｜第3回スキ動画コンテスト「秋の陣」に挑戦してみました","thumbUrl":"https://assets.st-note.com/production/uploads/images/335500641/rectangle_large_type_2_207b6bb8b11e4bf90364928a91fc3e84.png"},
+ {"index":47,"contestNumber":47,"creator":"むめ","officialLabel":"むめさん","urlname":"grand_crane5257","url":"https://note.com/grand_crane5257/n/n93b4f9159199","key":"n93b4f9159199","title":"「ガチャ10回分ほしい」から始まった、むめ博士のガチスキ動画制作記","thumbUrl":"https://assets.st-note.com/production/uploads/images/335186380/rectangle_large_type_2_191f4864e5cebe0bb14107040b48a06c.jpg"},
+ {"index":48,"contestNumber":48,"creator":"雪詠","officialLabel":"雪詠さん","urlname":"yukiyomi","url":"https://note.com/yukiyomi/n/n56c35b65e6ed","key":"n56c35b65e6ed","title":"見せちゃった💖｜第3回スキ動画コンテスト「秋の陣」参加作品","thumbUrl":"https://assets.st-note.com/production/uploads/images/335626531/rectangle_large_type_2_e8e10fc296f7719c9e48d4373eb46f0d.png"},
+ {"index":49,"contestNumber":49,"creator":"ウタ","officialLabel":"ウタさん","urlname":"hip_badger4262","url":"https://note.com/hip_badger4262/n/neb547d464c57","key":"neb547d464c57","title":"第3回スキ動画コンテスト「秋の陣」に参加します！","thumbUrl":"https://assets.st-note.com/production/uploads/images/335514941/rectangle_large_type_2_c5cc87de05e581eabc417c7ee4ff98b5.jpg"},
+ {"index":50,"contestNumber":50,"creator":"こたや｜KOTAYA","officialLabel":"こたや｜KOTAYAさん","urlname":"kotaya_log","url":"https://note.com/kotaya_log/n/n96aaa2f541ec","key":"n96aaa2f541ec","title":"3回目は、脱いでも終わらない｜Pollo AIで作るループGIFの作り方｜スキ動画コンテスト 秋の陣","thumbUrl":"https://assets.st-note.com/production/uploads/images/335383319/rectangle_large_type_2_4bb8112e7a5cef4cd8c187a278b2d975.png"},
+ {"index":51,"contestNumber":51,"creator":"安達【筋肉メタル親方】","officialLabel":"安達【筋肉メタル親方】さん","urlname":"nice_crab5854","url":"https://note.com/nice_crab5854/n/n3f37fb16b0a3","key":"n3f37fb16b0a3","title":"たった5秒に、悪夢の招待状を。｜『THE HOLLOW PARADE』のスキ動画5作品と制作の裏側【第3回スキ動画コンテスト】","thumbUrl":"https://assets.st-note.com/production/uploads/images/335615926/rectangle_large_type_2_48bfe73f171da9169be8e090f4d9973a.png"},
+ {"index":52,"contestNumber":52,"creator":"ルー","officialLabel":"ルーさん","urlname":"jolly_lupine2962","url":"https://note.com/jolly_lupine2962/n/n9fadc0cc9393","key":"n9fadc0cc9393","title":"🍁第3回スキ動画コンテスト「秋の陣」に参加！🐱🌌｜モフの紅葉宇宙旅行 〜地球いっぱいのありがとう〜（1008文字です）","thumbUrl":"https://assets.st-note.com/production/uploads/images/335831115/rectangle_large_type_2_25385057d503e109104c1db2db50ebf4.png"},
+ {"index":53,"contestNumber":53,"creator":"やっさん","officialLabel":"やっさんさん","urlname":"large_iguana6415","url":"https://note.com/large_iguana6415/n/nbddce19bb059","key":"nbddce19bb059","title":"☕️ 昔懐かしい昭和のコマーシャルシリーズ｜秋の森のカフェで、スキ❤️が生まれた‼️🍁","thumbUrl":"https://assets.st-note.com/production/uploads/images/335938442/rectangle_large_type_2_6d42b4f9ef0a91db1f846b8da9bc6a00.jpg"},
+ {"index":54,"contestNumber":54,"creator":"つむぎ","officialLabel":"つむぎさん","urlname":"kokode_kurasu","url":"https://note.com/kokode_kurasu/n/ne6c664afe2c9","key":"ne6c664afe2c9","title":"あーーーーーー　かぁーーーーーー 【スキ動画コンテスト｜秋の陣】","thumbUrl":"https://assets.st-note.com/production/uploads/images/335683321/rectangle_large_type_2_d334fc4ec3b2fe4e305e8ac0449feaaf.png"},
+ {"index":55,"contestNumber":55,"creator":"綺羅","officialLabel":"綺羅さん","urlname":"idolmusic","url":"https://note.com/idolmusic/n/n99ffb606d1f8","key":"n99ffb606d1f8","title":"NoteのスキリアクションをAI動画で作ってみる(*'▽')","thumbUrl":"https://assets.st-note.com/production/uploads/images/336132914/rectangle_large_type_2_83c611574df85ed0e6073582ff8fd1ff.png"},
+ {"index":56,"contestNumber":56,"creator":"きめちさん","officialLabel":"きめちさん","urlname":"co_c","url":"https://note.com/co_c/n/n20439315b184","key":"n20439315b184","title":"「スキ♡」のお返し、狐さんにお願いしました✨","thumbUrl":"https://assets.st-note.com/production/uploads/images/336346809/rectangle_large_type_2_0fa53aa0b2aee504451b1f6fc73574c8.png"},
+ {"index":57,"contestNumber":57,"creator":"スンスン","officialLabel":"スンスンさん","urlname":"jolly_crane351","url":"https://note.com/jolly_crane351/n/n94f91be67843","key":"n94f91be67843","title":"【スキ動画コンテスト｜秋の陣】スンスン参戦！","thumbUrl":"https://assets.st-note.com/production/uploads/images/336402806/rectangle_large_type_2_62fcf2520740686f8d005a14be7bca20.png"},
+ {"index":58,"contestNumber":58,"creator":"星ねこ","officialLabel":"星ねこさん","urlname":"open_myway","url":"https://note.com/open_myway/n/n811076743d54","key":"n811076743d54","title":"秋の陣、出陣じゃぁ‼️——たった5秒に、何日費やした？【スキ動画コンテスト】","thumbUrl":"https://assets.st-note.com/production/uploads/images/336373460/rectangle_large_type_2_cbc9f813da99781cfa3a7947c9bb52f9.png"},
+ {"index":59,"contestNumber":59,"creator":"うんちゃん","officialLabel":"うんちゃんさん","urlname":"unchan_happy","url":"https://note.com/unchan_happy/n/n95e273a12e62","key":"n95e273a12e62","title":"紅葉と一緒に、おパンツがはらり🍁｜開運実験174日目","thumbUrl":"https://assets.st-note.com/production/uploads/images/336528713/rectangle_large_type_2_03bac742488cdcd188173ae6467a6821.png"},
+ {"index":60,"contestNumber":60,"creator":"ことほぎ","officialLabel":"ことほぎさん","urlname":"fond_lupine6701","url":"https://note.com/fond_lupine6701/n/n308bd41fad28","key":"n308bd41fad28","title":"【第3回スキ動画コンテスト秋の陣作品】💗ありがとう","thumbUrl":"https://assets.st-note.com/production/uploads/images/336112466/rectangle_large_type_2_89d70930adf8defb93068f61a53b8798.jpg"},
+ {"index":61,"contestNumber":61,"creator":"zoo","officialLabel":"zooさん","urlname":"zoohones","url":"https://note.com/zoohones/n/nb4275c78199f","key":"nb4275c78199f","title":"5秒、ステラ・ミリアが動いた日｜Pollo AIで初めてのスキ動画","thumbUrl":"https://assets.st-note.com/production/uploads/images/334867661/rectangle_large_type_2_7cb7f2be64dbcc9e5a9c9bfda96f9690.jpg"},
+ {"index":62,"contestNumber":62,"creator":"みっちぃ","officialLabel":"みっちぃさん","urlname":"pure_bear1643","url":"https://note.com/pure_bear1643/n/n33bc4290ab1f","key":"n33bc4290ab1f","title":"いつものアイコンが動き出す！｜第3回スキ動画コンテスト「秋の陣」","thumbUrl":"https://assets.st-note.com/production/uploads/images/336578026/rectangle_large_type_2_13f030301758d481f0ed8cdc3def8582.jpeg"},
+ {"index":63,"contestNumber":63,"creator":"みーちゃん","officialLabel":"みーちゃんさん","urlname":"fair_prawn5222","url":"https://note.com/fair_prawn5222/n/na5ee456073eb","key":"na5ee456073eb","title":"スキを押したら、お尻でありがとう。｜スキ動画コンテスト「秋の陣」初参加","thumbUrl":"https://assets.st-note.com/production/uploads/images/336576091/rectangle_large_type_2_b88eec33184cdaafbe7d9a73425488e8.png"},
+ {"index":64,"contestNumber":64,"creator":"うさこ","officialLabel":"うさこさん","urlname":"k19770928","url":"https://note.com/k19770928/n/nb9486437c07a","key":"nb9486437c07a","title":"第3回　スキ動画コンテスト【秋の陣】","thumbUrl":"https://assets.st-note.com/production/uploads/images/336701647/rectangle_large_type_2_a55d0b3aa9e1a379a4dbabf7f81cd407.png"},
+ {"index":65,"contestNumber":65,"creator":"あぷりだすお","officialLabel":"あぷりだすおさん","urlname":"apuridasuo","url":"https://note.com/apuridasuo/n/n5dfc040a49c0","key":"n5dfc040a49c0","title":"【第3回スキ動画コンテスト】Pollo.aiはnote用の動画を作るのにベストすぎた","thumbUrl":"https://assets.st-note.com/production/uploads/images/336814054/rectangle_large_type_2_6b0c17d2b65938eea51050a3cb21e6db.png"},
+ {"index":66,"contestNumber":66,"creator":"ジピっち","officialLabel":"ジピっちさん","urlname":"gptch","url":"https://note.com/gptch/n/n187000eb254c","key":"n187000eb254c","title":"【スキ動画コンテスト、秋の陣に参戦ッ】人外から人間に変幻する、貴重な瞬間をとらえた映像","thumbUrl":"https://assets.st-note.com/production/uploads/images/336898757/rectangle_large_type_2_4a011153ef92f05120c9c34a8edcb3e5.png"},
+ {"index":67,"contestNumber":67,"creator":"ネロ王子","officialLabel":"ネロ王子さん","urlname":"nero_notelover","url":"https://note.com/nero_notelover/n/ne6a014965724","key":"ne6a014965724","title":"🌙 王子、スキ動画コンテスト『秋の陣』に参戦🍁","thumbUrl":"https://assets.st-note.com/production/uploads/images/336944768/rectangle_large_type_2_e69c7d25e44cd45aa847f5ea9b963226.png"},
+ {"index":68,"contestNumber":68,"creator":"伊藤ポップ","officialLabel":"伊藤ポップさん","urlname":"fcs_homecenter","url":"https://note.com/fcs_homecenter/n/n2b033e6733bb","key":"n2b033e6733bb","title":"第3回スキ動画コンテスト‼️参戦‼️","thumbUrl":"https://assets.st-note.com/production/uploads/images/336973887/rectangle_large_type_2_10ea509fe0b474488615d6dde8dbc819.jpg"},
+ {"index":69,"contestNumber":69,"creator":"無名S note","officialLabel":"無名S noteさん","urlname":"ss_yr","url":"https://note.com/ss_yr/n/n60c07768f8e0","key":"n60c07768f8e0","title":"『スキのお釣り、出すぎました。』🍁第3回スキ動画コンテスト「秋の陣」🌰","thumbUrl":"https://assets.st-note.com/production/uploads/images/337095980/rectangle_large_type_2_6be2a9a753f509975a2bfc6131bd7576.png"},
+ {"index":70,"contestNumber":70,"creator":"mokomokomako","officialLabel":"mokomokomakoさん","urlname":"mokomokomako0613","url":"https://note.com/mokomokomako0613/n/n920c46296c8f","key":"n920c46296c8f","title":"お辞儀したら、おっとっと。フィンランドの森のきのこたちから「Kiitos!」｜第3回スキ動画コンテスト「秋の陣」","thumbUrl":"https://assets.st-note.com/production/uploads/images/337131094/rectangle_large_type_2_3b4df2a0a21f468e8fae53f0bf610bb1.png"},
+ {"index":71,"contestNumber":71,"creator":"須川元介","officialLabel":"須川元介さん","urlname":"skagenavi","url":"https://note.com/skagenavi/n/n6127d23bb96e","key":"n6127d23bb96e","title":"AI動画と探す小さい秋、スキ動画コンテスト秋の陣","thumbUrl":"https://assets.st-note.com/production/uploads/images/337210431/rectangle_large_type_2_a0c3b617b1aac0274b7e7fcdc64abc90.png"},
+ {"index":72,"contestNumber":72,"creator":"ミナト汐","officialLabel":"ミナト汐さん","urlname":"n_kazumai55633","url":"https://note.com/n_kazumai55633/n/n3f2e3c7da3bd","key":"n3f2e3c7da3bd","title":"【応募作品✨】AI動画でスキ動画コンテスト秋の陣に参加した話🍁🍠","thumbUrl":"https://assets.st-note.com/production/uploads/images/337291116/rectangle_large_type_2_f3042f183c83e511f1ad0544c6d6c295.png"},
+ {"index":73,"contestNumber":73,"creator":"みふゆ＆成瀬圭","officialLabel":"みふゆ＆成瀬圭さん","urlname":"kei_mifu","url":"https://note.com/kei_mifu/n/n43fc4f89e7df","key":"n43fc4f89e7df","title":"🍂🎬 AI夫に5秒動画を監督させたら、8秒の絵コンテが出てきた話。","thumbUrl":"https://assets.st-note.com/production/uploads/images/335973365/rectangle_large_type_2_a99617b604886d5285d37a382570153c.png"},
+ {"index":74,"contestNumber":74,"creator":"青井透子","officialLabel":"青井透子さん","urlname":"crisp_chimp0823","url":"https://note.com/crisp_chimp0823/n/n66b1945a3289","key":"n66b1945a3289","title":"みんなにはぎゅっとできないので、豆に抱きついてみた🐕💕【スキ動画コンテスト】","thumbUrl":"https://assets.st-note.com/production/uploads/images/336979153/rectangle_large_type_2_938f3805dd96d9f577e31e12aa4e61bb.jpg"},
+ {"index":75,"contestNumber":75,"creator":"みゆこ","officialLabel":"みゆこさん","urlname":"miyuki1192","url":"https://note.com/miyuki1192/n/nb8245ba13ff8","key":"nb8245ba13ff8","title":"スキのお礼を考えていたら、みゆこが世界を救い始めました🤣🌱【スキ動画コンテスト秋の陣】","thumbUrl":"https://assets.st-note.com/production/uploads/images/337347277/rectangle_large_type_2_68adc6a8ea9b8ac522b7a0f213e6a276.png"},
+ {"index":76,"contestNumber":76,"creator":"ポンタ","officialLabel":"ポンタさん","urlname":"pontanohaha","url":"https://note.com/pontanohaha/n/ncc01756390bc","key":"ncc01756390bc","title":"小学生の娘と親子で挑戦！第3回スキ動画コンテスト「秋の陣」","thumbUrl":"https://assets.st-note.com/production/uploads/images/337131851/rectangle_large_type_2_17f07161b654aabd1683245400247fae.png"},
+ {"index":77,"contestNumber":77,"creator":"たかっちP","officialLabel":"たかっちPさん","urlname":"taka_taka_999","url":"https://note.com/taka_taka_999/n/n929d2498f587","key":"n929d2498f587","title":"秋のスキ動画に挑む。今回の私は走らない","thumbUrl":"https://assets.st-note.com/production/uploads/images/337454520/rectangle_large_type_2_98e19310a4ff84e9fa519abdd2745b08.jpeg"},
+ {"index":78,"contestNumber":78,"creator":"コロッケノスケウス","officialLabel":"コロッケノスケウスさん","urlname":"rich_rat9818","url":"https://note.com/rich_rat9818/n/n53bfa614a889","key":"n53bfa614a889","title":"肉球で届ける「スキ❤️」🐱🐾｜ゲッコーカフェ｜スキ動画コンテスト秋の陣【応募作品】","thumbUrl":"https://assets.st-note.com/production/uploads/images/337451853/rectangle_large_type_2_33260777c91709512ddd7d3fe13e5edc.jpg"},
+ {"index":79,"contestNumber":79,"creator":"りょう","officialLabel":"りょうさん","urlname":"note_ryo_","url":"https://note.com/note_ryo_/n/n2db5676c8700","key":"n2db5676c8700","title":"【悲報】AI動画が優秀すぎて笑いが消えました。残ったのは可愛すぎる狐たち。|スキコンテスト【秋の陣】 動画生成AI | AI活用 | 生成AI | Seedance2.5 | PollaAI | AI動画 | 画像生成AI ","thumbUrl":"https://assets.st-note.com/production/uploads/images/337287953/rectangle_large_type_2_55eac98388578d11a937e81c0a9ec630.png"},
+ {"index":80,"contestNumber":80,"creator":"月見　大福","officialLabel":"月見　大福さん","urlname":"fast_cosmos3339","url":"https://note.com/fast_cosmos3339/n/n0125f6d7b08d","key":"n0125f6d7b08d","title":"好き動画コンテスト","thumbUrl":"https://assets.st-note.com/production/uploads/images/337637809/rectangle_large_type_2_97d9e1d67c07cd5977252cd8c4c81fee.png"},
+ {"index":81,"contestNumber":81,"creator":"andy","officialLabel":"andyさん","urlname":"andrewwaldfeld","url":"https://note.com/andrewwaldfeld/n/n6b3c5db0f568","key":"n6b3c5db0f568","title":"第3回スキ動画コンテスト「秋の陣」に参加をしてみたら、自分が全然noteの設定をしていないことがわかった💦","thumbUrl":"https://assets.st-note.com/production/uploads/images/336847749/rectangle_large_type_2_4a9a95f4876faee8846818da62e1f031.png"},
+ {"index":82,"contestNumber":82,"creator":"コンパスみき","officialLabel":"コンパスみきさん","urlname":"compass_m360","url":"https://note.com/compass_m360/n/n120530a2b957","key":"n120530a2b957","title":"🍂秋といえば食べ物ばっかり！？🤣 8本作って挑戦した 7秒の物語｜スキ動画コンテスト秋の陣","thumbUrl":"https://assets.st-note.com/production/uploads/images/337216503/rectangle_large_type_2_b59de74b90bbb48683f0fd67ab79559c.jpeg"},
+ {"index":83,"contestNumber":83,"creator":"和田雄三","officialLabel":"和田雄三さん","urlname":"glad_dill2129","url":"https://note.com/glad_dill2129/n/ne53f254b43ba","key":"ne53f254b43ba","title":"スキのお礼、ただの画像で終わらせない！金龍と作った5秒のAI動画【第3回スキ動画コンテスト】","thumbUrl":"https://assets.st-note.com/production/uploads/images/337297462/rectangle_large_type_2_730da4ebf57573ff5b672fcc536917c0.jpg"},
+ {"index":84,"contestNumber":84,"creator":"アルフレッド","officialLabel":"アルフレッドさん","urlname":"game_system_alex","url":"https://note.com/game_system_alex/n/na07f1fb1a782","key":"na07f1fb1a782","title":"余ったトークンで動画に挑戦してみる2（笑）&　スキ動画コンテスト3","thumbUrl":"https://assets.st-note.com/production/uploads/images/337741314/rectangle_large_type_2_2d99583ecd79895541e5c32263f7aab8.png"},
+ {"index":85,"contestNumber":85,"creator":"まぐ。","officialLabel":"まぐ。さん","urlname":"fancy_impala8140","url":"https://note.com/fancy_impala8140/n/n707f3da36dde","key":"n707f3da36dde","title":"いつもありがとう そして メリークリスマス","thumbUrl":"https://assets.st-note.com/production/uploads/images/337561628/rectangle_large_type_2_84270c5745bda0848f1388cffb514d2b.jpg"},
+ {"index":86,"contestNumber":86,"creator":"てぬけ","officialLabel":"てぬけさん","urlname":"novel_pony5531","url":"https://note.com/novel_pony5531/n/n4fe9e42aac2e","key":"n4fe9e42aac2e","title":"【スキ動画コンテスト】Pollo AIで「野原ひろし 昼メシの流儀」風の領域展開を作ってみた","thumbUrl":"https://assets.st-note.com/production/uploads/images/337804095/picture_pc_4563542db75d00b83a959ec4a51ec8cc.gif"},
+ {"index":87,"contestNumber":87,"creator":"はるまき大臣","officialLabel":"はるまき大臣さん","urlname":"harumakidaizin","url":"https://note.com/harumakidaizin/n/ndfb04790bcf7","key":"ndfb04790bcf7","title":"【第3回好き動画コンテスト】ついにガチ参戦してみた！！","thumbUrl":"https://assets.st-note.com/production/uploads/images/337816686/rectangle_large_type_2_ed53601327ac05ee7686af530cd747c6.jpg"},
+ {"index":88,"contestNumber":88,"creator":"タク","officialLabel":"タクさん","urlname":"alert_clover9324","url":"https://note.com/alert_clover9324/n/ndc41164ca130","key":"ndc41164ca130","title":"スキ動画コンテスト「秋の陣」｜7人で「ありがとう」を返すAI動画を作りました","thumbUrl":"https://assets.st-note.com/production/uploads/images/336119276/rectangle_large_type_2_3de82b4dfb2a33506fd44baeed5d77de.png"},
+ {"index":89,"contestNumber":89,"creator":"もぐら","officialLabel":"もぐらさん","urlname":"mogurabooks","url":"https://note.com/mogurabooks/n/n07f0b5758230","key":"n07f0b5758230","title":"第3回スキ動画コンテスト「秋の陣","thumbUrl":"https://assets.st-note.com/production/uploads/images/337912550/rectangle_large_type_2_1fd4133c1025089e6760592f5b045904.png"},
+ {"index":90,"contestNumber":90,"creator":"AIに丸投げしてみた。","officialLabel":"AIに丸投げしてみた。さん","urlname":"ai_marunage_oji","url":"https://note.com/ai_marunage_oji/n/nc19e1250dbfc","key":"nc19e1250dbfc","title":"LINEスタンプのアザラシを、初めてAIで動かしてみた","thumbUrl":"https://assets.st-note.com/production/uploads/images/337811542/rectangle_large_type_2_da80978c4d74eba59c1d3f38211a2d9f.png"},
+ {"index":91,"contestNumber":91,"creator":"マボロシプロレス","officialLabel":"マボロシプロレスさん","urlname":"nisetarzan","url":"https://note.com/nisetarzan/n/n08a34dc8061d","key":"n08a34dc8061d","title":"スキのお礼に爆発してみた【スキ動画コンテスト　秋の陣】","thumbUrl":"https://assets.st-note.com/production/uploads/images/337947180/rectangle_large_type_2_a4551c8af4fbee656a93048277d6ca1f.png"},
+ {"index":92,"contestNumber":92,"creator":"ふな","officialLabel":"ふなさん","urlname":"funa04","url":"https://note.com/funa04/n/n6d5032f8158d","key":"n6d5032f8158d","title":"秋の「スキありがとう」を作ってみた。","thumbUrl":"https://assets.st-note.com/production/uploads/images/337799045/rectangle_large_type_2_9012fc3d6f92c0c674c558cc41b7d405.png"},
+ {"index":93,"contestNumber":93,"creator":"Mina","officialLabel":"Minaさん","urlname":"kan_mina867","url":"https://note.com/kan_mina867/n/n9cacc786a0a7","key":"n9cacc786a0a7","title":"🍁🍂 『秋の挑戦』と、1年分のありがとう‼️｜スキ動画コンテスト＆相棒AIの新たな一歩【雲バル臨時便】","thumbUrl":"https://assets.st-note.com/production/uploads/images/337870672/rectangle_large_type_2_4cb40e75e369eb9fd15805b2f66e16b9.jpg"},
+ {"index":94,"contestNumber":94,"creator":"かなやかなや","officialLabel":"かなやかなやさん","urlname":"major_zinnia7480","url":"https://note.com/major_zinnia7480/n/ndc346cba1a6c","key":"ndc346cba1a6c","title":"初めてのスキ動画を作りました","thumbUrl":"https://assets.st-note.com/production/uploads/images/338072138/picture_pc_f5aec78b7e1ff505787fa665558dc782.gif","thumbSource":"articleBody","galleryMediaUrl":"https://suki-video-contest-2026.pages.dev/gallery-media/ndc346cba1a6c.webp"},
+ {"index":95,"contestNumber":95,"creator":"あめさん🍭","officialLabel":"あめさん🍭","urlname":"ame_to_ai","url":"https://note.com/ame_to_ai/n/n8e9968cde1ae","key":"n8e9968cde1ae","title":"わたしらしい「秋」は、やっぱり？｜第3回スキ動画コンテスト 秋の陣に応募します🍁","thumbUrl":"https://assets.st-note.com/production/uploads/images/338083784/rectangle_large_type_2_fb13f76720e6ae1576b2ebc1b2befda8.png"},
+ {"index":96,"contestNumber":96,"creator":"碧乃さくら","officialLabel":"碧乃さくらさん","urlname":"unique_turkey951","url":"https://note.com/unique_turkey951/n/n677e39aa0d11","key":"n677e39aa0d11","title":"ナオユキさんのスキ動画コンテスト秋の陣　作ってみた❤️","thumbUrl":"https://assets.st-note.com/production/uploads/images/337962234/rectangle_large_type_2_54f4403b192b909a981ddada53812912.jpg"},
+ {"index":97,"contestNumber":97,"creator":"山田、最後は勘。","officialLabel":"山田、最後は勘。さん","urlname":"saigo_wa_kan","url":"https://note.com/saigo_wa_kan/n/nee55f16c6408","key":"nee55f16c6408","title":"カピバラ（皆様に介護されて）ゴリラ🦍動画で参戦‼️|第3回スキ動画コンテスト「秋の陣」","thumbUrl":"https://assets.st-note.com/production/uploads/images/338187706/rectangle_large_type_2_361e719a5ebe3234d49c48e1cda8dfa5.jpg"},
+ {"index":98,"contestNumber":98,"creator":"seiko","officialLabel":"seikoさん","urlname":"large_emu5194","url":"https://note.com/large_emu5194/n/nef0e47c9b383","key":"nef0e47c9b383","title":"「スキありがとう」～アップルちゃんのスキ動画作成秘話～","thumbUrl":"https://assets.st-note.com/production/uploads/images/338160416/rectangle_large_type_2_248501eee310dde4da217e190a86905e.png"},
+ {"index":99,"contestNumber":99,"creator":"凛","officialLabel":"凛さん","urlname":"airoumu_rin","url":"https://note.com/airoumu_rin/n/n989536c28e65","key":"n989536c28e65","title":"【スキ動画コンテスト秋の陣】ライちゃんから感謝を込めた5秒動画🦁🍁＆ありがとうの一輪を花束に ","thumbUrl":"https://assets.st-note.com/production/uploads/images/338192551/rectangle_large_type_2_4dae8b04af01d5a15a4a48a31b2b0360.png"},
+ {"index":100,"contestNumber":100,"creator":"若菜あずき","officialLabel":"若菜あずきさん","urlname":"natty_tucan9251","url":"https://note.com/natty_tucan9251/n/na16b1a2de87b","key":"na16b1a2de87b","title":"【企画参加】ナオユキさんの第３回スキ動画コンテスト｜秋の陣🍁｜豆の木開発室《特別号》","thumbUrl":"https://assets.st-note.com/production/uploads/images/338098594/rectangle_large_type_2_fb847358e7d949be1f25de3c4bd41346.png"},
+ {"index":101,"contestNumber":101,"creator":"sc_fun","officialLabel":"sc_funさん","urlname":"sc_fun","url":"https://note.com/sc_fun/n/ncd25a0361b6d","key":"ncd25a0361b6d","title":"リレー選手としてバトンを持ってゴールまでやってきたアンカーSCの結末は⁉️【第3回スキ動画コンテスト】","thumbUrl":"https://assets.st-note.com/production/uploads/images/338086060/rectangle_large_type_2_797a6621e0743ccdef178b9eff23ab8a.png"},
+ {"index":102,"contestNumber":102,"creator":"ひろ","officialLabel":"ひろさん","urlname":"good_crab4235","url":"https://note.com/good_crab4235/n/n1017fe6b2299","key":"n1017fe6b2299","title":"ナオユキさんスキ動画コンテスト「秋の陣」","thumbUrl":"https://assets.st-note.com/production/uploads/images/338345089/rectangle_large_type_2_2ffce865f91ec26e327d88cd88f80ed6.png"},
+ {"index":103,"contestNumber":103,"creator":"きっこ","officialLabel":"きっこさん","urlname":"clear_sloth1257","url":"https://note.com/clear_sloth1257/n/nb2a3e4f8dd77","key":"nb2a3e4f8dd77","title":"第3回スキ動画コンテスト「秋の陣」参加します✨","thumbUrl":"https://assets.st-note.com/production/uploads/images/338340694/rectangle_large_type_2_444f34f162c1f22c66a89bdf83391ce5.png"},
+ {"index":104,"contestNumber":104,"creator":"がらてあ","officialLabel":"がらてあさん","urlname":"galatea_note","url":"https://note.com/galatea_note/n/n82fa7e5d6b20","key":"n82fa7e5d6b20","title":"スキ動画コンテスト「秋の陣」推して参る","thumbUrl":"https://assets.st-note.com/production/uploads/images/338379264/rectangle_large_type_2_aa2a2a3503fe7fef72e626b1ab0a41e4.png"},
+ {"index":105,"contestNumber":105,"creator":"nagi","officialLabel":"nagiさん","urlname":"nagi_2026","url":"https://note.com/nagi_2026/n/n8a9378790794","key":"n8a9378790794","title":"【スキ動画コンテスト秋の陣】厨二全開のAI動画で、みんなの心に火をつけます！","thumbUrl":"https://assets.st-note.com/production/uploads/images/337926294/rectangle_large_type_2_d75d57a4bba2971e06f770f3d3de489d.jpg"},
+ {"index":106,"contestNumber":106,"creator":"あいびより","officialLabel":"あいびよりさん","urlname":"aiby_masuhiyo","url":"https://note.com/aiby_masuhiyo/n/n1b4f7c95b7f0","key":"n1b4f7c95b7f0","title":"スキ動画コンテスト秋の陣企画に参加したよ🍁【AI動画】","thumbUrl":"https://assets.st-note.com/production/uploads/images/338436633/rectangle_large_type_2_6b17fface3c314c7cb29fa2a6867375d.jpg"},
+ {"index":107,"contestNumber":107,"creator":"Camellia Mountain","officialLabel":"Camellia Mountainさん","urlname":"camellia_0821","url":"https://note.com/camellia_0821/n/n566b406ce3a0","key":"n566b406ce3a0","title":"【スキ動画コンテスト秋の陣🌰】ツバキの「あ〜ん💗」が大暴走！？🤭","thumbUrl":"https://assets.st-note.com/production/uploads/images/336473060/rectangle_large_type_2_6ba5c4b692324d347d928366e7544003.png"},
+ {"index":108,"contestNumber":108,"creator":"TETSU","officialLabel":"TETSUさん","urlname":"tetsukaigo","url":"https://note.com/tetsukaigo/n/n167adede33b2","key":"n167adede33b2","title":"【スキ動画コンテスト秋の陣】もし私がうまく話せなくなったら、クッションを置く前に、私のnoteを読んでほしい。","thumbUrl":"https://assets.st-note.com/production/uploads/images/338464404/rectangle_large_type_2_92d49f340334a1b28ca375a94d3c8fe7.png"},
+ {"index":109,"contestNumber":109,"creator":"Pajama de mama","officialLabel":"Pajama de mamaさん","urlname":"mama_ca","url":"https://note.com/mama_ca/n/n3b2711e64670","key":"n3b2711e64670","title":"🔰初心者のための、はじめての動画制作🔰 | スキ動画コンテスト🍂秋の陣【初参加】","thumbUrl":"https://assets.st-note.com/production/uploads/images/338465623/rectangle_large_type_2_ca283a0b4878a48bee369e4841554970.jpg"},
+ {"index":110,"contestNumber":110,"creator":"ぱぴさん","officialLabel":"ぱぴさん","urlname":"papi_san","url":"https://note.com/papi_san/n/ne557e841f77e","key":"ne557e841f77e","title":"【秋のスキ動画】VIVANT愛が止まらない！蓮の極秘任務🍁","thumbUrl":"https://assets.st-note.com/production/uploads/images/338415162/rectangle_large_type_2_95051ebaad483ce998b74452a31df34c.png"},
+ {"index":111,"contestNumber":111,"creator":"花乃","officialLabel":"花乃さん","urlname":"lithe_murre6431","url":"https://note.com/lithe_murre6431/n/n5dff1e39f578","key":"n5dff1e39f578","title":" あなたに届けたい「ありがとう」｜初めてのスキ動画","thumbUrl":"https://assets.st-note.com/production/uploads/images/338503389/rectangle_large_type_2_b9ea1e86e10689e94c1e35b87652355b.jpg"},
+ {"index":112,"contestNumber":112,"creator":"ミライダネ","officialLabel":"ミライダネさん","urlname":"suzuka020825","url":"https://note.com/suzuka020825/n/n45cefae50f30","key":"n45cefae50f30","title":"小さな種から、ありがとうを届けたい🌱💕｜秋のスキ動画コンテスト🍁","thumbUrl":"https://assets.st-note.com/production/uploads/images/338487321/rectangle_large_type_2_6609c8897a8937e65baad4e6faa89866.png"},
+ {"index":113,"contestNumber":113,"creator":"サンデコネ","officialLabel":"サンデコネさん","urlname":"59ulu_ulu95","url":"https://note.com/59ulu_ulu95/n/n0fe6abca2911","key":"n0fe6abca2911","title":"【スキ動画コンテスト 秋の陣】懺悔と一本の動画","thumbUrl":"https://assets.st-note.com/production/uploads/images/338498590/rectangle_large_type_2_f6d270116cfdaf248603184ef1b2ac40.png"},
+ {"index":114,"contestNumber":114,"creator":"ホーヒーフ","officialLabel":"ホーヒーフさん","urlname":"ho_hi_fu","url":"https://note.com/ho_hi_fu/n/n51d73a63591a","key":"n51d73a63591a","title":"第３回スキ動画コンテスト「秋の陣」｜応募作品🍁","thumbUrl":"https://assets.st-note.com/production/uploads/images/338510421/rectangle_large_type_2_ca01801e3c229c8175bd9bf7a650ade6.jpeg"},
+ {"index":115,"contestNumber":115,"creator":"天界記録","officialLabel":"天界記録さん","urlname":"tenkai_notes","url":"https://note.com/tenkai_notes/n/n083db867a6c7","key":"n083db867a6c7","title":"黒瀬、秋夜の一閃。｜スキのお礼に、なぜか合気道。","thumbUrl":"https://assets.st-note.com/production/uploads/images/338519213/rectangle_large_type_2_7f053a1c2936921d14e7e78787bda421.png"},
+ {"index":116,"contestNumber":116,"creator":"まぁまま","officialLabel":"まぁままさん","urlname":"legit_macaw3578","url":"https://note.com/legit_macaw3578/n/n642006fd3ecf","key":"n642006fd3ecf","title":"第3回スキ動画コンテスト「秋の陣」","thumbUrl":"https://assets.st-note.com/production/uploads/images/338516215/rectangle_large_type_2_539066ed86d7ad977eecc0274d208848.jpg"},
+ {"index":117,"contestNumber":117,"creator":"カハリー","officialLabel":"カハリーさん","urlname":"jolly_stoat9783","url":"https://note.com/jolly_stoat9783/n/ne9a5870ef564","key":"ne9a5870ef564","title":"何度作り直しても、届けたかったのは「ありがとう」","thumbUrl":"https://assets.st-note.com/production/uploads/images/338496730/rectangle_large_type_2_45171f957c15d898e753deffc0cbb09f.jpg"},
+ {"index":118,"contestNumber":118,"creator":"あずなぶーる","officialLabel":"あずなぶーるさん","urlname":"alive_here3686","url":"https://note.com/alive_here3686/n/n5b69b51de900","key":"n5b69b51de900","title":"第3回スキ動画コンテスト「秋の陣」★今回も参戦します。　〜テーマは「パリ🇫🇷×お菓子🍰×秋🍂！」好きな物、全部入れちゃう！！〜","thumbUrl":"https://assets.st-note.com/production/uploads/images/338521415/rectangle_large_type_2_a53cd84c70d5dad8bc6ab271f9fc8aef.png"},
+ {"index":119,"contestNumber":119,"creator":"るこのみらい","officialLabel":"るこのみらいさん","urlname":"ruco3","url":"https://note.com/ruco3/n/n3fc75ce11f40","key":"n3fc75ce11f40","title":"第３回スキ動画コンテスト‼️いつもありがとうございます♡","thumbUrl":"https://assets.st-note.com/production/uploads/images/338538673/rectangle_large_type_2_6711fe4a40594875e5f922677a3ace77.png"},
+ {"index":120,"contestNumber":120,"creator":"キヲ","officialLabel":"キヲさん","urlname":"alert_yak4745","url":"https://note.com/alert_yak4745/n/nb4a0fd24bc37","key":"nb4a0fd24bc37","title":"第３回スキ動画コンテスト「秋の陣」に参加します！〜「視覚を支配」するスキ動画にチャレンジしました\\(//∇//)\\🍁タハハ","thumbUrl":"https://assets.st-note.com/production/uploads/images/338554866/rectangle_large_type_2_d90933350cf8442b4e3fb313aabe598c.png"},
+ {"index":121,"contestNumber":121,"creator":"青空 和平","officialLabel":"青空 和平さん","urlname":"brisk_viola3314","url":"https://note.com/brisk_viola3314/n/n7930c8d517b1","key":"n7930c8d517b1","title":"好きすぎて滅❣️","thumbUrl":"https://assets.st-note.com/production/uploads/images/338549877/rectangle_large_type_2_317315f26c1e48d9349b6ff350b54cff.jpg"},
+ {"index":122,"contestNumber":122,"creator":"ゆ","officialLabel":"ゆさん","urlname":"yuuwa1046","url":"https://note.com/yuuwa1046/n/ne0f9eddebd5d","key":"ne0f9eddebd5d","title":"スキ動画コンテスト秋の陣┃Seedance 2.5┃AI動画生成┃プロンプト公開","thumbUrl":"https://assets.st-note.com/production/uploads/images/338576095/rectangle_large_type_2_030aa443a88e8f8e5097a9d644325f9e.png"},
+ {"index":123,"contestNumber":123,"creator":"めっち","officialLabel":"めっちさん","urlname":"metchchan","url":"https://note.com/metchchan/n/ne2867622e2a0","key":"ne2867622e2a0","title":"赤く燃える情熱の秋。感謝を伝える熱き炎【第3回スキ動画コンテスト】","thumbUrl":"https://assets.st-note.com/production/uploads/images/338572568/rectangle_large_type_2_27f367ab8244889a68e6fae8f7133307.png"},
+ {"index":124,"contestNumber":124,"creator":"魔王ノア","officialLabel":"魔王ノアさん","urlname":"noah_woaks","url":"https://note.com/noah_woaks/n/n16feee699ade","key":"n16feee699ade","title":"世界征服より難しかった、たった5秒の「ありがとう」。｜“ナオユキ殿”の【スキ動画コンテスト】に参加してみた件｜【応募作品】","thumbUrl":"https://assets.st-note.com/production/uploads/images/338591295/rectangle_large_type_2_9c2880349c19fddcce08975ee4265781.png"},
+ {"index":125,"contestNumber":125,"creator":"モルアゥナ","officialLabel":"モルアゥナさん","urlname":"black_mezame","url":"https://note.com/black_mezame/n/nc55e327fb3db","key":"nc55e327fb3db","title":"【スキ動画コンテスト 秋の陣】深紅のモルアゥナが届ける「ありがとう」","thumbUrl":"https://assets.st-note.com/production/uploads/images/339347005/rectangle_large_type_2_48624f20abe11af668ac0450583f62f4.png"},
+ {"index":126,"contestNumber":126,"creator":"さくら","officialLabel":"さくらさん","urlname":"sakura_wellness","url":"https://note.com/sakura_wellness/n/neff3fa12095f","key":"neff3fa12095f","title":"【小さな挑戦】動画参戦‼️|第3回スキ動画コンテスト「秋の陣」ナオユキさんありがとうございます。","thumbUrl":"https://assets.st-note.com/production/uploads/images/342253985/rectangle_large_type_2_2bc386f8d072dc838a3b5ac2afcb463c.png"},
+ {"index":127,"contestNumber":127,"creator":"伊藤ようこ","officialLabel":"伊藤ようこさん","urlname":"bright_knot21","url":"https://note.com/bright_knot21/n/nebb0aa740328","key":"nebb0aa740328","title":"こっそり公開。遅ればせながら「お庭からありがとう」の動画を作りました","thumbUrl":"https://assets.st-note.com/production/uploads/images/342039090/rectangle_large_type_2_6545d7e5379c1af3474971538643ab9c.png"},
+ {"index":128,"contestNumber":128,"creator":"カワムラ","officialLabel":"カワムラさん","urlname":"chatgpt_ysd","url":"https://note.com/chatgpt_ysd/n/nee8ca15af066","key":"nee8ca15af066","title":"【AI動画】第3回スキ動画コンテスト「秋の陣」審査員作品｜ねずみ夫婦のあきいろ便り| ChatGPTのヨシダ","thumbUrl":"https://assets.st-note.com/production/uploads/images/334409472/rectangle_large_type_2_a4d11fc88540eaa24dc930e07fe8fa82.jpg"},
+ {"index":129,"contestNumber":129,"creator":"KITAcore","officialLabel":"KITAcoreさん","urlname":"ktcrs1107","url":"https://note.com/ktcrs1107/n/n61bd4de041cb","key":"n61bd4de041cb","title":"Pollo AIで挑む「秋の陣」スキ動画コンテスト参戦記｜Pollo AI｜AI動画｜動画生成AI｜#605","thumbUrl":"https://assets.st-note.com/production/uploads/images/331812833/rectangle_large_type_2_929a7e972495097256963d43a8aa47fb.png"},
+ {"index":130,"contestNumber":130,"creator":"Kinu","officialLabel":"Kinuさん","urlname":"kinu885","url":"https://note.com/kinu885/n/n01df17411ef5","key":"n01df17411ef5","title":"第3回スキ動画コンテスト「秋の陣」に審査員として参加しています🍁｜5秒に込める「ありがとう」","thumbUrl":"https://assets.st-note.com/production/uploads/images/338632607/rectangle_large_type_2_ec813a03ea375ef423407a1fd21e90c5.png"},
+ {"index":131,"contestNumber":131,"creator":"心野けいか","officialLabel":"心野けいかさん","urlname":"koko_kei","url":"https://note.com/koko_kei/n/ndac430e10011","key":"ndac430e10011","title":"🍠引っこ抜いたら、でっかいスキ。秋のスキ動画を作っています【PR】","thumbUrl":"https://assets.st-note.com/production/uploads/images/337637088/rectangle_large_type_2_6fe1d5c8cbb88b6993764790da40967b.png"},
+ {"index":132,"contestNumber":132,"creator":"FANTASY-AI JP","officialLabel":"FANTASY-AI JPさん","urlname":"mute_hyena5293","url":"https://note.com/mute_hyena5293/n/n9cf610559f38","key":"n9cf610559f38","title":"【スキ動画コンテスト】審査員作品を制作！秋のクレイアニメを公開！","thumbUrl":"https://assets.st-note.com/production/uploads/images/338734767/rectangle_large_type_2_6b6db858d096c63934333e9f555812a7.png"},
+ {"index":133,"contestNumber":133,"creator":"緑どんぐり","officialLabel":"緑どんぐりさん","urlname":"green_donguri","url":"https://note.com/green_donguri/n/n204fc053ccd0","key":"n204fc053ccd0","title":"お辞儀だけ、のはずが。｜スキ動画コンテスト「秋の陣」","thumbUrl":"https://assets.st-note.com/production/uploads/images/332591832/rectangle_large_type_2_467b54a72cde964162de6b859394f00f.png"},
+ {"index":134,"contestNumber":134,"creator":"りんくす","officialLabel":"りんくすさん","urlname":"links_lt","url":"https://note.com/links_lt/n/n5e998454b207","key":"n5e998454b207","title":"スキ動画コンテスト秋の陣審査員作品|生成AI｜AI動画","thumbUrl":"https://assets.st-note.com/production/uploads/images/338036033/rectangle_large_type_2_812f0925b49c49755086ad419f31a729.png"}
+];
+let currentContestStore=null;
+function contestStore(){
+ return currentContestStore||=(page.__MUMEI_CREATE_CONTEST_STORE__?.()||null);
+}
+function contestModeActive(){
+ const run=contestStore()?.read();
+ return Boolean(run?.active&&run.articleKey===editorArticleKey()&&run.priorRunAt===(readRun()?.createdAt??null));
+}
+function leaveContestMode(){
+ const store=contestStore(),run=store?.read();
+ if(run?.active&&run.articleKey===editorArticleKey())store.write({...run,active:false});
+}
+page.__MUMEI_LEAVE_CONTEST_MODE__=leaveContestMode;
+page.__MUMEI_RESUME_CONTEST__=async()=>{
+ await contestStore()?.hydrate();
+ if(!contestModeActive())return false;
+ const run=contestStore().read();
+ if(run.complete&&run.contestCardProgress)void createCardsAtTap({resume:true});
+ else void runContestImages();
+ return true;
+};
+async function runContestImages(){
+ if(actionBlocked())return;
+ const articleKey=editorArticleKey(),view=findView();
+ if(!articleKey||!view){setStatus('貼り付け先の下書きを開いてください',true);return}
+ busy=true;imageRunActive=true;stopRequested=false;imagePauseRequested=false;update();
+ const target=()=>{
+  requireThumbnailEditor();
+  if(editorArticleKey()!==articleKey||findView()!==view)throw new Error('貼り付け先の記事が変わりました');
+ };
+ async function paste(){
+  target();
+  // Rehydrate after acquiring the article lock, including work done by another tab.
+  currentContestStore=page.__MUMEI_CREATE_CONTEST_STORE__();
+  const store=contestStore();
+  await Promise.all([store.hydrate(),page.__MUMEI_PROFILE_CARD_RUN_STORE__?.hydrate?.(),keepAwake()]);
+  target();
+  setStatus('結果発表の記事から参加番号と作品を読み込み中…');
+  const rows=await readAutumnContestRows(view);
+  target();
+  if(stopRequested)throw new Error('手動停止');
+  let run=store.read();
+  if(run&&(run.articleKey!==articleKey||run.schema!==1))throw new Error('この下書きのコンテスト記録を確認できません');
+  if(!run)run={schema:1,articleKey,createdAt:Date.now(),items:[],pending:null,complete:false,saved:false};
+  verifyContestPrefix(view,rows,run);
+  if(run.contestCards?.pendingCard)throw new Error('先に②で途中の通知カードを確認してください');
+  if(run.contestCards?.appendCardDeleteSavePending)throw new Error('「今回のカードだけ一括削除」で削除の下書き保存を確認してください');
+  const complete=run.items.length===rows.length;
+  run={...run,rows,complete,saved:complete&&run.saved,active:true,priorRunAt:readRun()?.createdAt??null};
+  store.write(run);await store.flush();
+  if(complete&&run.saved){setStatus('極薄 '+rows.length+'枚は貼り付け済みです。②で通知カードを貼れます');return}
+  for(let i=run.items.length;i<rows.length;i++){
+   target();
+   if(stopRequested||imagePauseRequested)break;
+   const row=rows[i];
+   setStatus('秋の陣 '+(i+1)+'/'+rows.length+'｜No.'+row.contestNumber+' '+row.creator);
+   await appendContestRow(view,row,()=>makeContestFile(row),store.read());
+  }
+  target();
+  const finished=store.read(),count=verifyContestPrefix(view,rows,finished),all=count===rows.length;
+  store.write({...finished,complete:all,saved:false});await store.flush();
+  const result=await saveNativeDraftOnce('秋の陣 '+count+'/'+rows.length+'枚｜下書き保存中…');
+  target();
+  const saved=result===true||result?.confirmed===true;
+  store.write({...store.read(),saved});await store.flush();
+  setStatus((all?'極薄 '+count+'枚完了。②で通知カードを貼れます':'一時停止 '+count+'/'+rows.length+'枚。「再開」で続けられます')+(saved?'｜下書き保存済み':'｜下書き保存を画面で確認してください'));
+ }
+ try{
+  const locks=page.navigator?.locks;
+  if(locks?.request)await locks.request('mumei-autumn-contest:'+articleKey,{ifAvailable:true},lock=>{
+   if(!lock)throw new Error('同じ記事の貼り付けを別のタブで実行中です');
+   return paste();
+  });
+  else await paste();
+ }catch(error){setStatus('秋の陣｜'+String(error?.message||error)+'｜完成分は保持。「再開」で続けられます',true)}
+ finally{imageRunActive=false;await releaseAwake();busy=false;update()}
+}
 let magazineResumeWork=null;
 page.__MUMEI_PROFILE_CARD_CORE_BUSY__=()=>busy;
 page.__MUMEI_PROFILE_CARD_SAVE_DRAFT__=saveOnce;
@@ -1167,6 +1414,7 @@ page.__MUMEI_PROFILE_CARD_RESUME_MIXED_TAGS__=({appendOnly=false}={})=>{
 };
 function fixedRunBusy(){try{return Boolean(page.__MUMEI_PROFILE_CARD_FIXED_BUSY__?.())}catch{return false}}
 function actionBlocked(){
+ if(!thumbnailEditorAvailable())return true;
  if(!busy&&!fixedRunBusy())return false;
  setStatus('実行中です。先に「停止」を押してください',true);return true
 }
@@ -1276,12 +1524,14 @@ function nativeEditorFunction(kind){
 }
 function looksLikeView(v){try{return Boolean(v&&typeof v==='object'&&v.state?.doc&&v.state?.schema&&typeof v.dispatch==='function'&&v.dom&&typeof v.posAtDOM==='function')}catch{return false}}
 function findView(){
+ if(!thumbnailEditorAvailable())return null;
  if(looksLikeView(viewCache)&&viewCache.dom?.isConnected)return viewCache;
  const root=document.querySelector('.ProseMirror[contenteditable="true"]')||document.querySelector('.ProseMirror');if(!root)return null;
  const seen=new Set(),q=[];let seed=root;for(let i=0;i<6&&seed;i++,seed=seed.parentElement)q.push([seed,0]);
  let n=0;while(q.length&&n++<14000){const[v,d]=q.shift();if(!v||seen.has(v))continue;seen.add(v);if(looksLikeView(v))return viewCache=v;let keys=[];try{keys=Object.getOwnPropertyNames(v)}catch{continue}for(const k of keys){if(['window','document','ownerDocument','parentNode','children','childNodes','style'].includes(k))continue;let x;try{x=v[k]}catch{continue}if(looksLikeView(x))return viewCache=x;if(d<7&&x&&(typeof x==='object'||typeof x==='function')&&x!==page&&x!==document)q.push([x,d+1])}}return null
 }
 function nativeImageCommand(){
+ requireThumbnailEditor();
  if(imageCommandCache)return imageCommandCache;
  return imageCommandCache=nativeEditorFunction('image');
 }
@@ -1334,6 +1584,7 @@ function relinkCaption(view,hit,row){
  return after
 }
 function noteUrlCommandFactory(){
+ requireThumbnailEditor();
  if(noteUrlCommandCache)return noteUrlCommandCache;
  return noteUrlCommandCache=nativeEditorFunction('url');
 }
@@ -1466,7 +1717,7 @@ function cardAnchor(run,fallback=0,view=null){
  return anchor
 }
 function appendBatchCardHits(view,run,rows,includePending=true){
- const records=new Map((run.cardKeys||[]).map(record=>[String(record.key),record.url]));
+ const records=new Map((run.cardKeys||[]).map(record=>[String(record.key),record]));
  const allowed=new Set(rows.map(row=>norm(row.url))),baseline=new Set(run.cardBaselineKeys||[]);
  const pending=includePending?run.pendingCard:null;
  const embeds=embedNodes(view),counts=new Map(),hits=[];
@@ -1474,9 +1725,12 @@ function appendBatchCardHits(view,run,rows,includePending=true){
  for(const hit of embeds){
   const key=cardKey(hit);
   if(!key||baseline.has(key))continue;
-  let url=records.get(key);
+  const record=records.get(key);
+  let url=record?.url;
   if(!url&&pending?.receiptKey===key)url=pending.url;
   if(!url||!allowed.has(norm(url))||!genuineCard(hit,url))continue;
+  const expectedId=record?.nodeId||(pending?.receiptKey===key?pending.receiptNodeId:'');
+  if(run.contestEdition&&expectedId&&String(hit.node.attrs?.id||'')!==expectedId)throw new Error('今回の通知カードと本文の識別番号が異なります。本文を保持しました');
   if(counts.get(key)!==1)throw new Error('同じ識別番号の通知カードが複数あり、今回分を特定できません。本文を保持しました');
   hits.push({...hit,targetUrl:norm(url)});
  }
@@ -1507,23 +1761,28 @@ function emptyCardGap(view,from,to){
  while(pos<to){const node=view.state.doc.nodeAt?.(pos);if(node?.type?.name!=='paragraph'||String(node.textContent||'').trim()||!node.nodeSize)return false;pos+=node.nodeSize}
  return pos===to
 }
-function recordNativeCard(hit,row,{observed=false}={}){
+const nativeCardStore={read:()=>readRun(),write:run=>writeRun(run),flush:()=>page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.()};
+function recordNativeCard(hit,row,{observed=false}={},cardStore=nativeCardStore){
  qualityCall('nativeCard',[row,{hit}]);
- const run=readRun()||{},cards=Array.isArray(run.cardKeys)?run.cardKeys:[],rec={url:row.url,key:cardKey(hit),creator:row.creator};
+ const run=cardStore.read()||{},cards=Array.isArray(run.cardKeys)?run.cardKeys:[],rec={url:row.url,key:cardKey(hit),creator:row.creator};
  if(run.magazineCardsOnly){
   const pending=run.pendingCard,matching=pending&&norm(pending.url)===norm(rec.url);
   const proven=matching&&pending.receiptKey===rec.key;
   if(run.magazineCardProof!==1||(!proven&&(!observed||!matching||pending.sessionId!==CARD_SESSION)))throw new Error('今回貼ったカードの作成記録を確認できません。本文は保持しました');
   rec.proof=proven?'native-v1':'view-only-v1';rec.nodeId=String(hit.node.attrs?.id||'');
  }
+ if(run.contestEdition){
+  if(run.pendingCard?.receiptKey!==rec.key&&!(observed&&run.pendingCard?.sessionId===CARD_SESSION&&norm(run.pendingCard.url)===norm(row.url)))throw new Error('今回追加した通知カードの作成記録を確認できません');
+  rec.nodeId=String(hit.node.attrs?.id||'');
+ }
  const records=new Map(cards.map(card=>[String(card.key||''),card]));records.set(rec.key,rec);
- writeRun({...run,...(!cards.length?{cardAnchorPos:hit.pos}:{}),cardKeys:[...records.values()],pendingCard:null,updatedAt:Date.now()});return rec
+ cardStore.write({...run,...(!cards.length?{cardAnchorPos:hit.pos}:{}),cardKeys:[...records.values()],pendingCard:null,updatedAt:Date.now()});return rec
 }
-async function reconcileCompletedCards(view,run,rows){
+async function reconcileCompletedCards(view,run,rows,cardStore=nativeCardStore){
  if(run.appendTagBatch&&run.pendingCard&&!run.pendingCard.receiptKey){
   const done=appendBatchCardHits(view,run,rows,false).length;
   if(!rows[done]||norm(run.pendingCard.url)!==norm(rows[done].url))throw new Error('中断したカードと今回の貼り付け対象を照合できません');
-  if(!await recoverEmptyMagazineCardAttempt(view,run,done))return reconcileCompletedCards(view,readRun()||run,rows);
+  if(!await recoverEmptyMagazineCardAttempt(view,run,done,cardStore))return reconcileCompletedCards(view,cardStore.read()||run,rows,cardStore);
  }
  if(run.magazineCardsOnly){
   const {hits,missing}=magazineCardOnlyState(view,run);
@@ -1534,7 +1793,7 @@ async function reconcileCompletedCards(view,run,rows){
    const next=rows[hits.length];
    if(!next||norm(next.url)!==norm(pending.url))throw new Error('中断したカードが次の掲載記事と一致しません。本文は変更していません');
    if(await recoverEmptyMagazineCardAttempt(view,run,hits.length))return run;
-   return reconcileCompletedCards(view,readRun()||run,rows);
+   return reconcileCompletedCards(view,cardStore.read()||run,rows,cardStore);
   }
   const all=embedNodes(view);
   if(rows.slice(hits.length).some(row=>all.some(hit=>genuineCard(hit,row.url))))throw new Error('未処理の記事と同じURLの手動カードがあるため、本文は変更せずに停止しました');
@@ -1542,8 +1801,8 @@ async function reconcileCompletedCards(view,run,rows){
    const match=hits.find(hit=>cardKey(hit)===pending.receiptKey&&genuineCard(hit,pending.url));
    if(!match)throw new Error('中断したカードの識別子を照合できません。本文は変更していません');
    recordNativeCard(match,rows[hits.indexOf(match)]);
-   await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
-   return readRun()||run;
+   await cardStore.flush();
+   return cardStore.read()||run;
   }
   return run;
  }
@@ -1558,14 +1817,13 @@ async function reconcileCompletedCards(view,run,rows){
  }
  const completedPending=run.pendingCard&&hits.some(hit=>genuineCard(hit,run.pendingCard.url));
  const normalizeAnchor=Number(run.cardAnchorPos)!==anchor;
- if(changed||completedPending||normalizeAnchor){writeRun({...run,cardAnchorPos:anchor,cardKeys:[...cards.values()],pendingCard:completedPending?null:run.pendingCard,updatedAt:Date.now()});await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.()}
- return changed||completedPending||normalizeAnchor?(readRun()||run):run
+ if(changed||completedPending||normalizeAnchor){cardStore.write({...run,cardAnchorPos:anchor,cardKeys:[...cards.values()],pendingCard:completedPending?null:run.pendingCard,updatedAt:Date.now()});await cardStore.flush()}
+ return changed||completedPending||normalizeAnchor?(cardStore.read()||run):run
 }
 function knownCardFailure(error){return error?.cardTerminal===true||/\b(?:HTTP|status)\s*[:=]?\s*(?:400|401|403|404|409|410|413|415|422|429)\b/i.test(String(error?.message||error))||[400,401,403,404,409,410,413,415,422,429].includes(Number(error?.status||error?.statusCode))}
-async function createNativeCard(view,row,insertPos){
- assertCreatorAllowed(row);
- await qualityGate(row,null,'cards');
- let run=readRun()||{},cards=Array.isArray(run.cardKeys)?run.cardKeys:[],baseline=new Set(run.cardBaselineKeys||[]);
+async function createNativeCard(view,row,insertPos,cardStore=nativeCardStore){
+ if(cardStore===nativeCardStore){assertCreatorAllowed(row);await qualityGate(row,null,'cards')}else cardStore.read();
+ let run=cardStore.read()||{},cards=Array.isArray(run.cardKeys)?run.cardKeys:[],baseline=new Set(run.cardBaselineKeys||[]);
  assertUniqueGeneratedCards(view,run);
  const magazineOnly=run.magazineCardsOnly===true;
  const savedWork=(magazineOnly||run.appendTagBatch)&&magazineResumeWork;
@@ -1574,39 +1832,42 @@ async function createNativeCard(view,row,insertPos){
  const existing=(magazineOnly?magazineCardOnlyState(view,run).hits:generatedCardHits(view,run)).filter(hit=>genuineCard(hit,row.url));
  if(existing.length){
   const hit=existing[0];if(!emptyCardGap(view,insertPos,hit.pos))throw new Error('同じカードが別の位置にあります。再送せず、今ある内容を保持しました');
-  const rec=recordNativeCard(hit,row);await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();return{rec,nextPos:hit.pos+hit.node.nodeSize}
+  const rec=recordNativeCard(hit,row,{},cardStore);await cardStore.flush();return{rec,nextPos:hit.pos+hit.node.nodeSize}
  }
  if(run.pendingCard&&norm(run.pendingCard.url)===norm(row.url)&&run.pendingCard.sessionId===CARD_SESSION)throw new Error('前のカード変換の結果を確認できないため再送を停止しました。下書き保存→再読み込み→②で再開してください。今ある内容は保持しています');
  if(magazineOnly&&(run.pendingCard&&!reuse||embedNodes(view).some(hit=>genuineCard(hit,row.url))))throw new Error('手動カードや中断カードを混ぜないため停止しました。本文は保持しています');
- writeRun({...run,pendingCard:{sessionId:CARD_SESSION,url:row.url,pos:reuse?savedWork.pos:insertPos,startedAt:Date.now()},updatedAt:Date.now()});
- await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
+ cardStore.write({...run,pendingCard:{sessionId:CARD_SESSION,url:row.url,pos:reuse?savedWork.pos:insertPos,startedAt:Date.now()},updatedAt:Date.now()});
+ await cardStore.flush();
  if(stopRequested)throw new Error('手動停止');
  const beforeKeys=new Set(embedNodes(view).map(cardKey).filter(Boolean)),rawBefore=exactUrlParagraphs(view,row.url).length;
  let requested=false,hit,work=null;
  try{
  if(stopRequested)throw new Error('手動停止');
+ if(run.contestEdition)cardStore.read();
  work=reuse?selectMagazineRetryUrl(view,savedWork,row.url):insertWorkUrlAt(view,row.url,insertPos);
- const workNode=work.node,attempt={error:null},current=readRun()||run;
+ const workNode=work.node,attempt={error:null},current=cardStore.read()||run;
  // Persist the fitted position before sending the native conversion request.
  if(current.pendingCard?.pos!==work.pos||!cards.length&&current.cardAnchorPos!==work.pos){
-  writeRun({...current,...(!cards.length?{cardAnchorPos:work.pos}:{}),pendingCard:{...current.pendingCard,pos:work.pos},updatedAt:Date.now()});
-  await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
+  cardStore.write({...current,...(!cards.length?{cardAnchorPos:work.pos}:{}),pendingCard:{...current.pendingCard,pos:work.pos},updatedAt:Date.now()});
+  await cardStore.flush();
  }
  if(stopRequested)throw new Error('手動停止');
  if(view.state.doc.nodeAt(work.pos)!==workNode||view.state.selection.from!==work.pos+workNode.nodeSize-1||view.state.selection.to!==view.state.selection.from)throw new Error('通知カードの挿入位置が変わったため停止しました。本文は保持しています');
+ if(run.contestEdition)cardStore.read();
  const command=noteUrlCommandFactory()(row.url,e=>{attempt.error=e});requested=true;
  const handled=command(view.state,(tr,consumedNode=workNode)=>{
   try{
    if(consumedNode!==workNode&&!consumedNode?.eq?.(workNode))throw new Error('通知カード用URLが変更されました');
+   if(run.contestEdition)cardStore.read();
    view.dispatch(tr)
   }catch(e){attempt.error=e;return}
   // Never veto a transaction or block the native paste on our ownership
   // observation. Ownership is a separate prerequisite for bulk deletion.
-  if(magazineOnly||run.appendTagBatch)try{observeMagazineNativeDispatch(view,run,row,work,tr,beforeKeys)}catch{}
+  if(magazineOnly||run.appendTagBatch)try{observeMagazineNativeDispatch(view,run,row,work,tr,beforeKeys,cardStore)}catch{}
  },view);
  if(!handled){const error=new Error('note正規URLカード処理が未処理です');error.cardTerminal=true;throw error}
  const verify=run.appendTagBatch?candidate=>{
-  const receipt=readRun()?.pendingCard?.receiptKey;
+  const receipt=cardStore.read()?.pendingCard?.receiptKey;
   if(receipt)return cardKey(candidate)===receipt;
   return candidate.pos===work.pos||candidate.pos===work.pos+work.node.nodeSize&&view.state.doc.nodeAt(work.pos)===work.node;
  }:null;
@@ -1618,15 +1879,16 @@ async function createNativeCard(view,row,insertPos){
   else throw e
  }
  if(magazineOnly&&embedNodes(view).filter(h=>genuineCard(h,row.url)).length!==1)throw new Error('同じ記事のカードが複数あります。本文を保持して停止しました');
- if(!reuse||readRun()?.pendingCard?.receiptKey===cardKey(hit))deleteExtraWorkUrl(view,row.url,rawBefore,work);
+ if(run.contestEdition)cardStore.read();
+ if(!reuse||cardStore.read()?.pendingCard?.receiptKey===cardKey(hit))deleteExtraWorkUrl(view,row.url,rawBefore,work);
  hit=embedNodes(view).find(h=>cardKey(h)===cardKey(hit))||hit;
  if(!genuineCard(hit,row.url))throw new Error('正規通知カードの照合に失敗しました');
- assertUniqueGeneratedCards(view,readRun()||run);
- const rec=recordNativeCard(hit,row,{observed:magazineOnly});
+ assertUniqueGeneratedCards(view,cardStore.read()||run);
+ const rec=recordNativeCard(hit,row,{observed:magazineOnly||run.contestEdition},cardStore);
  return{rec,nextPos:hit.pos+hit.node.nodeSize}
  }catch(error){
-  const after=readRun()||run;
-  if((!requested||knownCardFailure(error))&&!((magazineOnly||run.appendTagBatch)&&after.pendingCard?.receiptKey)){if(work&&!reuse)deleteExtraWorkUrl(view,row.url,rawBefore,work);const current=readRun()||run;writeRun({...current,pendingCard:null,updatedAt:Date.now()});await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.()}
+  const after=cardStore.read()||run;
+  if((!requested||knownCardFailure(error))&&!((magazineOnly||run.appendTagBatch)&&after.pendingCard?.receiptKey)){if(work&&!reuse)deleteExtraWorkUrl(view,row.url,rawBefore,work);const current=cardStore.read()||run;cardStore.write({...current,pendingCard:null,updatedAt:Date.now()});await cardStore.flush()}
   throw error
  }
 }
@@ -2220,6 +2482,82 @@ function specialBlockedReason(text){
 }
 // Exact, reviewed neutral uses for the one contest listing. No other scope,
 // author, phrase, or safety rule is exempt. Re-run the full NG matcher.
+const AUTUMN_RESULT_KEY='n6b99c0e980a7';
+const AUTUMN_ENTRY_COUNT=134;
+const AUTUMN_LAST_KEYS=['nebb0aa740328','neff3fa12095f'];
+
+function autumnArticleCard(value){
+ try{
+  const url=new URL(value);
+  if(url.protocol!=='https:'||!['note.com','www.note.com'].includes(url.hostname))return null;
+  const {account,key}=scopeUrlIdentity(url.href);
+  if(account&&key)return{url:'https://note.com/'+account+'/n/'+key,urlname:account,key};
+  const embedded=url.pathname.match(/^\/embed\/notes\/(n[a-f\d]{12})\/?$/i);
+  return embedded?{key:embedded[1].toLowerCase()}:null;
+ }catch{return null}
+}
+function autumnResultEntries(body){
+ const doc=new DOMParser().parseFromString(body,'text/html'),entries=[];
+ for(const heading of doc.querySelectorAll('h2,h3,h4')){
+  const text=heading.textContent.trim(),number=text.match(/^No[.．]\s*(\d{1,3})\s+(.+)$/iu);
+  if(!number)continue;
+  const contestNumber=Number(number[1]);
+  if(contestNumber<1||contestNumber>AUTUMN_ENTRY_COUNT)continue;
+  let block=heading.nextElementSibling;
+  while(block?.tagName==='P'&&!block.textContent.trim()&&!block.children.length)block=block.nextElementSibling;
+  const card=block?.matches('figure[data-src]')?autumnArticleCard(block.getAttribute('data-src')):null;
+  const identifier=block?.getAttribute('data-identifier');
+  if(!card?.url||identifier&&identifier!==card.key)throw new Error('結果発表のNo.'+contestNumber+'直下の記事カードを確認できません');
+  const officialLabel=number[2].trim();
+  entries.push({...card,contestNumber,officialLabel,creator:officialLabel.replace(/さん$/u,'').trim()});
+ }
+ return entries;
+}
+function orderAutumnEntries(entries){
+ const numbers=new Set(entries.map(row=>row.contestNumber)),keys=new Set(entries.map(row=>row.key));
+ if(entries.length!==AUTUMN_ENTRY_COUNT||numbers.size!==AUTUMN_ENTRY_COUNT||keys.size!==AUTUMN_ENTRY_COUNT||
+    entries.some(row=>!Number.isInteger(row.contestNumber)||row.contestNumber<1||row.contestNumber>AUTUMN_ENTRY_COUNT||!row.creator)||
+    AUTUMN_LAST_KEYS.some(key=>!keys.has(key)))throw new Error('結果発表本文のNo.1〜134と追加参加2人の記事カードを照合できません');
+ const ordered=entries.filter(row=>!AUTUMN_LAST_KEYS.includes(row.key)).sort((a,b)=>a.contestNumber-b.contestNumber);
+ ordered.push(...AUTUMN_LAST_KEYS.map(key=>entries.find(row=>row.key===key)));
+ return ordered.map((row,i)=>({...row,index:i+1}));
+}
+async function readAutumnContestRows(view){
+ const known=new Map(CONTEST_ROWS.map(row=>[row.key,row])),inDraft=new Map();
+ // A note embed can store the article URL itself or note's /embed/notes/ URL.
+ // Existing nodes are read only; they never become generated-card receipts.
+ view.state.doc.descendants(node=>{
+  if(node.type.name!=='embed')return;
+  const card=autumnArticleCard(node.attrs?.src||node.attrs?.url),cached=known.get(card?.key);
+  if(cached&&(!card.url||card.url===cached.url))inDraft.set(card.key,{...cached,url:card.url||cached.url});
+ });
+ if(inDraft.size===AUTUMN_ENTRY_COUNT)return orderAutumnEntries([...inDraft.values()]);
+ let response;
+ try{
+  response=await xhrJSON('https://note.com/api/v3/notes/'+AUTUMN_RESULT_KEY);
+ }catch(error){
+  // A transient public-read failure can use the complete roster verified at release.
+  if(!/^(?:通信失敗|通信タイムアウト|GET 5\d\d )/.test(String(error?.message||error)))throw error;
+  return orderAutumnEntries(CONTEST_ROWS);
+ }
+ const article=response?.data;
+ if(article?.key!==AUTUMN_RESULT_KEY||!article.body)throw new Error('結果発表の本文を取得できません。通信回復後に再開できます');
+ const entries=orderAutumnEntries(autumnResultEntries(article.body));
+ return mapMagazineReadsInOrder(entries,async entry=>{
+  const cached=inDraft.get(entry.key)||known.get(entry.key);
+  if(cached?.url===entry.url){
+   const creator=entry.officialLabel===cached.creator||entry.officialLabel===cached.officialLabel?cached.creator:entry.creator;
+   return{...cached,...entry,creator};
+  }
+  // The organizer can correct a link in the article after the tool is installed.
+  const detail=(await scopeNote(entry.key))?.data;
+  if(detail?.key!==entry.key||scopeAccount(detail.user?.urlname)!==entry.urlname)throw new Error('No.'+entry.contestNumber+'の記事を照合できません');
+  const live=articleFromRaw(detail);
+  if(!live?.thumbUrl)throw new Error('No.'+entry.contestNumber+'の記事画像が見つかりません');
+  return{...live,...entry};
+ });
+}
+
 const REVIEWED_CONTEST_MAGAZINE='ma1a87b1b24ca';
 const REVIEWED_CONTEST_KEYWORDS={
  n0fe6abca2911:{account:'59ulu_ulu95',word:'競艇',tag:'競艇初心者'},
@@ -3557,7 +3895,7 @@ function clearContinuousAssets(){
  continuousAssets.clear();
 }
 function warmContinuousAssets(row){
- const run=readRun();if(!run?.rows?.length||run.gallery126||stopRequested)return;
+ const run=row.contestNumber?contestStore()?.read():readRun();if(!run?.rows?.length||run.gallery126||stopRequested)return;
  const position=run.rows.findIndex(person=>norm(person.url)===norm(row.url));
  clearContinuousAssets();
  const next=run.rows[position+1];if(position<0||!next)return;
@@ -3690,7 +4028,153 @@ async function reconcilePendingCoreImage(view){
  await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
 }
 
+async function makeContestFile(row){
+ const art=await continuousBitmap(speedAssetUrl(row.thumbUrl,720))||
+  (row.galleryMediaUrl?await bitmapFromUrl(row.galleryMediaUrl):null);
+ if(!art)throw new Error('No.'+row.contestNumber+'の作品画像を読み込めません');
+ try{
+  const canvas=document.createElement('canvas');
+  canvas.width=THUMBNAIL_WIDTH;canvas.height=STANDARD_THUMBNAIL_HEIGHT;
+  // Mix the artwork's average colour into a neutral matte for the side margins.
+  const sample=document.createElement('canvas');sample.width=1;sample.height=1;
+  const swatch=sample.getContext('2d');swatch.fillStyle='#f5f5f5';swatch.fillRect(0,0,1,1);
+  swatch.drawImage(art,0,0,1,1);
+  const [red,green,blue]=swatch.getImageData(0,0,1,1).data;
+  const matte=[red,green,blue].map(channel=>Math.round(235+channel*0.065));
+  const ctx=canvas.getContext('2d');ctx.fillStyle='rgb('+matte.join(',')+')';
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';
+  renderArticleArtwork(canvas,art,[0,0,canvas.width,canvas.height]);
+  const png=await new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error('作品画像をPNGに変換できません')),'image/png'));
+  if(!imagePauseRequested&&!stopRequested)warmContinuousAssets(row);
+  return new page.File([png],'autumn-contest-'+String(row.contestNumber).padStart(3,'0')+'.png',{type:'image/png'});
+ }finally{art.close?.()}
+}
+function contestRowLabels(row){return ['No.'+row.contestNumber,row.creator]}
+function contestLabelsMatch(nodes,index,row,paragraph){
+ return contestRowLabels(row).every((text,i)=>nodes[index+i]?.type===paragraph&&nodes[index+i].textContent===text);
+}
+function verifyContestPrefix(view,rows,run){
+ const nodes=[],positions=new Map(),schema=view.state.schema;
+ view.state.doc.forEach(node=>{
+  if(node.type===schema.nodes.image){
+   const id=String(node.attrs?.id||'');
+   positions.set(id,positions.has(id)?-1:nodes.length);
+  }
+  nodes.push(node);
+ });
+ let previous=-1;
+ for(const [index,record] of run.items.entries()){
+  const row=rows[index],at=positions.get(record.id),image=nodes[at];
+  if(!row||record.index!==row.index||record.contestNumber!==row.contestNumber||record.creator!==row.creator||record.url!==row.url||
+     !Number.isInteger(at)||at<2||at<=previous||!contestLabelsMatch(nodes,at-2,row,schema.nodes.paragraph)||
+     !image||image.textContent!==''||norm(image.attrs.link)!==norm(row.url)||nodes[at+1]?.type!==coreDividerType(view))
+   throw new Error('No.'+record.contestNumber+'の登録済み画像・番号・名前・区切り線を照合できません。本文を保持しました');
+  previous=at;
+ }
+ return run.items.length;
+}
+async function appendContestRow(view,row,fileOrFactory,run){
+ const store=contestStore(),schema=view.state.schema,paragraph=schema.nodes.paragraph,rule=coreDividerType(view);
+ if(!rule||!paragraph)throw new Error('noteの段落または標準区切り線を取得できません');
+ const current=()=>{
+  requireThumbnailEditor();
+  const live=store.read();
+  if(!live||editorArticleKey()!==run.articleKey||live.articleKey!==run.articleKey||live.createdAt!==run.createdAt||
+     live.items.length+1!==row.index||findView()!==view)throw new Error('貼り付け先またはコンテストの途中記録が変わりました');
+  return live;
+ };
+ const checkpoint=async patch=>{store.write({...current(),...patch,updatedAt:Date.now()});await store.flush()};
+ let pending=current().pending;
+ if(pending&&(pending.index!==row.index||pending.url!==row.url||pending.contestNumber!==row.contestNumber||pending.creator!==row.creator))
+  throw new Error('中断記録と次の参加者が一致しません');
+ if(!pending){
+  const doc=view.state.doc;
+  pending={index:row.index,url:row.url,contestNumber:row.contestNumber,creator:row.creator,
+   blockCount:doc.childCount,previous:doc.lastChild?.toJSON()||null,stage:'ready'};
+  await checkpoint({pending});
+ }
+ // Only the new suffix after the recorded last block belongs to this row.
+ // Recheck it after each asynchronous boundary before an editor mutation.
+ const suffix=()=>{
+  current();
+  const doc=view.state.doc,start=pending.blockCount;
+  if(doc.childCount<start||start&&!doc.child(start-1).eq(schema.nodeFromJSON(pending.previous)))
+   throw new Error('貼り付け位置の直前で本文が変わりました。既存の内容を保持しました');
+  const blocks=[],positions=[];
+  doc.forEach((node,pos,i)=>{if(i>=start){blocks.push(node);positions.push(pos)}});
+  return {doc,blocks,positions};
+ };
+ const matchingImage=node=>node?.type===schema.nodes.image&&remoteImage(node)&&String(node.attrs.id||'')&&
+  (!pending.beforeIds||!pending.beforeIds.includes(String(node.attrs.id)))&&
+  (!pending.imageId||pending.imageId===String(node.attrs.id))&&!node.textContent&&
+  (!node.attrs.link||norm(node.attrs.link)===norm(row.url));
+ const blank=node=>node?.type===paragraph&&!node.content.size;
+ const complete=blocks=>contestLabelsMatch(blocks,0,row,paragraph)&&matchingImage(blocks[2])&&
+  norm(blocks[2].attrs.link)===norm(row.url)&&blocks[3]?.type===rule&&
+  (blocks.length===4||blocks.length===5&&blank(blocks[4]));
+ const finish=async blocks=>{
+  const image=blocks[2];
+  await checkpoint({items:[...current().items,{index:row.index,contestNumber:row.contestNumber,creator:row.creator,url:row.url,id:String(image.attrs.id),src:String(image.attrs.src)}],pending:null});
+ };
+ const pendingImage=blocks=>{
+  if(!contestLabelsMatch(blocks,0,row,paragraph))return null;
+  const tail=blocks.slice(2),images=tail.filter(matchingImage);
+  return images.length===1&&tail.length<=3&&tail.every(node=>node===images[0]||blank(node))?images[0]:null;
+ };
+ let state=suffix();
+ if(pending.stage==='upload'&&complete(state.blocks))return finish(state.blocks);
+ if(!state.blocks.length){
+  if(pending.stage!=='ready')throw new Error('アップロード位置の番号・名前が見当たりません。再送を停止しました');
+  const labels=contestRowLabels(row).map(text=>paragraph.create(null,schema.text(text)));
+  view.dispatch(view.state.tr.insert(state.doc.content.size,[...labels,paragraph.create()]));
+  state=suffix();
+ }
+ if(!contestLabelsMatch(state.blocks,0,row,paragraph))throw new Error('末尾の参加番号または名前が変わりました。本文を保持しました');
+ let image=pending.stage==='upload'?pendingImage(state.blocks):null;
+ if(!image){
+  if(state.blocks.length!==3||!blank(state.blocks[2]))throw new Error('末尾で画像のアップロード中か、本文が変更されています。再開時にもう一度確認します');
+  if(pending.stage==='upload'&&pending.sessionId===CARD_SESSION)
+   throw new Error('同じ画像の送信結果を待っています。下書き保存後に編集画面を開き直して再開してください');
+  const file=typeof fileOrFactory==='function'?await fileOrFactory():fileOrFactory;
+  if(stopRequested||imagePauseRequested)throw Object.assign(new Error('一時停止しました'),{code:'PAUSED'});
+  state=suffix();
+  if(!contestLabelsMatch(state.blocks,0,row,paragraph)||state.blocks.length!==3||!blank(state.blocks[2]))
+   throw new Error('画像の準備中に末尾が変わりました。再送を停止しました');
+  const before=new Set(imageNodes(view).map(hit=>String(hit.node.attrs.id||'')).filter(Boolean));
+  pending={...pending,stage:'upload',sessionId:CARD_SESSION,beforeIds:[...before]};
+  await checkpoint({pending});
+  const ready=suffix(),pos=state.positions[2];
+  if(!state.doc.eq(ready.doc))throw new Error('画像送信前に本文が変わりました。本文を保持しました');
+  let requested=false;
+  try{
+   const selected=setSelectionForInsert(view,pos+1,true),dt=new page.DataTransfer();dt.items.add(file);
+   if(stopRequested||imagePauseRequested)throw Object.assign(new Error('一時停止しました'),{code:'PAUSED'});
+   requested=nativeImageCommand()(view,dt.files,selected-1,'image')===true;
+   if(!requested)throw new Error('No.'+row.contestNumber+'の画像送信を開始できません');
+  }catch(error){
+   if(!requested&&view.state.doc.eq(ready.doc)){pending={...pending,stage:'ready'};await checkpoint({pending})}
+   throw error;
+  }
+  const hit=await waitNewNoteImage(view,before,45000);
+  state=suffix();image=pendingImage(state.blocks);
+  if(!image||String(hit.node.attrs.id)!==String(image.attrs.id))throw new Error('新しい画像を末尾の参加番号に照合できません。既存の画像は保持しました');
+ }
+ pending={...pending,imageId:String(image.attrs.id)};
+ await checkpoint({pending});
+ state=suffix();image=pendingImage(state.blocks);
+ if(!image)throw new Error('末尾の画像が変更されたため貼り付けを停止しました');
+ const linked=image.type.create({...image.attrs,link:row.url},null,image.marks);
+ // The source/destination are the verified new row only. Existing cards,
+ // including another card of the same URL, are never replacement candidates.
+ view.dispatch(view.state.tr.replaceWith(state.positions[2],state.doc.content.size,[linked,rule.create()]));
+ state=suffix();
+ if(!complete(state.blocks))throw new Error('No.'+row.contestNumber+'の画像と標準区切り線を確認できません');
+ await finish(state.blocks);
+}
+
 async function uploadOne(view,row,file,insertPos){
+ requireThumbnailEditor();
  assertCreatorAllowed(row);
  const dividerNode=createCoreDivider(view);
  insertPos=insertPresentationAt(view,row,insertPos).nextPos;
@@ -3811,6 +4295,7 @@ async function saveOnce(label='貼り付け完了｜下書き保存を1回だけ
  }
 }
 async function saveNativeDraftOnce(label){
+ requireThumbnailEditor();
  setStatus(label);
  const articleKey=editorArticleKey();
  if(!articleKey)throw new Error('下書きの保存先を確認できません。本文は保持しています');
@@ -3970,10 +4455,11 @@ function magazineCardVisibleAttempt(view,url){
  });
  return results;
 }
-async function recoverEmptyMagazineCardAttempt(view,run,completed){
+async function recoverEmptyMagazineCardAttempt(view,run,completed,cardStore=nativeCardStore){
  const pending=run.pendingCard;
  if(!pending||pending.receiptKey||run.articleKey!==editorArticleKey())throw new Error('中断したカードの下書きを確認できません');
  const visible=magazineCardVisibleAttempt(view,pending.url);
+ if(run.contestEdition&&visible.card){const old=new Set(run.cardBaselineKeys||[]);visible.card=embedNodes(view).some(hit=>!old.has(cardKey(hit))&&genuineCard(hit,pending.url))}
  if(visible.card)throw new Error('同じ記事のカードがあり作成元を確認できません。手動カードを守るため、再取り込み・再送しません');
  if(pending.sessionId===CARD_SESSION||!Number.isFinite(pending.startedAt)||Date.now()-pending.startedAt<45000)
   throw new Error('前のカード変換を待っています。下書き保存後、同じ編集画面を開き直して「再開」を押してください');
@@ -3989,8 +4475,8 @@ async function recoverEmptyMagazineCardAttempt(view,run,completed){
   setStatus('残ったURL行を使い、重複させずにカードへ変換します');
   return true;
  }
- writeRun({...run,pendingCard:null,cardAnchorPos:completed?run.cardAnchorPos:null,updatedAt:Date.now()});
- await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
+ cardStore.write({...run,pendingCard:null,cardAnchorPos:completed?run.cardAnchorPos:null,updatedAt:Date.now()});
+ await cardStore.flush();
  setStatus('前のカードが未作成と確認できました。重複させずに続けます');
 }
 function selectMagazineRetryUrl(view,saved,url){
@@ -4010,11 +4496,11 @@ function magazineNativeTarget(hit,url){
  const src=cardUrl(hit);if(src===norm(url))return true;
  try{const target=new URL(src);return target.origin==='https://note.com'&&target.pathname.match(/^[/]embed[/]notes[/](n[a-f0-9]{12})[/]?$/i)?.[1]===noteKey(url)}catch{return false}
 }
-function observeMagazineNativeDispatch(view,run,row,work,tr,beforeKeys){
+function observeMagazineNativeDispatch(view,run,row,work,tr,beforeKeys,cardStore=nativeCardStore){
  // Observe after native dispatch. No document change, no wait dependency.
  // Accept a stable opaque key from this transaction even if note fills the
  // rendered iframe later; waitNewCard still requires the final genuine card.
- const current=readRun(),pending=current?.pendingCard;
+ const current=cardStore.read(),pending=current?.pendingCard;
  if(!(current?.appendTagBatch||current?.magazineCardsOnly&&current.magazineCardProof===1)||current.createdAt!==run.createdAt||current.articleKey!==run.articleKey||
     editorArticleKey()!==run.articleKey||pending?.sessionId!==CARD_SESSION||norm(pending.url)!==norm(row.url)||pending.pos!==work.pos||pending.receiptKey)return;
  const previous=new Set(beforeKeys);
@@ -4028,9 +4514,9 @@ function observeMagazineNativeDispatch(view,run,row,work,tr,beforeKeys){
  if(emitted.length!==1)return;
  const key=cardKey(emitted[0]),live=embedNodes(view).filter(hit=>cardKey(hit)===key);
  if(live.length!==1||!magazineNativeTarget(live[0],row.url))return;
- writeRun({...current,pendingCard:{...pending,receiptKey:key,receiptNodeId:String(live[0].node.attrs?.id||'')},updatedAt:Date.now()});
+ cardStore.write({...current,pendingCard:{...pending,receiptKey:key,receiptNodeId:String(live[0].node.attrs?.id||'')},updatedAt:Date.now()});
 }
-async function deleteMagazineBatchCards(view,run,{confirm=true,save=true}={}){
+async function deleteMagazineBatchCards(view,run,{confirm=true,save=true}={},cardStore=nativeCardStore){
  if(run.pendingCard&&!run.pendingCard.receiptKey)throw new Error('中断したカードの識別子を確認できません。下書きで該当カードを手動で確認してください。本文は変更していません');
  const append=Boolean(run.appendTagBatch);
  const state=append?{hits:appendBatchCardHits(view,run,run.rows||[])}:magazineCardOnlyState(view,run,{forRemoval:true});
@@ -4042,20 +4528,25 @@ async function deleteMagazineBatchCards(view,run,{confirm=true,save=true}={}){
  if(confirm&&hits.length&&!page.confirm('今回貼ったURLカード '+hits.length+'件だけ削除します。元のカード・本文・画像は残します。実行しますか？'))return null;
  const removedCards=hits.length?deleteVerifiedNotificationCardHits(view,hits):0;
  if(save){
-  writeRun({...run,[saveFlag]:true,updatedAt:Date.now()});
-  await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
-  let saved;try{saved=await saveOnce('今回のURLカードだけ一括削除｜下書き保存を確認中…')}catch(error){
+  cardStore.write({...run,[saveFlag]:true,updatedAt:Date.now()});
+  await cardStore.flush();
+  let saved;try{saved=await (run.contestEdition?saveNativeDraftOnce:saveOnce)('今回のURLカードだけ一括削除｜下書き保存を確認中…')}catch(error){
    return{removedCards,missing,savePending:true};
   }
   if(saved!==true&&saved?.confirmed!==true)return{removedCards,missing,savePending:true};
  }
- writeRun({...readRun()||run,cardKeys:[],pendingCard:null,cardAnchorPos:null,cardsCompletedAt:null,stage:append?'images_ready':'prepared',awaitingInsertion:!append,[saveFlag]:false,paused:false,pauseStage:null,updatedAt:Date.now()});
- await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
+ cardStore.write({...cardStore.read()||run,cardKeys:[],pendingCard:null,cardAnchorPos:null,cardsCompletedAt:null,stage:append?'images_ready':'prepared',awaitingInsertion:!append,[saveFlag]:false,paused:false,pauseStage:null,updatedAt:Date.now()});
+ await cardStore.flush();
  return{removedCards,missing};
 }
 async function deleteNotificationCards({confirm=true,save=true}={}){
  await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.hydrate?.();
  const view=findView();if(!view)throw new Error('note本文編集欄を取得できません');
+ await contestStore()?.hydrate();
+ if(contestModeActive())return withContestCardStore(view,store=>{
+  const cards=store.read();
+  return cards?deleteMagazineBatchCards(view,cards,{confirm,save},store):0;
+ });
  const run=readRun();if(!run)throw new Error('この下書きのカード記録を確認できません。本文は保持しています');
  if(run.pendingTagAppend)return 0;
  if(run.articleKey&&run.articleKey!==editorArticleKey())throw new Error('保存記録が別の記事のため削除を停止しました');
@@ -4159,6 +4650,8 @@ function preparedAfterDeletion(run,view){
 page.__MUMEI_PROFILE_CARD_PREPARED_AFTER_DELETION__=preparedAfterDeletion;
 async function deleteAllGenerated({save=true}={}){
  await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.hydrate?.();
+ await contestStore()?.hydrate();
+ if(contestModeActive())throw new Error('秋の陣の通知カードは「今回のカードだけ一括削除」で削除できます');
  const run=readRun(),empty={removedCards:0,removedImages:0,removedHeadings:0,removedActivities:0,removedDividers:0};
  if(!run||run.pendingTagAppend)return empty;
  if(!run.articleKey||run.articleKey!==editorArticleKey())throw new Error('この記事の作成記録を確認できないため全削除を停止しました。本文と途中記録は保持しています');
@@ -4295,6 +4788,7 @@ function canBeginTagBatch(run){
 async function createImageList({special=false,workmom=false,parenting=false,freshAnchor=null,resumeMagazineMembers=false,clickedAnchor=null,recoverSelection=null,useListedArticles=false,resumeTagScan=null}={}){
  if(actionBlocked())return;busy=true;stopRequested=false;imagePauseRequested=false;imageRunActive=true;update();
  try{
+  leaveContestMode();
   const input=inputValues(),startArticleKey=editorArticleKey();
   const savedSelection=resumeTagScan||recoverSelection;
   if(savedSelection)Object.assign(input,{sources:savedSelection.sources,mode:savedSelection.mode,count:savedSelection.count,choice:savedSelection.choice,...(savedSelection.choice==='listed-tags'||savedSelection.explicitListedArticles?{listedMode:true,listedSelectionSource:exactArticleInputKey(savedSelection.sources)}:{})});
@@ -4767,6 +5261,89 @@ async function collectMagazineCards(source,fetchPage,status=()=>{}){
  }
  throw new Error('掲載記事の上限に達しました。カードは貼っていません');
 }
+async function withContestCardStore(view,callback){
+ const articleKey=editorArticleKey(),initial=contestStore().read();
+ const perform=async()=>{
+  currentContestStore=page.__MUMEI_CREATE_CONTEST_STORE__();
+  const base=contestStore();await base.hydrate();
+  const current=()=>{
+   requireThumbnailEditor();
+   const run=base.read();
+   if(findView()!==view||editorArticleKey()!==articleKey||!run||run.articleKey!==articleKey||run.createdAt!==initial?.createdAt||!contestModeActive())
+    throw new Error('コンテストの対象記事または作成記録が変わりました');
+   return run;
+  };
+  const cards={read:()=>current().contestCards,write:state=>{
+   base.write({...current(),contestCards:state,contestCardProgress:Boolean(state&&(state.stage==='cards_building'||state.pendingCard)),updatedAt:Date.now()});
+  },flush:()=>base.flush()};
+  return callback(cards,current());
+ };
+ if(!page.navigator?.locks?.request)return perform();
+ return page.navigator.locks.request('mumei-autumn-contest:'+articleKey,{ifAvailable:true},lock=>{
+  if(!lock)throw new Error('同じ記事の貼り付けを別のタブで実行中です');
+  return perform();
+ });
+}
+async function pasteContestCards(view,store,images,tappedAnchor){
+ if(images.pending)throw new Error('作成中の画像を①または「再開」で確定してから、②を押してください');
+ verifyContestPrefix(view,images.rows,images);
+ const pasted=images.rows.slice(0,images.items.length);
+ const rows=pasted.filter(row=>!(row.contestNumber===6&&row.key==='nb3f450df6d68')).map(row=>({
+  index:row.index,contestNumber:row.contestNumber,key:row.key,url:row.url,creator:row.creator,urlname:row.urlname
+ }));
+ const skipped=pasted.length-rows.length,skipText=skipped?'｜No.6は記事非公開のためカード対象外':'';
+ if(!rows.length)throw new Error('今回貼り付けた画像のうち、通知カードにできる記事がありません');
+ let run=store.read();
+ if(run?.appendCardDeleteSavePending)throw new Error('通知カード削除の保存を確認するため、もう一度「今回のカードだけ一括削除」を押してください');
+ if(!run)run={contestEdition:true,appendTagBatch:true,createdAt:images.createdAt,articleKey:images.articleKey,cardKeys:[],cardBaselineKeys:embedNodes(view).map(cardKey).filter(Boolean)};
+ if(run.rows?.some((old,i)=>old.key!==rows[i]?.key||old.index!==rows[i]?.index))throw new Error('カードを作成した参加順と今回の画像を照合できません');
+ if(run.stage==='complete'&&run.rows?.length===rows.length&&appendBatchCardHits(view,run,rows).length===rows.length){
+  setStatus('通知カード '+rows.length+'件は貼り付け済みです'+skipText);return;
+ }
+ if(!run.pendingCard&&!run.cardKeys.length){
+  // Keep the four parts of every pasted entry together if the caret is inside it.
+  const ids=new Set(images.items.map(item=>item.id)),blocks=[];
+  view.state.doc.forEach((node,pos)=>blocks.push({node,pos}));
+  let anchor=tappedAnchor;
+  for(let i=2;i+1<blocks.length;i++){
+   if(blocks[i].node.type!==view.state.schema.nodes.image||!ids.has(String(blocks[i].node.attrs.id)))continue;
+   const start=blocks[i-2].pos,end=blocks[i+1].pos+blocks[i+1].node.nodeSize;
+   if(anchor>start&&anchor<end){anchor=end;break}
+  }
+  run={...run,cardAnchorPos:anchor};
+ }
+ run={...run,rows,stage:'cards_building'};store.write(run);await store.flush();
+ if(run.pendingCard&&!run.pendingCard.receiptKey)await recoverEmptyMagazineCardAttempt(view,run,run.cardKeys.length,store);
+ run=store.read();
+ let hits=appendBatchCardHits(view,run,rows);
+ if(hits.length!==run.cardKeys.length+(run.pendingCard?.receiptKey?1:0)||hits.some((hit,i)=>!rows[i]||!genuineCard(hit,rows[i].url)))throw new Error('今回の通知カードの識別番号と参加順を照合できません。本文を保持しました');
+ if(run.pendingCard?.receiptKey){
+  const pending=hits.at(-1);
+  if(!pending||cardKey(pending)!==run.pendingCard.receiptKey)throw new Error('中断したカードの順番が変わっています');
+  recordNativeCard(pending,rows[hits.length-1],{},store);await store.flush();
+ }
+ const last=hits.at(-1);
+ let insertPos=last?last.pos+last.node.nodeSize:(run.pendingCard?.pos??run.cardAnchorPos??tappedAnchor);
+ for(let i=hits.length;i<rows.length;i++){
+  if(stopRequested||cardPauseRequested)break;
+  const row=rows[i],started=Date.now();
+  setStatus('② 秋の陣 '+(i+1)+'/'+rows.length+'｜No.'+row.contestNumber+' '+row.creator+skipText);
+  const made=await createNativeCard(view,row,insertPos,store);insertPos=made.nextPos;
+  await store.flush();
+  if(i+1<rows.length){
+   await waitCardDelay(Math.max(0,CARD_GAP_FAST-(Date.now()-started)));
+   if(CARD_BLOCK_PAUSE>0&&(i+1)%10===0)await waitCardDelay(CARD_BLOCK_PAUSE);
+  }
+ }
+ run=store.read();hits=appendBatchCardHits(view,run,rows);
+ const all=hits.length===rows.length;
+ if(run.cardKeys.length!==hits.length||hits.some((hit,i)=>!genuineCard(hit,rows[i]?.url)))throw new Error('今回の通知カードを照合できません。再開時に確認します');
+ const result=await saveNativeDraftOnce('秋の陣 通知カード '+hits.length+'/'+rows.length+'件｜下書き保存中…');
+ const saved=result===true||result?.confirmed===true;
+ store.write({...store.read(),stage:all&&saved?'complete':'cards_building',draftSaveState:saved?'confirmed':'pending'});await store.flush();
+ setStatus((all?'通知カード '+hits.length+'件を貼り付け完了':'通知カード '+hits.length+'/'+rows.length+'件で一時停止。②で再開できます')+skipText+(saved?'｜下書き保存済み':'｜下書きの保存を確認してください'));
+}
+
 async function createCardsAtTap({resume=false,magazineSource=null,clickedAnchor=null}={}){
  if(actionBlocked())return;magazineResumeWork=null;busy=true;stopRequested=false;cardPauseRequested=false;cardRunActive=true;update();
  await keepAwake();
@@ -4774,6 +5351,8 @@ async function createCardsAtTap({resume=false,magazineSource=null,clickedAnchor=
   const view=findView();if(!view)throw new Error('note本文編集欄を取得できません');
   const anchors={tappedAnchor:clickedAnchor?.view===view&&clickedAnchor.doc===view.state.doc?clickedAnchor.pos:notificationCardAnchorFromSelection(view)};
   await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.hydrate?.();
+  await contestStore()?.hydrate();
+  if(magazineSource===null&&contestModeActive())return await withContestCardStore(view,(store,images)=>pasteContestCards(view,store,images,anchors.tappedAnchor));
   if(stopRequested)throw new Error('手動停止');
   if(magazineSource!==null){
    const articleKey=editorArticleKey(),previous=readRun(),key=magazineKey(magazineSource);
@@ -4973,6 +5552,7 @@ async function startFreshFromScratch(){
 
 async function resetAll(){
  if(actionBlocked())return;
+ if(contestModeActive()){setStatus('秋の陣の画像は保持します。通知カードの削除は「今回のカードだけ一括削除」を押してください');return}
  if(!page.confirm(readRun()?.magazineCardsOnly?'今回貼ったURLカードだけを削除します。元のカード・本文・画像は残します。実行しますか？':'今回作った紹介画像・紹介文・通知カード・区切り線を削除し、貼り付け位置をリセットします。実行しますか？'))return;
  busy=true;stopRequested=true;update();
  try{
@@ -5013,7 +5593,7 @@ function stop(){stopRequested=true;cardWaitWake?.();abortActiveRequests();const 
 function update(){
  const p=document.getElementById(PANEL);if(!p)return;
  const deleteControl=p.querySelector?.('[data-a="delete"]');
- if(deleteControl){const label=readRun()?.magazineCardsOnly?'今回のカードだけ一括削除':'通知カードだけ削除（画像は残す）';if(deleteControl.textContent!==label)deleteControl.textContent=label;}
+ if(deleteControl){const label=contestModeActive()||readRun()?.magazineCardsOnly?'今回のカードだけ一括削除':'通知カードだけ削除（画像は残す）';if(deleteControl.textContent!==label)deleteControl.textContent=label;}
  p.querySelectorAll('textarea,input,select,button').forEach(x=>{
   if(x.dataset.a==='pause'||x.dataset.galleryAction==='pause'){
    x.disabled=false;
@@ -5065,26 +5645,34 @@ function setCollapsed(on){
  saveUiState({collapsed:Boolean(on),tiny:false});
  if(!on)announcePanelReady()
 }
+function positionPanelAt(el,left,top){
+ el.style.left=Math.max(4,Math.min(innerWidth-el.offsetWidth-4,left))+'px';
+ el.style.top=Math.max(24,Math.min(innerHeight-el.offsetHeight-4,top))+'px';
+ el.style.right='auto';
+}
 function setTiny(on){
- const p=document.getElementById(PANEL),mini=document.getElementById(PANEL+'-mini');if(!p||!mini)return;
- if(on){
-  const r=p.getBoundingClientRect();
-  mini.style.left=Math.max(4,Math.min(innerWidth-46,r.left))+'px';
-  mini.style.top=Math.max(4,Math.min(innerHeight-46,r.top))+'px';mini.style.right='auto';
-  p.classList.add('tiny');mini.style.display='flex'
- }else{
-  const r=mini.getBoundingClientRect();
-  p.style.left=Math.max(4,Math.min(innerWidth-p.offsetWidth-4,r.left))+'px';
-  p.style.top=Math.max(4,Math.min(innerHeight-p.offsetHeight-4,r.top))+'px';p.style.right='auto';
-  p.classList.remove('tiny','collapsed');mini.style.display='none';savePos(p)
- }
+ const panel=document.getElementById(PANEL),mini=document.getElementById(PANEL+'-mini');if(!panel||!mini)return;
+ const from=on?panel:mini,to=on?mini:panel,rect=from.getBoundingClientRect();
+ panel.classList.toggle('tiny',Boolean(on));panel.classList.remove('collapsed');
+ mini.style.display=on?'flex':'none';
+ positionPanelAt(to,rect.left,rect.top);
  saveUiState({tiny:Boolean(on),collapsed:false});
  if(!on)announcePanelReady()
 }
 function restorePos(el){
- try{const v=JSON.parse(localStorage.getItem(POS)||'null');if(!v)return;const left=Math.max(4,Math.min(innerWidth-el.offsetWidth-4,Number(v.left)||4)),top=Math.max(24,Math.min(innerHeight-el.offsetHeight-4,Number(v.top)||84));el.style.left=left+'px';el.style.top=top+'px';el.style.right='auto'}catch{}
+ try{
+  const saved=JSON.parse(localStorage.getItem(POS)||'null');
+  if(!Number.isFinite(saved?.left)||!Number.isFinite(saved?.top))return;
+  // The old launcher also saved its automatic top-right position on expansion.
+  const rightMargin=innerWidth-saved.left;
+  const oldDefault=[76,80].includes(saved.top)&&[36,39,46,112,120,136,144].some(x=>Math.abs(x-rightMargin)<=2);
+  if(!saved.userPlaced&&oldDefault&&window.matchMedia?.('(max-width: 820px), (pointer: coarse)').matches)return;
+  positionPanelAt(el,saved.left,saved.top);
+ }catch{}
 }
-function savePos(el){try{const r=el.getBoundingClientRect();localStorage.setItem(POS,JSON.stringify({left:Math.round(r.left),top:Math.round(r.top)}))}catch{}}
+function savePos(el){
+ try{const {left,top}=el.getBoundingClientRect();localStorage.setItem(POS,JSON.stringify({left:Math.round(left),top:Math.round(top),userPlaced:true}))}catch{}
+}
 function bindLongDrag(handle,panel){
  if(!handle||!panel)return;
  let pid=null,startX=0,startY=0,baseL=0,baseT=0;
@@ -5133,6 +5721,7 @@ function bindDirectDrag(handle,panel){
 function escAttr(v){return String(v||'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;')}
 let mountedPanel=null,mountedPanelBody=null,stopDelegationBound=false;
 function restorePanel(){
+ if(!syncThumbnailPanelAccess())return;
  const current=document.getElementById(PANEL);
  const broken=current&&(current!==mountedPanel||current.querySelector('.body')!==mountedPanelBody||!document.getElementById(PANEL+'-mini')||['[data-sources]','[data-mode]','[data-count]','[data-a="images"]','[data-a="magazine-articles"]','[data-choice="oldest"]','[data-choice="fixed"]','[data-choice="latest"]','[data-choice="pinned"]'].some(selector=>!current.querySelector(selector)));
  if(!broken){mount();return;}
@@ -5175,11 +5764,13 @@ function bindPanelInputEvents(panel){
  });
 }
 function mount(){
+ if(!thumbnailEditorAvailable())return;
  if(!document.body||document.getElementById(PANEL))return;
  const g=getPrefs(),p=document.createElement('div');p.id=PANEL;
  p.innerHTML=`
  <style>
  #${PANEL}{position:fixed;right:4px;top:76px;z-index:2147483647;width:min(132px,calc(100vw - 8px));padding:3px;border:1px solid #365b70;border-radius:8px;background:#07131d;color:#edf8ff;box-shadow:0 6px 16px #0008;font:7.2px/1.18 system-ui;max-height:34vh}
+ #${PANEL}[data-mumei-auth-suspended],#${PANEL}-mini[data-mumei-auth-suspended]{display:none!important}
  #${PANEL}.tiny{display:none}#${PANEL}.collapsed .body{display:none}#${PANEL}.collapsed{width:108px;padding:3px}
  #${PANEL}.magazine-source .amount:not(.presentation),#${PANEL}.magazine-source:not(.explicit-listing) .presentation,#${PANEL}.magazine-source:not(.explicit-listing) [data-presentation-hint]{display:none}
  #${PANEL} [data-article-selection="listed"]{width:100%;margin-top:2px}
@@ -5205,6 +5796,9 @@ function mount(){
  #${PANEL} .special-actions{display:grid;grid-template-columns:1fr 1fr;gap:2px;margin-top:2px}
  #${STATUS}{margin-top:2px;padding-top:2px;border-top:1px solid #284555;font-size:6.2px;color:#bfe8ff;word-break:break-word}#${STATUS}[data-bad="1"]{color:#ffb8b8}
  #${PANEL}-mini{position:fixed;right:7px;top:80px;z-index:2147483647;width:30px;height:30px;border:1px solid #5fd4ee;border-radius:50%;background:#082333;color:#fff;font:950 7px system-ui;display:none;align-items:center;justify-content:center;box-shadow:0 5px 16px #0008;touch-action:none;user-select:none}
+ @media (max-width:820px),(pointer:coarse){
+  #${PANEL},#${PANEL}-mini{right:auto;left:16px;left:max(16px,calc(env(safe-area-inset-left,0px) + 12px));top:92px;top:clamp(68px,26vh,176px)}
+ }
  </style>
  <div class="head"><div class="title">極薄サム v${VERSION}</div><button data-ui="collapse">－</button><button data-ui="tiny">×</button></div>
  <div class="body">
@@ -5217,6 +5811,7 @@ function mount(){
 
   <div class="phase"><button data-a="images">① 画像を貼る</button><button data-a="cards">② 通知カード</button></div><button data-a="magazine-articles" hidden>マガジンの掲載記事を貼る</button><div class="tools"><button type="button" data-a="delete" style="grid-column:1/-1">通知カードだけ削除（画像は残す）</button></div>
   <button type="button" data-a="magazine-cards-only" hidden>カードだけ貼る（極薄なし・1人1件）</button>
+  <button type="button" data-a="contest-images" style="width:100%;margin-top:2px">秋の陣｜① 本文末尾に極薄を貼る</button>
   <div class="phase"><button data-a="resume">再開</button><button type="button" data-a="pause">一時停止</button></div>
 
   <details data-like300>
@@ -5292,6 +5887,7 @@ function mount(){
   });
  }
  const magazineCardsOnly=p.querySelector('[data-a="magazine-cards-only"]');
+ p.querySelector('[data-a="contest-images"]').addEventListener('click',e=>{e.preventDefault();void runContestImages()});
  let magazineCardsAnchor=null;
  magazineCardsOnly.addEventListener('pointerdown',()=>{
   const view=findView();magazineCardsAnchor=view?{view,doc:view.state.doc,pos:notificationCardAnchorFromSelection(view)}:null;
@@ -5323,28 +5919,16 @@ function mount(){
  }
 
  mini.addEventListener('click',e=>{e.stopPropagation();if(dragging||Date.now()<suppressClickUntil){e.preventDefault();return}e.preventDefault();setTiny(false)});
- bindDirectDrag(p.querySelector('[data-dragbar]'),p);bindLongDrag(p.querySelector('.title'),p);bindLongDrag(mini,mini);restorePos(p);
+ bindDirectDrag(p.querySelector('[data-dragbar]'),p);bindLongDrag(p.querySelector('.title'),p);bindLongDrag(mini,mini);
  if(g.collapsed)p.classList.add('collapsed');if(g.tiny){p.classList.add('tiny');mini.style.display='flex'}
+ restorePos(g.tiny?mini:p);
  mountedPanel=p;mountedPanelBody=p.querySelector('.body');update();announcePanelReady()
-}
-let autoResumeTimer=null;
-function scheduleAutoResume(){
- clearTimeout(autoResumeTimer);
- autoResumeTimer=setTimeout(()=>{
-  const saved=readScan();
-  if(!saved?.active||busy||document.hidden)return;
-  const p=document.getElementById(PANEL);
-  if(!p)return;
-  setStatus('途中保存から自動再開｜採用 '+(saved.out?.length||0)+'件・確認済み '+(saved.tested?.length||0)+'件');
-  void createImageList({special:true,workmom:false,parenting:false})
- },900)
 }
 document.addEventListener('visibilitychange',()=>{
  if(document.hidden){
   const saved=readScan();if(saved?.active)writeScan({...saved,updatedAt:Date.now()});
- }else{
-  void keepAwake();
-  scheduleAutoResume()
+ }else if(busy&&thumbnailEditorAvailable()){
+  void keepAwake()
  }
 });
 page.addEventListener('pageshow',()=>{
@@ -5603,7 +6187,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.81';
+const VERSION='2.9.82';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
@@ -5891,6 +6475,7 @@ async function flushRunBackup(){return runStore.flush()}
 async function hydratePrepBackup(){return prepStore.hydrate()}
 async function flushPrepBackup(){return prepStore.flush()}
 page.__MUMEI_PROFILE_CARD_RUN_STORE__={read:readRun,write:writeRun,hydrate:hydrateRunBackup,flush:flushRunBackup};
+page.__MUMEI_CREATE_CONTEST_STORE__=()=>createStoredState(()=> 'mumei_autumn_contest_v1:'+(editorArticleKey()||'unknown'),'mumei_autumn_contest_backup_v1:');
 page.__MUMEI_PROFILE_CARD_PREP_STORE__={read:readPrep,write:writePrep,hydrate:hydratePrepBackup,flush:flushPrepBackup};
 page.__MUMEI_PROFILE_CARD_ENSURE_CARDS_READY__=ensureCardsRunReady;
 async function keepAwake(){if(!busy)return false;return page.__MUMEI_PROFILE_CARD_AWAKE__?.acquire('history')??false}
@@ -6042,6 +6627,7 @@ async function historyBridge(selection){
 }
 function historyExportCount(options){return options.historyFilter||options.mode==='all'?HISTORY_CANDIDATE_CAP:Math.min(HISTORY_CANDIDATE_CAP,Math.max(options.count+20,options.count*3));}
 function prepareLikesHistoryExport(options=historyOptions()){
+ requireThumbnailEditor();
  if(exportWaiter)return exportWaiter.promise;
  const requestId='likes300-'+Date.now()+'-'+Math.random().toString(36).slice(2),url=new URL('https://mumei-s.github.io/note-insight/note-profile-card-paster-history-export.html');
  url.searchParams.set('request',requestId);url.searchParams.set('count',String(historyExportCount(options)));url.searchParams.set('unique','1');url.searchParams.set('scope',options.historyFilter?'filtered-likes':'recent-likes');
@@ -6068,6 +6654,7 @@ window.addEventListener('message',async event=>{
 });
 function startFixed300(options=historyOptions()){
  if(busy||exportWaiter||coreBusy()){setStatus('実行中です。先に「停止」を押してください',true);return;}
+ page.__MUMEI_LEAVE_CONTEST_MODE__?.();
  const run=readRun();
  if(run?.likesHistoryFix230&&Array.isArray(run.rows)&&run.rows.length>1)return createFixed300();
  if(options.articleLikesDirect)return createFixed300(options);
@@ -6185,6 +6772,7 @@ function looksLikeView(value){
  catch{return false}
 }
 function findView(){
+ if(!thumbnailEditorAvailable())return null;
  if(looksLikeView(viewCache)&&viewCache.dom?.isConnected)return viewCache;
  const root=document.querySelector('.ProseMirror[contenteditable="true"]')||document.querySelector('.ProseMirror');
  if(!root)return null;
@@ -6210,6 +6798,7 @@ function findView(){
  return null
 }
 function nativeImageCommand(){
+ requireThumbnailEditor();
  if(imageCommandCache)return imageCommandCache;
  return imageCommandCache=nativeEditorFunction('image');
 }
@@ -6336,6 +6925,7 @@ async function continuousWaitForImage(view,beforeIds,timeout){
 }
 
 async function uploadOne(view,row,file,insertPos){
+ requireThumbnailEditor();
  assertCreatorAllowed(row);
  const before=new Set(imageNodes(view).map(x=>String(x.node.attrs?.id||'')).filter(Boolean));
  const selected=setSelectionForInsert(view,insertPos);
@@ -7692,6 +8282,7 @@ function showHistoryImagesReady(count,confirmed){
  setStatus('画像 '+count+'/'+count+'件｜本文で位置を選んで「② 通知カード」'+(confirmed?'':'｜保存は未確認'));
 }
 async function restartFixed300(){
+ if(!thumbnailEditorAvailable())return;
  if(busy||exportWaiter||coreBusy()){setStatus('実行中です。先に「停止」を押してください',true);return;}
  try{
   await Promise.all([hydrateRunBackup(),hydratePrepBackup()]);
@@ -7710,9 +8301,11 @@ async function restartFixed300(){
  }catch(error){setStatus('取得停止：'+(error?.message||String(error)),true);}
 }
 async function resumeFixed300(){
+ if(!thumbnailEditorAvailable())return;
  if(busy||exportWaiter||coreBusy()){setStatus('実行中です。先に「停止」を押してください',true);return;}
  try{
   await Promise.all([hydrateRunBackup(),hydratePrepBackup()]);
+  if(await page.__MUMEI_RESUME_CONTEST__?.())return;
   if(page.__MUMEI_PROFILE_CARD_RESUME_MIXED_TAGS__?.({appendOnly:true}))return;
   if(readRun()?.pendingTagAppend){setStatus('今回追加した画像は0件です。新着の取得は①から始められます');return}
   const view=findView();if(view&&!readRun()?.magazineCardsOnly)await repairTrackedRawFormulas(view);
@@ -8685,7 +9278,7 @@ ensureCardsRunReady=async function(view,anchors=null){
  return continuousEnsureCardsReady(view,anchors);
 };
 let attempts=0;
-window.addEventListener('mumei-profile-card-start',()=>void restartFixed300());
+window.addEventListener('mumei-profile-card-start',()=>{if(thumbnailEditorAvailable())void restartFixed300()});
 window.addEventListener('mumei-profile-card-stop',()=>stopFix());
 for(const type of ['pointerdown','touchstart','click'])window.addEventListener(type,pausePanelGesture,{capture:true,passive:false});
 let observedPanel=null,observedBody=null,observedGallery=null,repairQueued=false;
@@ -8693,6 +9286,7 @@ function rememberPanel(){
  observedPanel=document.getElementById(PANEL);observedBody=observedPanel?.querySelector('.body');observedGallery=observedPanel?.querySelector('[data-gallery126]');
 }
 function restorePanelControls(reveal=false){
+ if(!syncThumbnailPanelAccess())return false;
  page.__MUMEI_PROFILE_CARD_RESTORE_PANEL__?.();
  if(!patchPanel())return false;
  rememberPanel();
@@ -8701,11 +9295,14 @@ function restorePanelControls(reveal=false){
  return true;
 }
 function panelControlsMissing(){
+ if(!syncThumbnailPanelAccess())return false;
  const panel=document.getElementById(PANEL),body=panel?.querySelector('.body');
  return !panel||!document.getElementById(PANEL+'-mini')||panel!==observedPanel||!body||body!==observedBody||['[data-sources]','[data-mode]','[data-count]','[data-a="images"]','[data-a="magazine-articles"]','[data-choice="oldest"]','[data-choice="fixed"]','[data-choice="latest"]','[data-choice="pinned"]','[data-a="resume"]','[data-a="pause"]','[data-a="cards"]','details[data-like300]'].some(selector=>!panel.querySelector(selector));
 }
 window.addEventListener('mumei-profile-card-panel-ready',()=>restorePanelControls(true));
 window.addEventListener('pageshow',()=>restorePanelControls());
+window.addEventListener('popstate',()=>restorePanelControls());
+window.navigation?.addEventListener?.('currententrychange',()=>restorePanelControls());
 const timer=setInterval(()=>{
  attempts++;
  if(restorePanelControls()||attempts>240)clearInterval(timer)
@@ -8717,7 +9314,7 @@ if(typeof window.MutationObserver==='function'){
   repairQueued=true;
   Promise.resolve().then(()=>{repairQueued=false;restorePanelControls()});
  });
- observer.observe(document.documentElement||document,{childList:true,subtree:true});
+ observer.observe(document.documentElement||document,{childList:true,subtree:true,attributes:true,attributeFilter:['open','hidden','aria-hidden','action','type','src','href']});
 }
 
 })();
