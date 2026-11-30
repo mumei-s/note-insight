@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.82
+// @version      2.9.83
 // @description  極薄・中型サムネイル単独版。#・記事のスキ・マガジンを複合指定。名前・プロフィール・無料本文の抜粋、手直し対応・画面点灯維持・連続貼付・通知カードに対応。
 // @match        https://editor.note.com/*
 // @noframes
@@ -55,8 +55,8 @@ function syncThumbnailPanelAccess(){
  }
  return active;
 }
-if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.82')return;
-owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.82';
+if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.83')return;
+owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.83';
 function parseLiker(item,mediaUrl){
  const u=item?.user||{},urlname=String(u.urlname||'').trim(),id=String(u.key??u.id??urlname).trim();
  if(!id||!urlname)return null;
@@ -894,7 +894,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.82';
+const VERSION='2.9.83';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -1329,7 +1329,8 @@ page.__MUMEI_RESUME_CONTEST__=async()=>{
  await contestStore()?.hydrate();
  if(!contestModeActive())return false;
  const run=contestStore().read();
- if(run.complete&&run.contestCardProgress)void createCardsAtTap({resume:true});
+ const needsImageUpgrade=run.contestImageUpgrade||run.items?.some(item=>item.layoutVersion!==2);
+ if(run.complete&&run.contestCardProgress&&(!needsImageUpgrade||run.contestCards?.pendingCard))void createCardsAtTap({resume:true});
  else void runContestImages();
  return true;
 };
@@ -1356,18 +1357,23 @@ async function runContestImages(){
   let run=store.read();
   if(run&&(run.articleKey!==articleKey||run.schema!==1))throw new Error('この下書きのコンテスト記録を確認できません');
   if(!run)run={schema:1,articleKey,createdAt:Date.now(),items:[],pending:null,complete:false,saved:false};
-  verifyContestPrefix(view,rows,run);
   if(run.contestCards?.pendingCard)throw new Error('先に②で途中の通知カードを確認してください');
   if(run.contestCards?.appendCardDeleteSavePending)throw new Error('「今回のカードだけ一括削除」で削除の下書き保存を確認してください');
+  const needsImageUpgrade=run.contestImageUpgrade||run.items.some(item=>item.layoutVersion!==2);
+  if(run.items.length||run.contestImageUpgrade){
+   run=await migrateContestImages(view,rows,run);
+   target();
+  }
+  verifyContestPrefix(view,rows,run);
   const complete=run.items.length===rows.length;
-  run={...run,rows,complete,saved:complete&&run.saved,active:true,priorRunAt:readRun()?.createdAt??null};
+  run={...run,rows,complete,saved:!needsImageUpgrade&&complete&&run.saved,active:true,priorRunAt:readRun()?.createdAt??null};
   store.write(run);await store.flush();
   if(complete&&run.saved){setStatus('極薄 '+rows.length+'枚は貼り付け済みです。②で通知カードを貼れます');return}
   for(let i=run.items.length;i<rows.length;i++){
    target();
    if(stopRequested||imagePauseRequested)break;
    const row=rows[i];
-   setStatus('秋の陣 '+(i+1)+'/'+rows.length+'｜No.'+row.contestNumber+' '+row.creator);
+   setStatus('秋の陣 '+(i+1)+'/'+rows.length+'｜'+contestDisplayName(row));
    await appendContestRow(view,row,()=>makeContestFile(row),store.read());
   }
   target();
@@ -3899,9 +3905,11 @@ function warmContinuousAssets(row){
  const position=run.rows.findIndex(person=>norm(person.url)===norm(row.url));
  clearContinuousAssets();
  const next=run.rows[position+1];if(position<0||!next)return;
- for(const [value,width]of[[next.actorImageUrl,160],[next.thumbUrl,720]]){
-  if(!value)continue;
-  const url=speedAssetUrl(value,width);if(continuousAssets.has(url))continue;
+ const urls=row.contestNumber
+  ? [next.thumbUrl&&resizedNoteArtwork(next.thumbUrl,THUMBNAIL_WIDTH,true)]
+  : [next.actorImageUrl&&speedAssetUrl(next.actorImageUrl,160),next.thumbUrl&&speedAssetUrl(next.thumbUrl,720)];
+ for(const url of urls){
+  if(!url||continuousAssets.has(url))continue;
   const entry={claimed:false,promise:null};
   entry.promise=Promise.resolve().then(()=>bitmapFromUrl(url)).catch(()=>null);
   continuousAssets.set(url,entry);
@@ -4028,27 +4036,154 @@ async function reconcilePendingCoreImage(view){
  await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
 }
 
+async function migrateContestImages(view,rows,initialRun){
+ const store=contestStore(),schema=view.state.schema,divider=coreDividerType(view);
+ const current=()=>{
+  requireThumbnailEditor();
+  const run=store.read();
+  if(findView()!==view||!run||editorArticleKey()!==initialRun.articleKey||run.articleKey!==initialRun.articleKey||run.createdAt!==initialRun.createdAt)
+   throw new Error('極薄の修正先または作成記録が変わりました');
+  return run;
+ };
+ const checkpoint=async patch=>{store.write({...current(),...patch,saved:false,updatedAt:Date.now()});await store.flush()};
+ const snapshot=()=>{
+  const blocks=[],doc=view.state.doc;
+  doc.forEach((node,pos)=>blocks.push({node,pos}));
+  return {doc,blocks};
+ };
+ const stopped=()=>stopRequested||imagePauseRequested;
+ if(!initialRun.items?.length)return initialRun;
+ if(!divider)throw new Error('noteの標準区切り線を取得できません');
+ const identities=()=>new Set(imageNodes(view).map(hit=>String(hit.node.attrs.id||'')).filter(Boolean));
+ const visible=identities();
+ // A draft restored from before the last native save still contains its old
+ // image. Keep that receipt until the new draft can be verified on reload.
+ const work=initialRun.items.filter(record=>record.layoutVersion!==2||
+  (record.upgradeSource&&!visible.has(record.id))||initialRun.contestImageUpgrade?.index===record.index);
+ if(!work.length)return initialRun;
+ // A restored note draft may have rolled back even earlier migrated rows.
+ // Finish the surviving in-flight transaction before opening another one.
+ const inFlight=work.findIndex(record=>record.index===initialRun.contestImageUpgrade?.index);
+ if(inFlight>0)work.unshift(...work.splice(inFlight,1));
+ if(initialRun.contestCards?.pendingCard||initialRun.contestCards?.appendCardDeleteSavePending)
+  throw new Error('先に②で途中の通知カードの処理を完了してください');
+ for(const prior of work){
+  if(stopped()){
+   await saveNativeDraftOnce('極薄の修正を一時停止｜下書き保存中…');
+   throw Object.assign(new Error('極薄の修正を一時停止しました。「再開」で続けられます'),{code:'PAUSED'});
+  }
+  let run=current(),record=run.items[prior.index-1],upgrade=run.contestImageUpgrade;
+  const row=rows[prior.index-1],source=record?.upgradeSource||record;
+  if(!row||!record||!source?.id||!source.src||record.index!==row.index||record.contestNumber!==row.contestNumber||record.url!==row.url||
+    upgrade&&(upgrade.index!==record.index||upgrade.oldId!==source.id))
+   throw new Error('No.'+prior.contestNumber+'の旧画像の作成記録を確認できません');
+  const error=()=>new Error('No.'+row.contestNumber+'の旧画像と番号・名前・区切り線の位置を確認できません。本文を保持しました');
+  const locate=()=>{
+   current();const {doc,blocks}=snapshot(),positions=id=>blocks.map((block,i)=>block.node.type===schema.nodes.image&&String(block.node.attrs.id||'')===id?i:-1).filter(i=>i>=0);
+   const old=positions(source.id),fresh=upgrade?.newId?positions(upgrade.newId):[];
+   if(!old.length&&fresh.length===1){
+    const i=fresh[0],node=blocks[i].node;
+    if(String(node.attrs.src)!==upgrade.newSrc||norm(node.attrs.link)!==norm(row.url)||node.textContent!==contestDisplayName(row)||blocks[i+1]?.node.type!==divider)throw error();
+    return {complete:node};
+   }
+   if(old.length!==1||fresh.length>1)throw error();
+   const i=old[0],node=blocks[i].node;
+   if(String(node.attrs.src)!==source.src||norm(node.attrs.link)!==norm(row.url)||node.textContent||blocks[i+1]?.node.type!==divider)throw error();
+   const blank=node=>node.type===schema.nodes.paragraph&&!node.content.size;
+   // The only permitted staging space is between this proven old image and
+   // its own name, on the left. Never touch other blocks with the same URL.
+   for(let name=i-1;name>=Math.max(1,i-4);name--){
+    const label=blocks[name].node,no=blocks[name-1].node;
+    if(label.type!==schema.nodes.paragraph||label.textContent!==record.creator||no.type!==schema.nodes.paragraph||no.textContent!=='No.'+row.contestNumber)continue;
+    const gap=blocks.slice(name+1,i),candidates=gap.filter(block=>!blank(block.node));
+    if(!upgrade&&gap.length||candidates.length>1)throw error();
+    const candidate=candidates[0]?.node;
+    if(fresh.length&&blocks[fresh[0]].node!==candidate)throw error();
+    if(candidate){
+     const id=String(candidate.attrs.id||'');
+     if(!upgrade||upgrade.phase!=='upload'||candidate.type!==schema.nodes.image||candidate.attrs.link||candidate.textContent||!id||!remoteImage(candidate)||
+        upgrade.beforeIds.includes(id)||positions(id).length!==1||upgrade.newId&&id!==upgrade.newId)throw error();
+    }
+    return{doc,sourceAt:blocks[i].pos,from:blocks[name-1].pos,to:blocks[i].pos+node.nodeSize,startIndex:name-1,gap,candidate};
+   }
+   throw error();
+  };
+  const finish=async node=>{
+   const live=current(),items=live.items.slice();
+   items[row.index-1]={...record,id:String(node.attrs.id),src:String(node.attrs.src),layoutVersion:2,upgradeSource:{id:source.id,src:source.src}};
+   let pending=live.pending;
+   if(pending&&record.layoutVersion!==2&&Number.isInteger(pending.blockCount)&&pending.blockCount>=upgrade.startIndex+4)
+    pending={...pending,blockCount:pending.blockCount-2};
+   await checkpoint({items,pending,contestImageUpgrade:null});
+  };
+  let state=locate();
+  if(state.complete){await finish(state.complete);continue}
+  setStatus('極薄の修正 '+row.index+'/'+rows.length+'｜No.'+row.contestNumber+' '+contestDisplayName(row));
+  if(!upgrade){
+   upgrade={index:row.index,oldId:source.id,startIndex:state.startIndex,phase:'ready'};
+   await checkpoint({contestImageUpgrade:upgrade});state=locate();
+  }
+  if(!state.candidate){
+   if(upgrade.phase==='upload'&&upgrade.session===CARD_SESSION)throw new Error('No.'+row.contestNumber+'の修正版画像をアップロード中です。下書き保存後に開き直して再開できます');
+   const file=await makeContestFile(row);
+   if(stopped())throw Object.assign(new Error('極薄の修正を一時停止しました'),{code:'PAUSED'});
+   state=locate();
+   if(!state.candidate){
+    if(!state.gap.length){
+     view.dispatch(view.state.tr.insert(state.sourceAt,schema.nodes.paragraph.create()));state=locate();
+    }
+    if(state.gap.length!==1||state.gap[0].node.type!==schema.nodes.paragraph||state.gap[0].node.content.size)throw error();
+    const before=identities();
+    upgrade={...upgrade,phase:'upload',session:CARD_SESSION,beforeIds:[...before],newId:null,newSrc:null};
+    await checkpoint({contestImageUpgrade:upgrade});state=locate();
+    if(state.gap.length!==1||state.candidate)throw error();
+    const doc=state.doc;let requested=false;
+    try{
+     const cursor=setSelectionForInsert(view,state.gap[0].pos+1,true),transfer=new page.DataTransfer();transfer.items.add(file);
+     current();
+     if(stopped())throw Object.assign(new Error('極薄の修正を一時停止しました'),{code:'PAUSED'});
+     requested=nativeImageCommand()(view,transfer.files,cursor-1,'image')===true;
+     if(!requested)throw new Error('No.'+row.contestNumber+'の画像送信を開始できません');
+    }catch(cause){
+     if(!requested&&view.state.doc.eq(doc)){upgrade={...upgrade,phase:'ready'};await checkpoint({contestImageUpgrade:upgrade})}
+     throw cause;
+    }
+    const hit=await waitNewNoteImage(view,before,45000);state=locate();
+    if(!state.candidate||String(state.candidate.attrs.id)!==String(hit.node.attrs.id))throw error();
+   }
+  }
+  if(!state.candidate)throw error();
+  upgrade={...upgrade,newId:String(state.candidate.attrs.id),newSrc:String(state.candidate.attrs.src)};
+  await checkpoint({contestImageUpgrade:upgrade});state=locate();
+  if(!state.candidate)throw error();
+  const image=state.candidate.type.create({...state.candidate.attrs,link:row.url},schema.text(contestDisplayName(row)),state.candidate.marks);
+  view.dispatch(view.state.tr.replaceWith(state.from,state.to,image));
+  const result=locate();if(!result.complete)throw error();
+  await finish(result.complete);
+ }
+ return current();
+}
+
 async function makeContestFile(row){
- const art=await continuousBitmap(speedAssetUrl(row.thumbUrl,720))||
+ const art=await continuousBitmap(resizedNoteArtwork(row.thumbUrl,THUMBNAIL_WIDTH,true))||
   (row.galleryMediaUrl?await bitmapFromUrl(row.galleryMediaUrl):null);
  if(!art)throw new Error('No.'+row.contestNumber+'の作品画像を読み込めません');
  try{
+  const width=art.naturalWidth||art.width,height=art.naturalHeight||art.height;
   const canvas=document.createElement('canvas');
-  canvas.width=THUMBNAIL_WIDTH;canvas.height=STANDARD_THUMBNAIL_HEIGHT;
-  // Mix the artwork's average colour into a neutral matte for the side margins.
-  const sample=document.createElement('canvas');sample.width=1;sample.height=1;
-  const swatch=sample.getContext('2d');swatch.fillStyle='#f5f5f5';swatch.fillRect(0,0,1,1);
-  swatch.drawImage(art,0,0,1,1);
-  const [red,green,blue]=swatch.getImageData(0,0,1,1).data;
-  const matte=[red,green,blue].map(channel=>Math.round(235+channel*0.065));
-  const ctx=canvas.getContext('2d');ctx.fillStyle='rgb('+matte.join(',')+')';
-  ctx.fillRect(0,0,canvas.width,canvas.height);
+  canvas.width=THUMBNAIL_WIDTH;
+  canvas.height=Math.max(1,Math.round(canvas.width*height/width));
+  const ctx=canvas.getContext('2d');
   ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';
-  renderArticleArtwork(canvas,art,[0,0,canvas.width,canvas.height]);
+  ctx.drawImage(art,0,0,canvas.width,canvas.height);
   const png=await new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error('作品画像をPNGに変換できません')),'image/png'));
   if(!imagePauseRequested&&!stopRequested)warmContinuousAssets(row);
   return new page.File([png],'autumn-contest-'+String(row.contestNumber).padStart(3,'0')+'.png',{type:'image/png'});
  }finally{art.close?.()}
+}
+function contestDisplayName(row){
+ const name=row.creator.trim();
+ return /さん(?:[\p{Extended_Pictographic}\p{Emoji_Modifier}\u200d\ufe0f\s])*$/u.test(name)?name:name+'さん';
 }
 function contestRowLabels(row){return ['No.'+row.contestNumber,row.creator]}
 function contestLabelsMatch(nodes,index,row,paragraph){
@@ -4065,14 +4200,28 @@ function verifyContestPrefix(view,rows,run){
  });
  let previous=-1;
  for(const [index,record] of run.items.entries()){
-  const row=rows[index],at=positions.get(record.id),image=nodes[at];
-  if(!row||record.index!==row.index||record.contestNumber!==row.contestNumber||record.creator!==row.creator||record.url!==row.url||
-     !Number.isInteger(at)||at<2||at<=previous||!contestLabelsMatch(nodes,at-2,row,schema.nodes.paragraph)||
-     !image||image.textContent!==''||norm(image.attrs.link)!==norm(row.url)||nodes[at+1]?.type!==coreDividerType(view))
-   throw new Error('No.'+record.contestNumber+'の登録済み画像・番号・名前・区切り線を照合できません。本文を保持しました');
+  const row=rows[index],at=positions.get(record.id),image=nodes[at],modern=record.layoutVersion===2;
+  const labelRow=row&&{...row,creator:record.creator};
+  if(!row||record.index!==row.index||record.contestNumber!==row.contestNumber||record.url!==row.url||
+     !Number.isInteger(at)||at<0||at<=previous||!image||norm(image.attrs.link)!==norm(row.url)||nodes[at+1]?.type!==coreDividerType(view)||
+     (modern?image.textContent!==contestDisplayName(row):image.textContent!==''||at<2||!contestLabelsMatch(nodes,at-2,labelRow,schema.nodes.paragraph)))
+   throw new Error('No.'+record.contestNumber+'の登録済み画像・キャプション・区切り線を照合できません。本文を保持しました');
   previous=at;
  }
  return run.items.length;
+}
+function sameContestAnchor(node,json,schema){
+ if(!node||!json)return false;
+ const previous=schema.nodeFromJSON(json);
+ if(node.eq(previous))return true;
+ if(node.type!==previous.type||!node.content.eq(previous.content)||!node.sameMarkup(previous.type.create(node.attrs,previous.content,previous.marks)))return false;
+ // note assigns block IDs and fills image dimensions after the document transaction.
+ // Treat this as equivalent only at the saved boundary, never as image ownership.
+ return Object.keys(previous.attrs).every(key=>{
+  if(key==='id'&&node.type.name!=='image'&&node.type.name!=='embed')return true;
+  if(node.type.name==='image'&&['width','height'].includes(key)&&(!previous.attrs[key]||!node.attrs[key]))return true;
+  return JSON.stringify(node.attrs[key])===JSON.stringify(previous.attrs[key]);
+ });
 }
 async function appendContestRow(view,row,fileOrFactory,run){
  const store=contestStore(),schema=view.state.schema,paragraph=schema.nodes.paragraph,rule=coreDividerType(view);
@@ -4085,67 +4234,96 @@ async function appendContestRow(view,row,fileOrFactory,run){
   return live;
  };
  const checkpoint=async patch=>{store.write({...current(),...patch,updatedAt:Date.now()});await store.flush()};
- let pending=current().pending;
- if(pending&&(pending.index!==row.index||pending.url!==row.url||pending.contestNumber!==row.contestNumber||pending.creator!==row.creator))
-  throw new Error('中断記録と次の参加者が一致しません');
- if(!pending){
-  const doc=view.state.doc;
-  pending={index:row.index,url:row.url,contestNumber:row.contestNumber,creator:row.creator,
-   blockCount:doc.childCount,previous:doc.lastChild?.toJSON()||null,stage:'ready'};
+ const blank=node=>node?.type===paragraph&&!node.content.size;
+ const idOf=node=>String(node?.attrs?.id||'');
+ const mismatch=()=>new Error('追加した画像の位置を特定できません。既存の記事カードと本文を保持しました');
+ const readDoc=()=>{
+  current();
+  const doc=view.state.doc,nodes=[],positions=[];
+  doc.forEach((node,pos)=>{nodes.push(node);positions.push(pos)});
+  positions.push(doc.content.size);
+  return {doc,nodes,positions};
+ };
+ // Read-only comparison with the last block of the pre-append draft. The
+ // native editor can consume a trailing empty paragraph or assign it an ID.
+ const boundary=(state,saved)=>{
+  const {nodes}=state,n=saved.blockCount;
+  if(!Number.isSafeInteger(n)||n<0)throw mismatch();
+  if(n===0)return 0;
+  if(sameContestAnchor(nodes[n-1],saved.previous,schema))return n;
+  if(saved.previous?.type===paragraph.name&&!saved.previous.content?.length&&n-1<=nodes.length)return n-1;
+  throw mismatch();
+ };
+ let pending=current().pending,state=readDoc();
+ if(pending&&(pending.index!==row.index||pending.url!==row.url||pending.contestNumber!==row.contestNumber))throw mismatch();
+ if(!pending||pending.layoutVersion!==2){
+  let start=state.nodes.length,legacy=[];
+  if(pending){
+   const old=pending,oldRow={...row,creator:old.creator};
+   start=boundary(state,old);
+   // A terminal paragraph can be inserted between the saved boundary and
+   // old No./name. Leave such paragraphs on the original side of the cut.
+   while(blank(state.nodes[start]))start++;
+   const tail=state.nodes.slice(start);
+   if(tail.length){
+    if(!contestLabelsMatch(tail,0,oldRow,paragraph))throw mismatch();
+    const rest=tail.slice(2),nonblank=rest.filter(node=>!blank(node)),art=nonblank[0],id=idOf(art);
+    const own=old.stage==='upload'&&art?.type===schema.nodes.image&&id&&remoteImage(art)&&!art.textContent&&(!art.attrs.link||norm(art.attrs.link)===norm(row.url))&&
+     (Array.isArray(old.beforeIds)?!old.beforeIds.includes(id):old.imageId===id)&&(!old.imageId||old.imageId===id)&&
+     imageNodes(view).filter(hit=>idOf(hit.node)===id).length===1;
+    if(nonblank.length&&!(own&&(nonblank.length===1||nonblank.length===2&&nonblank[1].type===rule)))throw mismatch();
+    if(!art&&old.stage==='upload'&&old.sessionId===CARD_SESSION)throw new Error('前回の画像送信の完了を待っています');
+    // Preserve even the obsolete image until the corrected upload is ready.
+    legacy=tail.map(node=>node.toJSON());
+   }else if(old.stage==='upload'){
+    if(old.sessionId===CARD_SESSION||!Array.isArray(old.beforeIds)||
+       imageNodes(view).some(hit=>!old.beforeIds.includes(idOf(hit.node))))throw mismatch();
+   }
+  }
+  pending={layoutVersion:2,index:row.index,contestNumber:row.contestNumber,creator:row.creator,url:row.url,stage:'ready',
+   blockCount:start,previous:state.nodes[start-1]?.toJSON()||null,legacy};
   await checkpoint({pending});
  }
- // Only the new suffix after the recorded last block belongs to this row.
- // Recheck it after each asynchronous boundary before an editor mutation.
- const suffix=()=>{
-  current();
-  const doc=view.state.doc,start=pending.blockCount;
-  if(doc.childCount<start||start&&!doc.child(start-1).eq(schema.nodeFromJSON(pending.previous)))
-   throw new Error('貼り付け位置の直前で本文が変わりました。既存の内容を保持しました');
-  const blocks=[],positions=[];
-  doc.forEach((node,pos,i)=>{if(i>=start){blocks.push(node);positions.push(pos)}});
-  return {doc,blocks,positions};
+ const inspect=()=>{
+  const state=readDoc(),start=boundary(state,pending);
+  const tail=state.nodes.slice(start);
+  // An empty terminal paragraph can disappear on reload, moving the new
+  // pair one block to the left. A receipt ID and linked caption prove it.
+  const first=tail.findIndex(node=>!blank(node)),at=first<0?0:first,image=tail[at];
+  const finished=pending.imageId&&idOf(image)===pending.imageId&&image?.type===schema.nodes.image&&
+   norm(image.attrs.link)===norm(row.url)&&image.textContent===contestDisplayName(row)&&tail[at+1]?.type===rule&&tail.slice(at+2).every(blank);
+  if(finished)return {...state,start,finished:image};
+  const legacy=pending.legacy||[];
+  if(legacy.length&&!legacy.every((json,i)=>sameContestAnchor(tail[i],json,schema)))throw mismatch();
+  const work=tail.slice(legacy.length),images=work.filter(n=>!blank(n));
+  if(images.length>1)throw mismatch();
+  const art=images[0],id=idOf(art);
+  if(art&&(pending.stage!=='upload'||art.type!==schema.nodes.image||!remoteImage(art)||!id||pending.beforeIds?.includes(id)||
+     pending.imageId&&pending.imageId!==id||art.textContent||art.attrs.link&&norm(art.attrs.link)!==norm(row.url)||
+     imageNodes(view).filter(hit=>idOf(hit.node)===id).length!==1))throw mismatch();
+  return {...state,start,work,art};
  };
- const matchingImage=node=>node?.type===schema.nodes.image&&remoteImage(node)&&String(node.attrs.id||'')&&
-  (!pending.beforeIds||!pending.beforeIds.includes(String(node.attrs.id)))&&
-  (!pending.imageId||pending.imageId===String(node.attrs.id))&&!node.textContent&&
-  (!node.attrs.link||norm(node.attrs.link)===norm(row.url));
- const blank=node=>node?.type===paragraph&&!node.content.size;
- const complete=blocks=>contestLabelsMatch(blocks,0,row,paragraph)&&matchingImage(blocks[2])&&
-  norm(blocks[2].attrs.link)===norm(row.url)&&blocks[3]?.type===rule&&
-  (blocks.length===4||blocks.length===5&&blank(blocks[4]));
- const finish=async blocks=>{
-  const image=blocks[2];
-  await checkpoint({items:[...current().items,{index:row.index,contestNumber:row.contestNumber,creator:row.creator,url:row.url,id:String(image.attrs.id),src:String(image.attrs.src)}],pending:null});
- };
- const pendingImage=blocks=>{
-  if(!contestLabelsMatch(blocks,0,row,paragraph))return null;
-  const tail=blocks.slice(2),images=tail.filter(matchingImage);
-  return images.length===1&&tail.length<=3&&tail.every(node=>node===images[0]||blank(node))?images[0]:null;
- };
- let state=suffix();
- if(pending.stage==='upload'&&complete(state.blocks))return finish(state.blocks);
- if(!state.blocks.length){
-  if(pending.stage!=='ready')throw new Error('アップロード位置の番号・名前が見当たりません。再送を停止しました');
-  const labels=contestRowLabels(row).map(text=>paragraph.create(null,schema.text(text)));
-  view.dispatch(view.state.tr.insert(state.doc.content.size,[...labels,paragraph.create()]));
-  state=suffix();
- }
- if(!contestLabelsMatch(state.blocks,0,row,paragraph))throw new Error('末尾の参加番号または名前が変わりました。本文を保持しました');
- let image=pending.stage==='upload'?pendingImage(state.blocks):null;
- if(!image){
-  if(state.blocks.length!==3||!blank(state.blocks[2]))throw new Error('末尾で画像のアップロード中か、本文が変更されています。再開時にもう一度確認します');
-  if(pending.stage==='upload'&&pending.sessionId===CARD_SESSION)
-   throw new Error('同じ画像の送信結果を待っています。下書き保存後に編集画面を開き直して再開してください');
+ const finish=async image=>checkpoint({items:[...current().items,{layoutVersion:2,index:row.index,contestNumber:row.contestNumber,
+  creator:row.creator,url:row.url,id:idOf(image),src:String(image.attrs.src)}],pending:null});
+ let work=inspect();
+ if(work.finished)return finish(work.finished);
+ if(!work.art){
+  if(pending.stage==='upload'&&pending.sessionId===CARD_SESSION)throw new Error('送信した画像の確定を待っています。下書き保存後に再開できます');
+  // Do not recreate a missing result under a new ID if it was moved elsewhere.
+  if(pending.stage==='upload'&&imageNodes(view).some(hit=>!pending.beforeIds?.includes(idOf(hit.node))))throw mismatch();
   const file=typeof fileOrFactory==='function'?await fileOrFactory():fileOrFactory;
   if(stopRequested||imagePauseRequested)throw Object.assign(new Error('一時停止しました'),{code:'PAUSED'});
-  state=suffix();
-  if(!contestLabelsMatch(state.blocks,0,row,paragraph)||state.blocks.length!==3||!blank(state.blocks[2]))
-   throw new Error('画像の準備中に末尾が変わりました。再送を停止しました');
-  const before=new Set(imageNodes(view).map(hit=>String(hit.node.attrs.id||'')).filter(Boolean));
+  work=inspect();
+  if(!work.work.length){
+   view.dispatch(view.state.tr.insert(work.doc.content.size,paragraph.create()));
+   work=inspect();
+  }
+  const before=new Set(imageNodes(view).map(hit=>idOf(hit.node)).filter(Boolean));
   pending={...pending,stage:'upload',sessionId:CARD_SESSION,beforeIds:[...before]};
   await checkpoint({pending});
-  const ready=suffix(),pos=state.positions[2];
-  if(!state.doc.eq(ready.doc))throw new Error('画像送信前に本文が変わりました。本文を保持しました');
+  const ready=inspect();
+  if(ready.art||!ready.work.length||!ready.work.every(blank))throw mismatch();
+  const pos=ready.positions.at(-2);
   let requested=false;
   try{
    const selected=setSelectionForInsert(view,pos+1,true),dt=new page.DataTransfer();dt.items.add(file);
@@ -4157,20 +4335,18 @@ async function appendContestRow(view,row,fileOrFactory,run){
    throw error;
   }
   const hit=await waitNewNoteImage(view,before,45000);
-  state=suffix();image=pendingImage(state.blocks);
-  if(!image||String(hit.node.attrs.id)!==String(image.attrs.id))throw new Error('新しい画像を末尾の参加番号に照合できません。既存の画像は保持しました');
+  work=inspect();
+  if(!work.art||idOf(hit.node)!==idOf(work.art))throw mismatch();
  }
- pending={...pending,imageId:String(image.attrs.id)};
+ pending={...pending,imageId:idOf(work.art)};
  await checkpoint({pending});
- state=suffix();image=pendingImage(state.blocks);
- if(!image)throw new Error('末尾の画像が変更されたため貼り付けを停止しました');
- const linked=image.type.create({...image.attrs,link:row.url},null,image.marks);
- // The source/destination are the verified new row only. Existing cards,
- // including another card of the same URL, are never replacement candidates.
- view.dispatch(view.state.tr.replaceWith(state.positions[2],state.doc.content.size,[linked,rule.create()]));
- state=suffix();
- if(!complete(state.blocks))throw new Error('No.'+row.contestNumber+'の画像と標準区切り線を確認できません');
- await finish(state.blocks);
+ work=inspect();
+ if(!work.art)throw mismatch();
+ const image=work.art,linked=image.type.create({...image.attrs,link:row.url},schema.text(contestDisplayName(row)),image.marks);
+ view.dispatch(view.state.tr.replaceWith(work.positions[work.start],work.doc.content.size,[linked,rule.create()]));
+ const done=inspect();
+ if(!done.finished)throw mismatch();
+ await finish(done.finished);
 }
 
 async function uploadOne(view,row,file,insertPos){
@@ -5284,8 +5460,27 @@ async function withContestCardStore(view,callback){
   return perform();
  });
 }
-async function pasteContestCards(view,store,images,tappedAnchor){
- if(images.pending)throw new Error('作成中の画像を①または「再開」で確定してから、②を押してください');
+function contestCardAnchor(view,items,anchor,selection){
+ const receipts=new Map(items.map(item=>[String(item.id),item])),blocks=[];
+ view.state.doc.forEach((node,pos)=>blocks.push({node,pos}));
+ for(let i=0;i+1<blocks.length;i++){
+  const {node}=blocks[i];
+  if(node.type!==view.state.schema.nodes.image)continue;
+  const receipt=receipts.get(String(node.attrs.id));
+  if(!receipt)continue;
+  // verifyContestPrefix has checked this receipt's image, divider, and any legacy labels.
+  const first=blocks[receipt.layoutVersion===2?i:i-2],divider=blocks[i+1];
+  const end=divider.pos+divider.node.nodeSize;
+  if(anchor>first.pos&&anchor<end)return end;
+  // A selected image or the first character of the legacy label can both map to
+  // the same boundary as the end of the user's preceding paragraph.
+  if(anchor===first.pos&&selection&&selection.from>=first.pos&&selection.from<end&&
+     (selection.node===first.node||selection.$from?.depth>0))return end;
+ }
+ return anchor;
+}
+async function pasteContestCards(view,store,images,tappedAnchor,selection=view.state.selection){
+ if(images.pending||images.contestImageUpgrade)throw new Error('作成中の画像を①または「再開」で確定してから、②を押してください');
  verifyContestPrefix(view,images.rows,images);
  const pasted=images.rows.slice(0,images.items.length);
  const rows=pasted.filter(row=>!(row.contestNumber===6&&row.key==='nb3f450df6d68')).map(row=>({
@@ -5301,16 +5496,8 @@ async function pasteContestCards(view,store,images,tappedAnchor){
   setStatus('通知カード '+rows.length+'件は貼り付け済みです'+skipText);return;
  }
  if(!run.pendingCard&&!run.cardKeys.length){
-  // Keep the four parts of every pasted entry together if the caret is inside it.
-  const ids=new Set(images.items.map(item=>item.id)),blocks=[];
-  view.state.doc.forEach((node,pos)=>blocks.push({node,pos}));
-  let anchor=tappedAnchor;
-  for(let i=2;i+1<blocks.length;i++){
-   if(blocks[i].node.type!==view.state.schema.nodes.image||!ids.has(String(blocks[i].node.attrs.id)))continue;
-   const start=blocks[i-2].pos,end=blocks[i+1].pos+blocks[i+1].node.nodeSize;
-   if(anchor>start&&anchor<end){anchor=end;break}
-  }
-  run={...run,cardAnchorPos:anchor};
+  if(selection?.$from?.doc&&!selection.$from.doc.eq(view.state.doc))throw new Error('本文が変わりました。カードを置く位置をもう一度タップしてください');
+  run={...run,cardAnchorPos:contestCardAnchor(view,images.items,tappedAnchor,selection)};
  }
  run={...run,rows,stage:'cards_building'};store.write(run);await store.flush();
  if(run.pendingCard&&!run.pendingCard.receiptKey)await recoverEmptyMagazineCardAttempt(view,run,run.cardKeys.length,store);
@@ -5349,10 +5536,10 @@ async function createCardsAtTap({resume=false,magazineSource=null,clickedAnchor=
  await keepAwake();
  try{
   const view=findView();if(!view)throw new Error('note本文編集欄を取得できません');
-  const anchors={tappedAnchor:clickedAnchor?.view===view&&clickedAnchor.doc===view.state.doc?clickedAnchor.pos:notificationCardAnchorFromSelection(view)};
+  const anchors={tappedAnchor:clickedAnchor?.view===view&&clickedAnchor.doc===view.state.doc?clickedAnchor.pos:notificationCardAnchorFromSelection(view),selection:view.state.selection};
   await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.hydrate?.();
   await contestStore()?.hydrate();
-  if(magazineSource===null&&contestModeActive())return await withContestCardStore(view,(store,images)=>pasteContestCards(view,store,images,anchors.tappedAnchor));
+  if(magazineSource===null&&contestModeActive())return await withContestCardStore(view,(store,images)=>pasteContestCards(view,store,images,anchors.tappedAnchor,anchors.selection));
   if(stopRequested)throw new Error('手動停止');
   if(magazineSource!==null){
    const articleKey=editorArticleKey(),previous=readRun(),key=magazineKey(magazineSource);
@@ -6187,7 +6374,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.82';
+const VERSION='2.9.83';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
