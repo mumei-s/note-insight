@@ -2,7 +2,7 @@
 'use strict';
 if(location.hostname!=='note.com')return;
 if(window.__mumeiNotificationFilterV4Loaded)return;window.__mumeiNotificationFilterV4Loaded=true;
-const VERSION='4.2.18';
+const VERSION='4.2.19';
 const featureOn=()=>window.__mumeiNotificationFeatureV1?.isEnabled?.()!==false;
 const EVT='mumei-insight-filter-refresh-v2939';
 const LEGACY='mumei-muted-v2933';
@@ -115,7 +115,12 @@ function magazineNoise(t){
   const rest=clean(blocks.slice(i+1).join(''));
   // A title can itself end in the addition phrase. Its following purchase,
   // like or introduction clause is still part of the notification action.
-  return !/^(?:[」』】”"]|という|といった|と題した|の記事|記事[にを]|[にをで](?:スキ|購入|返信|コメント|紹介|引用|埋め込))/u.test(rest);
+  const continuation = /^(?:という|といった|と題した|の記事|記事[にを]|[にをで](?:スキ|購入|返信|コメント|紹介|引用|埋め込))/u;
+  // A separate article preview can start with a right double quote used
+  // as an opening mark. Require a matching pair and keep action continuations.
+  const quotedPreview = rest.match(/^”[A-Za-z][^“”]{0,180}”([^]*)$/u);
+  if (quotedPreview) return !continuation.test(clean(quotedPreview[1]));
+  return !continuation.test(rest) && !/^[」』】”"]/u.test(rest);
  }
  return false;
 }

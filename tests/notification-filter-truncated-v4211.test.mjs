@@ -99,3 +99,20 @@ test('アカウントやパネルを切り替えた間は前の件数を返さ�
 test('保存設定を確認できない時は以前の判定数を成功として残さない',async t=>{
  const f=fixture(t,{items:[row('matched',lead+'架空の【作品棚...'+suffix)]});await f.refresh();assert.equal(f.state().hidden,1);f.failReads();await f.refresh();assert.equal(f.state(),null);assert.equal(f.events.at(-1),null);
 });
+
+test('actual addition opening right quote in separate featured article and normal notifications',async t=>{
+ const notice='<p><a href="/fictional_actor">架空の先頭人物</a></p>さん他49名が<p class="magazine bold">みんなの共同運営マガジン</p>に新しい記事を60本追加しました';
+ const title='”The sky is blue.” vs.「空が青いです」（架空の英語記事）';
+ const f=fixture(t,{items:[
+ row('preview',notice.replace(actor,'架空の先頭人物')+'<div>'+title+'</div>','a','/fictional_actor/n/n123456789abc?magazine_key=m123456789abc'),
+ row('wrapped',notice+'<div>”という記事を購入しました</div>'),
+ row('quoted-article-action',notice+'<div>”Article.”という記事を購入しました</div>'),
+ row('plain',notice),
+ row('unregistered',notice.replace('/fictional_actor','/other')+'<div>'+title+'</div>'),
+ row('like',actor+'さんがあなたの記事にスキしました')
+ ]});
+ await f.refresh();
+ for(const id of ['preview','plain'])assert.equal(f.hidden(id),true,id);
+ for(const id of ['wrapped','quoted-article-action','unregistered','like'])assert.equal(f.hidden(id),false,id);
+ assert.deepEqual(f.requests,['/api/v2/current_user']);
+});
