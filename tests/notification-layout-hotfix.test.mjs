@@ -7,7 +7,8 @@ const read=(p)=>readFile(new URL(`../${p}`,import.meta.url),"utf8");
 test("notification hotfix replaces movable overlay with slim sticky rail",async()=>{
   const boot=await read("public/note-insight-notification-sync.user.js");
   const hot=await read("public/note-insight-notification-runtime-v2917-layout-hotfix.js");
-  assert.match(boot,/notification-runtime-v2917-layout-hotfix\.js\?v=2917b/);
+  assert.match(boot,/__mumeiLegacyNotificationSyncRetired\s*=\s*true/);
+  assert.doesNotMatch(boot,/@require[^\n]*notification-runtime-v2917-layout-hotfix/);
   for(const x of ["mumei-v2918-rail","position:sticky","通知操作","INSIGHT","height:34px","m2918-inner"]){
     assert.match(hot,new RegExp(x.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")));
   }
