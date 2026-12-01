@@ -57,4 +57,5 @@
  .micf-head h2,.micf-head p{grid-column:1/-1}
 }
 
-.micf-event-list > article > .insight-owner-actions { grid-column: 1 / -1; }
+button.insight-owner-avatar-trigger.micf-event-article{display:block;max-width:100%;min-width:0;color:#8feaff;font-size:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:720px){.micf-thread-list summary>.micf-event-article{grid-column:1/-1}}
