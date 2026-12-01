@@ -1,4 +1,5 @@
 import { readInsightSession, verifiedInsightSessionIdentity, type InsightSessionIdentity } from "./insight-session-request";
+import { OwnerNoteActionProvider } from "./owner-note-actions";
 import { CreatorAvatar } from "./creator-avatar";
 import { fetchInsightResource, isFreshInsightView } from "./insight-view-lifecycle";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
@@ -151,7 +152,10 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
     try{
       const result=await readInsightSession(token,controller.signal);if(!valid())return false;
       const identity=verifiedInsightSessionIdentity(result);
-      if(!identity)throw new Error("INSIGHT_IDENTITY_MISMATCH");
+      if(!identity){
+        if(result.response.ok || result.response.status===401 || result.response.status===403)setOfficial(null);
+        throw new Error("INSIGHT_IDENTITY_MISMATCH");
+      }
       setOfficial(identity);return true;
     }
     catch{if(valid())setStatus("TOPの最新確認に失敗しました。各項目は個別に確認しています。");return false}
@@ -471,6 +475,7 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
       </nav>
     </section>
     {appFeedback?<section className={`miv5-app-feedback ${appFeedback.startsWith("⚠")?"error":""}`} role="status">{appFeedback}</section>:null}
+    <OwnerNoteActionProvider token={official?.member?.noteId==="ss_yr" ? official.token : ""}>
     {normalVisited.current?<div className="miv5-unified-slot" hidden={mode!=="normal"}><Suspense fallback={<p className="miv5-scene-loading" role="status">画面を読み込んでいます…</p>}><MemberInsightUnifiedV4 revision={revision} active={mode==="normal"} onTabChange={handleUnifiedTab}/></Suspense></div>:null}
     <Suspense fallback={<p className="miv5-scene-loading" role="status">画面を読み込んでいます…</p>}>
     {mode==="comments"?<div className="miv5-final-slot"><MemberInsightCommentsFinal revision={revision} noteId={noteId}/></div>:null}
@@ -479,5 +484,6 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
     {mode==="notifications"?<div className="miv5-final-slot"><MemberInsightNotificationsFinal revision={revision} noteId={String(official?.member?.noteId||"")}/></div>:null}
     {mode==="analysis"?<div className="miv5-final-slot"><MemberInsightAnalysisHub revision={revision} onBack={backMode} noteId={noteId} dashboardInstalled={dashboardInstalled} notificationInstalled={notificationInstalled} dashboardLatest={dashboardLatest} notificationLatest={notificationLatest}/></div>:null}
     </Suspense>
+    </OwnerNoteActionProvider>
   </div>;
 }

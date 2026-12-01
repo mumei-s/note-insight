@@ -90,6 +90,8 @@ jobs:
         run: node --test tests/notification-reader-retry-cooldown-v3638.test.mjs tests/notification-controls-viewport-v159.test.mjs tests/notification-filter-native-width-v4216.test.mjs tests/notification-startup-v3668.test.mjs tests/notification-controls-reopen-v1511.test.mjs
       - name: Check notification feed saved order
         run: node --experimental-vm-modules --test tests/notification-save-order.test.mjs tests/notification-board-storage.test.mjs
+      - name: Check owner note actions and creator search results
+        run: node --test tests/owner-note-actions-bridge.test.mjs tests/owner-note-actions-ui.test.mjs
       - name: Check magazine search and creator presentation
         run: node --test tests/magazine-search-v23.test.mjs tests/creator-scene-v23.test.mjs
       - name: Check analysis navigation, settings and retained data presentation

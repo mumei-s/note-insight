@@ -42,6 +42,7 @@ function load(source, w, fetch, overrides = {}) {
     react: React,
     'react/jsx-runtime': jsx,
     './insight-screen-loader': { loadInsightScreen: load => load() },
+    './owner-note-actions': { OwnerNoteActionProvider: ({ children }) => children },
     './creator-avatar': { CreatorAvatar: ({ image, name }) => React.createElement(image ? 'img' : 'span', image ? { src: image, alt: name } : {}, image ? undefined : name?.slice(0, 1)) },
     './insight-account-store': {
       INSIGHT_TOKEN_KEY: 'fixture-token-key', currentStoredInsightAccount: () => account,
