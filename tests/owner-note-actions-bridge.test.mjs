@@ -61,7 +61,7 @@ function harness(options = {}) {
     const url = new URL(request.url);
     const method = request.method || 'GET';
     assert.equal(url.origin, 'https://note.com');
-    assert.equal(request.anonymous, false);
+    assert.equal(request.anonymous, url.pathname.endsWith('/contents'));
     assert.equal(new Headers(request.headers).get('X-Requested-With'), 'XMLHttpRequest');
     calls.push({method, path: url.pathname, body: request.data});
     const profile = {urlname: creator, id: 19, followings: {actively: state.following, passively: state.passive}};
@@ -254,4 +254,46 @@ test('query and hash member routes load the bridge, unrelated Pages documents do
   for (const path of ['boost-app/', 'notification-connection.html', '/another-project/']) {
     assert.equal(harness({path}).listeners.length, 0);
   }
+});
+
+test('public creator picker orders by publication time and filters drafts, shares and unverified authors', async () => {
+  const old = 'n000000000001', recent = 'n000000000002', newer = 'n000000000003';
+  const july = '2026-07-01T01:00:00Z', june = '2026-06-01T00:00:00Z', april = '2026-04-01T01:00:00Z';
+  const profile = {urlname: creator};
+  const entries = [
+    {key: old, name: '固定済み', publishAt: april, user: profile, isPinned: true},
+    {key: recent, name: '1本前', published_at: june, note_url: 'https://note.com/' + creator + '/n/' + recent},
+    {key: 'n000000000004', name: '他の人', user: {urlname: 'other'}},
+    {key: 'n000000000005', name: '作成者なし'},
+    {key: 'n000000000006', name: '下書き', user: profile, status: 'draft'},
+    {key: 'n000000000007', name: '非公開', user: profile, isPublic: false},
+    {key: 'n000000000008', user: profile, url: 'https://note.com/other/n/n000000000008'},
+    {content: {key: newer, name: '最新', publish_at: july, user: profile}},
+  ];
+  const h = harness({envelope(url, data) {
+    return url.pathname.endsWith('/contents') ? {data: {contents: entries}, is_last_page: true} : {data};
+  }});
+  assert.deepEqual((await h.run('articles', {creator})).result, {
+    articles: [[newer, '最新', july], [recent, '1本前', june], [old, '固定済み', april]].map(
+      ([key, title, date]) => ({key, title, publishedAt: Date.parse(date)})), hasMore: false,
+  });
+});
+
+test('an empty intermediate page does not hide later public articles', async () => {
+  const pages = [];
+  const h = harness({envelope(url, data) {
+    if (!url.pathname.endsWith('/contents')) return {data};
+    const page = Number(url.searchParams.get('page'));
+    pages.push(page);
+    if (page === 1) return {data: {contents: [{key: article, user: {urlname: 'other'}}], isLastPage: false}};
+    if (page === 2) return {data: {contents: [], isLastPage: false}};
+    return {data};
+  }});
+  for (const page of [1, 2]) {
+    assert.deepEqual((await h.run('articles', {creator, page})).result, {articles: [], hasMore: true});
+  }
+  assert.deepEqual((await h.run('articles', {creator, page: 3})).result, {
+    articles: [{key: article, title: 'みどりの記事'}], hasMore: false,
+  });
+  assert.deepEqual(pages, [1, 2, 3]);
 });

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         INSIGHT 運営者用 note 操作
 // @namespace    https://mumei-s.github.io/note-insight/owner-actions
-// @version      1.0.0
+// @version      1.0.1
 // @description  ss_yr の INSIGHT と note のログインを確認して、選んだ記事・クリエイターに操作します。
 // @match        https://mumei-s.github.io/note-insight/
 // @match        https://mumei-s.github.io/note-insight/?*
@@ -67,7 +67,7 @@
     checkSession(token);
   }
 
-  function note(path, method = 'GET', body) {
+  function note(path, method = 'GET', body, anonymous = false) {
     const send = typeof GM !== 'undefined' && typeof GM.xmlHttpRequest === 'function'
       ? GM.xmlHttpRequest.bind(GM) : typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : null;
     if (!send) throw new Error('このユーザースクリプトで note に接続できません。');
@@ -88,7 +88,7 @@
         catch { fail('note の応答を読み取れませんでした。'); }
       }
       const request = send({
-        method, url: 'https://note.com' + path, anonymous: false, timeout: 12000,
+        method, url: 'https://note.com' + path, anonymous, timeout: 12000,
         redirect: 'error', nocache: true,
         headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest',
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
@@ -175,24 +175,44 @@
     return { id: String(profile.id ?? profile.user_id ?? profile.userId ?? ''), following };
   }
 
+  function articleAuthorFromUrl(raw, key) {
+    if (!raw) return '';
+    try {
+      const url = new URL(raw, 'https://note.com');
+      const match = /^\/([a-z0-9_-]+)\/n\/(n[0-9a-f]{12})\/?$/i.exec(url.pathname);
+      return url.origin === 'https://note.com' && match?.[2] === key ? match[1].toLowerCase() : '';
+    } catch { return ''; }
+  }
+
   async function articles(creator, page) {
-    const json = await note('/api/v2/creators/' + creator + '/contents?kind=note&page=' + page);
+    // Read the public creator feed without a note session, including for ss_yr's own profile.
+    const json = await note('/api/v2/creators/' + creator + '/contents?kind=note&page=' + page, 'GET', undefined, true);
     const data = json?.data ?? json;
     const entries = [data?.contents, data?.notes, data?.items, data?.contents?.contents,
-      data?.contents?.notes, data?.contents?.items, data?.note_list, data?.noteList, data].find(Array.isArray);
+      data?.contents?.notes, data?.contents?.items, data?.note_list, data?.noteList, data?.data, data].find(Array.isArray);
     if (!entries) throw new Error('記事一覧を読み取れませんでした。');
     const found = new Map();
     for (const item of entries) {
       const article = item?.note ?? item?.content ?? item;
       const key = article?.key || article?.note_key || article?.noteKey || article?.slug;
-      const user = article?.user || article?.creator || article?.note_user;
-      const author = user?.urlname || user?.url_name || user?.username;
-      if (articlePattern.test(key) && (!author || String(author).toLowerCase() === creator.toLowerCase())) {
-        found.set(key, { key, title: String(article.name || article.title || key) });
-      }
+      if (!articlePattern.test(key) || article.isDraft === true || article.is_draft === true ||
+          article.isPublic === false || article.is_public === false ||
+          /^(draft|private|scheduled|unpublished|deleted)$/i.test(article.status || '')) continue;
+      const user = article.user || article.creator || article.note_user;
+      const author = String(user?.urlname || user?.url_name || user?.username || '').toLowerCase();
+      const urlAuthor = articleAuthorFromUrl(article.noteUrl || article.note_url || article.url, key);
+      // Do not infer authorship from the URL used to request this mixed feed.
+      if ((!author && !urlAuthor) || (author && author !== creator.toLowerCase()) ||
+          (urlAuthor && urlAuthor !== creator.toLowerCase())) continue;
+      const date = article.publishAt || article.publish_at || article.publishedAt || article.published_at ||
+        article.createdAt || article.created_at;
+      const publishedAt = Date.parse(date);
+      found.set(key, { key, title: String(article.name || article.title || key),
+        ...(Number.isFinite(publishedAt) ? { publishedAt } : {}) });
     }
-    const last = data.isLastPage ?? data.is_last_page;
-    return { articles: [...found.values()], hasMore: entries.length > 0 && last !== true };
+    const sorted = [...found.values()].sort((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0));
+    const last = data.isLastPage ?? data.is_last_page ?? json?.isLastPage ?? json?.is_last_page;
+    return { articles: sorted, hasMore: typeof last === 'boolean' ? !last : entries.length > 0 };
   }
 
   function checkFollow() {
