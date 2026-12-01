@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { OwnerNoteActions } from "./owner-note-actions";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { INSIGHT_TOKEN_KEY } from "./insight-account-store";
 import { readSavedInsightView, removeSavedInsightView, writeSavedInsightView } from "./insight-saved-view";
 import { fetchInsightResource } from "./insight-view-lifecycle";
@@ -19,7 +20,7 @@ type ArchiveRow = {
   bodyPreview: string; body?: string; occurredAt: string | null;
   authorUrl: string | null; articleUrl: string | null; commentUrl: string | null;
 };
-type Message = { commentKey: string; parentKey: string | null; body: string; author: string | null; occurredAt: string | null; isSelf: boolean };
+type Message = { commentKey: string; parentKey: string | null; body: string; author: string | null; authorUrl?: string | null; occurredAt: string | null; isSelf: boolean };
 type Detail = { row: ArchiveRow; messages: Message[] };
 type Snapshot = { rows: ArchiveRow[]; details: Record<string, Detail>; hasMore: boolean };
 type Permission = { enabled: boolean; activeDeviceCount: number };
@@ -60,7 +61,7 @@ function savedConversation(value: unknown, row: ArchiveRow, account: string): Me
     if (!record(message) || /^(?:削除済み|このコメントは削除されました[。.]?|コメントは削除されました[。.]?|削除されたコメント|\[deleted\]|\[removed\])$/i.test(String(message.body || "").trim()) || !id(message.commentKey) || !(message.parentKey === null || id(message.parentKey)) || typeof message.body !== "string" || !message.body.trim() || seen.has(message.commentKey)) continue;
     seen.add(message.commentKey);
     messages.push({ commentKey: message.commentKey, parentKey: message.parentKey, body: message.body,
-      author: typeof message.author === "string" ? message.author : null,
+      author: typeof message.author === "string" ? message.author : null, authorUrl: noteUrl(message.authorUrl),
       occurredAt: typeof message.occurredAt === "string" ? message.occurredAt : null,
       isSelf: message.commentKey === row.commentKey || (message.isSelf === true && noteUrl(message.authorUrl) === `https://note.com/${account}`) });
   }
@@ -100,7 +101,7 @@ function readSnapshot(account: string, token: string) {
     if (full && ownedRow(full, account) && rowKey(full) === rowKey(row) && full.parentKey === row.parentKey && Array.isArray(item.messages)) {
       // Revalidate persisted message links instead of trusting arbitrary cached bodies.
       const root = item.messages.find((message: Message) => message?.parentKey === null);
-      const messages = savedConversation({ articleKey: row.articleKey, threadKey: root?.commentKey || row.parentKey || row.commentKey, messages: item.messages.map((message: Message) => ({ ...message, authorUrl: message.isSelf ? `https://note.com/${account}` : null })) }, full, account);
+      const messages = savedConversation({ articleKey: row.articleKey, threadKey: root?.commentKey || row.parentKey || row.commentKey, messages: item.messages.map((message: Message) => ({ ...message, authorUrl: message.isSelf ? `https://note.com/${account}` : message.authorUrl })) }, full, account);
       details[rowKey(row)] = { row: full, messages };
     }
   }
@@ -261,15 +262,15 @@ function OutgoingArchiveSession({ account, token, revision }: { account: string;
         {error ? <p role="alert">{error}</p> : null}
         {snapshot.rows.length ? <div className="mioc-list">{snapshot.rows.map(row => {
           const key = rowKey(row), detail = snapshot.details[key], full = detail?.row || row, messages = detail?.messages || [ownMessage(row)];
-          return <details className="mioc-entry" key={key} onToggle={event => { if (event.currentTarget.open) void loadDetail(row); }}>
+          return <Fragment key={key}><details className="mioc-entry" onToggle={event => { if (event.currentTarget.open) void loadDetail(row); }}>
             <summary><span>{row.bodyPreview || "保存したコメント"}</span><small>{date(row.occurredAt)} · {row.parentKey ? "返信" : "コメント"}</small></summary>
-            <ol className="mioc-conversation" aria-label="保存したコメントの会話">{messages.map(message => <li className={`mioc-message ${message.isSelf ? "self" : "other"}`} key={message.commentKey}><small>{message.isSelf ? "自分" : message.author || "投稿者未確認"} · {date(message.occurredAt)}</small><p>{message.body}</p></li>)}</ol>
+            <ol className="mioc-conversation" aria-label="保存したコメントの会話">{messages.map(message => <li className={`mioc-message ${message.isSelf ? "self" : "other"}`} key={message.commentKey}><small>{message.isSelf ? "自分" : message.author || "投稿者未確認"} · {date(message.occurredAt)}</small><p>{message.body}</p>{!message.isSelf && <OwnerNoteActions creator={message.authorUrl || undefined} creatorName={message.author || undefined} />}</li>)}</ol>
             {!detail ? <small>一覧のプレビューです。本文全体は保存先を確認して表示します。</small> : null}
             <p className="mioc-reply-state">返信の取得状況は未確認。表示は保存できた会話だけです。</p>
             {full.commentUrl ? <a href={full.commentUrl} target="_blank" rel="noopener noreferrer">このコメントをnoteで開く ↗</a> : full.articleUrl ? <a href={full.articleUrl} target="_blank" rel="noopener noreferrer">対象記事をnoteで開く ↗</a> : <small>記事のリンクは未確認です。</small>}
             <div className="mioc-entry-actions"><button type="button" disabled={Boolean(detailBusy[key])} onClick={() => void loadDetail(row, true)}>{detailBusy[key] ? "保存した会話を確認中…" : "保存した会話を更新"}</button></div>
             {detailErrors[key] ? <p role="alert">{detailErrors[key]}</p> : null}
-          </details>;
+          </details><OwnerNoteActions article={full.articleUrl || full.articleKey} /></Fragment>;
         })}</div> : checked && !busy ? <p>保存済みの自分のコメントはまだありません。保存されていない投稿や返信がないことを示すものではありません。</p> : busy ? <p role="status">自分のコメント履歴を確認中…</p> : null}
         {snapshot.hasMore ? <button type="button" disabled={busy} onClick={() => void loadList(page.current + 1)}>続きの履歴を表示</button> : null}
       </>}
