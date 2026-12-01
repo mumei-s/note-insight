@@ -3,72 +3,80 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
 const source = fs.readFileSync(new URL('../public/note-insight-outgoing-comment-reader-v1.js', import.meta.url), 'utf8');
-const permission = 'mumei_insight_own_comment_enabled_v1:self';
+const core = fs.readFileSync(new URL('../public/note-insight-outgoing-comment-capture-v1.js', import.meta.url), 'utf8');
 const device = 'mumei_insight_own_comment_device_used_v1';
-const code = 'a'.repeat(32);
-async function setup({ opted = false, consent = false, account = 'self', failure = false } = {}) {
-  const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://note.com/self' + (consent ? `?mumei_own_comment_scope=${code}&mumei_account=self` : ''), runScripts: 'outside-only' });
-  const w = dom.window, values = new Map([['mumei_insight_notification_sync_token_v2:' + account, 'private-token']]);
-  if (opted) { values.set(device, true); values.set(permission, { enabled: true, pendingDisable: false }); }
-  const calls = [], options = []; let reads = 0, installs = 0, drains = 0;
-  w.fetch = async () => { reads++; return { ok: true, json: async () => ({ data: { user: { urlname: account } } }) }; };
-  w.GM = { getValue: async (k, d) => values.has(k) ? values.get(k) : d, setValue: async (k, v) => values.set(k, v), xmlHttpRequest(args) {
-    calls.push({ url: args.url, body: JSON.parse(args.data), headers: args.headers });
-    queueMicrotask(() => { if (failure && JSON.parse(args.data).action === 'own-comment-scope-disable') return args.onerror(); args.onload({ status: 200, responseText: JSON.stringify({ ok: true, account, enabled: true }) }); });
+const permission = 'mumei_insight_own_comment_enabled_v1:self';
+const token = 'mumei_insight_notification_sync_token_v2:self';
+const settle = async () => { for (let i=0;i<8;i++) await new Promise(resolve => setImmediate(resolve)); };
+async function fixture(t, { opted = false, query = '', status = 200, hold = false, promiseOnly = false, listener = true, realCore = false, knownDevice = opted } = {}) {
+  const dom = new JSDOM('<body><main>note</main></body>', { url: 'https://note.com/peer/n/n123' + query, runScripts: 'outside-only' });
+  t.after(() => dom.window.close());
+  const w = dom.window, values = new Map([[token, 'private-token']]), listeners = new Map(), rows = new Map(), calls = [];
+  if (knownDevice) values.set(device, true);
+  if (opted) values.set(permission, { enabled: true, pendingDisable: false });
+  let reads=0, installs=0, drains=0, options, release;
+  const posted = { data:{ key:'nc1', note_key:'n123', created_at:'2026-10-23T00:00:00Z', is_root:true,parent_key:null,user:{urlname:'self'},comment:{type:'root',children:[{type:'text',value:'保存された自分の本文'}]}}};
+  const postedPromise = Promise.resolve({ok:true,status:200,clone:()=>({json:async()=>posted})});
+  w.fetch = url => {
+    if (url !== '/api/v2/current_user') return postedPromise;
+    reads++; return Promise.resolve({ok:true,json:async()=>({data:{user:{urlname:'self'}}})});
+  };
+  const change = (key, value) => { const old=values.get(key); values.set(key,value); for(const fn of listeners.get(key)||[]) fn(key,old,value,true); };
+  w.GM = { getValue:async(k,d)=>values.get(k)??d, setValue:async(k,v)=>values.set(k,v), xmlHttpRequest(args) {
+    const body=JSON.parse(args.data); calls.push(body);
+    const result={status, responseText:JSON.stringify(body.records ? {ok:true,acks:body.records.map(r=>({id:r.id,persisted:true}))} : {ok:status===200,enabled:true,account:'self'})};
+    if(hold && body.action === 'own-comment-scope-status'){release=()=>args.onload(result);return;}
+    if(promiseOnly)return Promise.resolve(result);
+    queueMicrotask(()=>args.onload(result));
   } };
-  w.__mumeiOutgoingCommentCaptureV1 = { indexedStore: () => ({ pending: async () => [], put: async () => {}, ack: async () => {} }), create: o => { options.push(o); return { install: () => { installs++; return true; }, drain: async () => { drains++; } }; } };
-  w.eval(source);
-  const settle = async () => { for (let i=0;i<8;i++) await new Promise(r => setImmediate(r)); };
-  await settle();
-  return { dom, w, values, calls, options, settle, get reads() { return reads; }, get installs() { return installs; }, get drains() { return drains; } };
+  if(listener) w.GM.addValueChangeListener=(k,fn)=>listeners.set(k,[...(listeners.get(k)||[]),fn]);
+  const store={put:async row=>rows.set(row.id,row),pending:async a=>[...rows.values()].filter(r=>r.account===a&&r.state==='pending'),ack:async id=>{rows.get(id).state='archived';}};
+  if(realCore){ w.eval(core); w.__mumeiOutgoingCommentCaptureV1.indexedStore=()=>store; }
+  else w.__mumeiOutgoingCommentCaptureV1={indexedStore:()=>store,create:o=>{options=o;return{install:()=>{installs++;return true},drain:async()=>{drains++}}}};
+  w.eval(source); await settle();
+  return {w,values,rows,calls,change,postedPromise,release:()=>release(),get reads(){return reads},get installs(){return installs},get drains(){return drains},get options(){return options}};
 }
-test('unopted Reader adds zero fetch, status calls, or hook installs', async () => {
-  const f = await setup(); assert.equal(f.reads, 0); assert.equal(f.calls.length, 0); assert.equal(f.installs, 0); f.dom.window.close();
+test('note never adds any UI or grants consent, even for old handoff/settings URLs', async t=>{
+  for(const query of ['','?mumei_own_comment_scope='+'a'.repeat(32)+'&mumei_account=self','?mumei_own_comment_settings=1']){
+    const f=await fixture(t,{query});assert.equal(f.reads,0);assert.equal(f.calls.length,0);assert.equal(f.installs,0);
+    assert.equal(f.w.document.body.innerHTML,'<main>note</main>');
+  }
 });
-test('consent URL and page-generated clicks never grant scope', async () => {
-  const f = await setup({ consent: true });
-  assert.equal(f.calls.length, 0); assert.equal(f.options[0].enabled(), false);
-  assert.equal(f.w.document.querySelector('input'), null);
-  f.w.document.querySelector('button').click(); await f.settle();
-  assert.equal(f.calls.length, 0); assert.equal(f.options[0].enabled(), false);
-  f.dom.window.close();
+test('an existing opt-in silently installs one observer and verifies the matching account', async t=>{
+  const f=await fixture(t,{opted:true});assert.equal(f.reads,1);assert.equal(f.installs,1);assert.equal(f.drains,1);
+  assert.deepEqual(f.calls,[{action:'own-comment-scope-status',account:'self'}]);assert.equal(f.options.enabled(),true);
+  assert.equal(f.w.document.body.innerHTML,'<main>note</main>');
 });
-
-
-
-
-test('already opted account installs observer once without recurring polling', async () => {
-  const f = await setup({ opted: true }); assert.equal(f.reads, 1); assert.equal(f.calls.length, 1); assert.equal(f.calls[0].body.action, 'own-comment-scope-status'); assert.equal(f.installs, 1); assert.equal(f.options[0].enabled(), true); assert.equal(f.drains, 1); await f.settle(); assert.equal(f.reads, 1); assert.equal(f.calls.length, 1); f.dom.window.close();
+test('fresh INSIGHT ON wakes an open note tab, OFF immediately stops it, and ON resumes the same observer', async t=>{
+  const f=await fixture(t);f.change(permission,{enabled:true,pendingDisable:false});f.change(device,true);await settle();
+  assert.equal(f.installs,1);assert.equal(f.options.enabled(),true);
+  f.change(permission,{enabled:false,pendingDisable:true});assert.equal(f.options.enabled(),false);
+  await f.options.store.put({id:'blocked'});assert.equal(f.rows.size,0);await assert.rejects(f.options.send({id:'blocked'}),/停止中/);
+  f.change(permission,{enabled:true,pendingDisable:false});await settle();assert.equal(f.options.enabled(),true);assert.equal(f.installs,1);
 });
-test('offline opt-out disables capture immediately and retains pending scope reduction', async () => {
-  const f = await setup({ opted: true, failure: true }); f.w.document.querySelectorAll('button')[1].click(); await f.settle();
-  assert.equal(f.options[0].enabled(), false); assert.equal(f.values.get(permission).enabled, false); assert.equal(f.values.get(permission).pendingDisable, true);
-  assert.equal(f.w.document.querySelectorAll('button')[1].disabled, false); f.dom.window.close();
+test('permission is reread before recording or sending without GM change listeners', async t=>{
+  const f=await fixture(t,{opted:true,listener:false});
+  f.change(permission,{enabled:false,pendingDisable:true});await f.options.store.put({id:'blocked'});
+  assert.equal(f.rows.size,0);await assert.rejects(f.options.send({id:'blocked'}),/停止中/);assert.equal(f.calls.length,1);
 });
-test('real core plus Reader installs on page fetch and uploads only acknowledged successful own post', async () => {
-  const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://note.com/other/n/n123', runScripts: 'outside-only' }), w = dom.window;
-  const rows = new Map(), sends = []; const values = new Map([[device,true],[permission,{enabled:true,pendingDisable:false}],['mumei_insight_notification_sync_token_v2:self','test-token']]);
-  w.GM = {getValue:async(k,d)=>values.get(k)??d,setValue:async(k,v)=>values.set(k,v),xmlHttpRequest(args){const b=JSON.parse(args.data);sends.push({url:args.url,body:b});queueMicrotask(()=>args.onload({status:200,responseText:JSON.stringify(b.records?{ok:true,acks:b.records.map(r=>({id:r.id,persisted:true}))}:{ok:true,enabled:true,account:'self'})}));}};
-  const posted = { data:{ key:'nc1',note_key:'n123',created_at:'2026-10-23T00:00:00Z',is_root:true,parent_key:null,user:{urlname:'self'},comment:{type:'root',children:[{type:'text',value:'saved response, not draft'}]}}};
-  const result = {ok:true,status:200,clone:()=>({json:async()=>posted})}; const postedPromise=Promise.resolve(result);
-  const original=w.fetch=(url)=>url==='/api/v2/current_user'?Promise.resolve({ok:true,json:async()=>({data:{user:{urlname:'self'}}})}):postedPromise;
-  w.eval(fs.readFileSync(new URL('../public/note-insight-outgoing-comment-capture-v1.js',import.meta.url),'utf8'));
-  w.__mumeiOutgoingCommentCaptureV1.indexedStore=()=>({put:async r=>{if(!rows.has(r.id))rows.set(r.id,r)},pending:async a=>[...rows.values()].filter(r=>r.account===a&&r.state==='pending'),ack:async id=>{rows.get(id).state='archived'}});
-  w.eval(source); for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r)); assert.notEqual(w.fetch,original);
-  assert.equal(w.fetch('https://note.com/api/v3/notes/n123/note_comments',{method:'POST',body:JSON.stringify({comment:{type:'root',children:[]}})}),postedPromise);
-  for(let i=0;i<12;i++)await new Promise(r=>setImmediate(r));
-  assert.equal(rows.size,1);assert.equal([...rows.values()][0].body,'saved response, not draft');assert.equal([...rows.values()][0].state,'archived');
-  assert.equal(sends.filter(x=>x.body.records).length,1);assert.equal(sends.find(x=>x.body.records).url.endsWith('/insight-outgoing-comment-ingest'),true);dom.window.close();
+test('slow scope status stages immediately but OFF during verification stops uploads', async t=>{
+  const f=await fixture(t,{opted:true,hold:true});assert.equal(f.installs,1);
+  await f.options.store.put({id:'test'});await settle();assert.equal(f.rows.size,1);assert.equal(f.drains,0);
+  f.change(permission,{enabled:false,pendingDisable:true});f.release();await settle();assert.equal(f.options.enabled(),false);assert.equal(f.drains,0);
 });
-test('public userscript loads actual observer before Reader without expanding grants or connections', () => {
+test('Promise-only GM responses and expired scope fail closed',async t=>{
+  const f=await fixture(t,{opted:true,status:403,promiseOnly:true});assert.equal(f.options.enabled(),false);assert.equal(f.values.get(permission).enabled,false);assert.equal(f.drains,0);
+});
+test('real core silently archives the exact successful response and records last confirmed acknowledgement', async t=>{
+  const f=await fixture(t,{opted:true,realCore:true});
+  assert.equal(f.w.fetch('https://note.com/api/v3/notes/n123/note_comments',{method:'POST',body:JSON.stringify({comment:{type:'root',children:[]}})}),f.postedPromise);
+  await settle();assert.equal(f.rows.size,1);const [row]=f.rows.values();assert.equal(row.body,'保存された自分の本文');assert.equal(row.state,'archived');
+  assert.ok(f.values.get('mumei_insight_own_comment_last_ack_v1:self')>0);assert.equal(f.calls.filter(c=>c.records).length,1);
+  assert.equal(f.w.document.body.innerHTML,'<main>note</main>');f.change(permission,{enabled:false});assert.equal(f.rows.size,1);
+});
+test('published loader loads capture, settings bridge and silent reader with existing grants',()=>{
   const loader=fs.readFileSync(new URL('../public/note-insight-notification-v3.user.js',import.meta.url),'utf8');
-  const core=loader.indexOf('/note-insight-outgoing-comment-capture-v1.js'),reader=loader.indexOf('/note-insight-outgoing-comment-reader-v1.js');
-  assert.ok(core>0&&reader>core);assert.match(loader,/@run-at\s+document-start/);
-  assert.equal((loader.match(/@grant\s+unsafeWindow/g)||[]).length,1);
+  const pos=name=>loader.indexOf('/note-insight-outgoing-comment-'+name+'-v1.js');
+  assert.ok(pos('capture')>0&&pos('settings')>pos('capture')&&pos('reader')>pos('settings'));assert.match(loader,/@run-at\s+document-start/);
   assert.equal((loader.match(/@connect/g)||[]).length,4);
-});
-test('permission reread stops another tab before saving or sending even without GM change-listener support', async () => {
-  const f=await setup({opted:true});f.values.set(permission,{enabled:false,pendingDisable:true});
-  await f.options[0].store.put({id:'self:n123:nc1'});assert.equal(f.options[0].enabled(),false);
-  await assert.rejects(f.options[0].send({id:'self:n123:nc1'}),/停止中/);assert.equal(f.calls.length,1);f.dom.window.close();
 });
