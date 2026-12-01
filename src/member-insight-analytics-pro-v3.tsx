@@ -1,6 +1,7 @@
+import { OwnerNoteActions } from "./owner-note-actions";
 import { useVisibleMotion } from "./insight-visible-motion";
 import { InsightColumns, InsightScatter } from "./member-insight-analysis-charts";
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { INSIGHT_TOKEN_KEY, currentStoredInsightAccount } from "./insight-account-store";
 import { CURRENT_DASHBOARD_VERSION, CURRENT_INSIGHT_APP_VERSION, CURRENT_NOTIFICATION_VERSION } from "./insight-release";
 import "./member-insight-analytics-pro-v3.css";
@@ -205,7 +206,7 @@ function AnalysisView({revision=0,onBack,view="dashboard"}:AnalysisProps){
 
     <Fold defaultOpen title="⑤ 改善余地・隠れた強記事" sub={improvementPv==null?"PV化の比較可能記事が不足":`比較可能記事だけのPV改善余地 +${n(improvementPv)}`}>
       <Kpis items={[{label:"PV改善余地",value:improvementPv==null?"算出停止":`+${n(improvementPv)}`,sub:improvementPv==null?"比較可能記事5件以上で算出":"PV化中央値まで改善した場合の差分"},{label:"読まれ方の改善候補",value:`${leaks.length}件`,sub:"Imp多・PV化が本人中央値未満"},{label:"隠れた強記事",value:`${gems.length}件`,sub:"PV少なめ・閲覧あたりの反応が上位25%"},{label:"分析母数",value:`${articles.length}記事`,sub:"公式記事別データ"}]}/>
-      <p className="mipro-note">取得済みの記事から、表示回数に対して読まれた回数が本人の中央値より少ない記事を抽出します。改善余地は中央値に届いた場合の仮定値で、将来のPVを保証するものではありません。</p><div className="mipro-twocol"><section><h4>閲覧につながる余地</h4>{leaks.length?leaks.map(r=><a href={r.url||undefined} target="_blank" rel="noreferrer" key={r.article_key||r.url||r.title}><b>{short(r.title)}</b><span>Imp {n(r.impressions)} / PV {n(r.pageViews)} / PV化 {pct(r.conversion)}</span></a>):<p>比較可能な記事に、この条件の候補はありません。</p>}</section><section><h4>💎 隠れた強記事</h4>{gems.length?gems.map(r=><a href={r.url||undefined} target="_blank" rel="noreferrer" key={r.article_key||r.url||r.title}><b>{short(r.title)}</b><span>PV {n(r.pageViews)} / 反応 {n(r.reactionsPer1k)}件/1,000PV</span></a>):<p>条件に合う記事はまだありません。</p>}</section></div>
+      <p className="mipro-note">取得済みの記事から、表示回数に対して読まれた回数が本人の中央値より少ない記事を抽出します。改善余地は中央値に届いた場合の仮定値で、将来のPVを保証するものではありません。</p><div className="mipro-twocol"><section><h4>閲覧につながる余地</h4>{leaks.length?leaks.map(r=><Fragment key={r.article_key||r.url||r.title}><a href={r.url||undefined} target="_blank" rel="noreferrer"><b>{short(r.title)}</b><span>Imp {n(r.impressions)} / PV {n(r.pageViews)} / PV化 {pct(r.conversion)}</span></a>{r.status !== "draft" && <OwnerNoteActions article={r.url || r.article_key} articleTitle={r.title} />}</Fragment>):<p>比較可能な記事に、この条件の候補はありません。</p>}</section><section><h4>💎 隠れた強記事</h4>{gems.length?gems.map(r=><Fragment key={r.article_key||r.url||r.title}><a href={r.url||undefined} target="_blank" rel="noreferrer"><b>{short(r.title)}</b><span>PV {n(r.pageViews)} / 反応 {n(r.reactionsPer1k)}件/1,000PV</span></a>{r.status !== "draft" && <OwnerNoteActions article={r.url || r.article_key} articleTitle={r.title} />}</Fragment>):<p>条件に合う記事はまだありません。</p>}</section></div>
     </Fold>
 
     <Fold defaultOpen title="⑥ 流入分析" sub={trafficRows.length?`流入PV ${n(trafficTotal)} ・ 分散度 ${diversity.toFixed(0)}/100`:"流入データ未取得"}>
