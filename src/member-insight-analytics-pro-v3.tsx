@@ -1,13 +1,13 @@
 import { OwnerNoteActions } from "./owner-note-actions";
 import { useVisibleMotion } from "./insight-visible-motion";
 import { InsightColumns, InsightScatter } from "./member-insight-analysis-charts";
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { INSIGHT_TOKEN_KEY, currentStoredInsightAccount } from "./insight-account-store";
 import { CURRENT_DASHBOARD_VERSION, CURRENT_INSIGHT_APP_VERSION, CURRENT_NOTIFICATION_VERSION } from "./insight-release";
 import "./member-insight-analytics-pro-v3.css";
 import { loadNotificationSummary } from "./member-insight-analysis-summary-client";
 import { InsightDonut } from "./member-insight-analysis-donut";
-import { ArticleRanking } from "./member-insight-analysis-ranking";
+import { AnalysisArticlePreview, ArticleRanking } from "./member-insight-analysis-ranking";
 import { SavedHistory } from "./member-insight-analysis-history";
 import { GrowthAnalysis } from "./member-insight-analysis-growth";
 import { fetchInsightResource, isFreshInsightView } from "./insight-view-lifecycle";
@@ -89,7 +89,9 @@ function TrendChart({rows,period="month",latest={}}:{rows:Row[];period?:Period;l
   <p className={vals.length<expected||!view.length?'mipro-warning mipro-coverage':'mipro-note mipro-coverage'}>{!view.length?'この期間の推移は未取得です。期間合計があっても、推移は補完しません。':`${stepLabel} ${vals.length} / ${expected} ${granularity==='DAY'?'日':'点'}を保存済み。`}{vals.length<expected?' 未取得を0とは扱いません。':''}{granularity!=='DAY'?' 公式が返した週・月の集計を表示しています。日別や曜日の数値には分解しません。':''}{last&&last>=jstDay(new Date())?' 末尾の期間は保存時点の途中値です。':''}</p>
  </div>
 }
-function Bars({items,title,unit}:{items:{label:string;value:number|null;sub?:string}[];title:string;unit:string}){const scene=useVisibleMotion<HTMLElement>();const mx=Math.max(1,...items.map(x=>x.value??0));return <figure ref={scene.ref} className="mipro-bars insight-chart-scene" data-motion={scene.motion?"on":"off"}><figcaption><b>{title}</b><small>横の長さ＝{unit}・最大 {n(mx)}{unit}</small></figcaption>{items.map((x,i)=><div key={`${x.label}-${i}`}><span>{x.label}</span><i aria-hidden="true"><b style={{width:`${Math.max(0,(x.value??0)/mx*100)}%`}}/></i><strong>{x.value==null?"—":n(x.value)+" "+unit}</strong>{x.sub?<small>{x.sub}</small>:null}</div>)}</figure>}
+function Bars({items,title,unit}:{items:{label:string;value:number|null;sub?:string;article?:Row}[];title:string;unit:string}){const scene=useVisibleMotion<HTMLElement>();const mx=Math.max(1,...items.map(x=>x.value??0));return <figure ref={scene.ref} className="mipro-bars insight-chart-scene" data-motion={scene.motion?"on":"off"}><figcaption><b>{title}</b><small>横の長さ＝{unit}・最大 {n(mx)}{unit}</small></figcaption>{items.map((x,i)=><div key={`${x.label}-${i}`}>{x.article && x.article.status !== "draft"
+  ? <OwnerNoteActions article={x.article.url || x.article.article_key} articleTitle={x.article.title} className="mipro-bar-article"><span>{x.label}</span></OwnerNoteActions>
+  : <span>{x.label}</span>}<i aria-hidden="true"><b style={{width:`${Math.max(0,(x.value??0)/mx*100)}%`}}/></i><strong>{x.value==null?"—":n(x.value)+" "+unit}</strong>{x.sub?<small>{x.sub}</small>:null}</div>)}</figure>}
 function Fold({title,sub,children,defaultOpen=false}:{title:string;sub:string;children:ReactNode;defaultOpen?:boolean}){return <details className="mipro-fold" open={defaultOpen}><summary><span><b>{title}</b><small>{sub}</small></span><em>開く</em></summary><div className="mipro-fold-body">{children}</div></details>}
 function Kpis({items}:{items:{label:string;value:string;sub:string}[]}){return <div className="mipro-kpis">{items.map(x=><article key={x.label}><small>{x.label}</small><b>{x.value}</b><span>{x.sub}</span></article>)}</div>}
 
@@ -206,7 +208,7 @@ function AnalysisView({revision=0,onBack,view="dashboard"}:AnalysisProps){
 
     <Fold defaultOpen title="⑤ 改善余地・隠れた強記事" sub={improvementPv==null?"PV化の比較可能記事が不足":`比較可能記事だけのPV改善余地 +${n(improvementPv)}`}>
       <Kpis items={[{label:"PV改善余地",value:improvementPv==null?"算出停止":`+${n(improvementPv)}`,sub:improvementPv==null?"比較可能記事5件以上で算出":"PV化中央値まで改善した場合の差分"},{label:"読まれ方の改善候補",value:`${leaks.length}件`,sub:"Imp多・PV化が本人中央値未満"},{label:"隠れた強記事",value:`${gems.length}件`,sub:"PV少なめ・閲覧あたりの反応が上位25%"},{label:"分析母数",value:`${articles.length}記事`,sub:"公式記事別データ"}]}/>
-      <p className="mipro-note">取得済みの記事から、表示回数に対して読まれた回数が本人の中央値より少ない記事を抽出します。改善余地は中央値に届いた場合の仮定値で、将来のPVを保証するものではありません。</p><div className="mipro-twocol"><section><h4>閲覧につながる余地</h4>{leaks.length?leaks.map(r=><Fragment key={r.article_key||r.url||r.title}><a href={r.url||undefined} target="_blank" rel="noreferrer"><b>{short(r.title)}</b><span>Imp {n(r.impressions)} / PV {n(r.pageViews)} / PV化 {pct(r.conversion)}</span></a>{r.status !== "draft" && <OwnerNoteActions article={r.url || r.article_key} articleTitle={r.title} />}</Fragment>):<p>比較可能な記事に、この条件の候補はありません。</p>}</section><section><h4>💎 隠れた強記事</h4>{gems.length?gems.map(r=><Fragment key={r.article_key||r.url||r.title}><a href={r.url||undefined} target="_blank" rel="noreferrer"><b>{short(r.title)}</b><span>PV {n(r.pageViews)} / 反応 {n(r.reactionsPer1k)}件/1,000PV</span></a>{r.status !== "draft" && <OwnerNoteActions article={r.url || r.article_key} articleTitle={r.title} />}</Fragment>):<p>条件に合う記事はまだありません。</p>}</section></div>
+      <p className="mipro-note">取得済みの記事から、表示回数に対して読まれた回数が本人の中央値より少ない記事を抽出します。改善余地は中央値に届いた場合の仮定値で、将来のPVを保証するものではありません。</p><div className="mipro-twocol"><section><h4>閲覧につながる余地</h4>{leaks.length?leaks.map(r=><div className="mipro-article-result" key={r.article_key||r.url||r.title}><AnalysisArticlePreview row={r}/><a href={r.url||undefined} target="_blank" rel="noreferrer"><b>{short(r.title)}</b><span>Imp {n(r.impressions)} / PV {n(r.pageViews)} / PV化 {pct(r.conversion)}</span></a></div>):<p>比較可能な記事に、この条件の候補はありません。</p>}</section><section><h4>💎 隠れた強記事</h4>{gems.length?gems.map(r=><div className="mipro-article-result" key={r.article_key||r.url||r.title}><AnalysisArticlePreview row={r}/><a href={r.url||undefined} target="_blank" rel="noreferrer"><b>{short(r.title)}</b><span>PV {n(r.pageViews)} / 反応 {n(r.reactionsPer1k)}件/1,000PV</span></a></div>):<p>条件に合う記事はまだありません。</p>}</section></div>
     </Fold>
 
     <Fold defaultOpen title="⑥ 流入分析" sub={trafficRows.length?`流入PV ${n(trafficTotal)} ・ 分散度 ${diversity.toFixed(0)}/100`:"流入データ未取得"}>
@@ -219,7 +221,7 @@ function AnalysisView({revision=0,onBack,view="dashboard"}:AnalysisProps){
     <Fold title="⑦ 収益分析" sub={hasOfficial("salesYen",latest.salesYen)?`売上 ${money(latest.salesYen)}`:"公式売上は未取得"}>
       {hasOfficial("salesYen",latest.salesYen)?<>
       <Kpis items={[{label:"公式売上",value:official("salesYen",latest.salesYen,true),sub:"Dashboard総計"},{label:"1,000回閲覧あたりの売上",value:money(num(latest.pageViews??latest.views)>0?num(latest.salesYen)/num(latest.pageViews??latest.views)*1000:0),sub:"PVあたり収益効率"},{label:"売上あり記事",value:`${articles.filter(r=>r.salesYen>0).length}件`,sub:`全${articles.length}記事`},{label:"上位5記事売上集中",value:pct(salesConcentration),sub:salesConcentration>=70?"上位依存が強い":"分散あり"}]}/>
-      <Bars title="記事別の売上（上位10記事）" unit="円" items={[...articles].filter(r=>r.salesYen>0).sort((a,b)=>b.salesYen-a.salesYen).slice(0,10).map(r=>({label:short(r.title,28),value:r.salesYen,sub:r.pageViews>0?`${money(r.revenuePer1k)}/1,000PV`:"PVなし"}))}/></>:<p className="mipro-note">公式売上をまだ取得できていないため、収益効率・売上集中度は算出できません。売上0円とは異なります。</p>}
+      <Bars title="記事別の売上（上位10記事）" unit="円" items={[...articles].filter(r=>r.salesYen>0).sort((a,b)=>b.salesYen-a.salesYen).slice(0,10).map(r=>({label:short(r.title,28),article:r,value:r.salesYen,sub:r.pageViews>0?`${money(r.revenuePer1k)}/1,000PV`:"PVなし"}))}/></>:<p className="mipro-note">公式売上をまだ取得できていないため、収益効率・売上集中度は算出できません。売上0円とは異なります。</p>}
     </Fold>
 
     <Fold defaultOpen title="保存履歴・最高と最低の記録" sub="PV・スキ・コメント・売上・1日の保存通知数"><SavedHistory rows={metrics} notifications={data?.notifications?.dailyCounts||[]} today={jstDay(new Date())}/></Fold>
