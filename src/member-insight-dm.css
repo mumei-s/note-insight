@@ -63,3 +63,5 @@
 .midm .midm-threads .insight-owner-actions button { display: inline-block; text-align: center; }
 
 .midm-thread-row{position:relative;min-width:0}.midm-threads .midm-thread-open{display:block;width:100%;min-height:46px;padding-inline-start:49px}.midm-thread-icon{position:absolute;left:7px;top:50%;transform:translateY(-50%);pointer-events:none}.midm-threads .midm-thread-icon button{display:grid;place-items:center;grid-template-columns:auto;width:34px;height:34px;min-height:0;padding:0;border:0;border-radius:50%;background:transparent;pointer-events:auto}.midm .midm-history-close{display:block;margin:.5rem auto;min-height:42px;padding:6px 12px;border:1px solid #496b78;border-radius:9px;background:#142a35;color:#ddedf2;font:inherit;cursor:pointer}
+
+.midm-conversation-nav{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px}.midm .midm-conversation-nav>button{width:auto;margin:0 0 6px}
