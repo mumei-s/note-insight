@@ -31,3 +31,12 @@
 .mioc .mioc-entry-actions{margin-top:8px}
 .mioc [role=alert]{color:#ffd0c3}
 @media(max-width:420px){.mioc>summary>span{float:none;display:block;margin:3px 0 0}.mioc .mioc-message{max-width:96%}}
+
+.mioc-setting{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 10px;margin:7px 0;padding:10px 12px;border:1px solid #355369;border-radius:10px;background:#102635;color:#dbedf5}
+.mioc-setting b{font-size:14px}.mioc-setting p,.mioc-setting small{margin:3px 0;color:#aac5d2;font-size:12px;line-height:1.5}
+.mioc-setting>p,.mioc-setting>small{grid-column:1/-1}.mioc-setting a{color:#a0e7f6}
+.mioc-setting button{min-height:40px;min-width:60px;padding:6px 10px;border:1px solid #567486;border-radius:20px;background:#192e3a;color:#d8e5ee;font:600 13px system-ui;touch-action:manipulation}
+.mioc-setting button[aria-checked=true]{background:#15505a;color:#d6fffb;border-color:#73c2c3}
+.mioc-setting button:focus-visible{outline:2px solid #a1ecff;outline-offset:3px}
+
+.mioc button.insight-owner-avatar-trigger{display:inline;min-height:0;max-width:100%;margin:0;padding:0;border:0;border-radius:2px;background:transparent;color:inherit;font:inherit;text-decoration:underline;text-underline-offset:2px}

@@ -15,7 +15,7 @@ const detail = (change = {}) => ({ ok: true, noteId: 'self', row: { ...row(), bo
   ] }, replyState: 'unknown', ...change });
 const consentResult = (change = {}) => ({ ok: true, noteId: 'self', pairingCode: '1234567890abcdef1234567890abcdef', expiresAt: new Date(Date.now() + 600000).toISOString(), noteUrl: 'https://note.com/self?mumei_own_comment_scope=1234567890abcdef1234567890abcdef&mumei_account=self', ...change });
 async function settle(work = () => {}) { await React.act(async () => { work(); for (let i = 0; i < 5; i++) await pause(); }); }
-async function fixture(t, { respond, saved, savedToken = 'token-a' } = {}) {
+async function fixture(t, { respond, saved, savedToken = 'token-a', deviceEnabled = false } = {}) {
   const calls = [];
   const h = await sceneFixture(t, { fetch: (url, init) => new Promise((resolve, reject) => {
     const call = { url: String(url), body: JSON.parse(init.body), headers: init.headers, signal: init.signal,
@@ -23,6 +23,13 @@ async function fixture(t, { respond, saved, savedToken = 'token-a' } = {}) {
     calls.push(call);
     if (respond) Promise.resolve(respond(call)).then(value => { if (value !== undefined) call.resolve(value); }, reject);
   }) });
+  const bridgeCalls = [];
+  h.w.postMessage = message => {
+    if (message.type !== 'insight-own-comment-settings') return;
+    bridgeCalls.push(message);
+    queueMicrotask(() => h.w.dispatchEvent(new h.w.MessageEvent('message', { source: h.w, origin: h.w.location.origin,
+      data: { ...message, type: 'insight-own-comment-settings-result', ok: true, enabled: deviceEnabled, pendingDisable: false, paired: true } })));
+  };
   h.w.localStorage.setItem(tokenKey, 'token-a');
   const copies = h.load('src/insight-saved-view.ts');
   if (saved) copies.writeSavedInsightView('outgoing-comments', { account: 'self', token: savedToken }, saved, 1);
@@ -30,7 +37,7 @@ async function fixture(t, { respond, saved, savedToken = 'token-a' } = {}) {
   const start = props => h.render(Component, { noteId: 'self', ...props });
   const toggle = async (element, open = true) => React.act(async () => { element.open = open; await new Promise(resolve => h.w.setTimeout(resolve, 0)); await pause(); });
   await start();
-  return { ...h, calls, start, text: () => h.w.document.body.textContent,
+  return { ...h, calls, bridgeCalls, start, text: () => h.w.document.body.textContent,
     open: () => toggle(h.w.document.querySelector('.mioc')), close: () => toggle(h.w.document.querySelector('.mioc'), false),
     openEntry: (index = 0) => toggle(h.w.document.querySelectorAll('.mioc-entry')[index]),
     button: text => [...h.w.document.querySelectorAll('button')].find(element => element.textContent === text),
@@ -41,18 +48,15 @@ async function fixture(t, { respond, saved, savedToken = 'token-a' } = {}) {
   };
 }
 
-test('mount is read-only and page-generated consent clicks cannot issue a code', async t => {
+test('mount reads only device state; switch is outside closed history and synthetic clicks never grant scope', async t => {
   const h = await fixture(t);
-  assert.equal(h.calls.length, 0); assert.equal(h.checkbox(), null);
-  await h.open(); await h.resolve(0, listing());
-  await h.click(h.button('同意してnoteへ進む'));
-  assert.equal(h.calls.length, 1); assert.equal(h.w.document.querySelector('.mioc-handoff'), null);
-  assert.match(h.text(), /下書き・投稿失敗・旧形式のコメント欄・note公式アプリ/);
-  assert.match(h.text(), /アカウント・記事・コメント・親コメントのID、投稿日時/);
-  assert.match(h.text(), /非公開INSIGHT/);
+  assert.equal(h.calls.length, 0);
+  const button = h.w.document.querySelector('[role=switch]');
+  assert.equal(button.closest('details'), null); assert.equal(button.getAttribute('aria-checked'), 'false'); assert.equal(button.textContent, 'OFF');
+  await h.click(button); assert.deepEqual(h.bridgeCalls.map(c=>c.action), ['status']); assert.equal(h.calls.length, 0);
+  await h.open(); await h.resolve(0, listing()); await h.click(h.button('コメント履歴を閉じる'));
+  assert.equal(h.w.document.querySelector('.mioc').open, false);
 });
-
-
 test('same-account prior archive is immediate, not a fresh check, and another token cannot reuse it', async t => {
   const saved = { rows: [row({ bodyPreview: '前回の保存本文' })], details: {}, hasMore: false };
   const h = await fixture(t, { saved });
@@ -213,7 +217,7 @@ test('closing aborts unfinished list, clears consent, and reopening makes one fr
 test('saved-only history never infers absence of replies or current-browser permission', async t => {
   const h = await fixture(t);
   await h.open(); await h.resolve(0, listing([], { permission: { enabled: true, activeDeviceCount: 2 } }));
-  assert.match(h.text(), /連携済み端末あり（2台）/); assert.match(h.text(), /このブラウザの連携状態は未確認/);
+  assert.match(h.text(), /連携済み端末あり（2台）/); assert.equal(h.w.document.querySelector('[role=switch]').getAttribute('aria-checked'), 'false');
   assert.match(h.text(), /保存されていない投稿や返信がないことを示すものではありません/);
   assert.equal(h.checkbox(), null); assert.doesNotMatch(h.text(), /返信なし/);
 });
@@ -269,4 +273,13 @@ test('later omitted or deleted replies retain already verified saved conversatio
   await h.resolve(3, deleted); assert.match(h.text(), /相手からの保存済み返信/);
   assert.doesNotMatch(h.text(), /このコメントは削除されました/);
   assert.equal(h.savedView().value.details['n123:nc1'].messages[1].body, '相手からの保存済み返信');
+});
+
+test('device ON is read without a note handoff or a consent mutation', async t => {
+  const h = await fixture(t, { deviceEnabled: true });
+  const button = h.w.document.querySelector('[role=switch]');
+  assert.equal(button.getAttribute('aria-checked'), 'true'); assert.equal(button.textContent, 'ON');
+  assert.equal(h.w.document.querySelectorAll('[role=switch]').length,1);
+  assert.equal(h.w.document.querySelector('.mioc').open,false);
+  assert.deepEqual(h.bridgeCalls.map(c=>c.action), ['status']); assert.equal(h.calls.length,0);
 });

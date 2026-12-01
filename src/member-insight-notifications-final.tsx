@@ -41,7 +41,7 @@ function retainBoard(account:string,rows:Row[]){if(!account||!rows.length)return
  for(const [key,view] of NOTIFICATION_VIEW_CACHE){if(!key.startsWith(account+"|"))continue;const[,kind,day,page,status="all"]=key.split("|"),values=new Map(view.rows.map(r=>[String(r.id||rowKey(r)),r]));for(const r of rows){const id=String(r.id||rowKey(r));if(page!=="1"&&!values.has(id))continue;const match=boardRow(r)&&matchesHandling(r,status)&&(kind==="all"||displayType(r)===kind)&&(!day||new Date(r.occurred_at||r.captured_at).toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"})===day);if(match)values.set(id,keepIcon(r,values.get(id)||map.get(id)));else values.delete(id)}NOTIFICATION_VIEW_CACHE.set(key,{...view,rows:[...values.values()].sort(notificationBoardOrder).slice(0,PAGE)})}
  try{const key=`mumei-notification-board:${account}`,value=JSON.stringify(merged);if(localStorage.getItem(key)!==value)localStorage.setItem(key,value)}catch{}return merged}
 function matchesHandling(r:Row,status:string){return status==="completed"?Boolean(r.confirmed):status==="pending"?!r.confirmed:true}
-function notificationRevision(r:Row){return JSON.stringify([r.notification_type,displayType(r),r.raw_text,r.actor_name,r.actor_url,r.target_url,r.target_title,r.source_url,r.occurred_at,r.captured_at,Boolean(r.confirmed),Boolean(r.favorite),r.favorite_creator_key,r.context_label,r.article_context,r.article_owner,r.membership_owner,r.meta?.classification_status,r.meta?.comment_body||r.comment_body||"",r.meta?.reply_body||r.reply_body||"",r.meta?.source==="canonical-public-comments"?r.meta?.body||"":"",r.meta?.comment_key||"",r.meta?.comment_author||r.comment_author||"",r.meta?.comment_body_source||"",r.meta?.comment_resolved_at||"",r.comment_identity?.articleKey,r.comment_identity?.commentKey,r.comment_identity?.url,r.meta?.comment_conversation])}
+function notificationRevision(r:Row){return JSON.stringify([r.notification_type,displayType(r),r.raw_text,r.actor_name,r.actor_url,r.action_actor_url,magazineOperatorProfile(r),r.target_url,r.target_title,r.source_url,r.occurred_at,r.captured_at,Boolean(r.confirmed),Boolean(r.favorite),r.favorite_creator_key,r.context_label,r.article_context,r.article_owner,r.membership_owner,r.meta?.classification_status,r.meta?.comment_body||r.comment_body||"",r.meta?.reply_body||r.reply_body||"",r.meta?.source==="canonical-public-comments"?r.meta?.body||"":"",r.meta?.comment_key||"",r.meta?.comment_author||r.comment_author||"",r.meta?.comment_body_source||"",r.meta?.comment_resolved_at||"",r.comment_identity?.articleKey,r.comment_identity?.commentKey,r.comment_identity?.url,r.meta?.comment_conversation])}
 function filterBoard(account:string,kind:string,day:string,status="all"){
  const token=localStorage.getItem(INSIGHT_TOKEN_KEY)||"",verified=new Map<string,{row:Row;checkedAt:number}>();
  // A check of one page cannot verify unseen rows retained from a previous launch.
@@ -73,6 +73,23 @@ function requestedNotificationAccount(){try{return String(new URLSearchParams(wi
 function creatorTop(url:any,selfId=""){const id=noteId(url);return id&&id!==String(selfId||"").toLowerCase()?`https://note.com/${id}`:""}
 function safeActorImage(v:any){const s=String(v||"");return s&&!/magazine_cover|ogp|cover|\/assets\/notices\/|notices\/icon_|icon_(?:comment|magazine|notification|notice)/i.test(s)?s:""}
 function metaActor(r:Row){const xs=Array.isArray(r?.meta?.action_users)?r.meta.action_users:Array.isArray(r?.meta?.actionUsers)?r.meta.actionUsers:[],a=xs.find((x:any)=>x&&typeof x==="object")||null;if(!a)return{};const id=String(a.urlname||a.username||a.screen_name||"").replace(/^@/,""),url=String(a.url||a.profile_url||a.profileUrl||a.href||a.link||""),image=safeActorImage(a.user_profile_image_path||a.userProfileImagePath||a.profile_image_url||a.profileImageUrl||a.image_url||a.imageUrl||a.avatar_url||a.avatarUrl||a.icon_url||a.iconUrl),name=String(a.name||a.display_name||a.displayName||a.nickname||a.urlname||a.username||"");return{name:name||null,url:url||(id?("https://note.com/"+id):null),image:image||null}}
+
+// A magazine permalink in this notification identifies its operator, even in
+// saved pages from before action_actor_url was stored. Article URLs name the author.
+function magazineOperatorProfile(row:Row):string|null {
+  if (displayType(row)!=="my_article_magazine_added") return null;
+  const meta=row.meta;
+  for (const value of [meta?.magazine_url,meta?.magazineUrl,row.target_url,row.source_url,meta?.all_area_url,meta?.featured_area_url]) {
+    if (typeof value!=="string" || !value.includes("/m/")) continue;
+    try {
+      const url=new URL(value);
+      if (url.origin!=="https://note.com" || !/^\/[a-z0-9_-]+\/m\/m[0-9a-f]+\/?$/i.test(url.pathname)) continue;
+      const handle=noteId(value);
+      if (handle) return "https://note.com/"+handle;
+    } catch { /* Older records can contain partial links. */ }
+  }
+  return null;
+}
 
 function richness(r:Row){let n=0;if(r.actor_url)n+=8;if(safeActorImage(r.actor_image_url))n+=8;else if(r.actor_image_url)n+=1;if(r.target_url)n+=4;if(r.occurred_at)n+=2;if(r.target_title)n+=1;return n}
 function mergePair(a:Row,b:Row){const p=richness(b)>richness(a)?b:a,o=p===b?a:b,pi=safeActorImage(p.actor_image_url)||safeActorImage(o.actor_image_url)||null;return{...o,...p,actor_name:p.actor_name||o.actor_name||null,actor_url:p.actor_url||o.actor_url||null,actor_image_url:pi,target_url:p.target_url||o.target_url||null,target_title:p.target_title||o.target_title||null,source_url:p.source_url||o.source_url||null,occurred_at:p.occurred_at||o.occurred_at||null,captured_at:(Date.parse(p.captured_at)||0)>=(Date.parse(o.captured_at)||0)?p.captured_at||o.captured_at||null:o.captured_at}}
@@ -110,9 +127,9 @@ function repairActorRows(rows:Row[]){
  // The display may recover a missing profile from similar notifications below.
  // Only an actor identified in this notification can be selected for an action.
  const work:Row[]=rows.map((r:Row):Row=>{
-   const m=metaActor(r), directActor=r.actor_url||m.url||null;
-   return {...r,action_actor_url:directActor,actor_name:r.actor_name||m.name||null,actor_url:directActor,actor_image_url:safeActorImage(r.actor_image_url)||m.image||null};
- });const alias=new Map<string,Row>();for(const r of work){const name=canonical(r.actor_name).toLowerCase();if(name&&r.actor_url){const prev=alias.get(name);if(!prev||richness(r)>richness(prev))alias.set(name,r)}}for(let i=0;i<work.length;i++){let r:Row=work[i];const type=String(r.notification_type||"");if(["my_article_magazine_added","buzz","quote","image_used"].includes(type)&&!r.actor_url){const id=noteId(r.target_url);if(id)r={...r,actor_url:`https://note.com/${id}`,actor_name:r.actor_name||(type==="my_article_magazine_added"?`追加先の運営者 @${id}`:`@${id}`)}}const name=canonical(r.actor_name).toLowerCase(),known=name?alias.get(name):null;if(known)r=mergeActorIdentity(r,known);const stem=actorStem(r),at=eventMs(r);if(stem){let best:Row|null=null,bestGap=Infinity;for(let j=0;j<work.length;j++){if(i===j)continue;const q=work[j];if(String(q.notification_type||"")!==type||actorStem(q)!==stem)continue;const gap=Math.abs(at-eventMs(q));if(gap<=180000&&gap<bestGap&&(q.actor_url||q.target_url||safeActorImage(q.actor_image_url))){best=q;bestGap=gap}}if(best)r=mergeActorIdentity(r,best)}if(["my_article_magazine_added","buzz","quote","image_used"].includes(type)&&!r.actor_url){const id=noteId(r.target_url);if(id)r={...r,actor_url:`https://note.com/${id}`,actor_name:r.actor_name||(type==="my_article_magazine_added"?`追加先の運営者 @${id}`:`@${id}`)}}work[i]=r}return work}
+   const m=metaActor(r), actor=r.actor_url||m.url, operator=actor ? null : magazineOperatorProfile(r);
+   return {...r,action_actor_url:actor||operator,actor_name:r.actor_name||m.name||(operator ? "追加先の運営者 @"+noteId(operator) : null),actor_url:actor||operator,actor_image_url:safeActorImage(r.actor_image_url)||m.image||null};
+ });const alias=new Map<string,Row>();for(const r of work){const name=canonical(r.actor_name).toLowerCase();if(name&&r.actor_url){const prev=alias.get(name);if(!prev||richness(r)>richness(prev))alias.set(name,r)}}for(let i=0;i<work.length;i++){let r:Row=work[i];if(displayType(r)==="my_article_magazine_added")continue;const type=String(r.notification_type||"");if(["buzz","quote","image_used"].includes(type)&&!r.actor_url){const id=noteId(r.target_url);if(id)r={...r,actor_url:`https://note.com/${id}`,actor_name:r.actor_name||`@${id}`}}const name=canonical(r.actor_name).toLowerCase(),known=name?alias.get(name):null;if(known)r=mergeActorIdentity(r,known);const stem=actorStem(r),at=eventMs(r);if(stem){let best:Row|null=null,bestGap=Infinity;for(let j=0;j<work.length;j++){if(i===j)continue;const q=work[j];if(String(q.notification_type||"")!==type||actorStem(q)!==stem)continue;const gap=Math.abs(at-eventMs(q));if(gap<=180000&&gap<bestGap&&(q.actor_url||q.target_url||safeActorImage(q.actor_image_url))){best=q;bestGap=gap}}if(best)r=mergeActorIdentity(r,best)}if(["buzz","quote","image_used"].includes(type)&&!r.actor_url){const id=noteId(r.target_url);if(id)r={...r,actor_url:`https://note.com/${id}`,actor_name:r.actor_name||`@${id}`}}work[i]=r}return work}
 async function enrich(rows:Row[]):Promise<Row[]>{const ids=[...new Set(rows.filter(r=>!safeActorImage(r.actor_image_url)).map(r=>noteId(r.actor_url)).filter(Boolean))];if(!ids.length)return rows.map(r=>({...r,actor_image_url:safeActorImage(r.actor_image_url)||null}));try{const res=await fetchInsightResource(ICON,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({noteIds:ids}),cache:"no-store"}),p=await res.json(),m=new Map((p.items||[]).map((x:any)=>[String(x.noteId||"").toLowerCase(),x.image]));return rows.map(r=>({...r,actor_image_url:safeActorImage(r.actor_image_url)||String(m.get(noteId(r.actor_url))||"")||null}))}catch{return rows.map(r=>({...r,actor_image_url:safeActorImage(r.actor_image_url)||null}))}}
 function actorName(r:Row){if(r.actor_name)return r.meta?.classification_status==="insufficient_evidence"?String(r.actor_name).replace(/(?:たった今|昨日|\d+\s*(?:秒|分|時間|日|週|か月|ヶ月|月|年)前)$/u,"").trim():String(r.actor_name);const m=canonical(r.raw_text).match(/^(.{1,120}?)\s*さん(?:他\d+名)?(?:が|の|から|より|に)/u);return m?.[1]?.trim()||"note通知"}
 function displayType(r:Row){return String(r.display_category||r.notification_type||"other")}
@@ -123,7 +140,13 @@ function targetLabel(r:Row){const u=String(r.target_url||"");if(/\/membership/.t
 function rowKey(r:Row){return`${displayType(r)}|${canonical(r.raw_text)}|${String(r.actor_url||"").split("?")[0]}|${String(r.occurred_at||"")}`}
 function Avatar({row,selfId}:{row:Row;selfId:string}){
  const name=actorName(row),top=creatorTop(row.actor_url,selfId),image=safeActorImage(row.actor_image_url),visual=creatorNoteId(row)||image?<CreatorAvatar person={{...row,actor_image_url:image}} name={name} className="minf-avatar"/>:<span className="minf-avatar fallback" aria-label={name}>{ICON_FALLBACK[displayType(row)]||([...(name||"")][0]||"🔔")}</span>;
- return top?<a href={top} target="_blank" rel="noreferrer" aria-label={`${name}のクリエイターページ`}>{visual}</a>:visual;
+ const creator=row.action_actor_url || metaActor(row).url || magazineOperatorProfile(row);
+ const type=displayType(row),target=href(row);
+ const article=type!=="my_article_magazine_added" && (creator || type==="creator_article_posted")
+   ? row.meta?.article_url || row.comment_identity?.url || row.meta?.article_key || target : null;
+ return <OwnerNoteActions creator={creator} creatorName={name} article={article}
+   articleTitle={row.meta?.article_title || (/\/n\//.test(target) ? row.target_title : undefined)}
+   fallbackHref={top}>{visual}</OwnerNoteActions>;
 }
 
 export function NotificationFormatAlerts({ownerSession=false}:{ownerSession?:boolean}){
@@ -211,6 +234,12 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   const initialView=initial.cached||initial.saved?.value;
   const[rows,setRows]=useState<Row[]>(initial.rows),[kind,setKind]=useState(initial.selection.kind),[handlingStatus,setHandlingStatus]=useState(initial.selection.handlingStatus),[statusCounts,setStatusCounts]=useState<Record<string,number>>(initialView?.statusCounts||{}),[selectedDay,setSelectedDay]=useState(initial.selection.selectedDay),[page,setPage]=useState(initial.selection.page),[total,setTotal]=useState(initialView?.total??initial.rows.length),[loading,setLoading]=useState(!initialView),[error,setError]=useState(""),[updatedAt,setUpdatedAt]=useState<string>(initialView?.updatedAt||""),[checkedAt,setCheckedAt]=useState<Date|null>(null),[syncAt,setSyncAt]=useState<string>(initialView?.syncAt||"");
   const[visibleSelection,setVisibleSelection]=useState(initialView?selectionId(initial.selection):""),[visibleOwner,setVisibleOwner]=useState(selectionKey),[savedDisplayAt,setSavedDisplayAt]=useState(initial.cached?0:initial.saved?.savedAt||0);
+  const [historyOpen, setHistoryOpen] = useState(true);
+  const historyToggle = useRef<HTMLButtonElement>(null);
+  function closeHistory() {
+    setHistoryOpen(false); setCategoryDialogOpen(false);
+    historyToggle.current?.focus();
+  }
   const[categoryQuery,setCategoryQuery]=useState("");
   const[categoryDialogOpen,setCategoryDialogOpen]=useState(false);
   const categoryDialogRef=useRef<HTMLDialogElement|null>(null);
@@ -487,7 +516,9 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   const pageControls=()=>pages>1?<nav className="minf-pager" aria-label="本人通知のページ送り"><button disabled={page<=1||loading} onClick={()=>void load(page-1,kind,false,selectedDay)}>← 前</button><label><span>ページ</span><select value={page} disabled={loading} onChange={e=>void load(Number(e.target.value),kind,false,selectedDay)}>{Array.from({length:pages},(_,i)=><option key={i+1} value={i+1}>{i+1} / {pages}</option>)}</select></label><button disabled={page>=pages||loading} onClick={()=>void load(page+1,kind,false,selectedDay)}>次 →</button>{loading?<small role="status">ページを読み込み中…</small>:null}</nav>:null;
   if(visibleOwner!==selectionKey)return <section id="minf-notifications" className="minf" aria-busy="true"><p className="minf-empty">通知を読み込み中…</p></section>;
   return <section id="minf-notifications" className="minf" aria-busy={loading||checking}>
-    <header className="minf-head"><div><small>PRIVATE NOTIFICATION HISTORY</small><h2>本人通知</h2><p>保存済み通知を即表示。分類・日付・精度確認は1パネルにまとめています。</p></div><div className="minf-actions"><a className="minf-note" href="https://note.com/">🔔 note通知</a></div></header>
+    <header className="minf-head"><div><small>PRIVATE NOTIFICATION HISTORY</small><h2>本人通知</h2><p>保存済み通知を即表示。分類・日付・精度確認は1パネルにまとめています。</p></div><div className="minf-actions"><button ref={historyToggle} type="button" className="minf-history-toggle" aria-expanded={historyOpen} onClick={() => historyOpen ? closeHistory() : setHistoryOpen(true)}>{historyOpen ? "履歴を閉じる" : "履歴を開く"}</button><a className="minf-note" href="https://note.com/">🔔 note通知</a></div></header>
+    <MemberInsightOutgoingComments noteId={selfId} revision={revision}/>
+    {historyOpen && <>
     <div className={`minf-quick ${readerClass}`} role="status">
       <div className="minf-quick-save"><span>最終保存</span><strong>{latest?date(latest):"確認中…"}</strong><i>{readerLabel}</i></div>
       <div className="minf-quick-progress"><b>読込 {readerStatus?Number(readerStatus.lastRunReadCount||0):0}</b><b>保存 {readerStatus?Number(readerStatus.lastRunSavedCount||0):0}</b></div>
@@ -520,7 +551,6 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
       </div>
       <footer>数字は保存済み通知の件数です。未取得の通知は含まれません。</footer>
     </dialog>,document.body) : null}
-    <MemberInsightOutgoingComments noteId={selfId} revision={revision}/>
     <details className="minf-detail">
       <summary>詳細・精度・再分類 <span>開く / 閉じる ▾</span></summary>
       <div className="minf-detail-body">
@@ -544,9 +574,10 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     {error?<div className="minf-error" role="alert"><p>{error}</p>{loadFailed?<button type="button" style={{minHeight:44,padding:"6px 14px"}} disabled={loading} onClick={()=>void load(page,kind,false,selectedDay,true)}>再試行</button>:null}</div>:null}
     {pageControls()}
     {loading&&!rows.length?<p className="minf-empty">通知を読み込み中…</p>:rows.filter(r=>matchesHandling(r,handlingStatus)).length?<div className="minf-list">{rows.filter(r=>matchesHandling(r,handlingStatus)).map((r,i)=>{const h=href(r),actor=actorName(r),p=presentation(r),type=displayType(r),label=r.meta?.classification_status==="insufficient_evidence"?"本文不足・種別不明":LABEL[type]||"その他",actorTop=creatorTop(r.actor_url,selfId);return <article key={r.id||`${rowKey(r)}-${i}`} className={`type-${type}`} data-comment-context-native={["reply","comment_like","comment","membership_board","membership_board_reply"].includes(r.notification_type)||["membership_board","membership_board_reply"].includes(type)?"true":undefined}><div className="minf-meta"><span>{label}</span>{r.context_label?<b>{r.context_label}</b>:null}<time>{date(r.occurred_at||r.captured_at)}</time></div><div className="minf-who"><Avatar row={r} selfId={selfId}/><div>{actorTop?<a className="minf-actor" href={actorTop} target="_blank" rel="noreferrer">{actor}</a>:<span className="minf-actor static">{actor}</span>}</div></div><div className="minf-row-actions"><NotificationFavorite row={r} onSaved={saveRow} onError={setError}/><NotificationCompletion row={r} onSaved={saveRow} onError={setError}/></div>{h?<a className="minf-main" href={h} target="_blank" rel="noreferrer"><strong>{p.title}</strong>{p.subject?<span>{p.subject}</span>:null}{p.detail?<small>{p.detail}</small>:null}</a>:<div className="minf-main static"><strong>{p.title}</strong>{p.subject?<span>{p.subject}</span>:null}{p.detail?<small>{p.detail}</small>:null}</div>}{type==="my_article_magazine_added"?<div className="minf-return-links">{r.meta?.article_url?<a href={r.meta.article_url} target="_blank" rel="noreferrer">追加された自分の記事 ↗</a>:null}{r.meta?.magazine_url?<a href={r.meta.magazine_url} target="_blank" rel="noreferrer">追加先マガジン ↗</a>:null}</div>:null}{["reply","comment_like","comment","membership_board","membership_board_reply"].includes(r.notification_type)||["membership_board","membership_board_reply"].includes(type)?<NotificationComment row={r} onSaved={saveRow}/>:null}
-      <OwnerNoteActions creator={r.action_actor_url || metaActor(r).url} creatorName={actor} article={r.meta?.article_url || r.comment_identity?.url || r.meta?.article_key || h} articleTitle={r.meta?.article_title || (/\/n\//.test(h) ? r.target_title : undefined)}/>
     {targetLabel(r)&&h?<a className="minf-target" href={h} target="_blank" rel="noreferrer">{targetLabel(r)}</a>:null}</article>})}</div>:loadFailed?<p className="minf-empty" role="status">この分類の通知はまだ確認できていません。「再試行」で読み込み直せます。</p>:<p className="minf-empty">{selectedDay?`${dayLabel(selectedDay)} のこの分類には通知がありません。`:"この分類の通知はありません。"}</p>}
     {pageControls()}
     {kind==="other"?<p className="minf-other-note">「その他・未分類」は、現在の既知ルールに一致しなかった通知だけです。本文が欠けた旧記録は「本文不足」と明記して保持します。分類ルール更新時に「その他」の未処理分だけを自動再分類します。推測だけで別カテゴリには入れません。</p>:null}
+    <button className="minf-history-toggle minf-history-end" type="button" onClick={closeHistory}>履歴を閉じる</button>
+    </>}
   </section>
 }

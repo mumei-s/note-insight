@@ -201,3 +201,5 @@ dialog.minf-category-dialog footer{
   background:#17465a;color:#f3fbff;font-size:12px;font-weight:900;line-height:1.25;
 }
 .minf .minf-all-history-scope button:disabled{opacity:.6}
+
+.minf .minf-history-toggle{min-height:40px;color:#d6edf1;background:#132b36;border:1px solid #466674;border-radius:9px;padding:.35rem .65rem;font:inherit;cursor:pointer}.minf .minf-history-end{display:block;margin:.55rem auto 0}

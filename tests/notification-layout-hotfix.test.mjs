@@ -21,10 +21,11 @@ test("hotfix inserts the rail as a sibling before notifications instead of insid
   assert.doesNotMatch(hot,/first\.append\(rail\)|first\.prepend\(rail\)/);
 });
 
-test("creator icons in INSIGHT notification view link to creator top pages",async()=>{
+test("notification avatars use owner actions and retain creator profile links for other members",async()=>{
   const ui=await read("src/member-insight-notifications-final.tsx");
   assert.match(ui,/function creatorTop/);
   assert.match(ui,/`https:\/\/note\.com\/\$\{id\}`/);
-  assert.match(ui,/aria-label=\{`\$\{name\}のクリエイターページ`\}/);
+  assert.match(ui,/<OwnerNoteActions creator=\{creator\}/);
+  assert.match(ui,/fallbackHref=\{top\}>\{visual\}<\/OwnerNoteActions>/);
   assert.match(ui,/className="minf-actor" href=\{actorTop\}/);
 });

@@ -1,5 +1,5 @@
 import { OwnerNoteActions } from "./owner-note-actions";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { INSIGHT_TOKEN_KEY } from "./insight-account-store";
 import { readSavedInsightView, removeSavedInsightView, writeSavedInsightView } from "./insight-saved-view";
 import { fetchInsightResource } from "./insight-view-lifecycle";
@@ -120,16 +120,86 @@ export function MemberInsightOutgoingComments({ noteId, revision = 0 }: { noteId
   return <OutgoingArchiveSession key={JSON.stringify([account, token])} account={account} token={token} revision={revision} />;
 }
 
+type DeviceSetting = { enabled: boolean; pendingDisable: boolean; paired?: boolean; lastConfirmed?: number };
+type SwitchAction = "status" | "enable" | "disable";
+const SETTINGS_REQUEST = "insight-own-comment-settings", SETTINGS_RESULT = "insight-own-comment-settings-result";
+function readDeviceSetting(account: string, action: SwitchAction, signal: AbortSignal, code?: string) {
+  return new Promise<DeviceSetting>((resolve, reject) => {
+    if (signal.aborted) { reject(new Error("操作を中止しました")); return; }
+    const id = window.crypto.randomUUID(), origin = window.location.origin;
+    function finish() { clearTimeout(timer); window.removeEventListener("message", receive); signal.removeEventListener("abort", abort); }
+    function abort() { finish(); reject(new Error("操作を中止しました")); }
+    function receive(event: MessageEvent) {
+      const data = event.data;
+      if (event.source !== window || event.origin !== origin || data?.type !== SETTINGS_RESULT || data.id !== id || data.account !== account) return;
+      finish();
+      if (!data.ok || typeof data.enabled !== "boolean") {
+        reject(new Error(typeof data.error === "string" ? data.error : "保存状態を確認できませんでした")); return;
+      }
+      resolve({ enabled: data.enabled, pendingDisable: data.pendingDisable === true, paired: data.paired, lastConfirmed: data.lastConfirmed });
+    }
+    const timer = setTimeout(() => {
+      finish(); reject(new Error(action === "status" ? "このブラウザで最新版の本人通知ツールを有効にしてください。" : "保存状態を確認できませんでした。もう一度状態を確認してください。"));
+    }, action === "status" ? 2500 : 65000);
+    signal.addEventListener("abort", abort, { once: true }); window.addEventListener("message", receive);
+    window.postMessage({ type: SETTINGS_REQUEST, id, account, action, ...(code && { code }) }, origin);
+  });
+}
+
+function CommentSaveControl({ account, token }: { account: string; token: string }) {
+  const [setting, setSetting] = useState<DeviceSetting | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const flight = useRef<AbortController | null>(null);
+  const current = (controller: AbortController) => flight.current === controller && !controller.signal.aborted && localStorage.getItem(INSIGHT_TOKEN_KEY) === token;
+  async function run(action: SwitchAction) {
+    if (flight.current || localStorage.getItem(INSIGHT_TOKEN_KEY) !== token) return;
+    const controller = new AbortController(); flight.current = controller;
+    setBusy(true); setError("");
+    try {
+      let code: string | undefined;
+      if (action === "enable") {
+        // The member session authorizes exactly one upgrade. The installed tool
+        // separately verifies the note identity and owns the per-device token.
+        const response = await fetchInsightResource(API + "insight-notification-import-token", { method: "POST", headers: { "Content-Type": "application/json", "X-Insight-Token": token }, body: JSON.stringify({ action: "own-comment-consent-start", consent: true }), cache: "no-store", signal: controller.signal }, 30_000);
+        const payload = await response.json(), expires = Date.parse(payload.expiresAt);
+        if (!current(controller)) return;
+        if (!response.ok || payload.ok !== true || payload.noteId !== account || !/^[a-f0-9]{32}$/.test(payload.pairingCode) || !Number.isFinite(expires) || expires <= Date.now()) throw new Error("保存の許可を確認できませんでした。INSIGHTのログイン状態を確認してください。");
+        code = payload.pairingCode;
+      }
+      const next = await readDeviceSetting(account, action, controller.signal, code);
+      if (current(controller)) setSetting(next);
+    } catch (cause) {
+      if (current(controller)) { setSetting(null); setError(cause instanceof Error ? cause.message : "保存設定を確認できませんでした"); }
+    } finally { if (flight.current === controller) { flight.current = null; setBusy(false); } }
+  }
+  useEffect(() => {
+    void run("status");
+    const verify = () => { if (!document.hidden) void run("status"); };
+    document.addEventListener("visibilitychange", verify);
+    return () => { document.removeEventListener("visibilitychange", verify); flight.current?.abort(); flight.current = null; };
+  }, [account, token]);
+  const on = setting?.enabled === true;
+  return <section className="mioc-setting" aria-label="自分のコメント保存">
+    <div><b>自分のコメント保存</b><p>このブラウザでnoteに投稿した自分のコメント・返信を、本人専用の履歴に保存します。</p></div>
+    <button type="button" role="switch" aria-label="自分のコメント保存" aria-checked={on} disabled={busy || setting?.paired === false}
+      onClick={event => { if (event.isTrusted) void run(!setting ? "status" : on || setting.pendingDisable ? "disable" : "enable"); }}>
+      {busy ? "確認中…" : !setting ? "状態を再確認" : setting.pendingDisable ? "OFF · 停止を再確認" : on ? "ON" : "OFF"}
+    </button>
+    {error && <p role="status">{error} <a href="https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-notification-v3.user.js">本人通知ツールを更新</a></p>}
+    {setting?.paired === false && <p role="status">このブラウザで本人通知の連携を設定してください。</p>}
+    {setting?.pendingDisable && <p role="status">端末の自動保存は停止中です。通信復帰後に停止を再確認してください。</p>}
+    {Number(setting?.lastConfirmed) > 0 && <small>最終保存確認 {date(new Date(Number(setting?.lastConfirmed)).toISOString())}</small>}
+  </section>;
+}
+
 function OutgoingArchiveSession({ account, token, revision }: { account: string; token: string; revision: number }) {
+  const historyPanel = useRef<HTMLDetailsElement>(null);
   const [initial] = useState(() => readSnapshot(account, token));
   const [snapshot, setSnapshot] = useState<Snapshot>(initial?.value || { rows: [], details: {}, hasMore: false });
   const snapshotRef = useRef(snapshot); snapshotRef.current = snapshot;
   const [open, setOpen] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [checked, setChecked] = useState(false), [permission, setPermission] = useState<Permission | null>(null);
-  const [consentBusy, setConsentBusy] = useState(false), [consentError, setConsentError] = useState("");
-  const [handoff, setHandoff] = useState<{ url: string; expiresAt: string } | null>(null);
   const rejected = useRef(false);
-  const page = useRef(1), alive = useRef(true), listFlight = useRef<AbortController | null>(null), consentFlight = useRef<AbortController | null>(null), consentVersion = useRef(0);
+  const page = useRef(1), alive = useRef(true), listFlight = useRef<AbortController | null>(null);
   const detailFlights = useRef(new Map<string, AbortController>()), attemptedDetails = useRef(new Set<string>());
   const [detailBusy, setDetailBusy] = useState<Record<string, boolean>>({}), [detailErrors, setDetailErrors] = useState<Record<string, string>>({});
   const priorRevision = useRef(revision);
@@ -138,7 +208,7 @@ function OutgoingArchiveSession({ account, token, revision }: { account: string;
   const active = () => !rejected.current && alive.current && Boolean(token && id(account)) && localStorage.getItem(INSIGHT_TOKEN_KEY) === token;
   useEffect(() => {
     alive.current = true;
-    return () => { alive.current = false; consentFlight.current?.abort(); listFlight.current?.abort(); for (const controller of detailFlights.current.values()) controller.abort(); };
+    return () => { alive.current = false; listFlight.current?.abort(); for (const controller of detailFlights.current.values()) controller.abort(); };
   }, []);
   useEffect(() => {
     if (priorRevision.current === revision) return;
@@ -163,7 +233,7 @@ function OutgoingArchiveSession({ account, token, revision }: { account: string;
   function failed(error: unknown) {
     if (record(error) && [401, 403].includes(error.status)) {
       rejected.current = true; listFlight.current?.abort(); for (const controller of detailFlights.current.values()) controller.abort();
-      setBusy(false); setDetailBusy({}); closeConsent();
+      setBusy(false); setDetailBusy({});
       removeSavedInsightView(SAVED_KIND, { account, token });
       snapshotRef.current = { rows: [], details: {}, hasMore: false }; setSnapshot(snapshotRef.current); setPermission(null);
       const message = "ログイン状態を確認できませんでした。INSIGHTにログインし直してください。";
@@ -214,66 +284,40 @@ function OutgoingArchiveSession({ account, token, revision }: { account: string;
     } catch (error) { if (active() && !controller.signal.aborted) setDetailErrors(previous => ({ ...previous, [key]: failed(error) })); }
     finally { if (detailFlights.current.get(key) === controller) { detailFlights.current.delete(key); if (active()) setDetailBusy(previous => ({ ...previous, [key]: false })); } }
   }
-  async function startConsent(event: React.MouseEvent<HTMLButtonElement>) {
-    // A page-generated click must not create a permission-upgrade handoff.
-    if (!event.isTrusted || !active() || consentFlight.current || handoff) return;
-    const controller = new AbortController(); consentFlight.current = controller; const version = ++consentVersion.current; setConsentBusy(true); setConsentError("");
-    try {
-      const payload = await request("insight-notification-import-token", { action: "own-comment-consent-start", consent: true }, controller.signal);
-      if (version !== consentVersion.current) return;
-      const url = new URL(payload.noteUrl), expiry = Date.parse(payload.expiresAt);
-      if (url.origin !== "https://note.com" || url.username || url.password || url.pathname !== `/${account}` || !/^[a-f0-9]{32}$/.test(payload.pairingCode) || url.searchParams.get("mumei_own_comment_scope") !== payload.pairingCode || url.searchParams.get("mumei_account") !== account || url.hash || [...url.searchParams.keys()].some(key => !["mumei_own_comment_scope", "mumei_account"].includes(key)) || !Number.isFinite(expiry) || expiry <= Date.now()) throw new Error("CONSENT_LINK_INVALID");
-      setHandoff({ url: url.href, expiresAt: payload.expiresAt });
-      // Same-tab navigation needs no popup permission. Retain a safe link if the
-      // browser refuses navigation; opening the link still cannot enable Reader.
-      try { window.location.assign(url.href); }
-      catch { setConsentError("noteへの移動を開始できませんでした。下のボタンから続けてください。まだ連携は完了していません。"); }
-    } catch { if (active() && version === consentVersion.current) setConsentError("連携用の案内を確認できませんでした。連携は完了していません。もう一度操作してください。"); }
-    finally { if (consentFlight.current === controller) { consentFlight.current = null; if (active()) setConsentBusy(false); } }
-  }
-  function closeConsent() { consentVersion.current++; consentFlight.current?.abort(); consentFlight.current = null; setConsentBusy(false); setHandoff(null); setConsentError(""); }
   function toggle(next: boolean) {
     isOpen.current = next;
     setOpen(next);
     if (next) { if (!checked || verifiedRevision.current !== currentRevision.current) void loadList(1); }
     else {
-      closeConsent(); listFlight.current?.abort(); listFlight.current = null; setBusy(false);
+      listFlight.current?.abort(); listFlight.current = null; setBusy(false);
       for (const [key, controller] of detailFlights.current) { controller.abort(); attemptedDetails.current.delete(key); }
       detailFlights.current.clear(); setDetailBusy({});
     }
   }
-  return <details className="mioc" onToggle={event => { if (event.target === event.currentTarget) toggle(event.currentTarget.open); }}>
+  return <>{token && id(account) && <CommentSaveControl account={account} token={token} />}
+    <details ref={historyPanel} className="mioc" onToggle={event => { if (event.target === event.currentTarget) toggle(event.currentTarget.open); }}>
     <summary>自分のコメント履歴 <span>{snapshot.rows.length ? `${snapshot.rows.length}件を表示` : "送信した本文・会話"}</span></summary>
     <div className="mioc-content">
       <p>一度保存できた自分の本文は、noteで削除されても履歴として残ります。記事URLを毎回入力する必要はありません。</p>
       {!token || !id(account) ? <p role="status">INSIGHTにログインすると、本人の保存履歴を確認できます。</p> : <>
-        <details className="mioc-permission">
-          <summary>自分の投稿を保存する設定</summary>
-          <p>初期状態はオフです。同意したReader搭載ブラウザで、noteへの投稿に成功した自分のコメント本文、アカウント・記事・コメント・親コメントのID、投稿日時を、本人用の非公開INSIGHT保存先へ送ります。</p>
-          <p>下書き・投稿失敗・旧形式のコメント欄・note公式アプリからの投稿は対象外です。対応する新形式のコメント欄だけを保存します。過去の未保存コメントは復元できません。連携していない端末の投稿も自動保存されません。</p>
-          <p className="mioc-permission-status">{permission ? permission.enabled ? `連携済み端末あり（${permission.activeDeviceCount}台）。このブラウザの連携状態は未確認です。` : "保存連携済みの端末はありません。" : "保存連携の状態は未確認です。"}</p>
-          <p>初回だけ2操作です。下のボタンで上記データの送信・保存に同意してnoteへ進み、noteでこのブラウザの有効化を確認します。Readerを入れた同じブラウザで操作してください。</p>
-          <button type="button" disabled={consentBusy || Boolean(handoff)} onClick={event => void startConsent(event)}>{consentBusy ? "noteへの連携を準備中…" : "同意してnoteへ進む"}</button>
-          {consentBusy ? <button type="button" onClick={closeConsent}>設定を中止</button> : null}
-          {handoff ? <div className="mioc-handoff" role="status"><p>まだ連携は完了していません。noteで「このブラウザで自動保存を有効にする」を押してください。自動で移動しない場合は下のリンクから続けられます。</p><a href={handoff.url} rel="noreferrer">noteで有効化を続ける</a><small>有効期限：{date(handoff.expiresAt)}</small><p>許可後、この画面の「履歴を更新」で保存先の状態を確認できます。</p><button type="button" onClick={closeConsent}>連携手順を閉じる</button></div> : null}
-          {consentError ? <p role="alert">{consentError}</p> : null}
-        </details>
+        {permission?.enabled && <small>連携済み端末あり（{permission.activeDeviceCount}台）</small>}
         <div className="mioc-toolbar"><button type="button" disabled={busy} onClick={() => void loadList(1)}>履歴を更新</button><small>{busy ? "保存先を確認中…" : checked ? "保存先を確認済み" : initial ? "前回保存分・最新未確認" : "保存先は未確認"}</small></div>
         {error ? <p role="alert">{error}</p> : null}
         {snapshot.rows.length ? <div className="mioc-list">{snapshot.rows.map(row => {
           const key = rowKey(row), detail = snapshot.details[key], full = detail?.row || row, messages = detail?.messages || [ownMessage(row)];
-          return <Fragment key={key}><details className="mioc-entry" onToggle={event => { if (event.currentTarget.open) void loadDetail(row); }}>
-            <summary><span>{row.bodyPreview || "保存したコメント"}</span><small>{date(row.occurredAt)} · {row.parentKey ? "返信" : "コメント"}</small></summary>
-            <ol className="mioc-conversation" aria-label="保存したコメントの会話">{messages.map(message => <li className={`mioc-message ${message.isSelf ? "self" : "other"}`} key={message.commentKey}><small>{message.isSelf ? "自分" : message.author || "投稿者未確認"} · {date(message.occurredAt)}</small><p>{message.body}</p>{!message.isSelf && <OwnerNoteActions creator={message.authorUrl || undefined} creatorName={message.author || undefined} />}</li>)}</ol>
+          return <details key={key} className="mioc-entry" onToggle={event => { if (event.currentTarget.open) void loadDetail(row); }}>
+            <summary><span>{row.bodyPreview || "保存したコメント"}</span><small>{date(row.occurredAt)} · <OwnerNoteActions article={full.articleUrl || full.articleKey}>{row.parentKey ? "返信" : "コメント"}</OwnerNoteActions></small></summary>
+            <ol className="mioc-conversation" aria-label="保存したコメントの会話">{messages.map(message => <li className={`mioc-message ${message.isSelf ? "self" : "other"}`} key={message.commentKey}><small>{message.isSelf ? "自分" : <OwnerNoteActions creator={message.authorUrl} creatorName={message.author}>{message.author || "投稿者未確認"}</OwnerNoteActions>} · {date(message.occurredAt)}</small><p>{message.body}</p></li>)}</ol>
             {!detail ? <small>一覧のプレビューです。本文全体は保存先を確認して表示します。</small> : null}
             <p className="mioc-reply-state">返信の取得状況は未確認。表示は保存できた会話だけです。</p>
-            {full.commentUrl ? <a href={full.commentUrl} target="_blank" rel="noopener noreferrer">このコメントをnoteで開く ↗</a> : full.articleUrl ? <a href={full.articleUrl} target="_blank" rel="noopener noreferrer">対象記事をnoteで開く ↗</a> : <small>記事のリンクは未確認です。</small>}
+            {full.commentUrl ? <a href={full.commentUrl} target="_blank" rel="noopener noreferrer">このコメントをnoteで開く ↗</a> : full.articleUrl ? <OwnerNoteActions article={full.articleUrl} fallbackHref={full.articleUrl}>対象記事 ↗</OwnerNoteActions> : <small>記事のリンクは未確認です。</small>}
             <div className="mioc-entry-actions"><button type="button" disabled={Boolean(detailBusy[key])} onClick={() => void loadDetail(row, true)}>{detailBusy[key] ? "保存した会話を確認中…" : "保存した会話を更新"}</button></div>
             {detailErrors[key] ? <p role="alert">{detailErrors[key]}</p> : null}
-          </details><OwnerNoteActions article={full.articleUrl || full.articleKey} /></Fragment>;
+          </details>;
         })}</div> : checked && !busy ? <p>保存済みの自分のコメントはまだありません。保存されていない投稿や返信がないことを示すものではありません。</p> : busy ? <p role="status">自分のコメント履歴を確認中…</p> : null}
         {snapshot.hasMore ? <button type="button" disabled={busy} onClick={() => void loadList(page.current + 1)}>続きの履歴を表示</button> : null}
       </>}
+      <button type="button" onClick={() => { const panel = historyPanel.current; if (panel) { panel.open = false; panel.querySelector("summary")?.focus(); } }}>コメント履歴を閉じる</button>
     </div>
-  </details>;
+  </details></>;
 }

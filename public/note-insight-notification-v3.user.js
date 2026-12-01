@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         無名S note INSIGHT 本人通知 V3
 // @namespace    https://github.com/mumei-s/note-insight/notification-v3
-// @version      3.6.69
-// @description  本人通知V3.6.69。記事タイトルの先頭が引用符のときの追加通知フィルターを修正。登録設定・履歴は保持。
+// @version      3.6.70
+// @description  本人通知V3.6.70。自分のコメント・返信の保存を本人通知のON/OFFから操作。
 // @match        https://note.com/*
 // @match        https://mumei-s.github.io/note-insight/*
 // @run-at       document-start
@@ -31,8 +31,9 @@
 // @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-notification-status-bridge-v1.js?v=112
 // @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-notification-settings-bridge-v1.js?v=115
 // @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-notification-account-pair-v1.js?v=102
-// @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-outgoing-comment-capture-v1.js?v=100
-// @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-outgoing-comment-reader-v1.js?v=102
+// @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-outgoing-comment-capture-v1.js?v=101
+// @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-outgoing-comment-settings-v1.js?v=100
+// @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-outgoing-comment-reader-v1.js?v=103
 // @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-social-compare-v1.js?v=109
 // @updateURL    https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-notification-v3.user.js
 // @downloadURL  https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-notification-v3.user.js
@@ -40,7 +41,7 @@
 
 (function(){
 'use strict';
-const VERSION='3.6.69',TOOL_KEY='mumei-notification-tool-version',RUNTIME_KEY='mumei-notification-v3-loader',ACTIVE_GM_KEY='mumei-notification-active-runtime-version-v1';
+const VERSION='3.6.70',TOOL_KEY='mumei-notification-tool-version',RUNTIME_KEY='mumei-notification-v3-loader',ACTIVE_GM_KEY='mumei-notification-active-runtime-version-v1';
 const modern=()=>(typeof GM!=='undefined'&&Boolean(GM));
 async function setActive(v){try{if(modern()&&typeof GM.setValue==='function')return await GM.setValue(ACTIVE_GM_KEY,String(v||''));if(typeof GM_setValue==='function')return GM_setValue(ACTIVE_GM_KEY,String(v||''))}catch{}}
 function liveManager(){try{const info=typeof GM_info!=='undefined'?GM_info:typeof GM!=='undefined'?GM?.info:null,name=String(info?.scriptHandler||'').toLowerCase();return ['Userscripts','Tampermonkey','Violentmonkey','Greasemonkey','Stay'].find(value=>value.toLowerCase()===name)||''}catch{return''}}

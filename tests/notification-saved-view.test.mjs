@@ -148,3 +148,93 @@ for(const mode of ['other-token','other-page','denied'])test(`late notification 
  await settle(()=>{h.storage.writeSavedInsightView('notifications',{account:'tester',token:mode==='other-token'?'other':token},copy([row('old','表示禁止通知')],selection({page:mode==='other-page'?2:1})),1);h.w.dispatchEvent(new h.w.Event('mumei-insight-storage-hydrated'))});
  assert.doesNotMatch(h.w.document.body.textContent,/表示禁止通知/);
 });
+
+test('自分の記事追加 opens the identified operator’s articles from saved and refreshed notification cards',async t=>{
+ const owner='ss_yr',full=deferred(),reads=[],globals={URLSearchParams};
+ const h=await sceneFixture(t,{globals,fetch:async(url,init)=>{
+  const body=JSON.parse(init.body||'{}');
+  if(body.action==='favorite_articles'){
+   reads.push(body.creatorKey);
+   return Response.json({ok:true,creatorUrlname:body.creatorKey,rows:[{url:'https://note.com/'+body.creatorKey+'/n/nab0123456789',title:body.creatorKey+' の公開記事'}]});
+  }
+  if(String(url).endsWith('/insight-notification-feed-final')){
+   if(body.action==='recent')return Response.json({ok:true,noteId:owner,rows:[]});
+   if(!body.action)return full.promise;
+  }
+  return Response.json({ok:true,items:[],rows:[]});
+ }});
+ const {w}=h;
+ globals.Event=w.Event;
+ const {ACTIVE_ACCOUNT_KEY,ACCOUNT_STORE_KEY}=h.load('src/insight-account-store.ts');
+ w.localStorage.setItem(tokenKey,token);
+ w.localStorage.setItem(ACTIVE_ACCOUNT_KEY,owner);
+ w.localStorage.setItem(ACCOUNT_STORE_KEY,JSON.stringify([{noteId:owner,status:'approved',memberToken:token}]));
+ w.localStorage.setItem('mumei-notification-reclassify-version:'+owner,'action-v28-context:evidence-v2-articles');
+ w.postMessage=(request,origin)=>{
+  if(request.type!=='insight-owner-request')return;
+  const result={};
+  if(request.action==='articles'){
+   reads.push(request.creator);
+   result.articles=[{key:'nab0123456789',title:request.creator+' の公開記事'}];
+  }
+  queueMicrotask(()=>w.dispatchEvent(new w.MessageEvent('message',{origin,source:w,data:{type:'insight-owner-response',id:request.id,ok:true,result}})));
+ };
+ const magazineRow=(id,extra)=>row(id,'あなたの記事が共同マガジンに追加されました',{
+  notification_type:'my_article_magazine_added',display_category:'my_article_magazine_added',actor_name:null,actor_url:null,
+  target_title:'エントリーSTART',confirmed:true,...extra,
+ });
+ const saved=magazineRow('legacy',{
+  actor_name:'追加先の運営者 @ha_03ru_01',actor_url:'https://note.com/ha_03ru_01',action_actor_url:null,
+  target_url:'https://note.com/ha_03ru_01/m/m0123456789ab',
+ });
+ const ownArticle='https://note.com/ss_yr/n/nabcdef123456';
+ const current=magazineRow('new',{
+  target_url:ownArticle,meta:{article_url:ownArticle,magazine_url:'https://note.com/hana_chan87/m/mabcdef123456'},
+ });
+ const unidentified=magazineRow('unknown',{
+  target_title:'運営者未確認',actor_name:'追加先の運営者 @hana_chan87',target_url:ownArticle,
+  meta:{magazine_url:'https://example.org/hana_chan87/m/mabcdef123456'},
+ });
+ const snapshot=h.load('src/insight-saved-view.ts');
+ snapshot.writeSavedInsightView('notifications',{account:owner,token},copy([saved]),Date.now()-86400000);
+ const {OwnerNoteActionProvider}=h.load('src/owner-note-actions.tsx');
+ const {MemberInsightNotificationsFinal}=h.load('src/member-insight-notifications-final.tsx');
+ await h.render(OwnerNoteActionProvider,{token,children:React.createElement(MemberInsightNotificationsFinal,{noteId:owner})});
+ const cards=()=>Array.from(w.document.querySelectorAll('.minf-list > article'));
+ async function openArticles(card,handle){
+  assert.equal(card.querySelector('.minf-actor').textContent,'追加先の運営者 @'+handle);
+  assert.equal(card.querySelector('a.minf-actor').href,'https://note.com/'+handle);
+  const launchers=card.querySelectorAll('.minf-who .insight-owner-avatar-trigger');
+  assert.equal(launchers.length,1);
+  assert.equal(launchers[0].getAttribute('aria-label'),'追加先の運営者 @'+handle+'の記事と操作');
+  assert.ok(launchers[0].querySelector('.minf-avatar'));
+  assert.equal(card.querySelector('.insight-owner-actions'),null);
+  assert.equal(launchers[0].closest('[hidden],[aria-hidden="true"],details:not([open])'),null);
+  await h.click(launchers[0]);
+  await settle();
+  const gallery=w.document.querySelector('dialog[open]');
+  assert.ok(gallery);
+  assert.ok(gallery.textContent.includes(handle+' の公開記事'));
+  assert.equal(reads.at(-1),handle);
+  await h.click([...gallery.querySelectorAll('button')].find(b=>b.textContent.trim()==='閉じる'));
+ }
+ assert.ok(w.document.body.textContent.includes('前回表示分'));
+ await openArticles(cards()[0],'ha_03ru_01');
+ await settle(()=>full.resolve(feed([current,unidentified],2,owner)));
+ assert.equal(cards().length,2);
+ await openArticles(cards().find(c=>c.textContent.includes('エントリーSTART')),'hana_chan87');
+ const unknownCard=cards().find(c=>c.textContent.includes('運営者未確認'));
+ assert.equal(unknownCard.querySelector('.insight-owner-avatar-trigger'),null,'a similar name and ss_yr article cannot identify the operator');
+ assert.ok(!reads.includes(owner));
+ await h.render(OwnerNoteActionProvider,{token:'',children:React.createElement(MemberInsightNotificationsFinal,{noteId:owner})});
+ const memberCard=cards().find(c=>c.textContent.includes('エントリーSTART'));
+ assert.equal(memberCard.querySelector('.insight-owner-avatar-trigger'),null);
+ assert.equal(memberCard.querySelector('.minf-avatar').closest('a').href,'https://note.com/hana_chan87');
+ const closeHistory=memberCard.closest('section.minf').querySelector('.minf-history-end');
+ await h.click(closeHistory);
+ assert.equal(cards().length,0);
+ const toggle=w.document.querySelector('.minf-history-toggle');
+ assert.equal(toggle.textContent,'履歴を開く');
+ assert.equal(w.document.activeElement,toggle);
+ await h.click(toggle);assert.equal(cards().length,2);
+});
