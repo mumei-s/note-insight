@@ -149,12 +149,12 @@
 .mis2-list article,
 .minf-list article,
 .miu-list article,
-.miu-self-article-grid>a{
+:is(.miu-self-article-grid,.miu-self-article)>a{
   transition:transform .14s ease,border-color .16s ease,box-shadow .16s ease;
 }
 .mis2-list article:active,
 .minf-list article:active,
-.miu-self-article-grid>a:active{
+:is(.miu-self-article-grid,.miu-self-article)>a:active{
   transform:scale(.995);
 }
 
