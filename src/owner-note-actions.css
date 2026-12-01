@@ -24,3 +24,10 @@
 .insight-owner-dialog [role="status"]:not(:empty) { margin:.75rem 0; }
 .insight-owner-dialog .insight-owner-submit { width:100%; background:#206a68; margin-top:.6rem; }
 .insight-owner-retry { display:flex; align-items:center; flex-wrap:wrap; gap:.7rem; }
+.insight-owner-picker { display:grid; gap:.5rem; min-width:0; }
+.insight-owner-picker h3 { margin:0; color:#d5f2fc; font-size:1rem; overflow-wrap:anywhere; }
+.insight-owner-article-list { display:grid; gap:.35rem; max-height:min(40dvh,22rem); overflow-y:auto; overscroll-behavior:contain; padding:.15rem .2rem; }
+.insight-owner-article-list button, .insight-owner-history-choice button { width:100%; min-height:44px; text-align:start; overflow-wrap:anywhere; }
+.insight-owner-article-list button[aria-pressed="true"], .insight-owner-history-choice button[aria-pressed="true"] { border-color:#8cf8db; background:#1b4946; box-shadow:inset 3px 0 #8cf8db; }
+.insight-owner-article-list time { display:block; font-size:.8rem; color:#b8d1da; }
+.insight-owner-history-choice summary { padding:.45rem 0; cursor:pointer; color:#b8d1da; font-size:.88rem; }
