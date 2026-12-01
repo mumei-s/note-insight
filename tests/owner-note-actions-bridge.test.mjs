@@ -49,6 +49,7 @@ function harness(options = {}) {
   window.top = window.self = window;
 
   async function fetch(url, init) {
+    if (options.nativeFetch && new URL(url).origin === 'https://note.com') return options.nativeFetch(url, init, state);
     assert.equal(String(url), api);
     assert.equal(init.method, 'POST');
     assert.equal(JSON.parse(init.body).action, 'session');
@@ -63,7 +64,7 @@ function harness(options = {}) {
     assert.equal(url.origin, 'https://note.com');
     assert.equal(request.anonymous, url.pathname.endsWith('/contents'));
     assert.equal(new Headers(request.headers).get('X-Requested-With'), 'XMLHttpRequest');
-    calls.push({method, path: url.pathname, body: request.data});
+    calls.push({method, path: url.pathname, body: request.data, search: url.search});
     const profile = {urlname: creator, id: 19, followings: {actively: state.following, passively: state.passive}};
     const post = {id: 83, key: article, name: 'みどりの記事', isLiked: state.liked, user: profile};
     const listEntry = {key: magazine, name: 'スキの記録', is_added: state.added};
@@ -78,6 +79,7 @@ function harness(options = {}) {
     let status = 200;
     if (method === 'GET') {
       assert.ok(paths[url.pathname], method + ' ' + url.pathname);
+      status = options.readStatus?.(url) ?? 200;
       data = paths[url.pathname]();
       options.afterRead?.(url, state, localStorage, sessionStorage);
     } else {
@@ -98,7 +100,7 @@ function harness(options = {}) {
   }
   const grant = options.legacy ? {GM_xmlhttpRequest: note} : {GM: {xmlHttpRequest: note}};
   vm.runInNewContext(script, {
-    window, self: window, top: window, location: page, localStorage, sessionStorage,
+    window, self: window, top: window, location: page, localStorage, sessionStorage, InsightOwnerHandoff: options.handoff,
     URL, URLSearchParams, Headers, AbortController, AbortSignal, fetch, console, crypto: globalThis.crypto,
     setTimeout: (fn, delay) => setTimeout(fn, delay < 5000 ? 0 : delay), clearTimeout, ...grant,
   });
@@ -202,7 +204,7 @@ test('messages from other origins or windows cannot initiate requests', async ()
 
 test('installation detection has no session or article side effects', async () => {
   const h = harness({state: {member: '', noteUser: ''}});
-  assert.deepEqual((await h.run('probe')).result, {installed: true});
+  assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.1.0'});
   assert.equal(h.sessionChecks(), 0);
   assert.deepEqual(h.calls, []);
 });
@@ -249,7 +251,7 @@ test('creator and article actions accept the alternative note response envelopes
 test('query and hash member routes load the bridge, unrelated Pages documents do not', async () => {
   for (const path of ['', '?tab=insight', '#member', 'index.html?tab=insight#member']) {
     const h = harness({path});
-    assert.deepEqual((await h.run('probe')).result, {installed: true});
+    assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.1.0'});
   }
   for (const path of ['boost-app/', 'notification-connection.html', '/another-project/']) {
     assert.equal(harness({path}).listeners.length, 0);
@@ -296,4 +298,125 @@ test('an empty intermediate page does not hide later public articles', async () 
     articles: [{key: article, title: 'みどりの記事'}], hasMore: false,
   });
   assert.deepEqual(pages, [1, 2, 3]);
+});
+
+test('keeps editable destinations without membership flags and ignores unscoped membership flags', async () => {
+  const second = 'm000000000002', blocked = 'm000000000003';
+  const h = harness({envelope(url, data, state) {
+    if (url.pathname === '/api/v1/my/magazines') {
+      return {data: {magazines: url.searchParams.has('note_key')
+        ? [{key: second, name: '共同編集', included: true}, {key: blocked, can_edit: false}]
+        : [{key: magazine, title: '自分のマガジン', is_added: true}, {key: blocked}]}};
+    }
+    if (url.pathname === '/api/v3/notes/' + article && state.added) {
+      return {data: {...data, belongingMagazineKeys: [magazine, second]}};
+    }
+    return {data};
+  }});
+  assert.deepEqual((await h.run('magazines', {article})).result.magazines, [
+    {key: magazine, title: '自分のマガジン'}, {key: second, title: '共同編集', added: true},
+  ]);
+  assert.deepEqual((await h.run('add', {article, magazine})).result, {already: false});
+  assert.deepEqual((await h.run('add', {article, magazine})).result, {already: true});
+  assert.equal(h.writes().length, 1);
+});
+
+test('falls back to the base list when the article-scoped and editable queries are unsupported', async () => {
+  const h = harness({readStatus(url) { if (url.pathname === '/api/v1/my/magazines' && url.search) return 404; }});
+  assert.deepEqual((await h.run('magazines', {article})).result.magazines, [{key: magazine, title: 'スキの記録'}]);
+  assert.ok(h.calls.some(call => call.path === '/api/v1/my/magazines' && !call.search));
+  assert.deepEqual((await h.run('add', {article, magazine})).result, {already: false, verified: false});
+  assert.equal(h.writes().length, 1);
+});
+
+test('reports a duplicate only for a confirmed conflict and never resends the POST', async () => {
+  for (const [message, duplicate] of [['already_added', true], ['invalid note_id', false]]) {
+    const h = harness({writeStatus: 422, envelope(url, data) {
+      return url.pathname.startsWith('/api/v1/our/') ? {error: {code: message}} : {data};
+    }});
+    const result = await h.run('add', {article, magazine});
+    assert.equal(result.ok, duplicate);
+    if (duplicate) assert.deepEqual(result.result, {already: true});
+    else assert.match(result.error, /422/);
+    assert.equal(h.writes().length, 1);
+  }
+});
+
+test('accepts a matching added receipt while stale membership remains unverified', async () => {
+  for (const receivedKey of [magazine, 'm000000000002']) {
+    const h = harness({skipVerification: true, envelope(url, data) {
+      return url.pathname.startsWith('/api/v1/our/')
+        ? {data: {magazine_key: receivedKey, note_key: article, is_added: true}} : {data};
+    }});
+    const result = await h.run('add', {article, magazine});
+    assert.deepEqual(result.result, receivedKey === magazine ? {already: false} : {already: false, verified: false});
+    assert.equal(h.writes().length, 1);
+  }
+});
+
+test('returns HTTPS thumbnails for each verified article and strips unsafe image values', async () => {
+  const image = 'https://assets.st-note.com/production/uploads/images/sample.png?width=300';
+  const unsafe = 'https://password@images.example.org/path.png';
+  const h = harness({state: {noteUser: ''}, envelope(url, data) {
+    if (!url.pathname.endsWith('/contents')) return {data};
+    const make = key => ({key, user: {urlname: creator}});
+    return {data: {contents: [
+      {...make(article), eyecatch: {url: image}},
+      {content: {note: make('n000000000002')}, thumbnail_url: image},
+      {...make('n000000000003'), eyecatchUrl: 'javascript:alert(1)', thumbnail: unsafe, imageUrl: 'http://plain.example/test'},
+    ], isLastPage: true}};
+  }});
+  const result = await h.run('articles', {creator});
+  assert.deepEqual(result.result.articles.map(row => row.thumbnail), [image, image, undefined]);
+  assert.equal(h.calls.length, 1);
+  assert.deepEqual(h.writes(), []);
+});
+
+test('offers first-party auth on a preflight session failure only', async () => {
+  const own = harness({readStatus(url) { if (url.pathname === '/api/v2/current_user') return 401; }});
+  assert.equal((await own.run('add', {article, magazine})).code, 'NOTE_FIRST_PARTY_REQUIRED');
+  assert.deepEqual(own.writes(), []);
+  const refused = harness({writeStatus: 403});
+  const response = await refused.run('add', {article, magazine});
+  assert.equal(response.ok, false);
+  assert.equal(response.code, undefined);
+  assert.equal(refused.writes().length, 1);
+});
+
+test('first-party note transport is limited to the dedicated URL and rechecks owner authorization before writing', async () => {
+  const link = 'https://note.com/?insight_owner_handoff=90f45892-0c14-4a16-87b1-9d40063c2920';
+  for (const path of ['https://note.com/', link + '#extra', link + '&another=yes', link.replace('90f45892', 'bad')]) {
+    let installed = false;
+    harness({path, handoff: {install() { installed = true; }}});
+    assert.equal(installed, false);
+  }
+  let bridge, added = false, account = 'ss_yr';
+  const calls = [];
+  const h = harness({path: link, handoff: {install(api) { bridge = api; }}, nativeFetch(raw, init) {
+    const url = new URL(raw);
+    assert.equal(init.credentials, 'same-origin');
+    assert.equal(init.redirect, 'error');
+    calls.push([init.method, url.pathname]);
+    if (init.method === 'POST') {
+      assert.equal(url.pathname, '/api/v1/our/magazines/' + magazine + '/notes');
+      assert.deepEqual(JSON.parse(init.body), {note_id: 83, note_key: article});
+      added = true;
+      return Response.json({data: {}});
+    }
+    if (url.pathname === '/api/v2/current_user') return Response.json({data: {urlname: account}});
+    if (url.pathname === '/api/v1/my/magazines') return Response.json({data: {magazines: [{key: magazine, title: '追加先'}]}});
+    if (url.pathname === '/api/v3/notes/' + article) return Response.json({data: {key: article, id: 83, belonging_magazine_keys: added ? [magazine] : []}});
+    assert.fail('Unexpected first-party request ' + url);
+  }});
+  assert.ok(bridge);
+  assert.equal(h.listeners.length, 0);
+  await assert.rejects(bridge.act({action: 'add', article, magazine}, null, () => {}, () => { throw Error('source expired'); }), /source expired/);
+  assert.equal(calls.filter(([method]) => method === 'POST').length, 0);
+  await assert.rejects(bridge.act({action: 'add', article, magazine}, null, () => {}, () => { account = 'other'; }), /ss_yr/);
+  assert.equal(calls.filter(([method]) => method === 'POST').length, 0);
+  account = 'ss_yr';
+  const result = await bridge.act({action: 'add', article, magazine}, null, () => {}, () => {});
+  assert.deepEqual(structuredClone(result), {already: false});
+  assert.equal(calls.filter(([method]) => method === 'POST').length, 1);
+  assert.equal(h.calls.length, 0);
 });
