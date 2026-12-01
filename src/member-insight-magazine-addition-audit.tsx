@@ -1,3 +1,4 @@
+import { OwnerNoteActions } from "./owner-note-actions";
 import { useEffect, useRef, useState } from "react";
 import { INSIGHT_TOKEN_KEY } from "./insight-account-store";
 import "./member-insight-magazine-addition-audit.css";
@@ -100,7 +101,7 @@ export function MemberInsightMagazineAdditionAudit({ magazineKey, selectedDay }:
       {error ? <p role="alert" className="mimag-audit-error">{error}</p> : null}
       {checkedDay ? <>
         <strong className="mimag-audit-count">{checkedDay.replaceAll("-", "/")} の追加通知：{events.length}件{partial ? "（取得範囲内）" : ""}</strong>
-        {events.length ? <ul>{events.map(r => <li key={noticeIdentity(r)}><time>{jstTime(r.occurred_at || r.captured_at)}</time><b>{String(r.actor_name || "投稿者不明")}</b><span>{String(r.raw_text || "追加通知")}</span>{r.target_url ? <a href={String(r.target_url)} target="_blank" rel="noreferrer">マガジン ↗</a> : null}</li>)}</ul> : <p>この日の該当マガジンの追加通知は、保存済み履歴内で確認できませんでした。</p>}
+        {events.length ? <ul>{events.map(r => <li key={noticeIdentity(r)}><time>{jstTime(r.occurred_at || r.captured_at)}</time><b>{String(r.actor_name || "投稿者不明")}</b><span>{String(r.raw_text || "追加通知")}</span>{r.target_url ? <a href={String(r.target_url)} target="_blank" rel="noreferrer">マガジン ↗</a> : null}<OwnerNoteActions creator={r.actor_url} creatorName={r.actor_name} article={r.article_url || r.meta?.article_url || r.meta?.article_key} articleTitle={r.article_title || r.meta?.article_title} /></li>)}</ul> : <p>この日の該当マガジンの追加通知は、保存済み履歴内で確認できませんでした。</p>}
         <p className="mimag-audit-warning">表示時刻は追加を知らせた通知の発生時刻です。複数人・複数記事が1件にまとまるため、個別記事の追加時刻や1日1件ルール違反を確定するものではありません。取得できない期間は含まれません。</p>
       </> : null}
     </div>
