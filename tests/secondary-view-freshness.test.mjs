@@ -32,6 +32,7 @@ async function fixture(t, file, component, props, handler, saved = {}) {
   if (typeof saved === 'function') saved(savedViewExports);
   const dependencies = {
     react: React, 'react/jsx-runtime': jsx,
+    './owner-note-actions': { OwnerNoteActions: () => null },
     './creator-avatar': { CreatorAvatar: () => React.createElement('span'), creatorNoteId: row => row?.urlname || '' },
     './insight-account-store': { INSIGHT_TOKEN_KEY: 'fixture-token', currentStoredInsightAccount: () => ({ noteId: 'tester' }), readStoredInsightAccounts: () => [{ noteId: 'tester', memberToken: 'session-a' }] },
     './insight-release': { CURRENT_DM_VERSION: '1.4.10', fetchInsightRelease: async () => ({ dmVersion: '1.4.10' }), versionDiffers: () => false },
