@@ -20,6 +20,7 @@ async function fixture(t,{tab='likes',respond}={}){
   const account=()=>h.w.localStorage.getItem('token')==='b'?'second':'tester';
   const dependencies={
     './insight-account-store':{INSIGHT_TOKEN_KEY:'token',currentStoredInsightAccount:()=>({noteId:account(),memberToken:'fixture',status:'active'}),setAccessIntent:()=>{}},
+    './owner-note-actions': { OwnerNoteActions: () => null },
     './creator-avatar':{CreatorAvatar:()=>null,creatorImage:()=>null},
     './member-insight-dm':{MemberInsightDm:()=>null},
     './member-insight-magazines':{MemberInsightMagazines:()=>null},
