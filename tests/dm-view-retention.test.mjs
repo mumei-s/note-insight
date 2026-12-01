@@ -88,3 +88,14 @@ test('手動本文確認の失敗をfresh成功として再利用せず次の確
  const h=await fixture(t,{count:1});await h.renderDm();await h.open();h.update({failMessages:true});await h.click([...h.w.document.querySelectorAll('button')].find(button=>button.textContent==='保存先を再確認'));await settle();assert.match(h.text(),/BODY_UNAVAILABLE/);assert.match(h.text(),/保存済み本文/);
  h.update({failMessages:false,body:'再試行後の本文'});await h.poll();assert.equal(h.count('person_messages'),3);assert.match(h.text(),/再試行後の本文/);assert.doesNotMatch(h.text(),/BODY_UNAVAILABLE/);
 });
+
+test('DM履歴を閉じると会話をしまい、同じ一覧へ開き直せる',async t=>{
+ const h=await fixture(t,{count:1});await h.renderDm();const panel=h.w.document.querySelector('.midm-history-panel');
+ await h.click(panel.querySelector('summary'));await h.open();await settle();
+ assert.equal(panel.open,true);assert.ok(panel.querySelector('.midm-person-view'));
+ await h.click(panel.querySelector('.midm-history-close'));
+ assert.equal(panel.open,false);assert.equal(panel.querySelector('.midm-person-view'),null);
+ assert.equal(h.w.document.activeElement,panel.querySelector('summary'));
+ await h.click(panel.querySelector('summary'));assert.equal(panel.open,true);
+ assert.ok(panel.querySelector('.midm-threads').textContent.includes('選択した相手'));
+});
