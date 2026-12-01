@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.01.1",
+  "appVersion": "2026.12.01.2",
   "notificationVersion": "3.6.69",
   "dashboardVersion": "1.7.9",
   "releasedAt": "2026-12-01",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ログイン中のアカウントに応じて、履歴・検索結果から記事とクリエイターを選んで操作できるようになりました。",
+  "note": "運営用のスキ・マガジン追加で、履歴や検索結果から相手の公開記事一覧を直接開けるようになりました。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }
