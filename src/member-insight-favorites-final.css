@@ -4,4 +4,9 @@
 
 .miff-article-pager{display:flex;align-items:center;justify-content:space-between;gap:6px}.miff-article-pager button{min-height:38px;padding:6px 8px;border:1px solid #39546c;border-radius:8px;background:#102131;color:#b7ecff;font-size:11px}.miff-article-pager button:disabled{opacity:.45}.miff-article-pager span{font-size:11px;color:#aab9c8;white-space:nowrap}
 
-.miff-articles article > .insight-owner-actions { grid-column: 1 / -1; }
+/* The same preview is an article opener for the owner and a note link for other readers. */
+.miff .miff-articles article>.miff-article-preview{display:grid;grid-template-columns:72px minmax(0,1fr);align-items:center;justify-items:stretch;gap:8px;width:100%;height:auto;padding:0;border:0;background:none;color:#eff7ff;text-align:left;text-decoration:none}
+.miff .miff-articles article>.miff-article-preview>.miff-article-copy{display:grid;gap:3px;width:auto;height:auto;min-width:0;background:transparent;border-radius:0}
+.miff-articles .miff-article-placeholder{width:72px;height:48px;border-radius:7px;background:#142536}
+.miff .miff-person>button.insight-owner-avatar-trigger,.miff .miff-person>.insight-owner-avatar-trigger>:first-child{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;background:#173044}
+@media(max-width:620px){.miff .miff-articles article>.miff-article-preview{grid-template-columns:64px minmax(0,1fr)}.miff-articles .miff-article-placeholder{width:64px;height:44px}}
