@@ -8,6 +8,10 @@ import { MemberInsightMagazineAdditionAudit } from "./member-insight-magazine-ad
 import "./member-insight-magazines.css";
 
 type Row = Record<string, any>;
+function creatorProfile(person?:Row) {
+  const id=creatorNoteId(person);
+  return id ? "https://note.com/"+id : undefined;
+}
 type SearchState = { day: string; query: string; rows: Row[]; searched: boolean; busy: boolean; error: string; signature: string; total?: number };
 const blank = (): SearchState => ({ day: "", query: "", rows: [], searched: false, busy: false, error: "", signature: "" });
 const keyOf = (r: Row) => String(r.key || r.magazineKey || r.magazine_key || String(r.url || "").match(/\/m\/([^/?#]+)/)?.[1] || r.url || "");
@@ -176,19 +180,33 @@ export function MemberInsightMagazines({ revision, accountKey, history, search, 
     {refreshed ? <p className="miu-source">最終同期 {date(refreshed)}</p> : null}{loadError ? <p className="miu-error">{loadError}</p> : null}
     {loading && !rows.length&&!savedDisplay ? <div className="miu-load-scene"><b>マガジンを確認中</b><i /></div> : visible.length ? <div className="miu-mag-grid">{visible.map((r, index) => {
       const key = keyOf(r), state = states[key] || blank(), expanded = open === key, members = Array.isArray(r.members) ? r.members : [], owner = r.owner || {}, panelId = `${id}-magazine-${index}`;
+      const ownerProfile=creatorProfile(owner);
       const list: Row[] = state.searched ? state.rows : (r.recentArticles || []).slice(0, 12);
       return <article key={key} data-magazine-key={key}><div><b>{r.title || "共同マガジン"}</b>{r.description ? <small>{r.description}</small> : null}</div>
-        <a className="mimag-owner" href={owner.profileUrl || (creatorNoteId(owner) ? `https://note.com/${creatorNoteId(owner)}` : undefined)} target="_blank" rel="noreferrer"><CreatorAvatar person={owner} name={owner.nickname || owner.urlname || "オーナー"} className="miu-avatar" /><span><small>{r.relation === "owner" ? "自分がオーナー" : "オーナー"}</small><b>{owner.nickname || owner.urlname || "オーナー不明"}</b></span></a>
-        <OwnerNoteActions creator={owner.profileUrl || creatorNoteId(owner)} creatorName={owner.nickname} />
+        <div className="mimag-owner"><OwnerNoteActions creator={ownerProfile} creatorName={owner.nickname || owner.urlname} fallbackHref={ownerProfile}>
+          <CreatorAvatar person={owner} name={owner.nickname || owner.urlname || "オーナー"} className="miu-avatar" />
+        </OwnerNoteActions><span><small>{r.relation === "owner" ? "自分がオーナー" : "オーナー"}</small><a href={ownerProfile} target="_blank" rel="noreferrer"><b>{owner.nickname || owner.urlname || "オーナー不明"}</b></a></span></div>
         <div className="miu-mag-stats"><span><b>{number(r.memberCount ?? members.length)}</b><small>参加人数</small></span><span><b>{number(r.followerCount)}</b><small>フォロワー</small></span><span><b>{number(r.noteCount)}</b><small>記事数</small></span></div>
-        {members.length ? <div className="miu-member-faces" aria-label="参加クリエイター">{members.slice(0, 8).map((m: Row, i: number) => <div className="mimag-member-row" key={m.id || m.urlname || i}><a href={m.profileUrl || (creatorNoteId(m) ? `https://note.com/${creatorNoteId(m)}` : undefined)} target="_blank" rel="noreferrer" title={m.nickname || m.urlname}><CreatorAvatar person={m} name={m.nickname || m.urlname} className="miu-avatar" /></a><OwnerNoteActions creator={m.profileUrl || creatorNoteId(m)} creatorName={m.nickname} /></div>)}</div> : null}
+        {members.length ? <div className="miu-member-faces" aria-label="参加クリエイター">{members.slice(0, 8).map((m: Row, i: number) => {
+          const profile=creatorProfile(m),name=m.nickname || m.urlname;
+          return <div className="mimag-member-row" key={m.id || m.urlname || i}><OwnerNoteActions creator={profile} creatorName={name} fallbackHref={profile}>
+            <CreatorAvatar person={m} name={name} className="miu-avatar" />
+          </OwnerNoteActions>{name && <a className="mimag-member-name" href={profile} target="_blank" rel="noreferrer" title={name}>{name}</a>}</div>;
+        })}</div> : null}
         <div className="miu-mag-actions"><button className={expanded ? "active" : ""} aria-expanded={expanded} aria-controls={panelId} onClick={() => toggle(key)}>{expanded ? "検索を閉じる ↑" : "記事検索 ↓"}</button><a href={r.url} target="_blank" rel="noreferrer">noteで開く ↗</a></div>
         {expanded ? <div id={panelId} className="miu-mag-search"><div className="miu-calendar-tools"><label><span>投稿日</span><input type="date" value={state.day} onChange={e => { const value = e.target.value; patch(key, { day: value }); void searchArticles(r, value, state.query); }} /></label><input value={state.query} onChange={e => patch(key, { query: e.target.value })} onKeyDown={e => { if (e.key === "Enter") void searchArticles(r, state.day, state.query); }} placeholder="記事タイトル・投稿者" aria-label="記事タイトル・投稿者" /><button disabled={state.busy} onClick={() => void searchArticles(r, state.day, state.query)}>{state.busy ? "検索中…" : "検索"}</button>{state.busy ? <button onClick={stop}>中止</button> : null}</div>
           {state.busy ? <SearchProgress key={state.signature} count={list.length} /> : <p className="mimag-result-status" role="status">{state.searched ? `検索結果 ${number(list.length)}件${state.total && state.total > list.length ? ` / ${number(state.total)}件` : ""}` : `最近の記事 ${number(list.length)}件`}<small>{state.searched ? "このマガジン内の検索結果" : "日付を選ぶと自動検索"}</small></p>}
           {state.error ? <p className="miu-error" role="status">{state.error}</p> : null}
           <p className="mimag-result-date-help">ここは記事の公開日で検索しています。マガジンへの追加日を調べる場合は下の「追加した日を確認する」を開いてください。</p>
            <MemberInsightMagazineAdditionAudit magazineKey={key} selectedDay={state.day} />
-           <div className="miu-mag-articles">{list.map(a => <div className="mimag-article-row" key={a.key || a.url}><a href={a.url} target="_blank" rel="noreferrer"><time title="記事の公開日">公開 {date(a.publishAt || a.publish_at)}</time><b>{a.title}</b><span className="mimag-author"><CreatorAvatar person={a.author} name={a.author?.nickname || a.author?.urlname} className="miu-avatar" /><small>{a.author?.nickname || a.author?.urlname || "投稿者"}</small></span></a><OwnerNoteActions creator={a.author?.profileUrl || creatorNoteId(a.author)} creatorName={a.author?.nickname} article={a.url || a.key} articleTitle={a.title} /></div>)}</div>
+           <div className="miu-mag-articles">{list.map(a => {
+             const profile=creatorProfile(a.author),name=a.author?.nickname || a.author?.urlname || "投稿者";
+             return <div className="mimag-article-row" key={a.key || a.url}><a href={a.url} target="_blank" rel="noreferrer"><time title="記事の公開日">公開 {date(a.publishAt || a.publish_at)}</time><b>{a.title}</b></a>
+               <div className="mimag-author"><OwnerNoteActions creator={profile} creatorName={name} article={a.url || a.key} articleTitle={a.title} fallbackHref={profile}>
+                 <CreatorAvatar person={a.author} name={name} className="miu-avatar" />
+               </OwnerNoteActions><a href={profile} target="_blank" rel="noreferrer"><small>{name}</small></a></div>
+             </div>;
+           })}</div>
           {!state.busy && !state.error && !list.length ? <p className="miu-source">指定した公開日の記事は見つかりませんでした。追加日での判定は通知記録で確認してください。</p> : null}
         </div> : null}
       </article>;
