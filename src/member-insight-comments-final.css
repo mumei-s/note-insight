@@ -56,3 +56,5 @@
  .micf-head>strong{grid-column:2;grid-row:1;white-space:nowrap}
  .micf-head h2,.micf-head p{grid-column:1/-1}
 }
+
+.micf-event-list > article > .insight-owner-actions { grid-column: 1 / -1; }
