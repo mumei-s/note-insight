@@ -27,6 +27,16 @@ async function verify() {
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'insight-native-notice-'));
   const publicDir = path.resolve('public');
   const wrapper = 'note-insight-notification-v3.user.js';
+  const productionGuardUrl = 'https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-notifications/install/' + wrapper;
+  const guardedPath = 'guard/' + wrapper;
+  const { notificationInstallResponse } = await import('../supabase/functions/insight-notifications/install.ts');
+  const installer = 'notification-browser-install.html';
+  const installerHtml = await fs.readFile(path.join(publicDir, installer), 'utf8');
+  const popupRecovery = process.argv.includes('--popup');
+  if (!popupRecovery) {
+    assert.equal(installerHtml.split(productionGuardUrl).length - 1, 1,
+      'the installer must configure the production guard URL exactly once');
+  }
   const release = JSON.parse(await fs.readFile(path.join(publicDir, 'insight-release.json'), 'utf8'));
   const productionSource = await fs.readFile(path.join(publicDir, wrapper), 'utf8');
   const headerValue = key => productionSource.match(new RegExp('^//\\s*@' + key + '\\s+(.+)$', 'm'))[1].trim();
@@ -42,9 +52,10 @@ async function verify() {
     '// @version ' + fixtureVersion, '// @match https://fixture.invalid/*', '// @grant none',
     '// @updateURL ' + local + 'fixture.meta.js', '// @downloadURL ' + local + 'fixture.user.js',
     '// ==/UserScript==', 'void 0;'].join('\n');
-  const files = new Set(['notification-browser-install.html', 'insight-update-return.js', 'insight-browser-guide.js', 'insight-release.json', wrapper]);
+  const files = new Set([installer, 'insight-update-return.js', 'insight-browser-guide.js', 'insight-release.json', wrapper]);
   const types = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json' };
   let checkedWrapperFetches = 0;
+  let guardedFetches = 0;
   const rawDocumentRequests = [];
   const server = http.createServer(async (req, res) => {
     const name = new URL(req.url, 'http://localhost').pathname.replace(/^\/note-insight\//, '');
@@ -52,17 +63,33 @@ async function verify() {
       if (name === 'fixture.meta.js' && fixtureVersion !== previousVersion) resolveManualCheck();
       return res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' }).end(inertSource());
     }
+    const navigation = req.headers['sec-fetch-mode'] === 'navigate' || req.headers['sec-fetch-dest'] === 'document' ||
+      /\btext\/html\b/i.test(req.headers.accept || '');
+    if (name === guardedPath) {
+      const decision = notificationInstallResponse(new Request(productionGuardUrl, { method: req.method, headers: req.headers }));
+      assert.ok(decision, 'the deployed guard must handle this URL');
+      const headers = Object.fromEntries(decision.headers);
+      if (decision.status === 307) {
+        assert.equal(headers.location, 'https://mumei-s.github.io/note-insight/' + wrapper);
+        headers.location = local + wrapper;
+        if (req.method === 'GET') guardedFetches++;
+      } else if (!navigation) {
+        console.error('Unclaimed manager fetch', decision.status, req.headers['sec-fetch-dest'], req.headers['sec-fetch-mode'], req.headers.accept);
+      }
+      return res.writeHead(decision.status, headers).end();
+    }
     if (name === wrapper) {
       // The manager can fetch the source, but this fixture never serves a raw
       // userscript as a document. Direct navigation cannot pass as an update.
-      if (req.headers['sec-fetch-dest'] === 'document') {
+      if (navigation) {
         rawDocumentRequests.push(req.url);
         return res.writeHead(406).end('Use the installation confirmation.');
       }
-      checkedWrapperFetches++;
+      if (req.method === 'GET') checkedWrapperFetches++;
     }
     if (!files.has(name)) return res.writeHead(404).end();
     res.setHeader('Content-Type', types[path.extname(name)] + '; charset=utf-8');
+    if (name === installer) return res.end(installerHtml.replace(productionGuardUrl, local + guardedPath));
     res.end(await fs.readFile(path.join(publicDir, name)));
   });
   let browser;
@@ -97,7 +124,7 @@ async function verify() {
     });
     const old = await waitForConfirmation(browser, origin, name, previousVersion, 'Install');
     await Promise.all([old.tab.waitForEvent('close', { timeout: 5000 }).catch(() => {}), old.action.click()]);
-    if (process.argv.includes('--popup')) {
+    if (popupRecovery) {
       const site = await browser.newPage();
       await site.goto(local + 'notification-browser-install.html', { waitUntil: 'domcontentloaded' });
       await site.bringToFront();
@@ -162,8 +189,9 @@ async function verify() {
     const action = page.locator('#verifiedUpdateAction');
     await action.waitFor({ state: 'visible' });
     assert.equal(await action.getAttribute('download'), null);
+    assert.ok([null, '', '_self'].includes(await action.getAttribute('target')), 'the guarded update opens in the same tab');
     const source = new URL(wrapper, page.url()).href;
-    assert.equal(await action.getAttribute('href'), 'https://www.tampermonkey.net/script_installation.php#url=' + source);
+    assert.equal(await action.getAttribute('href'), local + guardedPath);
     browser.on('request', request => {
       if (request.isNavigationRequest() && request.resourceType() === 'document' && request.url() === source) {
         rawDocumentRequests.push(request.url());
@@ -174,8 +202,9 @@ async function verify() {
     // production code uninstalled and discard the entire profile below.
     await waitForConfirmation(browser, origin, name, release.notificationVersion, 'Update');
     assert.deepEqual(rawDocumentRequests, [], 'no tab requested the raw notification source');
-    assert.ok(checkedWrapperFetches > 0, 'the manager fetched the notification source');
-    console.log('Native Tampermonkey Update confirmation for v' + release.notificationVersion + '; no raw script document opened');
+    assert.ok(guardedFetches > 0, 'the manager fetched the guarded URL');
+    assert.ok(checkedWrapperFetches > 0, 'the manager followed the guard redirect to the canonical source');
+    console.log('Native Tampermonkey Update confirmation for v' + release.notificationVersion + ' from the same-tab guard; no raw script document opened');
   } finally {
     if (browser) await browser.close();
     server.closeAllConnections();

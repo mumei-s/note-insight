@@ -7,8 +7,7 @@ const { chromium, firefox, webkit, devices } = require('playwright-core');
 
 const root = 'https://mumei-s.github.io/note-insight/';
 const wrapper = 'note-insight-notification-v3.user.js';
-const managerPage = 'https://www.tampermonkey.net/script_installation.php';
-const managerHandoff = managerPage + '#url=' + root + wrapper;
+const guardedScript = 'https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-notifications/install/' + wrapper;
 const files = new Set([wrapper, 'notification-browser-install.html', 'insight-update-return.js', 'insight-browser-guide.js', 'insight-release.json']);
 const back = root + '?insightMode=notifications&insightTab=notifications&notificationAccount=tester#dashboard';
 const installer = root + 'notification-browser-install.html?notificationAccount=tester&return=' + encodeURIComponent(back);
@@ -42,11 +41,31 @@ const routes = {
   ],
 };
 
+async function checkUnclaimedEdgeClick(page, link, documents) {
+  assert.equal(await link.evaluate(anchor => anchor.href), guardedScript);
+  assert.ok(['', '_self'].includes(await link.evaluate(anchor => anchor.target)));
+  assert.equal(await link.getAttribute('download'), null);
+  const before = documents.length;
+  const [response] = await Promise.all([
+    page.waitForResponse(response => response.url() === guardedScript && response.request().isNavigationRequest()),
+    link.click(),
+  ]);
+  assert.equal(response.status(), 204);
+  assert.equal(response.request().frame(), page.mainFrame());
+  assert.deepEqual(documents.slice(before), [guardedScript]);
+  assert.equal(page.url(), installer);
+  assert.equal(page.context().pages().length, 1);
+  assert.equal(await page.locator('#easyStatus').isVisible(), true);
+  assert.doesNotMatch(await page.locator('body').innerText(), /\/\/ ==UserScript==/);
+  assert.doesNotMatch(await page.locator('#easyStatus').innerText(), /最新版.*の起動を確認しました/);
+  assert.equal(await page.locator('#verifyResult.ok').count(), 0);
+}
+
 async function checkProfile(browser, route, options, latest, surface) {
   const context = await browser.newContext(options);
   const supported = !route.endsWith('-other') && surface !== 'standalone';
   const stale = '1.0.0';
-  const scriptDocuments = [];
+  const documents = [];
   let releaseReads = 0;
   try {
     if (surface === 'standalone') {
@@ -61,13 +80,11 @@ async function checkProfile(browser, route, options, latest, surface) {
     }
     await context.route('**/*', async request => {
       const url = new URL(request.request().url());
-      if (request.request().isNavigationRequest() && url.pathname.endsWith('.user.js')) {
-        scriptDocuments.push(url.href);
-      }
-      if (url.origin + url.pathname === managerPage) {
-        // No extension is installed in this matrix. Simulate the manager
-        // failing to claim the handoff without granting it a success signal.
-        return request.fulfill({ contentType: 'text/html', body: '<title>Script Installation</title>' });
+      if (request.request().isNavigationRequest()) documents.push(url.href);
+      if (url.href === guardedScript) {
+        // Model the guarded server response when no manager claims the navigation.
+        assert.equal(request.request().resourceType(), 'document');
+        return request.fulfill({ status: 204 });
       }
       const asset = url.href.startsWith(root) ? url.pathname.slice('/note-insight/'.length) : null;
       if (asset === '') return request.fulfill({ contentType: 'text/html', body: '<title>INSIGHT</title>' });
@@ -92,15 +109,23 @@ async function checkProfile(browser, route, options, latest, surface) {
       assert.equal(context.pages().length, 1);
       assert.equal(page.url(), installer);
       assert.match(await page.locator('.ibg-handoff').innerText(), /Edge|Safari|Firefox/);
-      assert.deepEqual(scriptDocuments, []);
+      assert.deepEqual(documents, [installer]);
       return;
     }
 
-    const expected = route === 'android-edge' ? managerHandoff : root + wrapper;
+    const edgeAndroid = route === 'android-edge';
+    const expected = edgeAndroid ? guardedScript : root + wrapper;
     assert.equal(await page.locator('#easyInstall').evaluate(link => link.href), expected);
     assert.equal(await page.locator('#easyInstall').getAttribute('download'), null);
     assert.equal(guide.manager, route.endsWith('safari') ? 'userscripts' : 'tampermonkey');
     if (route.endsWith('safari')) assert.match(guide.instruction, /Userscripts/);
+
+    if (edgeAndroid) {
+      await checkUnclaimedEdgeClick(page, page.locator('#easyInstall'), documents);
+      await page.locator('#expertHelp > summary').click();
+      await checkUnclaimedEdgeClick(page, page.locator('#install'), documents);
+      assert.equal(await page.locator('html').getAttribute('data-mumei-notification-live-version'), null);
+    }
 
     const publish = version => page.evaluate(reported => {
       document.documentElement.setAttribute('data-mumei-notification-live-version', reported);
@@ -122,11 +147,11 @@ async function checkProfile(browser, route, options, latest, surface) {
       assert.equal(context.pages().length, 1);
       assert.equal(page.url(), installer);
     }
-    const [popup] = await Promise.all([context.waitForEvent('page'), update.click()]);
-    await popup.waitForURL(expected, { waitUntil: 'domcontentloaded' });
-    if (route === 'android-edge') {
-      assert.equal(await popup.title(), 'Script Installation');
-      assert.deepEqual(scriptDocuments, [], 'the uncaptured handoff never opened a plaintext script document');
+    if (edgeAndroid) {
+      await checkUnclaimedEdgeClick(page, update, documents);
+    } else {
+      const [popup] = await Promise.all([context.waitForEvent('page'), update.click()]);
+      await popup.waitForURL(expected, { waitUntil: 'domcontentloaded' });
     }
     assert.ok(await page.evaluate(key => Boolean(sessionStorage.getItem(key)), pending));
     assert.equal(page.url(), installer);

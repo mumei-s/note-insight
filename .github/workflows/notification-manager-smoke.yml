@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/notification-manager-smoke.yml'
       - 'tests/native-notification-confirmation.cjs'
+      - 'supabase/functions/insight-notifications/install.ts'
       - 'public/notification-browser-install.html'
       - 'public/insight-browser-guide.js'
       - 'public/note-insight-notification-v3.user.js'

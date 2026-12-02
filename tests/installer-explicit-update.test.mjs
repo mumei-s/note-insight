@@ -27,7 +27,7 @@ function fixture(t,{tool='dm',current='3.6.57',manifest=release,fail=false,retur
   w.MumeiInsightBrowserGuide.mount(w.document.getElementById('insightBrowserGuide'),tool);
  }else{
   // Real global script evaluation preserves the existing page's manifest binding.
-  w.eval(shared);
+  w.eval('(()=>{const location=window.__location;'+shared+'})()');
   for(const match of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi))if(match[1].trim())w.eval(match[1]);
  }
  const click=id=>{const node=w.document.getElementById(id);node.addEventListener('click',e=>e.preventDefault(),{once:true});node.click()};
@@ -45,12 +45,22 @@ for(const tool of ['notification','dm'])test(`${tool}: an older installed tool h
  if(tool==='dm'){
   assert.equal(next.origin,new URL(BASE).origin);assert.equal(next.pathname,'/note-insight/notification-update-now.html');assert.equal(next.searchParams.get('tool'),tool);
  }else{
-  const handoff='https://www.tampermonkey.net/script_installation.php#url='+BASE+'note-insight-notification-v3.user.js';
+  const handoff='https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-notifications/install/note-insight-notification-v3.user.js';
   assert.equal(next.href,handoff);
   for(const id of ['easyInstall','install'])assert.equal(h.el(id).href,handoff);
   assert.equal(h.el('managerRecovery').hidden,false);
   assert.ok(!h.el('managerRecovery').querySelector('a[download],a[href*=".user.js"]'));
-  assert.equal(action.target,'_blank');assert.equal(action.hasAttribute('download'),false);
+  for(const id of ['verifiedUpdateAction','easyInstall','install'])assert.equal(h.el(id).target,'_self');
+  assert.equal(action.hasAttribute('download'),false);
+  assert.equal(h.el('managerRecovery').open,false);
+  h.click('verifiedUpdateAction');
+  assert.equal(h.el('managerRecovery').open,false);
+  assert.equal(h.el('edgeUpdateStatus').hidden,false);
+  assert.match(h.el('edgeUpdateStatus').textContent,/最新版の起動をまだ確認できません/);
+  const pending=JSON.parse(h.w.sessionStorage.getItem('mumei-insight-update-pending-v1:notification'));
+  assert.equal(pending.targetVersion,expected);assert.equal(pending.account,'tester');
+  const history=new URL(h.el('openHistory').href);
+  assert.equal(history.searchParams.get('insightMode'),'notifications');assert.equal(history.searchParams.get('notificationAccount'),'tester');
   assert.doesNotMatch(h.el('easyStart').textContent,/ZIP/);
   assert.equal(h.el('recoveryZip').closest('details').open,false);
  }
@@ -60,6 +70,25 @@ for(const tool of ['notification','dm'])test(`${tool}: an older installed tool h
   await settle(()=>status.textContent.includes('未更新'),'subsequent old-page repaint cannot hide the mismatch');
  }
  assert.equal(h.errors.length,0);
+});
+
+test('Android Edge keeps the extension store optional on first install and tracks only the running version',async t=>{
+ const h=fixture(t,{tool:'notification',current:'',page:'notification-browser-install.html'});
+ await settle(()=>h.el('verifiedUpdateAction').textContent.includes(release.notificationVersion),'current release loaded');
+ assert.equal(h.el('easyFirst').hidden,false);
+ assert.equal(h.el('edgeExtensionHelp').open,false);assert.equal(h.el('easyExtension').parentElement,h.el('edgeExtensionHelp'));
+ assert.doesNotMatch(h.el('easyInstall').href,/tampermonkey\.net/);
+ h.click('easyInstall');
+ h.w.dispatchEvent(new h.w.Event('focus'));
+ await wait(200);
+ assert.equal(h.el('easyReady').hidden,true);assert.equal(h.el('edgeUpdateStatus').hidden,false);
+ assert.equal(h.el('managerRecovery').open,false);
+ assert.ok(h.w.sessionStorage.getItem('mumei-insight-update-pending-v1:notification'));
+ h.w.document.documentElement.setAttribute('data-mumei-notification-live-version',release.notificationVersion);
+ h.w.dispatchEvent(new h.w.Event('mumei-insight-tool-ready'));
+ await settle(()=>h.nav.length===1,'new running version confirms and returns to INSIGHT');
+ assert.equal(h.w.sessionStorage.getItem('mumei-insight-update-pending-v1:notification'),null);
+ assert.equal(new URL(h.nav[0]).searchParams.get('notificationAccount'),'tester');
 });
 
 test('legacy notification bookmarks go straight to the installer and preserve the account, return tab and manager',t=>{
