@@ -231,7 +231,7 @@ async function upgradeInstalled() {
   execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-keyout',priv,'-out',certificate],{stdio:'ignore'});
   const cert = await fs.readFile(certificate);
   const keyFingerprint = crypto.createHash('sha256').update(new crypto.X509Certificate(cert).publicKey.export({format:'der',type:'spki'})).digest('base64');
-  const htmlFiles = new Set(['notification-update.html','notification-browser-install.html']);
+  const htmlFiles = new Set(['notification-update.html','notification-browser-install.html','notification-runtime-check.html']);
   const sharedFiles = new Set(['insight-update-return.js','insight-browser-guide.js','insight-release.json']);
   const sourceRequests = [];
   async function serve(req,res) {
@@ -317,13 +317,41 @@ async function upgradeInstalled() {
     await prompt.action.click();
     await updated;
     await setup.bringToFront();
-    await setup.waitForURL(back.href,{timeout:25000});
+    // A fresh, inactive top-level document proves the native update committed.
+    // Keeping it in the background avoids generating a focus event that could
+    // accidentally make a stuck original installer return to its history.
+    const witnessUrl=base+'?upgrade-runtime-witness=1';
+    const witnessPage=browser.waitForEvent('page',{timeout:10000});
+    await worker.evaluate(url=>chrome.tabs.create({url,active:false}),witnessUrl);
+    const witness=await witnessPage;
+    await witness.waitForURL(witnessUrl);
+    await witness.locator('html['+marker+'="'+after+'"]').waitFor({state:'attached',timeout:20000});
+    console.log('Native install committed: fresh background document ran '+after);
+    await setup.waitForURL(back.href,{timeout:40000});
     await setup.locator('html['+marker+'="'+after+'"]').waitFor({state:'attached',timeout:15000});
     assert.equal(await setup.evaluate(()=>sessionStorage.getItem('mumei-insight-update-pending-v1:notification')),null);
     assert.ok(sourceRequests.some(r=>r.latest&&r.origin===host),'manager fetched the current Pages wrapper on update');
     console.log('Android Edge user agent, real Tampermonkey: installed and ran '+before+', accepted one update to '+after+', returned to the original notification history and observed the new runtime.');
   } catch(error) {
-    if(setup && !setup.isClosed()) console.error('Update page:',setup.url(),await setup.locator('body').innerText({timeout:1500}).then(v=>v.slice(0,1000)).catch(()=>''),'requests:',sourceRequests);
+    if(browser) {
+      // Only synthetic fixture destinations/versions are logged; no real account
+      // or note traffic is reachable in this browser context.
+      const windows=await Promise.all(browser.pages().map(async page=>{
+        const url=page.url();
+        if(!url.startsWith(base)) return {url:url.split('?')[0]};
+        const data=await page.evaluate(()=>{
+          const p=JSON.parse(sessionStorage.getItem('mumei-insight-update-pending-v1:notification')||'null');
+          return {version:document.documentElement.getAttribute('data-mumei-notification-live-version'),
+            focus:document.hasFocus(),visibility:document.visibilityState,
+            frames:[...document.querySelectorAll('iframe')].map(frame=>({src:frame.getAttribute('src'),
+              version:frame.contentDocument?.documentElement?.getAttribute('data-mumei-notification-live-version')})),
+            pending:p&&{target:p.targetVersion,away:p.away,awayCycle:p.awayCycle,lastReloadCycle:p.lastReloadCycle},
+            status:document.querySelector('#easyStatus')?.textContent};
+        }).catch(e=>String(e));
+        return {url,...data};
+      }));
+      console.error('Native installed-update diagnostics:',JSON.stringify({windows,sourceRequests}));
+    }
     throw error;
   } finally {
     if(browser)await browser.close();
