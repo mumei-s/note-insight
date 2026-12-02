@@ -22,7 +22,7 @@ async function fixture(t, props, reply = () => ({}), options = {}) {
     assert.equal(init.method,"POST");
     assert.equal(init.headers["X-Insight-Token"],verifiedToken);
     const {op,request,id} = JSON.parse(init.body);
-    if (op === "job") return Response.json({ok:true,...jobs.get(id)});
+    if (op === "job") return Response.json({ok:true,...(options.job?.(jobs.get(id)) ?? jobs.get(id))});
     if (op === "archive") return Response.json({ok:true,result:await options.archive?.(request) ?? null});
     assert.ok(op === "read" || op === "enqueue");
     calls.push({...request,op,id});
@@ -32,7 +32,7 @@ async function fixture(t, props, reply = () => ({}), options = {}) {
       if (request.action === "status" && !result?.states && typeof result?.following !== "boolean") {
         return Response.json({ok:true,result:{following:false,states:(request.articles || []).map(key=>({key,liked:false,added:false}))}});
       }
-      return Response.json({ok:true,result:result || {}});
+      return Response.json({ok:true,result:result ?? null});
     }
     let result = await reply(request);
     if ((!result || !Object.keys(result).length) && !options.explicitWrites && mutations.has(request.action)) {
@@ -733,6 +733,61 @@ test("owned magazines retain their source order and filtered selections submit o
   await h.click(h.button(card,"このマガジンに追加"));
   assert.deepEqual(h.writes().at(-1).changes,[{magazine:first,added:true}]);
   assert.equal(failed.checked,false);
+});
+
+test("a saved selection can finish before a slow catalog without losing its confirmed membership", async t=>{
+  let resolveCatalog;
+  const h=await fixture(t,{article:ownArticle,articleTitle:"先に反映"}, req=>{
+    if(req.action==="magazines") return new Promise(resolve=>{resolveCatalog=resolve});
+    if(req.action==="magazine-batch") return {changes:req.changes.map(c=>({...c,verified:true})),added:true};
+    return {};
+  },{fetch:async(url)=>Response.json({ok:true,rows:String(url).endsWith("insight-member-history")
+    ? [{key:magazineKey,relation:"owner",meNoteId:"ss_yr",title:"保存済み一覧"}] : []})});
+  await h.render();await h.open();const card=h.card("先に反映");
+  await h.click(h.button(card,"マガジン追加"));await h.click(h.checkbox(card,"保存済み一覧"));
+  await h.click(h.button(card,"このマガジンに追加"));
+  await React.act(async()=>{resolveCatalog({magazines:[{key:magazineKey,title:"保存済み一覧",added:false}],added:false});await pause()});
+  assert.equal(h.checkbox(card,"保存済み一覧").closest("label").querySelector(".insight-owner-lamp").dataset.state,"on");
+  assert.equal(h.button(card,"マガジン追加済み").querySelector("i").dataset.state,"on");
+});
+
+test("an unverified batch can recheck memberships from INSIGHT before any retry",async t=>{
+  let reads=0;
+  const h=await fixture(t,{article:ownArticle,articleTitle:"要再確認"},req=>{
+    if(req.action==="magazines") return {magazines:[{key:magazineKey,title:"再確認用",added:++reads>1}]};
+    return {};
+  },{explicitWrites:true});
+  await h.render();await h.open();const card=h.card("要再確認");
+  await h.click(h.button(card,"マガジン追加"));const entry=h.checkbox(card,"再確認用");
+  await h.click(entry);await h.click(h.button(card,"このマガジンに追加"));
+  assert.equal(entry.disabled,true);assert.match(card.textContent,/1件要確認/);
+  await h.click(h.button(card,"追加状況を再確認"));
+  assert.equal(entry.disabled,false);assert.equal(entry.checked,false);
+  assert.equal(entry.closest("label").querySelector(".insight-owner-lamp").dataset.state,"on");
+  assert.equal(h.writes().length,1);
+});
+
+test("a failed queued catalog read leaves waiting and retries inside the open picker",async t=>{
+  let reads=0, report;
+  const polled=new Promise(resolve=>{report=resolve});
+  const h=await fixture(t,{article:ownArticle,articleTitle:"追加先の再読込"},req=>{
+    if (req.action!=="magazines") return {};
+    switch (++reads) {
+      case 1: return null;
+      case 2: return {pending:true};
+      default: return {magazines:[{key:magazineKey,title:"再取得したマガジン",added:false}]};
+    }
+  },{job(job){report();return {...job,status:"failed",error:"連携端末で一覧を取得できませんでした。"};}});
+  await h.render();await h.open();const card=h.card("追加先の再読込");
+  await h.click(h.button(card,"マガジン追加"));
+  assert.match(card.textContent,/一覧を待っています/);
+  await React.act(async()=>{await polled;await pause();});
+  assert.doesNotMatch(card.textContent,/一覧を待っています/);
+  assert.match(card.textContent,/連携端末で一覧を取得できませんでした/);
+  await h.click(h.button(card,"追加状況を再確認"));
+  assert.equal(h.checkbox(card,"再取得したマガジン").disabled,false);
+  assert.doesNotMatch(card.textContent,/連携端末で一覧を取得できませんでした/);
+  assert.equal(h.writes().length,0);
 });
 
 test("queued magazine changes remain pending until the matching INSIGHT receipt arrives",async t=>{

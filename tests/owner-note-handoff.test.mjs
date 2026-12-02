@@ -256,7 +256,7 @@ test('a stale saved destination cannot select a different editable magazine', as
 
 for (const packages of ['notification','both']) {
   test('the combined notification install opens one account-bound magazine handoff: ' + packages, async t => {
-    for (const required of ['insight-owner-handoff-v1.js?v=140','insight-owner-session-v1.js?v=120','insight-owner-device-v1.js?v=100','insight-owner-actions-runtime-v2.js?v=150']) {
+    for (const required of ['insight-owner-handoff-v1.js?v=140','insight-owner-session-v1.js?v=120','insight-owner-device-v1.js?v=101','insight-owner-actions-runtime-v2.js?v=151']) {
       assert.ok(combined.includes('// @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/'+required));
     }
     const b = browser(t,packages), done = b.start({action:'magazines',article});

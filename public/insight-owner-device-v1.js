@@ -15,12 +15,32 @@
     const later = ms => { if (!stopped) { clearTimeout(timer); timer = setTimeout(tick,ms); } };
     function enqueue(request, force = false) {
       const k = keyOf(request);
-      if (!pendingReads.has(k) && (force || (recentReads.get(k) || 0) < Date.now()-300000)) pendingReads.set(k,request);
+      if (force || (!pendingReads.has(k) && (recentReads.get(k) || 0) < Date.now()-300000)) pendingReads.set(k,{request});
+    }
+    function retryRead(k,task) {
+      if (pendingReads.has(k)) return;
+      const delay = Math.min((retries.get(k)?.delay || 15000)*2,1800000);
+      retries.set(k,{next:Date.now()+delay,delay});
+      pendingReads.set(k,task);
+    }
+    function deferMagazines(missing) {
+      if (stopped) return;
+      for (const {article,result,observedAt} of missing) {
+        if (!articleKey.test(article)) continue;
+        const request = {action:'magazines',article};
+        const k = keyOf(request), previous = pendingReads.get(k);
+        const task = {request,result,observedAt};
+        if (previous?.result && result && observedAt > previous.observedAt) pendingReads.set(k,task);
+        else retryRead(k,task);
+      }
+      checkpoint();
     }
     function checkpoint() {
       if (!api.saveCheckpoint || !warmIdentity) return;
       const chains = [...pages].slice(-16).map(([creator,chain])=>[creator,[...chain].slice(-350)]);
-      void Promise.resolve(api.saveCheckpoint({at:warmedAt,requests:[...pendingReads.values()],chains})).catch(()=>{});
+      // After a restart, refetch a queued picker. During this session keep the
+      // actual read so a failed upload can retry without another call to note.
+      void Promise.resolve(api.saveCheckpoint({at:warmedAt,savedAt:Date.now(),requests:[...pendingReads.values()].map(task=>task.request),chains})).catch(()=>{});
     }
     async function loadCheckpoint(token) {
       if (warmIdentity === token) return;
@@ -28,7 +48,7 @@
       warmIdentity = token; warmedAt = 0;
       if (reset) { pendingReads.clear(); recentReads.clear(); retries.clear(); pages.clear(); }
       const saved = await Promise.resolve(api.loadCheckpoint?.()).catch(()=>null);
-      if (!saved || !Number.isFinite(saved.at) || saved.at < Date.now()-86400000) return;
+      if (!saved || !Number.isFinite(saved.at) || (saved.savedAt ?? saved.at) < Date.now()-86400000) return;
       warmedAt = saved.at;
       for (const task of saved.requests || []) if (task && reads.has(task.action)) enqueue(task);
       for (const [creator,entries] of saved.chains || []) if (!pages.has(creator)) pages.set(creator,new Map(entries));
@@ -53,6 +73,10 @@
       closed();
       if (!committed) await api.rpc(token,{op:'publish',request,result,observedAt});
       closed();
+      if (request.action === 'magazines') {
+        const k = keyOf(request), queued = pendingReads.get(k);
+        if (queued?.result && queued.observedAt <= observedAt) { pendingReads.delete(k); retries.delete(k); }
+      }
       // A fetched gallery page primes its row lamps and membership pickers, including pages after a sparse page.
       if (request.action === 'articles') {
         const creator = request.creator, page = request.page || 1;
@@ -139,8 +163,6 @@
     async function warm(token) {
       if (api.prefetch === false || warming || stopped) return;
       const now = Date.now();
-      await loadCheckpoint(token);
-      if (warming || stopped) return;
       if (now-warmedAt >= 300000) {
         warmedAt = now;
         if (api.catalog !== false) enqueue({action:'catalog'},true);
@@ -148,24 +170,23 @@
       }
       const item = [...pendingReads].find(([key]) => (retries.get(key)?.next || 0) <= now);
       if (!item) return;
-      const [k,r] = item;
+      const [k,task] = item;
+      const r = task.request;
       pendingReads.delete(k);
       warming = true;
-      const seenAt = iso();
+      const seenAt = task.observedAt || iso();
       async function current() { closed(); if (token !== await ownerToken()) throw new Error('連携端末の接続が変わりました。'); }
       try {
         await current();
-        const answer = await api.act(r,current,async () => { throw new Error('読み込み専用です。'); });
+        const answer = task.result || await api.act(r,current,async () => { throw new Error('読み込み専用です。'); });
+        if (r.action === 'magazines') { task.result = answer; task.observedAt = seenAt; }
         await current(); await observe(r,answer,seenAt,token);
         retries.delete(k);
         recentReads.set(k,Date.now());
         if (recentReads.size > 1000) for (const [key,time] of recentReads) { if (time < Date.now()-300000) recentReads.delete(key); }
       } catch {
         // Keep a failed intermediate page or article queued, without blocking newer reads.
-        if (!stopped) {
-          const delay = Math.min((retries.get(k)?.delay || 15000)*2,1800000);
-          retries.set(k,{next:Date.now()+delay,delay}); pendingReads.set(k,r);
-        }
+        if (!stopped) retryRead(k,task);
       } finally { warming = false; checkpoint(); }
     }
     // Hold the origin's reader lock through idle periods. Additional tabs remain available for failover.
@@ -191,6 +212,7 @@
         const token = await ownerToken();
         await api.admit?.();
         await ready();
+        if (api.prefetch !== false) await loadCheckpoint(token);
         closed();
         const {job} = await api.rpc(token,{op:'claim'});
         if (job) { idle=0; await work(token,job); delay = 120; }
@@ -218,7 +240,7 @@
     }
     window.addEventListener('online',wake); window.addEventListener('pageshow',wake); window.addEventListener('pagehide',suspend);
     document.addEventListener('freeze',suspend); document.addEventListener('resume',wake); later(80);
-    return {wake,stop,observe};
+    return {wake,stop,observe,deferMagazines};
   }
   function install(api) {
     const gm = typeof GM !== 'undefined' ? GM : {};

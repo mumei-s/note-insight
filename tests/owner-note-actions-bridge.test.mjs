@@ -105,7 +105,7 @@ function harness(options = {}) {
   }
   const grant = options.legacy ? {GM_xmlhttpRequest: note} : {GM: {xmlHttpRequest: note}};
   vm.runInNewContext(script + (options.both ? '\nInsightOwnerActions.install("notification");' : ''), {
-    window, self: window, top: window, location: page, localStorage, sessionStorage, InsightOwnerHandoff: options.handoff, InsightOwnerSession: options.relay,
+    window, self: window, top: window, location: page, localStorage, sessionStorage, InsightOwnerHandoff: options.handoff, InsightOwnerSession: options.relay, InsightOwnerDevice:options.device,
     URL, URLSearchParams, Headers, CustomEvent, AbortController, AbortSignal, fetch, console, crypto: globalThis.crypto, document:options.document,
     setTimeout: (fn, delay) => setTimeout(fn, delay < 5000 ? 0 : delay), clearTimeout, ...grant,
   });
@@ -276,7 +276,7 @@ test('messages from other origins or windows cannot initiate requests', async ()
 
 test('installation detection has no session or article side effects', async () => {
   const h = harness({state: {member: '', noteUser: ''}});
-  assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.4.0'});
+  assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.5.1'});
   assert.equal(h.sessionChecks(), 0);
   assert.deepEqual(h.calls, []);
 });
@@ -323,7 +323,7 @@ test('creator and article actions accept the alternative note response envelopes
 test('query and hash member routes load the bridge, unrelated Pages documents do not', async () => {
   for (const path of ['', '?tab=insight', '#member', 'index.html?tab=insight#member']) {
     const h = harness({path});
-    assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.4.0'});
+    assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.5.1'});
   }
   for (const path of ['boost-app/', 'notification-connection.html', '/another-project/']) {
     assert.equal(harness({path}).listeners.length, 0);
@@ -609,7 +609,7 @@ test('document JSON wire handles sandbox message isolation and enforces the same
     doc.dispatchEvent(new CustomEvent(prefix+'-request',{detail}));
   }
   assert.equal(h.calls.length,0);
-  assert.equal((await request('probe')).result.version,'1.4.0');
+  assert.equal((await request('probe')).result.version,'1.5.1');
   assert.equal(h.sessionChecks(),0);
   assert.deepEqual((await request('like',{article})).result,{already:false});
   assert.equal(h.writes().length,1);
@@ -670,6 +670,28 @@ test('a catalog rate limit does not switch transports or discard other visible i
     relay:{run(){assert.fail('must not retry a rate limit on another transport');}}});
   const picker = await h.run('magazines',{article}); assert.equal(picker.ok,false);assert.match(picker.error,/429/);
   assert.deepEqual((await h.run('status',{creator,articles:[article]})).result,{states:[{key:article,liked:true}],following:true});
+});
+
+test('a device retries only the missing article pickers and keeps a successfully read picker for another upload',async()=>{
+  const keys=[article,'n000000000002','n000000000003'], published=[], deferred=[];
+  let act;
+  const h=harness({device:{install(api){
+    act=api.act;
+    return {async observe(q,value){
+      published.push(q.article);
+      if(q.article===keys[1]) throw Error('upload interrupted');
+    },deferMagazines(rows){deferred.push(...structuredClone(rows));}};
+  }},catalog:()=>({magazines:[{key:magazine,name:'所有'}],available_magazine_keys:[magazine],added_magazine_keys:[]}),
+    envelope(url,data){return {data:url.pathname.endsWith('/lookup')?keys.map(key=>({key,is_liked:true})):data};},
+    readStatus(url){if(url.pathname.endsWith('/add_to_magazines')&&url.searchParams.get('note_key')===keys[2])return 429;}});
+  const state=await act({action:'status',articles:keys},()=>{},()=>{});
+  assert.deepEqual(structuredClone(state.states),keys.map((key,i)=>({key,liked:true,...(i<2?{added:false}:{})})));
+  assert.deepEqual(published.sort(),keys.slice(0,2).sort());
+  assert.deepEqual(deferred.map(row=>row.article),keys.slice(1));
+  assert.equal(deferred[0].result.magazines[0].key,magazine);
+  assert.ok(Number.isFinite(Date.parse(deferred[0].observedAt)));
+  assert.deepEqual(deferred[1],{article:keys[2]});
+  assert.deepEqual(h.writes(),[]);
 });
 
 test('owned magazine source order survives mixed editable groups and canonical magazine links',async()=>{

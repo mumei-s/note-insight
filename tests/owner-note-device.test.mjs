@@ -8,7 +8,7 @@ const article='n1234abcde567', magazines=['m000000000001','m000000000002','m0000
 function fixture(t,options={}) {
   const timers=new Map(), posts=[], actions=[], queue=[...(options.jobs || [])]; let seq=0;
   const window=new EventTarget(),document=new EventTarget();document.visibilityState='visible';
-  const realm=vm.createContext({window,document,Promise,Map,Set,Date,
+  const realm=vm.createContext({window,document,Promise,Map,Set,Date:options.clock || Date,
     setTimeout(fn,ms){timers.set(++seq,{fn,ms});return seq;},clearTimeout(id){timers.delete(id);},
     setInterval(){return ++seq;},clearInterval(){}});
   vm.runInContext(script,realm);
@@ -62,6 +62,28 @@ test('prefetch preserves sparse pages, stops repeated empties, and silently hydr
 test('device does not claim, fetch or write when the owner session is missing',async t=>{
   const h=fixture(t,{api:{async token(){return '';}}});
   await h.step();assert.deepEqual(h.posts,[]);assert.deepEqual(h.actions,[]);
+});
+
+test('picker recovery backs off, uploads captured rows with their read time, and refetches only a missing picker',async t=>{
+  let now=Date.now();
+  class Clock extends Date { static now(){return now;} }
+  const capturedAt=new Date(now-5000).toISOString(), other='n000000000002';
+  const saved={magazines:[{key:magazines[0],title:'履歴',added:true}]};
+  const checkpoints=[];
+  const h=fixture(t,{clock:Clock,api:{catalog:false,saveCheckpoint(value){checkpoints.push(structuredClone(value));}}});
+  await h.step();
+  h.engine.deferMagazines([{article,result:saved,observedAt:capturedAt},{article:other}]);
+  h.engine.deferMagazines([{article:other}]);
+  assert.deepEqual(checkpoints.at(-1).requests.filter(r=>r.action==='magazines').map(r=>r.article),[article,other]);
+  await h.step();
+  assert.equal(h.posts.filter(p=>p.request?.action==='magazines').length,0);
+  now+=30001;
+  for(let i=0;i<4;i++)await h.step();
+  assert.deepEqual(h.actions.filter(q=>q.action==='magazines').map(q=>q.article),[other]);
+  const uploads=h.posts.filter(p=>p.op==='publish'&&p.request.action==='magazines');
+  assert.deepEqual(uploads.map(p=>p.request.article),[article,other]);
+  assert.deepEqual(uploads[0].result,saved);
+  assert.equal(uploads[0].observedAt,capturedAt);
 });
 
 test('installing the extension in a cloud controller never probes note without private local pairing',async t=>{

@@ -243,7 +243,8 @@ function useOperation(token: string) {
         if (controller.current === active) { controller.current = null; setBusy(false); }
       });
   }
-  return { busy, problem, run, clearProblem: () => setProblem(null) };
+  return { busy, problem, run, clearProblem: () => setProblem(null),
+    reportProblem: (message: string) => setProblem(new BridgeProblem(message, "")) };
 }
 
 type StatusView = ReturnType<typeof useOwnerNoteStatus>;
@@ -383,7 +384,7 @@ type MagazineOutcome = { state:"pending"|"failed"|"unverified"; message:string; 
 function mergeMagazineChoices(live: Choice[] | null, saved: Choice[]) {
   const readable = new Map((live || []).map(m => [m.key,m]));
   const stored = new Map(saved.map(m => [m.key,m]));
-  const source = live?.some(m => m.owned === true || m.relation === "owner") ? [...live,...saved] : [...saved,...live || []];
+  const source = live?.some(m => m.owned === true || m.relation === "owner") ? [...live,...saved] : [...saved,...(live || [])];
   const keys = [...new Set(source.map(m => m.key))];
   return keys.map(key => {
     const current = readable.get(key), prior = stored.get(key);
@@ -427,7 +428,12 @@ function ArticleCard({ row, token, status,onCoverError }: {row: Choice; token: s
   const cover = imageUrl(row.thumbnail);
 
   function receiveList(data:Reply, requestedAt:number, fresh = false) {
-    if (!Array.isArray(data.magazines)) return;
+    if (data.pending && data.jobId) return;
+    if (!Array.isArray(data.magazines)) {
+      listOp.reportProblem("追加先のマガジン一覧を確認できませんでした。");
+      return;
+    }
+    listOp.clearProblem();
     const current = data.magazines.map(m => {
       const confirmed = confirmedWrites.current.get(m.key);
       return {...m,thumbnail:coverOf(m,true),added:confirmed && confirmed.at >= requestedAt ? confirmed.added : m.added};
@@ -444,6 +450,7 @@ function ArticleCard({ row, token, status,onCoverError }: {row: Choice; token: s
     }
     if (fresh) {
       const checked = current.filter(m => typeof m.added === "boolean");
+      if (checked.some(m => outcomes[m.key]?.state === "unverified")) setBatchMessage("追加状況を再確認しました。");
       setOutcomes(previous => {
         const next = {...previous};
         for (const m of checked) if (next[m.key]?.state === "unverified") delete next[m.key];
@@ -534,13 +541,15 @@ function ArticleCard({ row, token, status,onCoverError }: {row: Choice; token: s
   }
   const onSync = useRef((_event:Event) => {});
   onSync.current = event => {
-    const item = (event as CustomEvent).detail;
+    const item = (event as CustomEvent<OwnerSyncDetail>).detail;
     if (!sameLogin(token) || (item?.article !== row.key && !item?.articles?.includes(row.key))) return;
-    if (item.action === "magazines" && item.result) receiveList(item.result,item.requestedAt || 0,true);
+    if (item.action === "magazines") {
+      if (item.error) listOp.reportProblem(item.error);
+      else receiveList(item.result || {},item.requestedAt || 0,true);
+    }
     if (item.action === "status" && checkLike) receiveLikeState(item.result);
     if (item.action === "magazine-batch") {
-      const changes: MagazineChange[] = item.changes || item.result?.changes || Object.entries(outcomes)
-        .filter(([,value]) => value.state === "pending").map(([magazine,value]) => ({magazine,added:value.added}));
+      const changes = item.changes || [];
       if (changes.length) finishBatch(changes,item.result || {},item.error);
     }
     if (item.action === "like" || item.action === "unlike") {
@@ -549,8 +558,8 @@ function ArticleCard({ row, token, status,onCoverError }: {row: Choice; token: s
   };
   useEffect(() => {
     const receive = (event:Event) => onSync.current(event);
-    window.addEventListener("insight-owner-sync",receive);
-    return () => window.removeEventListener("insight-owner-sync",receive);
+    window.addEventListener(ownerSyncEvent,receive);
+    return () => window.removeEventListener(ownerSyncEvent,receive);
   },[]);
   return <article className="insight-owner-article" data-owner-status-key={row.key}>
     <ArticleHeading row={row} cover={cover} onCoverError={onCoverError} />
@@ -596,7 +605,7 @@ function ArticleCard({ row, token, status,onCoverError }: {row: Choice; token: s
             const items = picked.map(m => ({magazine:m.key,added:m.added !== true,title:m.title}));
             if (remove.length) {setReview(items);setConfirm("magazines");} else saveBatch(items);
           }}>{op.busy ? "反映中…" : submitLabel}</button>}</>}
-      {!visibleChoices.length && (readPending ? <span role="status">連携端末からのマガジン一覧を待っています。</span> : listOp.busy || catalogBusy ? <span role="status">追加先を読み込み中…</span> :
+      {!visibleChoices.length && !listOp.problem && (readPending ? <span role="status">連携端末からのマガジン一覧を待っています。</span> : listOp.busy || catalogBusy ? <span role="status">追加先を読み込み中…</span> :
         <span>保存済みのマガジンはまだありません。</span>)}
       {listOp.problem && <span className="insight-owner-message" role="status">{listOp.problem.message}</span>}
       {(listOp.problem || Object.values(outcomes).some(m => m.state === "unverified")) &&

@@ -465,11 +465,12 @@
     if (sessionStorage.getItem(followKey) !== '1') throw new Error('フォロー操作をONにしてください。');
   }
 
-  async function readStatus(request, assertCurrent, reportCatalog) {
+  async function readStatus(request, assertCurrent, deviceSession) {
     const keys = request.articles || [];
     const states = keys.map(key => ({key}));
     const result = {states};
-    const catalogReads = [];
+    const catalogReads = new Map();
+    const reportCatalog = deviceSession?.observe;
     let retryOnNote = false, limited = false;
     async function field(read) {
       if (limited) return;
@@ -505,15 +506,24 @@
           }
           const observedAt = new Date().toISOString();
           const list = await field(() => magazines(row.key,!!reportCatalog));
-          if (list && reportCatalog) catalogReads.push([row.key,list,observedAt]);
+          if (list && reportCatalog) catalogReads.set(row.key,{observedAt,
+            result:{magazines:list.entries,...(typeof list.added === 'boolean'?{added:list.added}:{})}});
           if (typeof list?.added === 'boolean') row.added = list.added;
         }));
       }
     }
     await checkNoteAccount();
     await assertCurrent();
-    if (reportCatalog) await Promise.allSettled(catalogReads.map(([key,list,at]) => reportCatalog({action:'magazines',article:key},
-      {magazines:list.entries,...(typeof list.added === 'boolean'?{added:list.added}:{})},at)));
+    if (reportCatalog) {
+      const missing = await Promise.all(keys.map(async article => {
+        const snapshot = catalogReads.get(article);
+        if (!snapshot) return {article};
+        try { await reportCatalog({action:'magazines',article},snapshot.result,snapshot.observedAt); }
+        catch { return {article,...snapshot}; }
+      }));
+      const retries = missing.filter(Boolean);
+      if (retries.length) { await assertCurrent(); deviceSession.deferMagazines?.(retries); }
+    }
     if (retryOnNote && !limited) throw Object.assign(firstPartyRequired(), {partialStatus:result});
     return result;
   }
@@ -638,7 +648,7 @@
     if (action !== 'articles') await checkNoteAccount();
     await assertCurrent();
     if (action === 'ping') return { owner: true };
-    if (action === 'status') return readStatus(request, assertCurrent, deviceSession?.observe);
+    if (action === 'status') return readStatus(request, assertCurrent, deviceSession);
     if (action === 'catalog') {
       const rows = new Map();
       for (const item of await baseMagazines()) {
@@ -667,7 +677,7 @@
   let device;
   if (appPage || ordinaryNote) device = globalThis.InsightOwnerDevice?.install?.({
     appPage, localToken, checkInsightAccount, checkNoteAccount,
-    act:(request,current,authorize) => act(request,'owner-device',current,authorize,{observe:device?.observe})
+    act:(request,current,authorize) => act(request,'owner-device',current,authorize,device)
   });
   if (ordinaryNote) {
     globalThis.InsightOwnerSession?.listen(channel,{act});
@@ -681,7 +691,7 @@
   if (!appPage) return;
 
   async function handle(request) {
-    if (request.action === 'probe') return { installed: true, version: '1.4.0' };
+    if (request.action === 'probe') return { installed: true, version: '1.5.1' };
     const token = localToken();
     const controller = relayWork.get(request.id);
     const current = () => {
