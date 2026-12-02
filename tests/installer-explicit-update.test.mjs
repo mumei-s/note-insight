@@ -41,11 +41,15 @@ for(const tool of ['notification','dm'])test(`${tool}: an older installed tool h
  const action=h.el('verifiedUpdateAction'),status=h.el(tool==='dm'?'dmEasyStatus':'easyStatus');
  assert.equal(action.hidden,false);assert.notEqual(action.style.display,'none');
  assert.match(status.textContent,/未更新/);assert.match(status.textContent,/1\.0\.0/);assert.ok(status.textContent.includes(expected));
- const next=new URL(action.href);assert.equal(next.origin,new URL(BASE).origin);
+ const next=new URL(action.href);
  if(tool==='dm'){
-  assert.equal(next.pathname,'/note-insight/notification-update-now.html');assert.equal(next.searchParams.get('tool'),tool);
+  assert.equal(next.origin,new URL(BASE).origin);assert.equal(next.pathname,'/note-insight/notification-update-now.html');assert.equal(next.searchParams.get('tool'),tool);
  }else{
-  assert.equal(next.href,BASE+'note-insight-notification-v3.user.js');
+  const handoff='https://www.tampermonkey.net/script_installation.php#url='+BASE+'note-insight-notification-v3.user.js';
+  assert.equal(next.href,handoff);
+  for(const id of ['easyInstall','install'])assert.equal(h.el(id).href,handoff);
+  assert.equal(h.el('managerRecovery').hidden,false);
+  assert.ok(!h.el('managerRecovery').querySelector('a[download],a[href*=".user.js"]'));
   assert.equal(action.target,'_blank');assert.equal(action.hasAttribute('download'),false);
   assert.doesNotMatch(h.el('easyStart').textContent,/ZIP/);
   assert.equal(h.el('recoveryZip').closest('details').open,false);

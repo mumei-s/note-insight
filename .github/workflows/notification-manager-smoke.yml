@@ -6,6 +6,9 @@ on:
     paths:
       - '.github/workflows/notification-manager-smoke.yml'
       - 'tests/native-notification-confirmation.cjs'
+      - 'public/notification-browser-install.html'
+      - 'public/insight-browser-guide.js'
+      - 'public/note-insight-notification-v3.user.js'
 permissions:
   contents: read
 
@@ -38,3 +41,7 @@ jobs:
         run: |
           NODE_PATH="$RUNNER_TEMP/native-notice/node_modules" \
             node tests/native-notification-confirmation.cjs "$RUNNER_TEMP/native-notice/tampermonkey"
+      - name: Check the installed-script settings update button
+        run: |
+          NODE_PATH="$RUNNER_TEMP/native-notice/node_modules" \
+            node tests/native-notification-confirmation.cjs "$RUNNER_TEMP/native-notice/tampermonkey" --dashboard

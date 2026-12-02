@@ -8,7 +8,7 @@
 <meta http-equiv="Expires" content="0">
 <title>INSIGHT インストール / 更新</title>
 <script src="./insight-update-return.js?v=20261026-1"></script>
-<script defer src="./insight-browser-guide.js?v=20261202-3"></script>
+<script defer src="./insight-browser-guide.js?v=20261202-4"></script>
 <meta name="mumei-installer-boundary" content="LOCKED-INDEPENDENT-V1">
 <style>
 *{box-sizing:border-box}
@@ -99,13 +99,23 @@ h1{margin:4px 0 2px;font-size:22px;line-height:1.2}
   <div id="easyFirst" class="easy-actions">
     <p>拡張機能をすでに使っている方は②から進めます。</p>
     <a id="easyExtension" class="easy-action" href="https://www.tampermonkey.net/index.php?browser=edge&amp;locale=ja" target="_blank" rel="noopener noreferrer">① Tampermonkeyを準備（初回だけ）</a>
-    <a id="easyInstall" class="easy-action primary" href="./note-insight-notification-v3.user.js" target="_blank" rel="noopener noreferrer">② 本人通知を追加・更新する</a>
+    <a id="easyInstall" class="easy-action primary" href="#managerRecovery">② 本人通知を追加・更新する</a>
     <p id="easyInstallHelp">Tampermonkeyでは確認画面で「インストール」を選びます。SafariのUserscriptsでは文字列を開き、Safariの拡張機能メニューからUserscriptsを選んで追加・更新します。</p>
   </div>
   <div id="easyReady" hidden>
     <p id="readyHint"></p>
-    <a id="verifiedUpdateAction" class="easy-action primary" href="./note-insight-notification-v3.user.js" target="_blank" rel="noopener noreferrer" hidden>本人通知を更新する</a>
+    <a id="verifiedUpdateAction" class="easy-action primary" href="#managerRecovery" hidden>本人通知を更新する</a>
   </div>
+  <details id="managerRecovery" class="help-collapse">
+    <summary>文字列が出た・更新の確認画面が開かない</summary>
+    <p>すでに本人通知を使っている方は、拡張機能から直接更新できます。</p>
+    <ol>
+      <li>普段使うブラウザで「拡張機能」→「Tampermonkey」を開きます。AndroidのEdgeでは画面下の「…」から開けます。</li>
+      <li>「ユーティリティ」→「ユーザー スクリプトの更新を確認」を押します。確認画面が出たら「更新」を押してください。</li>
+      <li>この画面に戻り、「起動中の版を再確認」を押します。</li>
+    </ol>
+    <p>文字列を表示中のタブでは、Tampermonkeyに「このスクリプトをインストール」が出ることもあります。押して「無名S note INSIGHT 本人通知」の名前と版を確認し、更新します。</p>
+  </details>
   <div class="easy-actions">
     <button id="verifyNow" class="easy-action" type="button">起動中の版を再確認</button>
     <a id="easyReturn" class="easy-action" href="./">INSIGHTに戻る</a>
@@ -257,7 +267,10 @@ let latest='',browserId='other',loadingLatest=null;
 const easyStatus=document.getElementById('easyStatus'),easyFirst=document.getElementById('easyFirst'),easyReady=document.getElementById('easyReady'),easyInstall=document.getElementById('easyInstall'),easyExtension=document.getElementById('easyExtension'),easyUpdate=document.getElementById('easyUpdate');
 const updateAction=document.getElementById('verifiedUpdateAction'),archiveHelp=document.getElementById('archiveHelp'),verifyNow=document.getElementById('verifyNow');
 const recoveryZip=document.getElementById('recoveryZip');
-function rawScriptUrl(){return RAW_SCRIPT}
+const managerRecovery=document.getElementById('managerRecovery');
+const wrapperUrl=new URL('./note-insight-notification-v3.user.js',location.href).href;
+const tampermonkeyHandoff='https://www.tampermonkey.net/script_installation.php#url='+wrapperUrl;
+if(location.hash==='#managerRecovery')managerRecovery.open=true;
 const q=new URLSearchParams(location.search),updater=window.MumeiInsightUpdateReturn,notificationAccount=String(q.get('notificationAccount')||q.get('account')||'').replace(/^@/,'').toLowerCase(),back=updater.resolve(q.get('return'),{fallbackMode:'notifications',fallbackTab:'notifications',account:notificationAccount});document.getElementById('back').href=back;
 document.getElementById('easyNormal').href=new URL('./?insightMode=normal#dashboard',location.href).href;document.getElementById('easyReturn').href=back;
 const update=updater.create({tool:'notification',returnTo:back,account:notificationAccount,onStatus:state=>{result.className='result '+(state==='confirmed'?'ok':'warn');result.textContent=state==='confirmed'?'✓ 更新確認済み。INSIGHTへ戻ります…':state==='account-changed'?'アカウントが変わったため自動では戻りません。INSIGHTで利用するアカウントを確認してください。':'戻り先を保存できません。更新後は上の「INSIGHTへ戻る」を押してください。'}});
@@ -270,7 +283,7 @@ panelToggle.addEventListener('click',()=>{panelOn=!panelOn;renderPanelToggle();p
 addEventListener('message',e=>{if(e.origin!==location.origin||e.data?.source!==PANEL_BRIDGE)return;const d=e.data;if(d.type==='state'){panelOn=d.panelOn!==false;renderPanelToggle()}else if(d.type==='panel-saved'){panelOn=d.panelOn!==false;renderPanelToggle()}else if(d.type==='error'){panelToggle.textContent='確認';panelToggle.className='panel-toggle'}});
 if(notificationAccount)panelPost('load');else{panelToggle.textContent='要連携';panelToggle.disabled=true}
 function env(){
-  const ua=navigator.userAgent||'',platform=navigator.platform||'',ios=/(iPhone|iPad|iPod)/i.test(ua)||(platform==='MacIntel'&&navigator.maxTouchPoints>1),android=/Android/i.test(ua),safari=/Safari/i.test(ua)&&!/(Chrome|CriOS|Edg|EdgiOS|FxiOS|OPR|Android)/i.test(ua),edge=/EdgA|EdgiOS|Edg\//i.test(ua),firefox=/FxiOS|Firefox/i.test(ua),opera=/OPR\//i.test(ua),yahoo=/YJApp|Yahoo/i.test(ua),mac=!ios&&/Macintosh/i.test(ua);
+  const ua=navigator.userAgent||'',platform=navigator.platform||'',ios=/(iPhone|iPad|iPod)/i.test(ua)||(platform==='MacIntel'&&navigator.maxTouchPoints>1),android=/Android/i.test(ua)||navigator.userAgentData?.platform==='Android',safari=/Safari/i.test(ua)&&!/(Chrome|CriOS|Edg|EdgiOS|FxiOS|OPR|Android)/i.test(ua),edge=/EdgA|EdgiOS|Edg\//i.test(ua),firefox=/FxiOS|Firefox/i.test(ua),opera=/OPR\//i.test(ua),yahoo=/YJApp|Yahoo/i.test(ua),mac=!ios&&/Macintosh/i.test(ua);
   if(ios)return safari?'ios-safari':'ios-other';
   if(android){if(edge)return'android-edge';if(firefox)return'android-firefox';return'android-other'}
   if(mac&&safari)return'mac-safari';
@@ -318,8 +331,18 @@ function setDetected(){
 function installed(){return updater.live('notification')}
 function browserGuideState(){return window.MumeiInsightBrowserGuide?.forTool?.('notification')||null}
 function usesUserscripts(){const guide=browserGuideState();return guide?.manager?guide.manager==='userscripts':['ios-safari','mac-safari'].includes(browserId)}
-function canInstall(){const guide=browserGuideState();return Boolean(installed())||(guide?guide.canInstall:!['android-other','ios-other'].includes(browserId))}
-function platformInstruction(){const guide=browserGuideState();if(guide?.instruction)return guide.instruction;return usesUserscripts()?'Safariで最新版のスクリプトを開きます。文字列表示は正常な途中画面です。Safariの拡張機能メニュー → Userscriptsで追加・更新を確定し、この画面へ戻って起動版を確認してください。':'拡張機能を入れたブラウザで更新します。Tampermonkeyの確認画面で「更新／インストール」を確定します。文字列だけが出る場合はTampermonkeyのURLからインポートを使い、この画面へ戻って実際の起動版を確認してください。'}
+function canInstall(){
+ if(installed())return true;
+ const guide=browserGuideState();
+ if(guide)return guide.canInstall;
+ const mobile=/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)||navigator.userAgentData?.platform==='Android'||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+ return !(mobile&&(navigator.standalone||window.matchMedia?.('(display-mode: standalone)').matches))&&!/ChatGPT|FBAN|FBAV|Instagram|Line\/|;\s*wv\b|\bWebView\b/i.test(navigator.userAgent)&&!['android-other','ios-other'].includes(env());
+}
+function usesEdgeHandoff(){
+ const actual=browserGuideState()?.actualBrowser||env();
+ return actual==='android-edge'&&!usesUserscripts();
+}
+function platformInstruction(){const guide=browserGuideState();if(guide?.instruction)return guide.instruction;return usesUserscripts()?'Safariで最新版のスクリプトを開きます。文字列表示は正常な途中画面です。Safariの拡張機能メニュー → Userscriptsで追加・更新を確定し、この画面へ戻って起動版を確認してください。':'拡張機能を入れたブラウザで更新します。Tampermonkeyの確認画面で「更新／インストール」を確定します。文字列が出たら、Tampermonkeyの「ユーティリティ」から「ユーザー スクリプトの更新を確認」を押してください。この画面へ戻ると起動版を確認できます。'}
 function compareVersion(a,b){const pa=String(a||'').split('.').map(v=>Number((v.match(/\d+/)||['0'])[0])),pb=String(b||'').split('.').map(v=>Number((v.match(/\d+/)||['0'])[0])),n=Math.max(pa.length,pb.length);for(let i=0;i<n;i++){const av=pa[i]||0,bv=pb[i]||0;if(av!==bv)return av>bv?1:-1}return 0}
 function paintEasyStatus(){
  const current=installed(),ready=Boolean(current),supported=canInstall();
@@ -328,6 +351,9 @@ function paintEasyStatus(){
  const upToDate=Boolean(latest&&ready&&compareVersion(current,latest)>=0);
  easyStatus.className='easy-status '+(upToDate?'ok':ready?'warn':'');
  const stale=ready&&latest&&!upToDate,tm=!usesUserscripts();
+ managerRecovery.hidden=!tm||!supported||upToDate;
+ paintInstall();
+
  archiveHelp.hidden=!supported||!tm||!latest||upToDate;
  if(archiveHelp.hidden)recoveryZip.removeAttribute('href');
  else recoveryZip.href='./insight-notification-update.zip?v='+encodeURIComponent(latest);
@@ -345,8 +371,18 @@ function check(){
   if(latest&&!current){result.className='result warn';result.textContent='本人通知の起動は未確認です。'+platformInstruction();return}
   result.className='result';result.textContent=current?'本人通知ツールを検出しました。更新状態を確認中…':'更新状態を確認中…'
 }
-async function loadLatest(){if(loadingLatest)return loadingLatest;loadingLatest=(async()=>{const c=new AbortController(),timer=setTimeout(()=>c.abort(),12000);try{const r=await fetch(RELEASE+'?ts='+Date.now(),{cache:'no-store',signal:c.signal});if(!r.ok)throw new Error('release');const p=await r.json();latest=updater.version(p.notificationVersion)}catch{latest=''}finally{clearTimeout(timer);loadingLatest=null;paintInstall();check()}})();return loadingLatest}
-function paintInstall(){install.href=rawScriptUrl();install.target='_blank';install.rel='noopener noreferrer'}
+async function loadLatest(){if(loadingLatest)return loadingLatest;loadingLatest=(async()=>{const c=new AbortController(),timer=setTimeout(()=>c.abort(),12000);try{const r=await fetch(RELEASE+'?ts='+Date.now(),{cache:'no-store',signal:c.signal});if(!r.ok)throw new Error('release');const p=await r.json();latest=updater.version(p.notificationVersion)}catch{latest=''}finally{clearTimeout(timer);loadingLatest=null;check()}})();return loadingLatest}
+function paintInstall(){
+ const supported=canInstall(),handoff=usesEdgeHandoff();
+ for(const link of [easyInstall,updateAction,install]){
+  if(!supported){
+   link.href='#insightBrowserGuide';link.removeAttribute('target');link.removeAttribute('rel');continue;
+  }
+  link.href=handoff?tampermonkeyHandoff:link===install&&!usesUserscripts()?RAW_SCRIPT:wrapperUrl;
+  link.target='_blank';link.rel='noopener noreferrer';
+ }
+ install.textContent=handoff?'Tampermonkeyの確認画面を開く':'最新版スクリプトを開く';
+}
 async function notificationSource(){
  if(!latest)await loadLatest();
   // Fetch our same-origin deployed copy, not a raw source page or another site's script.
@@ -399,7 +435,20 @@ copyScriptUrl.addEventListener('click',async()=>{
   }
   copyScriptUrl.textContent=copied?'URLをコピーしました':'下のURL欄を長押ししてコピーしてください';
 });
-function beginInstall(event){if(!canInstall()){event.preventDefault();result.className='result warn';result.textContent='この画面のブラウザでは拡張機能の起動を確認できません。上の案内から対応ブラウザで開いてください。';return}paintInstall();if(!update.begin(latest))return;result.className='result';result.textContent=platformInstruction()}
+function beginInstall(event){
+ if(!canInstall()){
+  event.preventDefault();
+  result.className='result warn';result.textContent='下の案内から拡張機能を入れたブラウザで開いてください。';
+  const guide=document.getElementById('insightBrowserGuide');
+  guide.scrollIntoView?.({block:'start'});guide.querySelector('.ibg-copy')?.focus({preventScroll:true});
+  const help=guide.querySelector('.ibg-copy-status');if(help)help.textContent='普段のブラウザでこの画面を開いてください。';
+  return;
+ }
+ paintInstall();
+ if(usesEdgeHandoff())managerRecovery.open=true;
+ if(!update.begin(latest))return;
+ result.className='result';result.textContent=platformInstruction();
+}
 install.addEventListener('click',beginInstall);
 easyInstall.addEventListener('click',beginInstall);
 updateAction.addEventListener('click',beginInstall);
@@ -421,7 +470,7 @@ async function verifyAfterInstall(explicit=false){if(await refresh())return;if((
 addEventListener('pageshow',()=>setTimeout(verifyAfterInstall,100));addEventListener('focus',()=>setTimeout(verifyAfterInstall,120));
 addEventListener('mumei-notification-version-changed',()=>void refresh());addEventListener('mumei-insight-tool-ready',()=>void refresh());
 document.addEventListener('mumei-insight-browser-guide-change',()=>{setDetected();check()});
-paintInstall();setDetected();refresh();
+setDetected();refresh();
 </script>
 </body>
 </html>

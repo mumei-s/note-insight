@@ -34,13 +34,33 @@ async function verify() {
   const previousVersion = '0.0.1';
   // This fixture only supplies the old identity in the throwaway extension store.
   // It performs no actions and matches a reserved, non-routable test domain.
-  const oldScript = ['// ==UserScript==', '// @name ' + name, '// @namespace ' + headerValue('namespace'),
-    '// @version ' + previousVersion, '// @match https://fixture.invalid/*', '// @grant none', '// ==/UserScript==', 'void 0;'].join('\n');
+  let fixtureVersion = previousVersion;
+  let local;
+  let resolveManualCheck;
+  const manualChecked = new Promise(resolve => { resolveManualCheck = resolve; });
+  const inertSource = () => ['// ==UserScript==', '// @name ' + name, '// @namespace ' + headerValue('namespace'),
+    '// @version ' + fixtureVersion, '// @match https://fixture.invalid/*', '// @grant none',
+    '// @updateURL ' + local + 'fixture.meta.js', '// @downloadURL ' + local + 'fixture.user.js',
+    '// ==/UserScript==', 'void 0;'].join('\n');
   const files = new Set(['notification-browser-install.html', 'insight-update-return.js', 'insight-browser-guide.js', 'insight-release.json', wrapper]);
   const types = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json' };
+  let checkedWrapperFetches = 0;
+  const rawDocumentRequests = [];
   const server = http.createServer(async (req, res) => {
     const name = new URL(req.url, 'http://localhost').pathname.replace(/^\/note-insight\//, '');
-    if (name === 'fixture.user.js') return res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' }).end(oldScript);
+    if (name === 'fixture.user.js' || name === 'fixture.meta.js') {
+      if (name === 'fixture.meta.js' && fixtureVersion !== previousVersion) resolveManualCheck();
+      return res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' }).end(inertSource());
+    }
+    if (name === wrapper) {
+      // The manager can fetch the source, but this fixture never serves a raw
+      // userscript as a document. Direct navigation cannot pass as an update.
+      if (req.headers['sec-fetch-dest'] === 'document') {
+        rawDocumentRequests.push(req.url);
+        return res.writeHead(406).end('Use the installation confirmation.');
+      }
+      checkedWrapperFetches++;
+    }
     if (!files.has(name)) return res.writeHead(404).end();
     res.setHeader('Content-Type', types[path.extname(name)] + '; charset=utf-8');
     res.end(await fs.readFile(path.join(publicDir, name)));
@@ -70,30 +90,62 @@ async function verify() {
       return false;
     });
     assert.ok(rulesReady, 'Tampermonkey registered its native script detection rules');
-    const local = 'http://127.0.0.1:' + server.address().port + '/note-insight/';
+    local = 'http://127.0.0.1:' + server.address().port + '/note-insight/';
     const seed = await browser.newPage();
     await seed.goto(local + 'fixture.user.js', { waitUntil: 'commit' }).catch(error => {
       if (!/ERR_ABORTED|navigation.*interrupted/.test(error.message)) throw error;
     });
     const old = await waitForConfirmation(browser, origin, name, previousVersion, 'Install');
     await Promise.all([old.tab.waitForEvent('close', { timeout: 5000 }).catch(() => {}), old.action.click()]);
+    if (process.argv.includes('--dashboard')) {
+      const dashboard = await browser.newPage();
+      await dashboard.goto('chrome-extension://' + origin + '/options.html');
+      await dashboard.getByText(name, { exact: true }).first().waitFor({ state: 'visible' });
+      await dashboard.getByText(name, { exact: true }).first().click();
+      await dashboard.locator('[id$="_script_setting_h"]:visible').first().click();
+      fixtureVersion = '0.0.2';
+      const check = dashboard.getByRole('button', { name: 'Check for userscript updates', exact: true });
+      await check.click();
+      let timer;
+      try {
+        await Promise.race([manualChecked, new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Manager did not fetch the configured update URL after the settings button was pressed')), 30000);
+        })]);
+      } finally {
+        clearTimeout(timer);
+      }
+      console.log('The existing userscript Settings update button fetched the newer inert fixture directly.');
+      return;
+    }
     const page = await browser.newPage();
-    await page.addInitScript(() => {
+    await page.addInitScript(version => {
       // The old no-op fixture deliberately does not run on INSIGHT. Publish
       // only its version signal to exercise the ordinary existing-user button.
-      const mark = () => document.documentElement.setAttribute('data-mumei-notification-live-version', '1.0.0');
+      const mark = () => {
+        document.documentElement.setAttribute('data-mumei-notification-live-version', version);
+        document.documentElement.setAttribute('data-mumei-notification-live-manager', 'Tampermonkey');
+      };
       if (document.documentElement) mark();
       else document.addEventListener('DOMContentLoaded', mark, { once: true });
-    });
+    }, previousVersion);
     await page.goto(local + 'notification-browser-install.html');
     const action = page.locator('#verifiedUpdateAction');
     await action.waitFor({ state: 'visible' });
     assert.equal(await action.getAttribute('download'), null);
+    const source = new URL(wrapper, page.url()).href;
+    assert.equal(await action.getAttribute('href'), 'https://www.tampermonkey.net/script_installation.php#url=' + source);
+    browser.on('request', request => {
+      if (request.isNavigationRequest() && request.resourceType() === 'document' && request.url() === source) {
+        rawDocumentRequests.push(request.url());
+      }
+    });
     await action.click();
     // Inspect the real update decision for the existing fixture. Leave the
     // production code uninstalled and discard the entire profile below.
     await waitForConfirmation(browser, origin, name, release.notificationVersion, 'Update');
-    console.log('Native Tampermonkey confirmation displayed for notification v' + release.notificationVersion);
+    assert.deepEqual(rawDocumentRequests, [], 'no tab requested the raw notification source');
+    assert.ok(checkedWrapperFetches > 0, 'the manager fetched the notification source');
+    console.log('Native Tampermonkey Update confirmation for v' + release.notificationVersion + '; no raw script document opened');
   } finally {
     if (browser) await browser.close();
     server.closeAllConnections();

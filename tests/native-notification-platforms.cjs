@@ -7,6 +7,8 @@ const { chromium, firefox, webkit, devices } = require('playwright-core');
 
 const root = 'https://mumei-s.github.io/note-insight/';
 const wrapper = 'note-insight-notification-v3.user.js';
+const managerPage = 'https://www.tampermonkey.net/script_installation.php';
+const managerHandoff = managerPage + '#url=' + root + wrapper;
 const files = new Set([wrapper, 'notification-browser-install.html', 'insight-update-return.js', 'insight-browser-guide.js', 'insight-release.json']);
 const back = root + '?insightMode=notifications&insightTab=notifications&notificationAccount=tester#dashboard';
 const installer = root + 'notification-browser-install.html?notificationAccount=tester&return=' + encodeURIComponent(back);
@@ -19,6 +21,7 @@ const routes = {
   msedge: [
     ['pc-edge', {}],
     ['android-edge', mobile(android, android.userAgent + ' EdgA/143.0.0.0')],
+    ['android-edge', mobile(android, android.userAgent + ' EdgA/143.0.0.0'), 'standalone'],
   ],
   chrome: [
     ['pc-chrome', {}],
@@ -39,17 +42,38 @@ const routes = {
   ],
 };
 
-async function checkProfile(browser, route, options, latest) {
+async function checkProfile(browser, route, options, latest, surface) {
   const context = await browser.newContext(options);
-  const supported = !route.endsWith('-other');
+  const supported = !route.endsWith('-other') && surface !== 'standalone';
   const stale = '1.0.0';
+  const scriptDocuments = [];
+  let releaseReads = 0;
   try {
+    if (surface === 'standalone') {
+      await context.addInitScript(() => {
+        const matchMedia = window.matchMedia.bind(window);
+        window.matchMedia = query => {
+          const result = matchMedia(query);
+          if (query.includes('(display-mode: standalone)')) Object.defineProperty(result, 'matches', { value: true });
+          return result;
+        };
+      });
+    }
     await context.route('**/*', async request => {
       const url = new URL(request.request().url());
+      if (request.request().isNavigationRequest() && url.pathname.endsWith('.user.js')) {
+        scriptDocuments.push(url.href);
+      }
+      if (url.origin + url.pathname === managerPage) {
+        // No extension is installed in this matrix. Simulate the manager
+        // failing to claim the handoff without granting it a success signal.
+        return request.fulfill({ contentType: 'text/html', body: '<title>Script Installation</title>' });
+      }
       const asset = url.href.startsWith(root) ? url.pathname.slice('/note-insight/'.length) : null;
       if (asset === '') return request.fulfill({ contentType: 'text/html', body: '<title>INSIGHT</title>' });
       if (!files.has(asset)) return request.abort();
-      const contentType = asset.endsWith('.html') ? 'text/html' : asset.endsWith('.json') ? 'application/json' : 'text/javascript';
+      if (asset === 'insight-release.json') releaseReads++;
+      const contentType = asset.endsWith('.html') ? 'text/html' : asset.endsWith('.json') ? 'application/json' : asset === wrapper ? 'text/plain' : 'text/javascript';
       await request.fulfill({ contentType: contentType + '; charset=utf-8', path: path.join('public', asset) });
     });
     const page = await context.newPage();
@@ -68,10 +92,12 @@ async function checkProfile(browser, route, options, latest) {
       assert.equal(context.pages().length, 1);
       assert.equal(page.url(), installer);
       assert.match(await page.locator('.ibg-handoff').innerText(), /Edge|Safari|Firefox/);
+      assert.deepEqual(scriptDocuments, []);
       return;
     }
 
-    assert.equal(await page.locator('#easyInstall').getAttribute('href'), './' + wrapper);
+    const expected = route === 'android-edge' ? managerHandoff : root + wrapper;
+    assert.equal(await page.locator('#easyInstall').evaluate(link => link.href), expected);
     assert.equal(await page.locator('#easyInstall').getAttribute('download'), null);
     assert.equal(guide.manager, route.endsWith('safari') ? 'userscripts' : 'tampermonkey');
     if (route.endsWith('safari')) assert.match(guide.instruction, /Userscripts/);
@@ -84,15 +110,29 @@ async function checkProfile(browser, route, options, latest) {
     const update = page.locator('#verifiedUpdateAction');
     await update.waitFor({ state: 'visible' });
     assert.equal(await update.getAttribute('download'), null);
-    assert.equal(await update.evaluate(link => link.href), root + wrapper);
+    assert.equal(await update.evaluate(link => link.href), expected);
     assert.doesNotMatch(await page.locator('#easyStart').innerText(), /ZIP/);
     const returnUrl = await page.locator('#back').evaluate(link => link.href);
     assert.equal(returnUrl, back);
+    if (guide.manager === 'tampermonkey') {
+      const recovery = page.locator('#managerRecovery');
+      if (!await recovery.evaluate(details => details.open)) await recovery.locator('summary').click();
+      assert.match(await recovery.innerText(), /更新を確認/);
+      assert.equal(await recovery.locator('a[href*=".user.js"],a[download],a[href*=".zip"]').count(), 0);
+      assert.equal(context.pages().length, 1);
+      assert.equal(page.url(), installer);
+    }
     const [popup] = await Promise.all([context.waitForEvent('page'), update.click()]);
-    await popup.waitForURL(root + wrapper);
+    await popup.waitForURL(expected, { waitUntil: 'domcontentloaded' });
+    if (route === 'android-edge') {
+      assert.equal(await popup.title(), 'Script Installation');
+      assert.deepEqual(scriptDocuments, [], 'the uncaptured handoff never opened a plaintext script document');
+    }
     assert.ok(await page.evaluate(key => Boolean(sessionStorage.getItem(key)), pending));
     assert.equal(page.url(), installer);
     assert.equal(await page.locator('html').getAttribute('data-mumei-notification-live-version'), stale);
+    assert.ok(releaseReads > 0, 'the installer checked the published version');
+    assert.doesNotMatch(await page.locator('#easyStatus').innerText(), /最新版.*の起動を確認しました/);
     await publish(latest);
     await page.waitForURL(returnUrl);
     assert.equal(await page.evaluate(key => sessionStorage.getItem(key), pending), null);
@@ -110,9 +150,9 @@ async function main() {
   const browser = await engine.launch(options);
   try {
     const { notificationVersion } = JSON.parse(await fs.readFile('public/insight-release.json', 'utf8'));
-    for (const [index, [route, profile]] of routes[channel].entries()) {
-      await checkProfile(browser, route, profile, notificationVersion);
-      console.log(channel, browser.version(), index + 1, route, 'passed');
+    for (const [index, [route, profile, surface]] of routes[channel].entries()) {
+      await checkProfile(browser, route, profile, notificationVersion, surface);
+      console.log(channel, browser.version(), index + 1, route, surface || 'browser', 'passed');
     }
   } finally {
     await browser.close();
