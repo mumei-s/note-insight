@@ -12,7 +12,7 @@ async function settle(work=()=>{}){await React.act(async()=>{work();for(let i=0;
 async function fixture(t,{mode='normal',account=accountA,fetcher=async()=>Response.json(identity({displayName:'認証済みの本人A',imageUrl:'https://images.test/current-a.png'}))}={}){
  let current=account,now=Date.now();const calls=[],sceneRevisions=[],intervals=[],globals={};
  class Clock extends Date{static now(){return now}}
- const stub=({noteId,active,revision})=>{React.useEffect(()=>{if(active!==false)sceneRevisions.push(revision)},[active,revision]);return React.createElement('div',{'data-scene-note':noteId,'data-scene-active':String(active)})};
+ const stub=({noteId,active,revision,notificationInstalled})=>{React.useEffect(()=>{if(active!==false)sceneRevisions.push(revision)},[active,revision]);return React.createElement('div',{'data-scene-note':noteId,'data-notice-version':notificationInstalled,'data-scene-active':String(active)})};
  const h=await sceneFixture(t,{globals,fetch:async(url,init)=>{
   const call={url:String(url),body:JSON.parse(init.body||'{}'),token:init.headers['X-Insight-Token'],signal:init.signal};calls.push(call);return fetcher(call);
  },dependencies:{
@@ -119,4 +119,17 @@ test('15分の定期確認は短期でもrevisionを更新し、その確認直�
  const h=await fixture(t);h.advance(1000);await settle(()=>h.intervals[0].fn());
  assert.equal(h.intervals[0].ms,15*60000);assert.deepEqual(h.sceneRevisions,[0,1]);assert.equal(h.calls.length,2);
  h.advance(59000);await settle(()=>resume(h));assert.deepEqual(h.sceneRevisions,[0,1]);assert.equal(h.calls.length,3);
+});
+
+test('the shell uses the running userscript version even when another tab stores an older or newer one',async t=>{
+ const h=await fixture(t,{mode:'analysis'});
+ const version=()=>h.w.document.querySelector('[data-notice-version]').getAttribute('data-notice-version');
+ const announce=()=>h.w.dispatchEvent(new h.w.Event('mumei-insight-tool-ready'));
+ assert.equal(version(),'');
+ await settle(()=>{h.w.localStorage.setItem('notice-version','99.0.0');h.w.document.documentElement.setAttribute('data-mumei-notification-live-version','3.6.72');announce()});
+ assert.equal(version(),'3.6.72');
+ await settle(()=>{h.w.localStorage.setItem('notice-version','2.9.0');h.w.document.documentElement.setAttribute('data-mumei-notification-live-version','3.6.73');announce()});
+ assert.equal(version(),'3.6.73');
+ await settle(()=>{h.w.document.documentElement.removeAttribute('data-mumei-notification-live-version');announce()});
+ assert.equal(version(),'');
 });

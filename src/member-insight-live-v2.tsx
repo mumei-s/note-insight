@@ -8,7 +8,6 @@ import {
   CURRENT_INSIGHT_APP_VERSION,
   CURRENT_DASHBOARD_VERSION,
   CURRENT_NOTIFICATION_VERSION,
-  NOTIFICATION_VERSION_STORAGE_KEY,
   DASHBOARD_VERSION_STORAGE_KEY,
   fetchInsightRelease,
   type InsightRelease,
@@ -31,6 +30,11 @@ import "./member-insight-analysis-scene.css";
 import { useVisibleMotion } from "./insight-visible-motion";
 import { loadInsightScreen } from "./insight-screen-loader";
 import { captureInsightReturn } from "./insight-update-return";
+
+function liveNotificationVersion() {
+  const version = document.documentElement.getAttribute("data-mumei-notification-live-version") || "";
+  return /^\d+(?:\.\d+){1,3}$/.test(version) ? version : "";
+}
 
 const MemberInsightUnifiedV4 = lazy(() => loadInsightScreen(() => import("./member-insight-unified-v4")).then(module => ({ default: module.MemberInsightUnifiedV4 })));
 const MemberInsightSocialV2 = lazy(() => loadInsightScreen(() => import("./member-insight-social-v2")).then(module => ({ default: module.MemberInsightSocialV2 })));
@@ -104,7 +108,7 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
   // Keep an opened normal view mounted for its page/scroll state, but do not
   // download it when the initial destination is notifications or another scene.
   if(mode==="normal")normalVisited.current=true;
-  const[release,setRelease]=useState<InsightRelease|null>(null),[releaseChecked,setReleaseChecked]=useState(false),[releaseError,setReleaseError]=useState(false),[notificationInstalled,setNotificationInstalled]=useState(()=>localStorage.getItem(NOTIFICATION_VERSION_STORAGE_KEY)||""),[dashboardInstalled,setDashboardInstalled]=useState(()=>localStorage.getItem(DASHBOARD_VERSION_STORAGE_KEY)||"");
+  const[release,setRelease]=useState<InsightRelease|null>(null),[releaseChecked,setReleaseChecked]=useState(false),[releaseError,setReleaseError]=useState(false),[notificationInstalled,setNotificationInstalled]=useState(liveNotificationVersion),[dashboardInstalled,setDashboardInstalled]=useState(()=>localStorage.getItem(DASHBOARD_VERSION_STORAGE_KEY)||"");
   const releaseRequest=useRef(0),officialRequest=useRef({id:0,controller:null as AbortController|null});
   const accountScope=String(currentStoredInsightAccount()?.noteId||"").toLowerCase(),autoSyncKey=AUTO_SYNC_KEY+":"+accountScope,relationSyncKey=RELATION_SYNC_KEY+":"+accountScope;
   const official=officialData?.token===(localStorage.getItem(INSIGHT_TOKEN_KEY)||"")&&officialData?.scope===accountScope?officialData:null;
@@ -163,7 +167,7 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
   }
   async function checkRelease(){
     const request=++releaseRequest.current;
-    setNotificationInstalled(localStorage.getItem(NOTIFICATION_VERSION_STORAGE_KEY)||"");
+    setNotificationInstalled(liveNotificationVersion());
     setDashboardInstalled(localStorage.getItem(DASHBOARD_VERSION_STORAGE_KEY)||"");
     try{
       const next=await fetchInsightRelease();
@@ -409,10 +413,11 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
   },[]);
   useEffect(()=>{
     void checkRelease();const timer=window.setInterval(()=>{if(document.visibilityState==="visible")void checkRelease()},15*60_000);const refresh=()=>{if(document.visibilityState==="visible")void checkRelease()};
-    const storageRefresh=(event:StorageEvent)=>{if(event.key===NOTIFICATION_VERSION_STORAGE_KEY||event.key===DASHBOARD_VERSION_STORAGE_KEY)refresh()};
+    const storageRefresh=(event:StorageEvent)=>{if(event.key===DASHBOARD_VERSION_STORAGE_KEY)refresh()};
+    const toolReady=()=>setNotificationInstalled(liveNotificationVersion());
     window.addEventListener("online",refresh);window.addEventListener("storage",storageRefresh);
-    window.addEventListener("focus",refresh);window.addEventListener("pageshow",refresh);window.addEventListener("mumei-notification-version-changed",refresh);document.addEventListener("visibilitychange",refresh);
-    return()=>{window.clearInterval(timer);window.removeEventListener("online",refresh);window.removeEventListener("storage",storageRefresh);window.removeEventListener("focus",refresh);window.removeEventListener("pageshow",refresh);window.removeEventListener("mumei-notification-version-changed",refresh);document.removeEventListener("visibilitychange",refresh);if(appFeedbackTimer.current)window.clearTimeout(appFeedbackTimer.current)}
+    window.addEventListener("focus",refresh);window.addEventListener("pageshow",refresh);window.addEventListener("mumei-insight-tool-ready",toolReady);document.addEventListener("visibilitychange",refresh);
+    return()=>{window.clearInterval(timer);window.removeEventListener("online",refresh);window.removeEventListener("storage",storageRefresh);window.removeEventListener("focus",refresh);window.removeEventListener("pageshow",refresh);window.removeEventListener("mumei-insight-tool-ready",toolReady);document.removeEventListener("visibilitychange",refresh);if(appFeedbackTimer.current)window.clearTimeout(appFeedbackTimer.current)}
   },[]);
   const appLatest=release?.appVersion||"";
   const appUpdateAvailable=Boolean(appLatest&&versionDiffers(CURRENT_INSIGHT_APP_VERSION,appLatest));
