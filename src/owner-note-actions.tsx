@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { readSavedInsightView } from "./insight-saved-view";
 import { fetchInsightResource } from "./insight-view-lifecycle";
+import { notificationInstallerHref } from "./insight-update-return";
 import { openOwnerNoteHandoff, ownerNoteTransport } from "./owner-note-handoff";
 import { createPortal } from "react-dom";
 import { ACTIVE_ACCOUNT_KEY, EXPLICIT_LOGOUT_KEY_PREFIX, INSIGHT_TOKEN_KEY } from "./insight-account-store";
@@ -190,7 +191,7 @@ function OperationMessage({ problem, handoff }: { problem: BridgeProblem | null;
   if (!problem) return null;
   return <div className="insight-owner-message" role="status">{problem.message}
     {problem.code === "NOTE_FIRST_PARTY_REQUIRED" && handoff && <button type="button" onClick={handoff}>noteで続ける</button>}
-    {(problem.code === "UPDATE" || problem.code === "INSTALL") && <a href="./notification-browser-install.html" target="_blank" rel="noreferrer">本人通知ツールを設定・更新</a>}
+    {(problem.code === "UPDATE" || problem.code === "INSTALL") && <a href={notificationInstallerHref({ account: "ss_yr" })}>本人通知ツールを設定・更新</a>}
   </div>;
 }
 

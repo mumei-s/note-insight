@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as React from "react";
 import { sceneFixture, pause } from "./react-scene-fixture.mjs";
+import { browserSourceModule } from "./browser-source-module.mjs";
 
 const actor = "reader_one";
 const ownArticle = "na11111111111";
@@ -307,9 +308,17 @@ test("the public article list is still readable without a bridge, while writing 
   assert.equal(reads[0].body.action,"favorite_articles");
   assert.equal(reads[0].body.creatorUrl,profile(actor));
   assert.equal(reads[0].token,verifiedToken);
+  browserSourceModule(h.w, "src/insight-update-return.ts");
+  h.w.history.replaceState({insightMode:"normal", insightTab:"likes"}, "", "?temporary=discard#dashboard");
   await h.click(h.button(h.card("公開記事の一覧"),"スキ")); await settle();
   assert.deepEqual(h.writes(),[]);
-  assert.ok(h.query('dialog a[href*="notification-browser-install.html"]'));
+  const install = h.query('dialog a[href*="notification-browser-install.html"]');
+  assert.equal(install.target, "");
+  const target = new URL(install.href), back = new URL(target.searchParams.get("return"));
+  assert.equal(target.searchParams.get("notificationAccount"), "ss_yr");
+  assert.equal(back.searchParams.get("insightTab"), "likes");
+  assert.equal(back.searchParams.get("account"), "ss_yr");
+  assert.equal(back.searchParams.has("temporary"), false);
 });
 
 test("historical Likes rows keep the correct actor even when the recorded article belongs to ss_yr", async t => {
