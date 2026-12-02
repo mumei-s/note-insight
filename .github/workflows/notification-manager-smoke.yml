@@ -45,6 +45,11 @@ jobs:
         run: |
           NODE_PATH="$RUNNER_TEMP/native-notice/node_modules" \
             node tests/native-notification-confirmation.cjs "$RUNNER_TEMP/native-notice/tampermonkey"
+      - name: Upgrade a running prior notification release from the normal Android Edge update screen
+        run: |
+          git fetch --no-tags --depth=1 origin 498eaed03b14b4a90b186f3a8576ff4ca1578c87
+          NODE_PATH="$RUNNER_TEMP/native-notice/node_modules" \
+            node tests/native-notification-confirmation.cjs "$RUNNER_TEMP/native-notice/tampermonkey" --upgrade
       - name: Check for updates from the manager’s Utilities menu
         run: |
           NODE_PATH="$RUNNER_TEMP/native-notice/node_modules" \

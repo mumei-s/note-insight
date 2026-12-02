@@ -1,6 +1,9 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const http = require('node:http');
+const https = require('node:https');
+const crypto = require('node:crypto');
+const { execFileSync } = require('node:child_process');
 const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright-core');
@@ -28,16 +31,9 @@ async function verify() {
   const published = process.argv.includes('--published');
   const publishedBase = 'https://mumei-s.github.io/note-insight/';
   const wrapper = 'note-insight-notification-v3.user.js';
-  const productionGuardUrl = 'https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-notifications/install/' + wrapper;
-  const guardedPath = 'guard/' + wrapper;
-  const { notificationInstallResponse } = await import('../supabase/functions/insight-notifications/install.ts');
   const installer = 'notification-browser-install.html';
   const installerHtml = await fs.readFile(path.join(publicDir, installer), 'utf8');
   const popupRecovery = process.argv.includes('--popup');
-  if (!popupRecovery) {
-    assert.equal(installerHtml.split(productionGuardUrl).length - 1, 1,
-      'the installer must configure the production guard URL exactly once');
-  }
   const release = JSON.parse(await fs.readFile(path.join(publicDir, 'insight-release.json'), 'utf8'));
   const productionSource = await fs.readFile(path.join(publicDir, wrapper), 'utf8');
   if (published) {
@@ -69,7 +65,6 @@ async function verify() {
   const files = new Set([installer, 'insight-update-return.js', 'insight-browser-guide.js', 'insight-release.json', wrapper]);
   const types = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json' };
   let checkedWrapperFetches = 0;
-  let guardedFetches = 0;
   const rawDocumentRequests = [];
   const server = http.createServer(async (req, res) => {
     const name = new URL(req.url, 'http://localhost').pathname.replace(/^\/note-insight\//, '');
@@ -79,19 +74,6 @@ async function verify() {
     }
     const navigation = req.headers['sec-fetch-mode'] === 'navigate' || req.headers['sec-fetch-dest'] === 'document' ||
       /\btext\/html\b/i.test(req.headers.accept || '');
-    if (name === guardedPath) {
-      const decision = notificationInstallResponse(new Request(productionGuardUrl, { method: req.method, headers: req.headers }));
-      assert.ok(decision, 'the deployed guard must handle this URL');
-      const headers = Object.fromEntries(decision.headers);
-      if (decision.status === 307) {
-        assert.equal(headers.location, 'https://mumei-s.github.io/note-insight/' + wrapper);
-        headers.location = local + wrapper;
-        if (req.method === 'GET') guardedFetches++;
-      } else if (!navigation) {
-        console.error('Unclaimed manager fetch', decision.status, req.headers['sec-fetch-dest'], req.headers['sec-fetch-mode'], req.headers.accept);
-      }
-      return res.writeHead(decision.status, headers).end();
-    }
     if (name === wrapper) {
       // The manager can fetch the source, but this fixture never serves a raw
       // userscript as a document. Direct navigation cannot pass as an update.
@@ -103,7 +85,7 @@ async function verify() {
     }
     if (!files.has(name)) return res.writeHead(404).end();
     res.setHeader('Content-Type', types[path.extname(name)] + '; charset=utf-8');
-    if (name === installer) return res.end(installerHtml.replace(productionGuardUrl, local + guardedPath));
+    if (name === installer) return res.end(installerHtml);
     res.end(await fs.readFile(path.join(publicDir, name)));
   });
   let browser;
@@ -204,30 +186,18 @@ async function verify() {
     const action = page.locator('#verifiedUpdateAction');
     await action.waitFor({ state: 'visible' });
     assert.equal(await action.getAttribute('download'), null);
-    assert.ok([null, '', '_self'].includes(await action.getAttribute('target')), 'the guarded update opens in the same tab');
+    assert.equal(await action.getAttribute('target'), '_blank', 'the installer remains available for verification');
     const source = new URL(wrapper, page.url()).href;
-    const guardUrl = published ? productionGuardUrl : local + guardedPath;
-    assert.equal(await action.getAttribute('href'), guardUrl);
-    browser.on('request', request => {
-      if (request.isNavigationRequest() && request.resourceType() === 'document' &&
-          (request.url() === source || request.url() === headerValue('downloadURL'))) {
-        rawDocumentRequests.push(request.url());
-      }
-    });
-    browser.on('response', response => {
-      if (response.url() === guardUrl && response.request().isNavigationRequest() && response.status() === 200 &&
-          /javascript|text\/plain/i.test(response.headers()['content-type'] || '')) rawDocumentRequests.push(guardUrl);
-    });
+    assert.equal(await action.evaluate(link=>link.href), source, 'Android Edge should request the canonical wrapper');
     await action.click();
     // Inspect the real update decision for the existing fixture. Leave the
     // production code uninstalled and discard the entire profile below.
     await waitForConfirmation(browser, origin, name, release.notificationVersion, 'Update');
     assert.deepEqual(rawDocumentRequests, [], 'no tab requested the raw notification source');
     if (!published) {
-      assert.ok(guardedFetches > 0, 'the manager fetched the guarded URL');
-      assert.ok(checkedWrapperFetches > 0, 'the manager followed the guard redirect to the canonical source');
+      assert.ok(checkedWrapperFetches > 0, 'the manager fetched the canonical source');
     }
-    console.log('Native Tampermonkey Update confirmation for v' + release.notificationVersion + ' from ' + guardUrl + '; no raw script document opened');
+    console.log('Native Tampermonkey Update confirmation for v' + release.notificationVersion + ' from ' + source + '; no raw script document opened');
   } finally {
     if (browser) await browser.close();
     server.closeAllConnections();
@@ -235,4 +205,130 @@ async function verify() {
     await fs.rm(profile, { recursive: true, force: true });
   }
 }
-verify().catch(error => { console.error(error); process.exitCode = 1; });
+// Install a real prior release under its published identity. Serve both releases and
+// their unmodified dependencies on isolated HTTPS origins matched by the real wrapper.
+// No INSIGHT credentials or outgoing note calls are involved.
+async function upgradeInstalled() {
+  const baseline = '498eaed03b14b4a90b186f3a8576ff4ca1578c87';
+  const root = '/note-insight/';
+  const host = 'mumei-s.github.io', rawHost = 'raw.githubusercontent.com';
+  const base = 'https://' + host + root;
+  const wrapper = 'note-insight-notification-v3.user.js';
+  const publicFile = file => fs.readFile(path.join('public',file));
+  const oldFile = file => execFileSync('git',['show',baseline + ':public/' + file]);
+  const oldWrapper = oldFile(wrapper).toString(), newWrapper = (await publicFile(wrapper)).toString();
+  const version = code => code.match(/^\/\/\s*@version\s+([^\s]+)$/m)[1];
+  const name = newWrapper.match(/^\/\/\s*@name\s+(.+)$/m)[1].trim();
+  const before = version(oldWrapper), after = version(newWrapper);
+  const currentRelease = JSON.parse(await publicFile('insight-release.json'));
+  assert.equal(after,currentRelease.notificationVersion);
+  assert.notEqual(before,after,'the seeded wrapper must be older');
+  const registered = src => new Set([...src.matchAll(/^\/\/\s*@require\s+(\S+)/gm)].map(m=>m[1]));
+  const oldDependencies = registered(oldWrapper), latestDependencies = registered(newWrapper);
+  let latest = false;
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(),'insight-native-upgrade-'));
+  const certificate = path.join(profile,'cert.pem'), priv = path.join(profile,'key.pem');
+  execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-keyout',priv,'-out',certificate],{stdio:'ignore'});
+  const cert = await fs.readFile(certificate);
+  const keyFingerprint = crypto.createHash('sha256').update(new crypto.X509Certificate(cert).publicKey.export({format:'der',type:'spki'})).digest('base64');
+  const htmlFiles = new Set(['notification-update.html','notification-browser-install.html']);
+  const sharedFiles = new Set(['insight-update-return.js','insight-browser-guide.js','insight-release.json']);
+  const sourceRequests = [];
+  async function serve(req,res) {
+    const u = new URL(req.url, 'https://' + req.headers.host);
+    function send(type,body,cache='no-store') { res.writeHead(200,{'content-type':type+'; charset=utf-8','cache-control':cache}).end(body); }
+    if ((u.hostname===host && u.pathname===root+wrapper) ||
+        (u.hostname===rawHost && u.pathname==='/mumei-s/note-insight/main/public/'+wrapper)) {
+      sourceRequests.push({latest,origin:u.hostname});
+      return send('text/javascript',latest?newWrapper:oldWrapper,'public, max-age=600');
+    }
+    const dependencies = latest ? latestDependencies : oldDependencies;
+    if (dependencies.has(u.href)) {
+      const file = path.basename(u.pathname);
+      return send('text/javascript',latest ? await publicFile(file) : oldFile(file));
+    }
+    if (u.hostname===host && u.pathname.startsWith(root)) {
+      const file=u.pathname.slice(root.length);
+      if (!file) return send('text/html','<!doctype html><title>Returned to INSIGHT</title><main>通知履歴</main>');
+      if (htmlFiles.has(file)) return send('text/html',await publicFile(file));
+      if (sharedFiles.has(file)) return send(file.endsWith('.json')?'application/json':'text/javascript',await publicFile(file));
+    }
+    if (u.hostname==='www.tampermonkey.net' || u.hostname==='tampermonkey.net') return send('text/html','<title>Local extension fixture</title>');
+    res.writeHead(404).end();
+  }
+  const server=https.createServer({cert,key:await fs.readFile(priv)},(req,res)=>serve(req,res).catch(e=>{console.error(e);res.destroy();}));
+  let browser,setup;
+  try {
+    await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve)});
+    const dest='127.0.0.1:'+server.address().port;
+    const hosts=[host,rawHost,'tampermonkey.net','www.tampermonkey.net'];
+    const resolver=hosts.map(h=>'MAP '+h+':443 '+dest).concat('EXCLUDE localhost','EXCLUDE 127.0.0.1','MAP * ~NOTFOUND').join(', ');
+    const extension=path.resolve(process.argv[2]);
+    browser=await chromium.launchPersistentContext(path.join(profile,'browser'),{
+      ...(process.env.OWNER_TEST_CHROMIUM?{executablePath:process.env.OWNER_TEST_CHROMIUM}:{channel:'chromium'}),
+      headless:true,locale:'en-US',viewport:{width:390,height:780},hasTouch:true,
+      ignoreDefaultArgs:['--disable-extensions'],
+      args:['--disable-extensions-except='+extension,'--load-extension='+extension,'--no-proxy-server',
+        '--host-resolver-rules='+resolver,'--ignore-certificate-errors-spki-list='+keyFingerprint],
+      userAgent:'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36 EdgA/143.0.0.0'
+    });
+    const worker=browser.serviceWorkers()[0] || await browser.waitForEvent('serviceworker');
+    const manager=new URL(worker.url()).host;
+    const permissionPage=await browser.newPage();
+    await permissionPage.goto('chrome://extensions/?id='+manager);
+    const permission=permissionPage.locator('#allow-user-scripts');
+    await permission.waitFor();
+    if (!await permission.evaluate(el=>el.checked)) await permission.click();
+    await permissionPage.close();
+    await worker.evaluate(async()=>{
+      for(let attempt=0;attempt<100;attempt++){
+        const rules=await chrome.declarativeNetRequest.getSessionRules();
+        if(rules.some(rule=>rule.action?.redirect?.regexSubstitution?.includes('script_installation.php')))return;
+        await new Promise(resolve=>setTimeout(resolve,150));
+      }
+      throw Error('Tampermonkey did not enable native script detection');
+    });
+    const seed=await browser.newPage();
+    await seed.goto(base+wrapper,{waitUntil:'commit'}).catch(e=>{if(!/ERR_ABORTED|interrupted/.test(e.message))throw e});
+    const prior=await waitForConfirmation(browser,manager,name,before,'Install');
+    const oldClosed=prior.tab.waitForEvent('close',{timeout:10000});
+    await prior.action.click();
+    await oldClosed;
+    const marker='data-mumei-notification-live-version';
+    const installed=await browser.newPage();
+    await installed.goto(base);
+    await installed.locator('html['+marker+'="'+before+'"]').waitFor({state:'attached',timeout:20000});
+    await installed.close();
+    latest=true;
+    const back=new URL(base+'?insightMode=notifications&insightTab=notifications&notificationAccount=fixture_return#dashboard');
+    const start=new URL('notification-update.html',base);
+    start.searchParams.set('return',back.href);
+    start.searchParams.set('notificationAccount','fixture_return');
+    setup=await browser.newPage();
+    await setup.goto(start.href);
+    await setup.locator('html['+marker+'="'+before+'"]').waitFor({state:'attached'});
+    const update=setup.locator('#verifiedUpdateAction');
+    await update.waitFor();
+    assert.equal(await update.evaluate(a=>a.href), base+wrapper);
+    await update.tap();
+    const prompt=await waitForConfirmation(browser,manager,name,after,'Update');
+    assert.equal(new URL(setup.url()).pathname,root+'notification-browser-install.html','the setup tab must survive native confirmation');
+    const updated=prompt.tab.waitForEvent('close',{timeout:10000});
+    await prompt.action.click();
+    await updated;
+    await setup.bringToFront();
+    await setup.waitForURL(back.href,{timeout:25000});
+    await setup.locator('html['+marker+'="'+after+'"]').waitFor({state:'attached',timeout:15000});
+    assert.equal(await setup.evaluate(()=>sessionStorage.getItem('mumei-insight-update-pending-v1:notification')),null);
+    assert.ok(sourceRequests.some(r=>r.latest&&r.origin===host),'manager fetched the current Pages wrapper on update');
+    console.log('Android Edge user agent, real Tampermonkey: installed and ran '+before+', accepted one update to '+after+', returned to the original notification history and observed the new runtime.');
+  } catch(error) {
+    if(setup && !setup.isClosed()) console.error('Update page:',setup.url(),await setup.locator('body').innerText({timeout:1500}).then(v=>v.slice(0,1000)).catch(()=>''),'requests:',sourceRequests);
+    throw error;
+  } finally {
+    if(browser)await browser.close();
+    server.closeAllConnections();await new Promise(done=>server.close(done));
+    await fs.rm(profile,{recursive:true,force:true});
+  }
+}
+(process.argv.includes('--upgrade') ? upgradeInstalled() : verify()).catch(error=>{console.error(error);process.exitCode=1;});
