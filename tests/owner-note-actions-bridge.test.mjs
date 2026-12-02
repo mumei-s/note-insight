@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
-const script = readFileSync(new URL('../public/insight-owner-actions.user.js', import.meta.url), 'utf8');
+const read = file => readFileSync(new URL('../public/' + file, import.meta.url), 'utf8');
+const script = read('insight-owner-actions-runtime-v2.js') + '\n' + read('insight-owner-actions.user.js');
 const root = 'https://mumei-s.github.io/note-insight/';
 const api = 'https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-access';
 const article = 'n1234abcde567';
@@ -43,7 +44,7 @@ function harness(options = {}) {
     addEventListener(name, fn) { if (name === 'message') listeners.push(fn); },
     postMessage(value, origin) {
       assert.equal(origin, page.origin);
-      if (value.type === 'insight-owner-response') replies.get(value.id)?.(structuredClone(value));
+      if (['insight-owner-response','insight-owner-bundled-response'].includes(value.type)) replies.get(value.id)?.(structuredClone(value));
     },
   };
   window.top = window.self = window;
@@ -70,6 +71,7 @@ function harness(options = {}) {
     const listEntry = {key: magazine, name: 'スキの記録', is_added: state.added};
     const paths = {
       '/api/v2/current_user': () => ({user: {urlname: state.noteUser}}),
+      '/api/v3/notes/lookup': () => [],
       ['/api/v2/creators/' + creator]: () => profile,
       ['/api/v2/creators/' + creator + '/contents']: () => ({contents: [post], isLastPage: true}),
       ['/api/v3/notes/' + article]: () => post,
@@ -93,26 +95,27 @@ function harness(options = {}) {
         else assert.fail('Unexpected note write to ' + url.pathname);
       }
     }
+    if (options.lostReply && method === 'POST') return Promise.reject(new Error('Connection interrupted'));
     const json = options.envelope?.(url, data, state) ?? {data};
     const result = {status, responseText: JSON.stringify(json), finalUrl: url.href};
     if (!options.promiseOnly) queueMicrotask(() => request.onload(result));
     return Promise.resolve(result);
   }
   const grant = options.legacy ? {GM_xmlhttpRequest: note} : {GM: {xmlHttpRequest: note}};
-  vm.runInNewContext(script, {
+  vm.runInNewContext(script + (options.both ? '\nInsightOwnerActions.install("notification");' : ''), {
     window, self: window, top: window, location: page, localStorage, sessionStorage, InsightOwnerHandoff: options.handoff,
-    URL, URLSearchParams, Headers, AbortController, AbortSignal, fetch, console, crypto: globalThis.crypto,
+    URL, URLSearchParams, Headers, AbortController, AbortSignal, fetch, console, crypto: globalThis.crypto, document:options.document,
     setTimeout: (fn, delay) => setTimeout(fn, delay < 5000 ? 0 : delay), clearTimeout, ...grant,
   });
   function event(data, overrides) {
     for (const fn of listeners) fn({origin: page.origin, source: window, data, ...overrides});
   }
-  function run(action, args = {}) {
+  function run(action, args = {}, prefix = "insight-owner") {
     const id = 'test-bridge-message-' + (++sequence);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(Error('No response to ' + action)), 1000);
       replies.set(id, value => { clearTimeout(timer); replies.delete(id); resolve(value); });
-      event({type: 'insight-owner-request', id, action, ...args});
+      event({type: prefix + '-request', id, action, ...args});
     });
   }
   return {run, event, state, calls, localStorage, sessionStorage, listeners, sessionChecks: () => sessionChecks, writes: () => calls.filter(x => x.method !== 'GET')};
@@ -178,12 +181,79 @@ test('follow is off by default, and outgoing and incoming relationships are inde
   assert.deepEqual(h.writes().map(x => [x.method, x.path]), [['POST', '/api/v3/users/19/following']]);
 });
 
-test('unconfirmed or failed writes do not report success or retry automatically', async () => {
-  for (const options of [{skipVerification: true}, {writeStatus: 429}]) {
-    const h = harness(options);
-    assert.equal((await h.run('like', {article})).ok, false);
-    assert.equal(h.writes().length, 1);
+test('a delayed like stays pending after one POST and rate limits cannot trigger a replay', async () => {
+  const delayed = harness({skipVerification:true});
+  assert.deepEqual((await delayed.run('like',{article})).result,{already:false,verified:false});
+  assert.equal(delayed.writes().length,1);
+  const limited = harness({writeStatus:429});
+  const refused = await limited.run('like',{article});
+  assert.equal(refused.ok,false);
+  assert.equal(refused.code,undefined);
+  assert.equal(limited.writes().length,1);
+});
+
+test('the note like button uses the authenticated viewer projection, not another note or a changing total', async () => {
+  const h = harness({envelope(url, data, state) {
+    if (url.pathname === '/api/v3/notes/lookup') {
+      assert.equal(url.searchParams.get('keys'),article);
+      assert.equal(url.searchParams.get('fields'),'key,is_liked,like_count');
+      return {data:[{key:'n000000000000',is_liked:true},{key:article,is_liked:state.liked,like_count:30}]};
+    }
+    if (url.pathname === '/api/v3/notes/'+article) return {data:{key:article,is_liked:false}};
+    return {data};
+  }});
+  assert.deepEqual((await h.run('like',{article})).result,{already:false});
+  assert.deepEqual((await h.run('like',{article})).result,{already:true});
+  assert.equal(h.writes().length,1);
+  assert.equal(h.writes()[0].body,undefined);
+});
+
+test('a missing viewer flag still allows an additive like; a duplicate never sends DELETE', async () => {
+  const h = harness({writeStatus:422,envelope(url,data) {
+    if (url.pathname === '/api/v3/notes/'+article) return {data:{key:article,like_count:30}};
+    if (url.pathname.endsWith('/likes')) return {error:{code:'ALREADY_LIKED'}};
+    return {data};
+  }});
+  assert.deepEqual((await h.run('like',{article})).result,{already:true});
+  assert.deepEqual(h.writes().map(write=>write.method),['POST']);
+});
+
+test('a definite cross-site CSRF rejection can continue on note; an opaque 403 cannot replay a write',async()=>{
+  for (const [error,expected] of [['InvalidAuthenticityToken','NOTE_FIRST_PARTY_REQUIRED'],['forbidden',undefined]]) {
+    const h=harness({writeStatus:403,envelope:(url,data)=>url.pathname.endsWith('/likes')?{error}:{data}});
+    const response=await h.run('like',{article});
+    assert.equal(response.ok,false);assert.equal(response.code,expected);assert.equal(h.writes().length,1);
   }
+});
+
+test('a lost response to a committed like is recovered with reads alone',async()=>{
+  const h=harness({lostReply:true});
+  assert.deepEqual((await h.run('like',{article})).result,{already:false});
+  assert.equal(h.writes().length,1);
+  assert.equal(h.calls.at(-1).method,'GET');
+});
+
+test('first-party like mirrors the note XSRF cookie only to note and sends an empty-body POST',async()=>{
+  const path='https://note.com/?insight_owner_handoff=90f45892-0c14-4a16-87b1-9d40063c2920';
+  let bridge,liked=false,posts=0;
+  harness({path,document:{cookie:'other=x; XSRF-TOKEN=fixture%2Fvalue'},handoff:{install(api){bridge=api}},nativeFetch(raw,init){
+    const url=new URL(raw);assert.equal(url.origin,'https://note.com');
+    assert.equal(init.credentials,'same-origin');assert.equal(init.redirect,'error');
+    if (init.method==='POST') {
+      assert.equal(url.pathname,'/api/v3/notes/'+article+'/likes');
+      assert.equal(new Headers(init.headers).get('X-XSRF-Token'),'fixture/value');
+      assert.equal(new Headers(init.headers).get('Content-Type'),null);assert.equal(init.body,undefined);
+      posts++;liked=true;return new Response(null,{status:204});
+    }
+    assert.equal(new Headers(init.headers).get('X-XSRF-Token'),null);
+    if(url.pathname==='/api/v2/current_user')return Response.json({data:{urlname:'ss_yr'}});
+    if(url.pathname==='/api/v3/notes/lookup')return Response.json({data:[{key:article,is_liked:liked}]});
+    assert.fail('unexpected first-party request '+url);
+  }});
+  assert.ok(bridge);
+  assert.deepEqual(structuredClone(await bridge.act({action:'like',article},null,()=>{},()=>{})),{already:false});
+  assert.deepEqual(structuredClone(await bridge.act({action:'like',article},null,()=>{},()=>{})),{already:true});
+  assert.equal(posts,1);
 });
 
 test('concurrent requests to like the same article send one mutation', async () => {
@@ -204,7 +274,7 @@ test('messages from other origins or windows cannot initiate requests', async ()
 
 test('installation detection has no session or article side effects', async () => {
   const h = harness({state: {member: '', noteUser: ''}});
-  assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.1.0'});
+  assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.2.0'});
   assert.equal(h.sessionChecks(), 0);
   assert.deepEqual(h.calls, []);
 });
@@ -251,7 +321,7 @@ test('creator and article actions accept the alternative note response envelopes
 test('query and hash member routes load the bridge, unrelated Pages documents do not', async () => {
   for (const path of ['', '?tab=insight', '#member', 'index.html?tab=insight#member']) {
     const h = harness({path});
-    assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.1.0'});
+    assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.2.0'});
   }
   for (const path of ['boost-app/', 'notification-connection.html', '/another-project/']) {
     assert.equal(harness({path}).listeners.length, 0);
@@ -419,4 +489,57 @@ test('first-party note transport is limited to the dedicated URL and rechecks ow
   assert.deepEqual(structuredClone(result), {already: false});
   assert.equal(calls.filter(([method]) => method === 'POST').length, 1);
   assert.equal(h.calls.length, 0);
+});
+
+test('an empty primary array cannot hide a shared magazine or a wrapped canonical key', async () => {
+  const second = 'm000000000003', blocked = 'm000000000004';
+  const h = harness({envelope(url, data) {
+    if (url.pathname !== '/api/v1/my/magazines') return {data};
+    const forArticle = url.searchParams.has('note_key');
+    return {
+      data: {magazines: [], editableMagazines: {items: [
+        {magazine: {magazine_key: magazine, name: '共同編集できるマガジン'}, ...(forArticle ? {isAdded: true} : {})},
+        {magazine: {key: blocked, title: '編集不可'}, canEdit: false},
+      ]}},
+      magazines: [{magazineKey: second, title: '自分のマガジン'}],
+    };
+  }});
+  assert.deepEqual((await h.run('magazines',{article})).result.magazines,[
+    {key:magazine,title:'共同編集できるマガジン',added:true},{key:second,title:'自分のマガジン'},
+  ]);
+  const denied=await h.run('add',{article,magazine:blocked});
+  assert.equal(denied.ok,false);assert.equal(denied.code,undefined);
+  assert.equal((await h.run('add',{article,magazine:'m000000000009'})).code,'NOTE_FIRST_PARTY_REQUIRED');
+  assert.equal(h.writes().length,0);
+});
+
+test('editable destinations include later note pages and stop on a repeated page', async () => {
+  const second='m000000000002';
+  const h = harness({envelope(url,data) {
+    if(url.pathname !== '/api/v1/my/magazines')return {data};
+    if(url.searchParams.has('note_key'))return {data:{magazines:[]}};
+    const page=Number(url.searchParams.get('page') || 1);
+    return {data:{magazines:[page===1?{key:magazine,name:'先頭'}:{key:second,name:'次の共同マガジン'}],isLastPage:false}};
+  }});
+  const reply=await h.run('magazines',{article});assert.equal(reply.ok,true);
+  assert.deepEqual(reply.result.magazines,[{key:magazine,title:'先頭'},{key:second,title:'次の共同マガジン'}]);
+  assert.equal(h.calls.filter(c=>c.path==='/api/v1/my/magazines').length,4);
+  assert.equal(h.writes().length,0);
+});
+
+test('a silent empty or unrecognized private response offers note first-party before any POST', async () => {
+  for (const payload of [{data:{magazines:[]}},{data:{unexpected:'shape'}},{data:{magazines:[{key:123}]}}]) {
+    const h=harness({envelope(url,data){return url.pathname==='/api/v1/my/magazines'?payload:{data};}});
+    const reply=await h.run('magazines',{article});
+    assert.equal(reply.code,'NOTE_FIRST_PARTY_REQUIRED');assert.equal(h.writes().length,0);
+  }
+});
+
+test('when installed together, only the selected package handles a normal owner request', async () => {
+  const h=harness({both:true});
+  await h.run('probe', {}, 'insight-owner-bundled');
+  assert.equal(h.sessionChecks(),0);
+  const result=await h.run('add',{article,magazine},'insight-owner-bundled');
+  assert.equal(result.ok,true); assert.equal(h.writes().length,1);
+  assert.equal(h.sessionChecks(),1);
 });
