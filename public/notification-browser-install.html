@@ -8,7 +8,7 @@
 <meta http-equiv="Expires" content="0">
 <title>INSIGHT インストール / 更新</title>
 <script src="./insight-update-return.js?v=20261026-1"></script>
-<script defer src="./insight-browser-guide.js?v=20261202-2"></script>
+<script defer src="./insight-browser-guide.js?v=20261202-3"></script>
 <meta name="mumei-installer-boundary" content="LOCKED-INDEPENDENT-V1">
 <style>
 *{box-sizing:border-box}
@@ -97,17 +97,14 @@ h1{margin:4px 0 2px;font-size:22px;line-height:1.2}
   <h2>このブラウザの本人通知</h2>
   <div id="easyStatus" class="easy-status" role="status" aria-live="polite">このブラウザの本人通知を確認中…</div>
   <div id="easyFirst" class="easy-actions">
-    <p>🔔自分の通知を自動保存したい人だけ、最初に2つの操作をします。</p>
+    <p>拡張機能をすでに使っている方は②から進めます。</p>
     <a id="easyExtension" class="easy-action" href="https://www.tampermonkey.net/index.php?browser=edge&amp;locale=ja" target="_blank" rel="noopener noreferrer">① Tampermonkeyを準備（初回だけ）</a>
-    <a id="easyInstall" class="easy-action primary" href="./insight-notification-update.zip" download="insight-notification-update.zip">② 本人通知を追加する（初回だけ）</a>
+    <a id="easyInstall" class="easy-action primary" href="./note-insight-notification-v3.user.js" target="_blank" rel="noopener noreferrer">② 本人通知を追加・更新する</a>
     <p id="easyInstallHelp">Tampermonkeyでは確認画面で「インストール」を選びます。SafariのUserscriptsでは文字列を開き、Safariの拡張機能メニューからUserscriptsを選んで追加・更新します。</p>
   </div>
   <div id="easyReady" hidden>
     <p id="readyHint"></p>
-    <a id="verifiedUpdateAction" class="easy-action primary" hidden>本人通知を更新する</a>
-  </div>
-  <div id="archiveHelp" hidden>
-    <p>Tampermonkeyの「ダッシュボード」→「ユーティリティ」→「ファイルからインポート」の「ファイルを選択」で、ダウンロードしたZIPを開きます。一覧の「無名S note INSIGHT 本人通知」を選んでインポートしてください。</p>
+    <a id="verifiedUpdateAction" class="easy-action primary" href="./note-insight-notification-v3.user.js" target="_blank" rel="noopener noreferrer" hidden>本人通知を更新する</a>
   </div>
   <div class="easy-actions">
     <button id="verifyNow" class="easy-action" type="button">起動中の版を再確認</button>
@@ -123,6 +120,11 @@ h1{margin:4px 0 2px;font-size:22px;line-height:1.2}
 </div>
 <section id="insightBrowserGuide" data-insight-browser-guide data-tool="notification"><p class="notice">更新は拡張機能を入れたブラウザで行います。アプリ内で開いている場合はURLをコピーし、AndroidはEdgeかFirefox、iPhone・iPadはSafariで開いてください。SafariのUserscriptsでは、スクリプトの文字列を開いてから拡張機能の「Userscripts」で追加・更新を確定します。</p></section>
 <details class="help-collapse" id="expertHelp"><summary>うまくいかない場合（詳細な復旧方法）</summary>
+<div id="archiveHelp" class="code-update" hidden>
+  <b>確認画面が開かない場合</b>
+  <p>Tampermonkeyのダッシュボードから、本人通知の「更新を確認」を押してください。ファイルで復旧する場合は、下のZIPを「ユーティリティ」からインポートできます。</p>
+  <a id="recoveryZip" class="install secondary" download="insight-notification-update.zip">復旧用ZIPをダウンロード</a>
+</div>
 <div class="code-update" data-tampermonkey-help aria-label="Tampermonkeyをご利用の場合の更新">
   <b>Tampermonkeyをご利用の場合のみ</b>
   <p>お使いのブラウザのTampermonkeyを開き、「ダッシュボード → インストール済み」で、まず <b>無名S note INSIGHT 本人通知</b> の「更新を確認」を実行してください。</p>
@@ -155,7 +157,7 @@ h1{margin:4px 0 2px;font-size:22px;line-height:1.2}
 <details class="browser" data-browser="android-edge">
 <summary><span class="bname">Microsoft Edge</span><span class="badge good">推奨</span></summary>
 <div class="browser-body">
-<p>EdgeでTampermonkeyを有効にしてから、画面上部の「② 本人通知を追加する（初回だけ）」を押します。</p>
+<p>EdgeでTampermonkeyを有効にしてから、画面上部の「② 本人通知を追加・更新する」を押します。</p>
 <div class="actions"><a class="action primary" href="https://www.tampermonkey.net/index.php?browser=edge&locale=ja" target="_blank" rel="noopener noreferrer">Tampermonkeyを準備</a></div>
 <div class="small">導入後：Edge → 拡張機能 → Tampermonkey → INSIGHTがONか確認。</div>
 </div>
@@ -164,7 +166,7 @@ h1{margin:4px 0 2px;font-size:22px;line-height:1.2}
 <details class="browser" data-browser="android-firefox">
 <summary><span class="bname">Firefox</span><span class="badge good">対応</span></summary>
 <div class="browser-body">
-<p>Firefox AndroidはTampermonkeyアドオンに対応しています。追加後、このページ上部の「② 本人通知を追加する（初回だけ）」から導入します。</p>
+<p>Firefox AndroidはTampermonkeyアドオンに対応しています。追加後、このページ上部の「② 本人通知を追加・更新する」から導入します。</p>
 <div class="actions"><a class="action primary" href="https://addons.mozilla.org/android/addon/tampermonkey/" target="_blank" rel="noopener noreferrer">Firefox用Tampermonkey</a></div>
 </div>
 </details>
@@ -210,22 +212,22 @@ h1{margin:4px 0 2px;font-size:22px;line-height:1.2}
 <div class="browser-list">
 <details class="browser" data-browser="pc-edge">
 <summary><span class="bname">Microsoft Edge</span><span class="badge good">対応</span></summary>
-<div class="browser-body"><p>Edge用Tampermonkeyを追加し、画面上部の「② 本人通知を追加する（初回だけ）」から導入します。</p><div class="actions"><a class="action primary" href="https://www.tampermonkey.net/index.php?browser=edge&locale=ja" target="_blank" rel="noopener noreferrer">Edge用Tampermonkey</a></div></div>
+<div class="browser-body"><p>Edge用Tampermonkeyを追加し、画面上部の「② 本人通知を追加・更新する」から導入します。</p><div class="actions"><a class="action primary" href="https://www.tampermonkey.net/index.php?browser=edge&locale=ja" target="_blank" rel="noopener noreferrer">Edge用Tampermonkey</a></div></div>
 </details>
 
 <details class="browser" data-browser="pc-chrome">
 <summary><span class="bname">Chrome / Brave / Vivaldi / Chromium</span><span class="badge good">対応</span></summary>
-<div class="browser-body"><p>Chrome系ブラウザ用Tampermonkeyを追加し、画面上部の「② 本人通知を追加する（初回だけ）」から導入します。</p><div class="actions"><a class="action primary" href="https://www.tampermonkey.net/index.php?browser=chrome&locale=ja" target="_blank" rel="noopener noreferrer">Chrome系Tampermonkey</a></div></div>
+<div class="browser-body"><p>Chrome系ブラウザ用Tampermonkeyを追加し、画面上部の「② 本人通知を追加・更新する」から導入します。</p><div class="actions"><a class="action primary" href="https://www.tampermonkey.net/index.php?browser=chrome&locale=ja" target="_blank" rel="noopener noreferrer">Chrome系Tampermonkey</a></div></div>
 </details>
 
 <details class="browser" data-browser="pc-firefox">
 <summary><span class="bname">Firefox</span><span class="badge good">対応</span></summary>
-<div class="browser-body"><p>Firefox用Tampermonkeyを追加し、画面上部の「② 本人通知を追加する（初回だけ）」から導入します。</p><div class="actions"><a class="action primary" href="https://addons.mozilla.org/firefox/addon/tampermonkey/" target="_blank" rel="noopener noreferrer">Firefox用Tampermonkey</a></div></div>
+<div class="browser-body"><p>Firefox用Tampermonkeyを追加し、画面上部の「② 本人通知を追加・更新する」から導入します。</p><div class="actions"><a class="action primary" href="https://addons.mozilla.org/firefox/addon/tampermonkey/" target="_blank" rel="noopener noreferrer">Firefox用Tampermonkey</a></div></div>
 </details>
 
 <details class="browser" data-browser="pc-opera">
 <summary><span class="bname">Opera</span><span class="badge good">対応</span></summary>
-<div class="browser-body"><p>Opera用Tampermonkeyを追加し、画面上部の「② 本人通知を追加する（初回だけ）」から導入します。</p><div class="actions"><a class="action primary" href="https://www.tampermonkey.net/index.php?browser=opera&locale=ja" target="_blank" rel="noopener noreferrer">Opera用Tampermonkey</a></div></div>
+<div class="browser-body"><p>Opera用Tampermonkeyを追加し、画面上部の「② 本人通知を追加・更新する」から導入します。</p><div class="actions"><a class="action primary" href="https://www.tampermonkey.net/index.php?browser=opera&locale=ja" target="_blank" rel="noopener noreferrer">Opera用Tampermonkey</a></div></div>
 </details>
 </div>
 
@@ -254,19 +256,7 @@ scriptUrl.value=RAW_SCRIPT;
 let latest='',browserId='other',loadingLatest=null;
 const easyStatus=document.getElementById('easyStatus'),easyFirst=document.getElementById('easyFirst'),easyReady=document.getElementById('easyReady'),easyInstall=document.getElementById('easyInstall'),easyExtension=document.getElementById('easyExtension'),easyUpdate=document.getElementById('easyUpdate');
 const updateAction=document.getElementById('verifiedUpdateAction'),archiveHelp=document.getElementById('archiveHelp'),verifyNow=document.getElementById('verifyNow');
-const wrapperUrl=new URL('./note-insight-notification-v3.user.js',location.href).href;
-const firstInstallLabel=easyInstall.textContent;
-function configureLink(link,archive){
- if(archive){
-  link.removeAttribute('target');
-  link.download='insight-notification-update.zip';
-  if(latest){link.href='./insight-notification-update.zip?v='+encodeURIComponent(latest);link.removeAttribute('aria-disabled')}
-  else{link.removeAttribute('href');link.setAttribute('aria-disabled','true')}
- }else{
-  link.removeAttribute('download');link.removeAttribute('aria-disabled');
-  link.href=wrapperUrl;link.target='_blank';link.rel='noopener noreferrer';
- }
-}
+const recoveryZip=document.getElementById('recoveryZip');
 function rawScriptUrl(){return RAW_SCRIPT}
 const q=new URLSearchParams(location.search),updater=window.MumeiInsightUpdateReturn,notificationAccount=String(q.get('notificationAccount')||q.get('account')||'').replace(/^@/,'').toLowerCase(),back=updater.resolve(q.get('return'),{fallbackMode:'notifications',fallbackTab:'notifications',account:notificationAccount});document.getElementById('back').href=back;
 document.getElementById('easyNormal').href=new URL('./?insightMode=normal#dashboard',location.href).href;document.getElementById('easyReturn').href=back;
@@ -338,15 +328,12 @@ function paintEasyStatus(){
  const upToDate=Boolean(latest&&ready&&compareVersion(current,latest)>=0);
  easyStatus.className='easy-status '+(upToDate?'ok':ready?'warn':'');
  const stale=ready&&latest&&!upToDate,tm=!usesUserscripts();
- const edge=browserId==='android-edge',archiveFirst=tm&&edge;
- configureLink(easyInstall,archiveFirst);
- configureLink(updateAction,tm);
- easyInstall.textContent=archiveFirst?'② 本人通知のZIPをダウンロード':firstInstallLabel;
- if(archiveFirst)document.getElementById('easyInstallHelp').textContent='すでにTampermonkeyを使っている方は②から更新できます。';
- archiveHelp.hidden=!supported||upToDate||!(tm&&(ready||archiveFirst));
+ archiveHelp.hidden=!supported||!tm||!latest||upToDate;
+ if(archiveHelp.hidden)recoveryZip.removeAttribute('href');
+ else recoveryZip.href='./insight-notification-update.zip?v='+encodeURIComponent(latest);
  updateAction.hidden=!stale;
- updateAction.textContent=tm?'本人通知 v'+latest+' の更新用ZIPをダウンロード':'本人通知 v'+latest+' をUserscriptsで更新';
- document.getElementById('readyHint').textContent=upToDate?'自動更新が有効なら、そのまま利用できます。':stale&&tm?'拡張機能のTampermonkeyで「ユーザースクリプトの更新を確認」を押すか、下のZIPを取り込んでください。':'';
+ updateAction.textContent='本人通知を更新（v'+latest+'）';
+ document.getElementById('readyHint').textContent=upToDate?'自動更新が有効なら、そのまま利用できます。':stale?(tm?'次の画面でTampermonkeyの「更新」を押してください。':'Safariの拡張機能 → Userscriptsで更新を確定してください。'):'';
  easyStatus.textContent=upToDate?'✓ 最新版 v'+current+' の起動を確認しました。':stale?'未更新：起動中 v'+current+' ／ 最新版 v'+latest:ready?'起動中 v'+current+'。公開版を確認中です。':'このブラウザでは本人通知の起動が未確認です。'+(supported?'':'下のブラウザ案内から、普段使っているブラウザで開いてください。');
  if(!latest&&!loadingLatest)easyStatus.textContent+=' 公開版を取得できません。「起動中の版を再確認」を押してください。';
 }
@@ -413,16 +400,13 @@ copyScriptUrl.addEventListener('click',async()=>{
   copyScriptUrl.textContent=copied?'URLをコピーしました':'下のURL欄を長押ししてコピーしてください';
 });
 function beginInstall(event){if(!canInstall()){event.preventDefault();result.className='result warn';result.textContent='この画面のブラウザでは拡張機能の起動を確認できません。上の案内から対応ブラウザで開いてください。';return}paintInstall();if(!update.begin(latest))return;result.className='result';result.textContent=platformInstruction()}
-function startVisibleInstall(event){
- const link=event.currentTarget;
- if(!canInstall()||link.getAttribute('aria-disabled')==='true'){event.preventDefault();return}
- if(!link.hasAttribute('download')){beginInstall(event);return}
- update.begin(latest);
- easyStatus.textContent='ZIPを取り込んだら、この画面で「起動中の版を再確認」を押してください。';
-}
 install.addEventListener('click',beginInstall);
-easyInstall.addEventListener('click',startVisibleInstall);
-updateAction.addEventListener('click',startVisibleInstall);
+easyInstall.addEventListener('click',beginInstall);
+updateAction.addEventListener('click',beginInstall);
+recoveryZip.addEventListener('click',event=>{
+ if(!latest||archiveHelp.hidden){event.preventDefault();return}
+ update.begin(latest);
+});
 verifyNow.addEventListener('click',async()=>{
  if(verifyNow.disabled)return;
  verifyNow.disabled=true;

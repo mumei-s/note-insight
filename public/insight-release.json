@@ -6,7 +6,7 @@
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "本人通知の更新はEdgeでZIPを取り込めます。更新後は起動中の版を確認できます。",
+  "note": "Edgeでは「本人通知を更新」からTampermonkeyの確認画面に進みます。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }

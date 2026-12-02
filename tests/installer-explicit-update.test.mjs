@@ -45,7 +45,10 @@ for(const tool of ['notification','dm'])test(`${tool}: an older installed tool h
  if(tool==='dm'){
   assert.equal(next.pathname,'/note-insight/notification-update-now.html');assert.equal(next.searchParams.get('tool'),tool);
  }else{
-  assert.equal(next.pathname,'/note-insight/insight-notification-update.zip');assert.ok(action.hasAttribute('download'));
+  assert.equal(next.href,BASE+'note-insight-notification-v3.user.js');
+  assert.equal(action.target,'_blank');assert.equal(action.hasAttribute('download'),false);
+  assert.doesNotMatch(h.el('easyStart').textContent,/ZIP/);
+  assert.equal(h.el('recoveryZip').closest('details').open,false);
  }
  assert.equal(h.w.document.documentElement.getAttribute('data-mumei-'+tool+'-live-version'),'1.0.0','UI cannot forge the runtime version');
  if(tool==='dm'){

@@ -1,0 +1,40 @@
+name: Native notification update confirmation
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/notification-manager-smoke.yml'
+      - 'tests/native-notification-confirmation.cjs'
+permissions:
+  contents: read
+
+jobs:
+  confirmation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install test browser in the runner's temporary directory
+        run: |
+          npm install --prefix "$RUNNER_TEMP/native-notice" --no-save --no-audit --no-fund playwright-core@1.57.0
+          node "$RUNNER_TEMP/native-notice/node_modules/playwright-core/cli.js" install chromium
+      - name: Prepare the pinned Tampermonkey 5.5.1 Edge Store package
+        shell: python
+        run: |
+          import hashlib, io, json, os, pathlib, urllib.request, zipfile
+          url = 'https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=redirect&acceptformat=crx3&x=id%3Diikmkjmpaadaobahmlepeloendndfphd%26installsource%3Dondemand%26uc'
+          destination = pathlib.Path(os.environ['RUNNER_TEMP']) / 'native-notice' / 'tampermonkey'
+          with urllib.request.urlopen(url, timeout=30) as response:
+              crx = response.read()
+          assert hashlib.sha256(crx).hexdigest() == '2762ea83accab74ccf388d4483d5ec294fb519ab483e11fcaf3706f076f03549', 'Review the store package and update the expected hash when testing a new version'
+          with zipfile.ZipFile(io.BytesIO(crx)) as package:
+              assert json.loads(package.read('manifest.json'))['version'] == '5.5.1'
+              package.extractall(destination, [path for path in package.namelist() if not path.startswith('_metadata/')])
+      - name: Open the manager's confirmation in an empty browser profile
+        run: |
+          NODE_PATH="$RUNNER_TEMP/native-notice/node_modules" \
+            node tests/native-notification-confirmation.cjs "$RUNNER_TEMP/native-notice/tampermonkey"

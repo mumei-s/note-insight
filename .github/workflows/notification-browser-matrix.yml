@@ -1,0 +1,43 @@
+name: Notification update browser routes
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/notification-browser-matrix.yml'
+      - 'tests/native-notification-platforms.cjs'
+      - 'public/notification-browser-install.html'
+      - 'public/insight-browser-guide.js'
+      - 'public/insight-update-return.js'
+      - 'public/sw.js'
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, browser: msedge }
+          - { os: ubuntu-latest, browser: chrome }
+          - { os: ubuntu-latest, browser: firefox }
+          - { os: macos-latest, browser: webkit }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare isolated test tools
+        shell: bash
+        run: npm install --prefix "$RUNNER_TEMP/notice-browser" --no-save --no-audit --no-fund playwright-core@1.57.0
+      - name: Prepare Playwright engine
+        if: matrix.browser == 'webkit' || matrix.browser == 'firefox'
+        shell: bash
+        run: node "$RUNNER_TEMP/notice-browser/node_modules/playwright-core/cli.js" install --with-deps "${{ matrix.browser }}"
+      - name: Check installer with this browser
+        env:
+          NODE_PATH: ${{ runner.temp }}/notice-browser/node_modules
+        run: node tests/native-notification-platforms.cjs ${{ matrix.browser }}

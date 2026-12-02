@@ -390,10 +390,10 @@ test('本人通知の更新直後に初回の復帰タイマーが走っても�
  root.setAttribute('data-mumei-notification-live-version','1.0.0');
  h.w.dispatchEvent(new h.w.Event('mumei-insight-tool-ready'));
  await wait(5);
- const zip=h.w.document.getElementById('verifiedUpdateAction');
- assert.equal(zip.hidden,false);assert.ok(zip.hasAttribute('download'));
- zip.addEventListener('click',event=>event.preventDefault(),{once:true});
- h.w.dispatchEvent(new h.w.Event('pageshow'));zip.click();await wait(200);
+ const link=h.w.document.getElementById('verifiedUpdateAction');
+ assert.equal(link.hidden,false);assert.equal(link.hasAttribute('download'),false);
+ link.addEventListener('click',event=>event.preventDefault(),{once:true});
+ h.w.dispatchEvent(new h.w.Event('pageshow'));link.click();await wait(200);
  assert.equal(h.nav.length,0);assert.equal(root.getAttribute('data-mumei-notification-live-version'),'1.0.0');
  h.w.dispatchEvent(new h.w.Event('blur'));await h.focus();
  assert.equal(h.nav.length,1);assert.ok(new URL(h.nav[0].href).searchParams.get('verifyTs'));
