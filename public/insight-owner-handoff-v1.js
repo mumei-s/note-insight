@@ -62,14 +62,16 @@
   }
 
   function ticket(input) {
-    if (input?.action === 'follow' && typeof input.creator === 'string' && handle.test(input.creator) && input.creator.toLowerCase() !== 'ss_yr')
-      return { action:'follow', creator:input.creator.toLowerCase() };
-    if ((input?.action === 'like' || input?.action === 'magazines') && noteKey.test(input.article || '')) {
-      if (input.action === 'magazines' && input.magazine != null) {
-        if (!magKey.test(input.magazine)) throw new Error('選択したマガジンを確認できません。');
-        return { action:input.action, article:input.article, magazine:input.magazine };
+    const action = input?.action;
+    if (['follow','unfollow'].includes(action) && typeof input.creator === 'string' &&
+        handle.test(input.creator) && input.creator.toLowerCase() !== 'ss_yr')
+      return { action, creator:input.creator.toLowerCase() };
+    if (['like','unlike','magazines','remove'].includes(action) && typeof input.article === 'string' && noteKey.test(input.article)) {
+      if (action === 'remove' || (action === 'magazines' && input.magazine != null)) {
+        if (typeof input.magazine !== 'string' || !magKey.test(input.magazine)) throw new Error('選択したマガジンを確認できません。');
+        return { action, article:input.article, magazine:input.magazine };
       }
-      return { action:input.action, article:input.article };
+      return { action, article:input.article };
     }
     throw new Error('操作対象を確認できません。');
   }
@@ -77,9 +79,8 @@
   function attachSource(api, prefix) {
     const active = new Map(), used = new Map();
     window.addEventListener('pagehide', () => { for (const controller of active.values()) controller.abort(); });
-    window.addEventListener('message', async event => {
-      if (event.origin !== app || (event.source !== window && event.source !== window.self)) return;
-      const message = event.data, id = message?.id;
+    async function receive(message, reply) {
+      const id = message?.id;
       if (!uuid.test(id || '')) return;
       if (message.type === prefix + '-cancel') { active.get(id)?.abort(); return; }
       if (message.type !== prefix + '-start') return;
@@ -88,7 +89,7 @@
       const controller = new AbortController(), {signal} = controller;
       used.set(id, Date.now() + lifetime);
       active.set(id, controller);
-      const output = payload => window.postMessage({ type:prefix + '-result', id, ...payload }, app);
+      const output = payload => reply({ type:prefix + '-result', id, ...payload });
       let store;
       const scratch = [keys(id,'request'), keys(id,'event')];
       try {
@@ -96,7 +97,7 @@
         const current = () => {
           if (signal.aborted || Date.now() >= expires) throw new Error(interrupted);
           api.checkSession(token);
-          if (request.action === 'follow') api.checkFollow();
+          if (request.action === 'follow' || request.action === 'unfollow') api.checkFollow();
         };
         store = storage(); current();
         output({ phase:'ready' });
@@ -110,7 +111,10 @@
             current();
             if (!incoming.ok) throw new Error(String(incoming.error || interrupted));
             if (!consumed && incoming.result?.already !== true) throw new Error('操作の完了を確認できませんでした。');
-            output({ ok:true, result:{already:incoming.result?.already === true,pending:incoming.result?.pending === true,
+            const magazine = incoming.result?.magazine;
+            if (magazine !== undefined && (typeof magazine !== 'string' || !magKey.test(magazine) ||
+                request.magazine && request.magazine !== magazine)) throw new Error('反映先のマガジンを確認できません。');
+            output({ ok:true, result:{already:incoming.result?.already === true,pending:incoming.result?.pending === true,magazine,
               magazineTitle:typeof incoming.result?.magazineTitle === 'string' ? incoming.result.magazineTitle.slice(0,200) : undefined} });
             break;
           }
@@ -136,7 +140,24 @@
         // authorization denial to be delivered before final cleanup.
         if (store) setTimeout(() => { void Promise.allSettled(scratch.map(key => Promise.resolve().then(() => store.remove(key)))); }, 2000);
       }
+    }
+    window.addEventListener('message', event => {
+      const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+      if (event.origin !== app || !event.source ||
+          (event.source !== pageWindow && event.source !== window && event.source !== window.self)) return;
+      void receive(event.data, data => window.postMessage(data, app));
     });
+    // Use the wire selected by the app's read-only probe. String details also
+    // cross isolated Firefox extension worlds without exposing their objects.
+    const fromDocument = event => {
+      if (event.target !== document || typeof event.detail !== 'string' || event.detail.length > 32768) return;
+      let data;
+      try { data = JSON.parse(event.detail); } catch { return; }
+      if (!data || data.type !== event.type) return;
+      void receive(data, value => document.dispatchEvent(new CustomEvent(prefix + '-result', {detail:JSON.stringify(value)})));
+    };
+    document.addEventListener(prefix + '-start', fromDocument);
+    document.addEventListener(prefix + '-cancel', fromDocument);
   }
 
   function makePanel() {
@@ -185,11 +206,14 @@
         if (controller.signal.aborted || Date.now() >= request.expires || request.expires > Date.now()+lifetime+1000) throw new Error(timeout);
       };
       current(); await api.checkNoteAccount(); current();
-      const text = { like:'スキ', magazines:'マガジン追加', follow:'フォロー' }[action.action];
+      const followAction = action.action === 'follow' || action.action === 'unfollow';
+      const removing = action.action === 'remove';
+      const text = {like:'スキ', unlike:'スキの解除', magazines:'マガジン追加', remove:'マガジンからの削除',
+        follow:'フォロー', unfollow:'フォローの解除'}[action.action];
       ui.heading.textContent = 'INSIGHT｜' + text;
-      if (action.action === 'follow') {
-        ui.heading.textContent = '本当にフォローしますか？';
-        ui.target.textContent = 'フォローする相手　@' + action.creator;
+      if (followAction) {
+        ui.heading.textContent = action.action === 'follow' ? '本当にフォローしますか？' : 'フォローを解除しますか？';
+        ui.target.textContent = '@' + action.creator;
         ui.back.textContent = 'キャンセル';
       }
       else {
@@ -199,23 +223,25 @@
         ui.target.append(link);
       }
       let select;
-      if (action.action === 'magazines') {
-        const list = await api.act({...action}, null, current, async () => {throw new Error('読み込み中です。');}); current();
-        select = document.createElement('select'); select.setAttribute('aria-label','追加先マガジン');
-        select.add(new Option('追加先マガジンを選択', ''));
+      const magazineAction = action.action === 'magazines' || removing;
+      if (magazineAction) {
+        const list = await api.act({action:'magazines', article:action.article}, null, current, async () => {throw new Error('読み込み中です。');}); current();
+        select = document.createElement('select'); select.setAttribute('aria-label',removing ? '削除するマガジン' : '追加先マガジン');
+        select.add(new Option(removing ? '削除するマガジンを選択' : '追加先マガジンを選択', ''));
         for (const mag of list.magazines || []) {
           if (!magKey.test(mag.key || '')) continue;
-          const option = new Option(String(mag.title)+(mag.added===true?'（追加済み）':''),mag.key);
-          option.disabled = mag.added === true; select.add(option);
+          const option = new Option(String(mag.title)+(mag.added === true && !removing?'（追加済み）':''),mag.key);
+          option.disabled = removing ? mag.added !== true : mag.added === true; select.add(option);
         }
         ui.controls.append(select);
         if (action.magazine) {
           const chosen = (list.magazines || []).find(mag => mag.key === action.magazine);
           if (!chosen) throw new Error('選択したマガジンをnoteの編集可能な一覧で確認できません。INSIGHTに戻って選び直してください。');
           select.value = chosen.key; select.disabled = true;
-          if (chosen.added === true) {
-            ui.status.textContent = chosen.title + 'に追加済みです。';
-            await result(true, {result:{already:true,magazineTitle:chosen.title}});
+          if (removing && typeof chosen.added !== 'boolean') throw new Error('記事の登録状態を確認できませんでした。');
+          if (chosen.added === !removing) {
+            ui.status.textContent = chosen.title + (removing ? 'から削除済みです。' : 'に追加済みです。');
+            await result(true, {result:{already:true,magazine:chosen.key,magazineTitle:chosen.title}});
             return;
           }
         }
@@ -228,15 +254,17 @@
         }
       }
       const submit = document.createElement('button');
-      submit.type='button'; submit.dataset.primary=''; submit.textContent = action.action==='magazines'?'選んだマガジンに追加':text+'する';
+      submit.type='button'; submit.dataset.primary='';
+      submit.textContent = {like:'スキする', unlike:'スキを解除する', follow:'フォローする', unfollow:'フォローを解除する',
+        magazines:'選んだマガジンに追加', remove:'このマガジンから記事を削除'}[action.action];
       submit.disabled=!!select && !select.value; if(select && !action.magazine) select.onchange=()=>{submit.disabled=!select.value || writing;};
       ui.controls.append(submit); ui.status.textContent = 'noteログイン　@ss_yr';
-      if (action.action === 'follow') ui.back.focus({preventScroll:true});
+      if (followAction || removing || action.action === 'unlike') ui.back.focus({preventScroll:true});
       submit.onclick = async () => {
         if (writing || finished || (select && !magKey.test(select.value))) return;
         writing = true; submit.disabled = true; ui.back.disabled = true;
         if(select) select.disabled=true;
-        const body = select ? { ...action, action:'add', magazine:action.magazine || select.value } : action;
+        const body = select ? { ...action, action:removing ? 'remove' : 'add', magazine:action.magazine || select.value } : action;
         const magazineTitle = select?.selectedOptions[0]?.textContent;
         try {
           current(); ui.status.textContent='INSIGHTのログインとnoteの反映を確認中…';
@@ -250,10 +278,10 @@
             current();
           });
           const pending = verified.verified === false;
-          await result(true, {result:{already:verified.already===true,pending,magazineTitle}});
+          await result(true, {result:{already:verified.already===true,pending,magazine:body.magazine,magazineTitle}});
           ui.controls.replaceChildren();
           ui.status.textContent = pending ? '送信済みです。反映結果をnoteで確認してください。' :
-            (verified.already ? text+'済みです。' : text+'を確認しました。');
+            text+'を確認しました。';
         } catch(error) {
           ui.status.textContent=normalError(error);
           await result(false,{error:normalError(error)}).catch(()=>{});

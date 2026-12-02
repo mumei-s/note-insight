@@ -34,7 +34,7 @@ async function waitFor(f) {
 function browser(t, packages = 'standalone') {
   const values = new Map(), listeners = new Map(), events = [], tabs = [];
   let seq = 0, panel, noteTab, noteUser = 'ss_yr', active = true;
-  let addState = false, reportMembership = true, sessionChecks = 0;
+  let addState = false, liked = false, following = false, reportMembership = true, sessionChecks = 0;
   const writes = [], urls = [];
   const gm = {
     async getValue(key, fallback) { return values.get(key) ?? fallback; },
@@ -80,12 +80,22 @@ function browser(t, packages = 'standalone') {
       assert(!JSON.stringify(init).includes(token));
       const {pathname} = new URL(url);
       let data;
-      if (init.method === 'POST') {
-        writes.push({pathname,body:JSON.parse(init.body || '{}')}); addState = true; data = {};
+      if (init.method === 'POST' || init.method === 'DELETE') {
+        const enabled = init.method === 'POST';
+        writes.push({method:init.method,pathname,body:JSON.parse(init.body || '{}')});
+        if (pathname === '/api/v3/notes/'+article+'/likes') liked = enabled;
+        else if (pathname === '/api/v3/users/112/following') following = enabled;
+        else if (pathname === '/api/v3/magazines/'+magazine+'/notes'+(enabled ? '' : '/'+article)) addState = enabled;
+        else throw new Error('Unexpected note write '+url);
+        data = {};
       } else if (pathname.endsWith('/current_user')) data = {user:{urlname:noteUser}};
-      else if (pathname === '/api/v3/notes/'+article) data = {key:article,id:111,name:'選んだ読者の記事',isLiked:false};
-      else if (pathname === '/api/v1/my/magazines') data = {magazines:[{key:magazine,name:'企画のお気に入り',...(reportMembership ? {is_added:addState} : {})}]};
-      else if (pathname === '/api/v2/creators/reader') data = {urlname:'reader',id:112,followings:{actively:false}};
+      else if (pathname === '/api/v3/notes/'+article) data = {key:article,id:111,name:'選んだ読者の記事',isLiked:liked};
+      else if (pathname === '/api/v3/notes/lookup') data = [{key:article,is_liked:liked}];
+      else if (pathname === '/api/v3/magazines/add_to_magazines') data = {
+        magazines:[{key:magazine,name:'企画のお気に入り'}],available_magazine_keys:[magazine],
+        added_magazine_keys:reportMembership && addState ? [magazine] : [],
+      };
+      else if (pathname === '/api/v2/creators/reader') data = {urlname:'reader',id:112,followings:{actively:following}};
       else throw new Error('Unexpected note read '+url);
       return Response.json({data});
     };
@@ -105,7 +115,7 @@ function browser(t, packages = 'standalone') {
   return {w,urls,events,writes,controller,launchNote,
     owner(name){noteUser=name;}, session(value){active=value;}, showMembership(value){reportMembership=value;},
     get sessionChecks(){return sessionChecks;}, get panel(){return panel;}, get noteTab(){return noteTab;},
-    start(request){return openOwnerNoteHandoff(request,token,controller.signal);},
+    start(request,transport,wire){return openOwnerNoteHandoff(request,token,controller.signal,transport,wire);},
     submit(){return waitFor(() => panel?.querySelector('button[data-primary]'));},
   };
 }
@@ -122,10 +132,49 @@ test('mobile gesture opens one note tab, displays the requested article and edit
   select.value = magazine; select.dispatchEvent(new b.noteTab.Event('change'));
   submit.click(); submit.click();
   const completed = await result;
-  assert.deepEqual({...completed},{already:false,pending:false,magazineTitle:'企画のお気に入り'});
-  assert.deepEqual(b.writes,[{pathname:'/api/v1/our/magazines/'+magazine+'/notes',body:{note_id:111,note_key:article}}]);
+  assert.deepEqual({...completed},{already:false,pending:false,magazine,magazineTitle:'企画のお気に入り'});
+  assert.deepEqual(b.writes,[{method:'POST',pathname:'/api/v3/magazines/'+magazine+'/notes',body:{note_key:article}}]);
   assert.equal(b.sessionChecks,2); assert(!JSON.stringify(b.events).includes(token));
   assert(!url.search.includes(token));
+});
+
+for (const [action, inverse, target, inversePath] of [
+  ['like','unlike',{article},'/api/v3/notes/'+article+'/likes'],
+  ['magazines','remove',{article,magazine},'/api/v3/magazines/'+magazine+'/notes/'+article],
+  ['follow','unfollow',{creator:'reader'},'/api/v3/users/112/following'],
+]) {
+  test('first-party confirmation and verified undo for '+action, async t => {
+    const b = browser(t,'notification');
+    if (action === 'follow') b.w.sessionStorage.setItem('insight-owner-follow-enabled','1');
+    const done = b.start({action,...target});
+    const submit = await b.submit(); submit.click();
+    assert.equal((await done).pending,false);
+    const reversed = b.start({action:inverse,...target});
+    const undo = await b.submit();
+    assert.match(undo.textContent,/解除|削除/);
+    assert.equal(b.writes.length,1);
+    undo.click(); undo.click();
+    assert.equal((await reversed).pending,false);
+    assert.equal(b.writes.length,2);
+    assert.equal(b.writes[1].method,'DELETE');
+    assert.equal(b.writes[1].pathname,inversePath);
+    const repeat = b.start({action:inverse,...target});
+    if (inverse !== 'remove') (await b.submit()).click();
+    assert.equal((await repeat).already,true);
+    assert.equal(b.writes.length,2);
+  });
+}
+
+test('the selected DOM-only bridge can confirm and reverse a first-party action', async t => {
+  const b = browser(t,'both');
+  b.w.postMessage = () => { throw Error('window message is not available'); };
+  for (const action of ['like','unlike']) {
+    const done = b.start({action,article},'standalone','dom');
+    const submit = await b.submit();
+    assert.equal(b.urls.at(-1).includes('source=notification'),false);
+    submit.click(); assert.equal((await done).pending,false);
+  }
+  assert.deepEqual(b.writes.map(row => row.method),['POST','DELETE']);
 });
 
 test('unverified accepted add is reported as pending after one POST and readbacks', async t => {
@@ -195,7 +244,7 @@ test('a destination selected in INSIGHT is verified on note and preserved until 
   assert.equal(select.selectedOptions[0].textContent,'企画のお気に入り');
   assert.equal(submit.disabled,false); assert.deepEqual(b.writes,[]);
   submit.click(); await done;
-  assert.equal(b.writes.length,1); assert.equal(b.writes[0].pathname,'/api/v1/our/magazines/'+magazine+'/notes');
+  assert.equal(b.writes.length,1); assert.equal(b.writes[0].pathname,'/api/v3/magazines/'+magazine+'/notes');
 });
 
 test('a stale saved destination cannot select a different editable magazine', async t => {
@@ -206,7 +255,7 @@ test('a stale saved destination cannot select a different editable magazine', as
 
 for (const packages of ['notification','both']) {
   test('the combined notification install opens one account-bound magazine handoff: ' + packages, async t => {
-    for (const required of ['insight-owner-handoff-v1.js?v=120','insight-owner-session-v1.js?v=100','insight-owner-actions-runtime-v2.js?v=120']) {
+    for (const required of ['insight-owner-handoff-v1.js?v=130','insight-owner-session-v1.js?v=110','insight-owner-actions-runtime-v2.js?v=130']) {
       assert.ok(combined.includes('// @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/'+required));
     }
     const b = browser(t,packages), done = b.start({action:'magazines',article});
