@@ -6,6 +6,9 @@ on:
     paths:
       - '.github/workflows/notification-browser-matrix.yml'
       - 'tests/native-notification-platforms.cjs'
+      - 'tests/owner-gallery-browser-matrix.cjs'
+      - 'src/owner-note-*.ts*'
+      - 'src/owner-note-actions.css'
       - 'public/notification-browser-install.html'
       - 'public/insight-browser-guide.js'
       - 'public/insight-update-return.js'
@@ -32,7 +35,7 @@ jobs:
           node-version: '22'
       - name: Prepare isolated test tools
         shell: bash
-        run: npm install --prefix "$RUNNER_TEMP/notice-browser" --no-save --no-audit --no-fund playwright-core@1.57.0
+        run: npm install --prefix "$RUNNER_TEMP/notice-browser" --no-save --no-audit --no-fund playwright-core@1.57.0 esbuild@0.27.2
       - name: Prepare Playwright engine
         if: matrix.browser == 'webkit' || matrix.browser == 'firefox'
         shell: bash
@@ -41,3 +44,10 @@ jobs:
         env:
           NODE_PATH: ${{ runner.temp }}/notice-browser/node_modules
         run: node tests/native-notification-platforms.cjs ${{ matrix.browser }}
+      - name: Check owner gallery controls on desktop and touch screens
+        shell: bash
+        env:
+          NODE_PATH: ${{ runner.temp }}/notice-browser/node_modules
+        run: |
+          npm ci --no-audit --no-fund
+          node tests/owner-gallery-browser-matrix.cjs ${{ matrix.browser }}
