@@ -30,11 +30,23 @@
 <script>
 (function(){
 'use strict';
-const api=window.MumeiInsightUpdateReturn,q=new URLSearchParams(location.search),tool=q.get('tool')==='dm'?'dm':'notification',label=tool==='dm'?'DM同期':'本人通知';
-const wrapper=tool==='dm'?'note-insight-dm.user.js':'note-insight-notification-v3.user.js';
-const source='https://raw.githubusercontent.com/mumei-s/note-insight/main/public/'+wrapper;
+const api=window.MumeiInsightUpdateReturn,q=new URLSearchParams(location.search);
 const account=String(q.get('account')||q.get('notificationAccount')||'').replace(/^@/,'').toLowerCase();
-const back=api.resolve(q.get('return'),{fallbackMode:tool==='dm'?'normal':'notifications',fallbackTab:tool==='dm'?'dm':'notifications',account});
+if(q.get('tool')!=='dm'){
+ const installer=new URL('./notification-browser-install.html',location.href);
+ installer.searchParams.set('return',api.resolve(q.get('return'),{fallbackMode:'notifications',fallbackTab:'notifications',account}));
+ if(/^[a-z0-9_-]+$/.test(account))installer.searchParams.set('notificationAccount',account);
+ for(const key of ['browserRoute','scriptManager','browserLaunchFailed']){
+  const value=q.get(key);
+  if(value)installer.searchParams.set(key,value);
+ }
+ installer.hash='easyStart';
+ location.replace(installer.href);
+ return;
+}
+const tool='dm',label='DM同期',wrapper='note-insight-dm.user.js';
+const source='https://raw.githubusercontent.com/mumei-s/note-insight/main/public/'+wrapper;
+const back=api.resolve(q.get('return'),{fallbackMode:'normal',fallbackTab:'dm',account});
 const el=id=>document.getElementById(id),button=el('installNow');
 el('heading').textContent=label+'を更新';document.title='INSIGHT '+label+'を更新';el('back').href=back;el('readyBack').href=back;
 // Let the installed extension select its supported installation method.
@@ -57,7 +69,7 @@ function paint(){
 }
 async function release(force=false){
  if(busy)return busy;if(!force&&latest&&Date.now()-lastCheck<30000)return;
- busy=(async()=>{const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);try{const response=await fetch('./insight-release.json?verify='+Date.now(),{cache:'no-store',signal:controller.signal});if(!response.ok)throw Error('HTTP_'+response.status);const manifest=await response.json(),value=api.version(manifest[tool==='dm'?'dmVersion':'notificationVersion']);if(!value)throw Error('INVALID_VERSION');latest=value;error='';lastCheck=Date.now()}catch(e){error=String(e?.message||e)}finally{clearTimeout(timer);busy=null;paint()}})();return busy;
+ busy=(async()=>{const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);try{const response=await fetch('./insight-release.json?verify='+Date.now(),{cache:'no-store',signal:controller.signal});if(!response.ok)throw Error('HTTP_'+response.status);const manifest=await response.json(),value=api.version(manifest.dmVersion);if(!value)throw Error('INVALID_VERSION');latest=value;error='';lastCheck=Date.now()}catch(e){error=String(e?.message||e)}finally{clearTimeout(timer);busy=null;paint()}})();return busy;
 }
 function begin(event){if(!latest||paint()||window.MumeiInsightBrowserGuide?.forTool(tool)?.canInstall===false){event.preventDefault();return}started=true;state.begin(latest);if(window.MumeiInsightBrowserGuide?.forTool(tool)?.manager!=='userscripts')el('manualHelp').open=true;paint()}
 button.addEventListener('click',begin);
@@ -75,7 +87,7 @@ el('copyUrl').addEventListener('click',async()=>{
 async function verify(returned=false,force=false){await release(force);const done=paint();if(done){state.finish(latest);return}if(returned&&state.pending()&&state.reload()){const u=new URL(location.href);u.searchParams.set('verify',String(Date.now()));location.replace(u.href)}}
 el('check').addEventListener('click',()=>void verify(true,true));
 window.addEventListener('focus',()=>void verify(true));window.addEventListener('pageshow',()=>void verify(true));
-window.addEventListener('mumei-insight-tool-ready',()=>void verify(false));window.addEventListener(tool==='dm'?'mumei-dm-version-changed':'mumei-notification-version-changed',()=>void verify(false));
+window.addEventListener('mumei-insight-tool-ready',()=>void verify(false));window.addEventListener('mumei-dm-version-changed',()=>void verify(false));
 document.addEventListener('mumei-insight-browser-guide-change',paint);
 const observer=new MutationObserver(()=>{if(paint())state.finish(latest)});observer.observe(document.documentElement,{attributes:true,attributeFilter:['data-mumei-'+tool+'-live-version']});
 paint();void release(true);

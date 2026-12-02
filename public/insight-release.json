@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.02.1",
+  "appVersion": "2026.12.02.2",
   "notificationVersion": "3.6.71",
   "dashboardVersion": "1.7.9",
   "releasedAt": "2026-12-02",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "記事のスキとマガジン追加を本人通知ツールに統合。アイコンから直接記事を開き、フォロー前に相手を確認できます。",
+  "note": "本人通知の更新はEdgeでZIPを取り込めます。更新後は起動中の版を確認できます。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }

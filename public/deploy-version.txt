@@ -1,4 +1,4 @@
-INSIGHT 2026.12.02.1 / notification 3.6.71 / dashboard 1.7.9 / DM 1.4.20
+INSIGHT 2026.12.02.2 / notification 3.6.71 / dashboard 1.7.9 / DM 1.4.20
 Keep INSIGHT on the current screen at launch or resume; refresh saved data without opening the official note dashboard.
 Restore native bell context after article history navigation; preserve each tab's source entry and bounded scroll restoration.
 Suppress proven duplicate native notices and rearm a collapsed filtered page only on a downward gesture or explicit continuation.
@@ -39,3 +39,5 @@ Keep last confirmed positive relationships normal after a capped-window exit; do
 2026-11-29 v2026.11.29.3: Linked dashboard refresh on INSIGHT entry, with verified return, per-account and period cooldown, and existing manual/OFF settings preserved.
 2026-12-01: Owner note actions on member history and creator search results. Follow starts off on each entry.
 2026-12-01 v2026.12.01.2: Open the selected creator’s published article list on the first tap in history and search results.
+
+2026-12-02: Route notification updates through the installer and offer an importable single-script archive on Edge.

@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "predev": "python3 scripts/package-notification-update.py",
     "dev": "vite --host 0.0.0.0",
+    "prebuild": "python3 scripts/package-notification-update.py",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 0.0.0.0",
     "test": "npm run build && node --test tests/static.test.mjs"

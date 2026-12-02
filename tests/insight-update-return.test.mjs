@@ -383,3 +383,31 @@ for(const [tool,script] of [['notification','public/note-insight-notification-v3
  }
  assert.match(code,/^\/\/ @version\s+\d+\.\d+\.\d+$/m);
 });
+
+test('本人通知の更新直後に初回の復帰タイマーが走っても案内画面を再読み込みしない',async t=>{
+ const h=installer(t,'notification');await wait(160);
+ const root=h.w.document.documentElement;
+ root.setAttribute('data-mumei-notification-live-version','1.0.0');
+ h.w.dispatchEvent(new h.w.Event('mumei-insight-tool-ready'));
+ await wait(5);
+ const zip=h.w.document.getElementById('verifiedUpdateAction');
+ assert.equal(zip.hidden,false);assert.ok(zip.hasAttribute('download'));
+ zip.addEventListener('click',event=>event.preventDefault(),{once:true});
+ h.w.dispatchEvent(new h.w.Event('pageshow'));zip.click();await wait(200);
+ assert.equal(h.nav.length,0);assert.equal(root.getAttribute('data-mumei-notification-live-version'),'1.0.0');
+ h.w.dispatchEvent(new h.w.Event('blur'));await h.focus();
+ assert.equal(h.nav.length,1);assert.ok(new URL(h.nav[0].href).searchParams.get('verifyTs'));
+});
+
+test('本人通知のコードコピーが拒否されても、検証済みコードは手動で選択できる',async t=>{
+ const h=installer(t,'notification');await wait(160);
+ const source=readFileSync('public/note-insight-notification-v3.user.js','utf8');
+ h.w.fetch=async()=>({ok:true,text:async()=>source});
+ Object.defineProperty(h.w.navigator,'clipboard',{value:{writeText:async()=>{throw Error('DENIED')}}});
+ h.w.document.execCommand=()=>false;
+ h.w.document.getElementById('copyCode').click();await wait(50);
+ const manual=h.w.document.getElementById('manualCode');
+ assert.equal(manual.hidden,false);assert.equal(manual.value,source);
+ assert.match(h.w.document.getElementById('codeResult').textContent,/長押しして全選択/);
+ assert.equal(h.nav.length,0);
+});

@@ -9,8 +9,8 @@ const shared=readFileSync('public/insight-update-return.js','utf8');
 const release=JSON.parse(readFileSync('public/insight-release.json','utf8'));
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function settle(check,message){for(let i=0;i<80&&!check();i++)await wait(10);assert.ok(check(),message)}
-function fixture(t,{tool='notification',current='3.6.57',manifest=release,fail=false,returnTo='',page='notification-update-now.html',ua='Mozilla/5.0 (Linux; Android 15) Chrome/130.0.0.0 Mobile Safari/537.36 EdgA/130.0.0.0'}={}){
- const params=new URLSearchParams({tool,account:'tester'});if(returnTo)params.set('return',returnTo);
+function fixture(t,{tool='dm',current='3.6.57',manifest=release,fail=false,returnTo='',extra={},page='notification-update-now.html',ua='Mozilla/5.0 (Linux; Android 15) Chrome/130.0.0.0 Mobile Safari/537.36 EdgA/130.0.0.0'}={}){
+ const params=new URLSearchParams({tool,account:'tester',...extra});if(returnTo)params.set('return',returnTo);
  const html=readFileSync('public/'+page,'utf8');
  const dom=new JSDOM(html,{url:BASE+page+'?'+params,runScripts:'outside-only',pretendToBeVisual:true});
  const w=dom.window,nav=[],fetches=[],errors=[];t.after(()=>w.close());
@@ -41,19 +41,40 @@ for(const tool of ['notification','dm'])test(`${tool}: an older installed tool h
  const action=h.el('verifiedUpdateAction'),status=h.el(tool==='dm'?'dmEasyStatus':'easyStatus');
  assert.equal(action.hidden,false);assert.notEqual(action.style.display,'none');
  assert.match(status.textContent,/未更新/);assert.match(status.textContent,/1\.0\.0/);assert.ok(status.textContent.includes(expected));
- const next=new URL(action.href);assert.equal(next.origin,new URL(BASE).origin);assert.equal(next.pathname,'/note-insight/notification-update-now.html');assert.equal(next.searchParams.get('tool'),tool);
+ const next=new URL(action.href);assert.equal(next.origin,new URL(BASE).origin);
+ if(tool==='dm'){
+  assert.equal(next.pathname,'/note-insight/notification-update-now.html');assert.equal(next.searchParams.get('tool'),tool);
+ }else{
+  assert.equal(next.pathname,'/note-insight/insight-notification-update.zip');assert.ok(action.hasAttribute('download'));
+ }
  assert.equal(h.w.document.documentElement.getAttribute('data-mumei-'+tool+'-live-version'),'1.0.0','UI cannot forge the runtime version');
- status.textContent='導入済み。普段は自動更新を利用できます。';
- await settle(()=>status.textContent.includes('未更新'),'subsequent old-page repaint cannot hide the mismatch');
+ if(tool==='dm'){
+  status.textContent='導入済み。普段は自動更新を利用できます。';
+  await settle(()=>status.textContent.includes('未更新'),'subsequent old-page repaint cannot hide the mismatch');
+ }
  assert.equal(h.errors.length,0);
 });
 
-for(const tool of ['notification','dm'])test(`${tool}: update action lets the extension intercept a stable userscript URL without opening its intermediate page`,async t=>{
- const expected=release[tool==='dm'?'dmVersion':'notificationVersion'],h=fixture(t,{tool,current:'1.0.0'});
+test('legacy notification bookmarks go straight to the installer and preserve the account, return tab and manager',t=>{
+ const back=BASE+'?insightMode=notifications&insightTab=notifications&loginToken=SECRET#owner-insight';
+ const h=fixture(t,{tool:'notification',returnTo:back,extra:{browserRoute:'android-edge',scriptManager:'tampermonkey',token:'SECRET'}});
+ assert.equal(h.nav.length,1);
+ const target=new URL(h.nav[0]);
+ assert.equal(target.origin,new URL(BASE).origin);assert.equal(target.pathname,'/note-insight/notification-browser-install.html');
+ assert.equal(target.searchParams.get('notificationAccount'),'tester');assert.equal(target.hash,'#easyStart');
+ assert.equal(target.searchParams.get('browserRoute'),'android-edge');assert.equal(target.searchParams.get('scriptManager'),'tampermonkey');
+ const returned=new URL(target.searchParams.get('return'));
+ assert.equal(returned.searchParams.get('insightMode'),'notifications');assert.equal(returned.searchParams.get('insightTab'),'notifications');assert.equal(returned.hash,'#owner-insight');
+ assert.doesNotMatch(target.href,/SECRET|\.user\.js/);assert.equal(h.el('installNow').getAttribute('href'),'#');
+ assert.equal(h.w.sessionStorage.getItem('mumei-insight-update-pending-v1:notification'),null);
+});
+
+test(`DM update action lets the extension intercept a stable userscript URL without opening its intermediate page`,async t=>{
+ const tool='dm',expected=release.dmVersion,h=fixture(t,{tool,current:'1.0.0'});
  await settle(()=>h.el('latest').textContent==='v'+expected,'published release is loaded');
  const action=h.el('installNow'),url=new URL(action.href);
  assert.equal(action.hidden,false);assert.equal(action.getAttribute('aria-disabled'),'false');
- assert.equal(url.origin,new URL(BASE).origin);assert.equal(url.pathname,'/note-insight/'+(tool==='dm'?'note-insight-dm.user.js':'note-insight-notification-v3.user.js'));
+ assert.equal(url.origin,new URL(BASE).origin);assert.equal(url.pathname,'/note-insight/note-insight-dm.user.js');
  assert.equal(url.search,'');assert.equal(url.hash,'');
  assert.doesNotMatch(readFileSync('public/notification-update-now.html','utf8'),/https:\/\/www\.tampermonkey\.net\/script_installation\.php/);
  h.click('installNow');await wait(30);
@@ -67,13 +88,13 @@ for(const tool of ['notification','dm'])test(`${tool}: update action lets the ex
  assert.equal(h.errors.length,0);
 });
 
-for(const tool of ['notification','dm'])test(`${tool}: URL import fallback copies the stable source but requires actual updated runtime`,async t=>{
- const expected=release[tool==='dm'?'dmVersion':'notificationVersion'],h=fixture(t,{tool,current:'1.0.0'}),copied=[];
+test(`DM URL import fallback copies the stable source but requires actual updated runtime`,async t=>{
+ const tool='dm',expected=release.dmVersion,h=fixture(t,{tool,current:'1.0.0'}),copied=[];
  Object.defineProperty(h.w.navigator,'clipboard',{configurable:true,value:{writeText:async value=>copied.push(value)}});
  await settle(()=>h.el('latest').textContent==='v'+expected,'published release is loaded');
  h.click('copyUrl');
  await settle(()=>h.el('copyStatus').textContent.includes('URLをコピーしました'),'fallback reports copy');
- assert.deepEqual(copied,['https://raw.githubusercontent.com/mumei-s/note-insight/main/public/'+(tool==='dm'?'note-insight-dm.user.js':'note-insight-notification-v3.user.js')]);
+ assert.deepEqual(copied,['https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-dm.user.js']);
  assert.equal(h.el('scriptUrl').value,copied[0]);assert.equal(h.el('manualHelp').open,true);
  assert.match(h.el('manualHelp').textContent,/ユーティリティ → URLからインポート/);
  assert.equal(h.el('manualHelp').querySelectorAll('li').length,3);
@@ -91,14 +112,14 @@ test('clipboard failure keeps the import URL selectable and never claims an upda
  await settle(()=>h.el('latest').textContent.startsWith('v'),'published release is loaded');h.click('copyUrl');
  await settle(()=>h.el('copyStatus').textContent.includes('自動コピーができません'),'copy failure is explained');
  assert.match(h.el('copyStatus').textContent,/長押ししてコピー/);assert.equal(h.el('manualHelp').open,true);
- assert.match(h.el('scriptUrl').value,/^https:\/\/raw\.githubusercontent\.com\/mumei-s\/note-insight\/main\/public\/note-insight-notification-v3\.user\.js$/);
+ assert.match(h.el('scriptUrl').value,/^https:\/\/raw\.githubusercontent\.com\/mumei-s\/note-insight\/main\/public\/note-insight-dm\.user\.js$/);
  assert.match(h.el('status').textContent,/未更新/);assert.equal(h.el('readyBack').hidden,true);assert.equal(h.nav.length,0);
- assert.equal(h.w.sessionStorage.getItem('mumei-insight-update-pending-v1:notification'),null);
+ assert.equal(h.w.sessionStorage.getItem('mumei-insight-update-pending-v1:dm'),null);
  assert.equal(h.errors.length,0);
 });
 
 test('stored high version cannot hide the update when no runtime has reported',async t=>{
- const h=fixture(t,{current:''});h.w.localStorage.setItem('mumei-notification-tool-version','99.0.0');
+ const h=fixture(t,{current:''});h.w.localStorage.setItem('mumei-dm-tool-version','99.0.0');
  await settle(()=>h.el('latest').textContent.startsWith('v'),'release loaded');
  assert.equal(h.el('current').textContent,'起動未確認');assert.equal(h.el('readyBack').hidden,true);assert.equal(h.nav.length,0);
 });
@@ -106,7 +127,7 @@ test('stored high version cannot hide the update when no runtime has reported',a
 test('manifest failure remains unverified and never starts an install or marks it complete',async t=>{
  const h=fixture(t,{fail:true});await settle(()=>h.el('status').textContent.includes('確認に失敗'),'visible failure');
  assert.equal(h.el('installNow').getAttribute('aria-disabled'),'true');h.click('installNow');await wait(30);
- assert.equal(h.w.sessionStorage.getItem('mumei-insight-update-pending-v1:notification'),null);assert.equal(h.nav.length,0);
+ assert.equal(h.w.sessionStorage.getItem('mumei-insight-update-pending-v1:dm'),null);assert.equal(h.nav.length,0);
 });
 
 test('Edge launch stays explicit and return URLs never carry foreign hosts or login tokens',async t=>{
@@ -116,8 +137,8 @@ test('Edge launch stays explicit and return URLs never carry foreign hosts or lo
  assert.equal(h.nav.length,0,'opening the helper must not automatically launch another app');
 });
 
-for(const tool of ['notification','dm'])test(tool+': Safari Userscripts uses the script-page extension popup instead of Tampermonkey URL import',async t=>{
- const h=fixture(t,{tool,current:'1.0.0',ua:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1'});
+test('DM Safari Userscripts uses the script-page extension popup instead of Tampermonkey URL import',async t=>{
+ const tool='dm',h=fixture(t,{tool,current:'1.0.0',ua:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1'});
  await settle(()=>h.el('latest').textContent.startsWith('v'),'release loaded');
  assert.equal(h.el('manualHelp').hidden,true);
  assert.match(h.el('instruction').textContent,/文字列の画面は正常/);
@@ -133,13 +154,13 @@ test('a ChatGPT Android webview cannot start pending update before moving into a
  const h=fixture(t,{current:'',ua:'Mozilla/5.0 (Linux; Android 15; wv) AppleWebKit/537.36 Version/4.0 Chrome/130.0.0.0 Mobile Safari/537.36 ChatGPT/1.0'});
  await settle(()=>h.el('latest').textContent.startsWith('v'),'release loaded');
  assert.equal(h.el('installNow').getAttribute('aria-disabled'),'true');
- h.click('installNow');assert.equal(h.w.sessionStorage.getItem('mumei-insight-update-pending-v1:notification'),null);
+ h.click('installNow');assert.equal(h.w.sessionStorage.getItem('mumei-insight-update-pending-v1:dm'),null);
  assert.equal(h.nav.length,0);
  assert.match(h.w.document.querySelector('.ibg-copy-status').textContent,/普段のブラウザ/);
 });
 
 test('a changed account cannot be redirected by the old pending update',async t=>{
  const h=fixture(t,{current:'1.0.0'});await settle(()=>h.el('latest').textContent.startsWith('v'),'release loaded');h.click('installNow');
- h.w.localStorage.setItem(ACTIVE,'someone_else');h.w.document.documentElement.setAttribute('data-mumei-notification-live-version',release.notificationVersion);
+ h.w.localStorage.setItem(ACTIVE,'someone_else');h.w.document.documentElement.setAttribute('data-mumei-dm-live-version',release.dmVersion);
  await wait(50);assert.equal(h.nav.length,0);assert.match(h.el('status').textContent,/アカウントが変わった/);assert.equal(h.el('status').className,'status');
 });
