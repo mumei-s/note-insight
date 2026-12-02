@@ -32,10 +32,12 @@ const matrix=[
  ['Explicit ChatGPT UA','ChatGPT/1.2026.293','pc-chrome',false,false,true]
 ];
 
-function fixture(t,{ua=android+' EdgA/130.0',platform='',maxTouchPoints=0,query='',tool='notification',withShared=true,live='',manager=''}={}){
+function fixture(t,{ua=android+' EdgA/130.0',platform='',maxTouchPoints=0,query='',tool='notification',withShared=true,live='',manager='',displayMode='',iosStandalone=false}={}){
  const dom=new JSDOM('<!doctype html><html><head></head><body><section id="guide"></section><a id="primary">更新</a></body></html>',{url:BASE+'notification-update-now.html'+(query?'?'+query:''),runScripts:'outside-only',pretendToBeVisual:true});
  const w=dom.window;t.after(()=>w.close());const errors=[],events=[];
  for(const [name,value] of Object.entries({userAgent:ua,platform,maxTouchPoints}))Object.defineProperty(w.navigator,name,{value,configurable:true});
+ w.matchMedia=query=>({matches:query==='(display-mode: '+displayMode+')'});
+ Object.defineProperty(w.navigator,'standalone',{value:iosStandalone});
  if(live)w.document.documentElement.setAttribute('data-mumei-'+tool+'-live-version',live);
  if(manager)w.document.documentElement.setAttribute('data-mumei-'+tool+'-live-manager',manager);
  w.addEventListener('error',event=>errors.push(String(event.error||event.message)));
@@ -103,6 +105,25 @@ for(const [browser,pkg] of [['android-edge','com.microsoft.emmx'],['android-fire
  const fallback=new URL(decodeURIComponent(value.match(/;S\.browser_fallback_url=([^;]+);/)[1]));assert.equal(fallback.protocol,'https:');assert.equal(fallback.origin,new URL(BASE).origin);assert.equal(fallback.searchParams.get('browserLaunchFailed'),browser);assert.equal(fallback.searchParams.get('browserRoute'),browser);assert.equal(fallback.searchParams.get('scriptManager'),'tampermonkey');assert.equal(fallback.searchParams.get('account'),'tester');assert.equal(fallback.searchParams.get('tool'),'dm');assert.doesNotMatch(decodeURIComponent(fallback.href),/SECRET|evil|CODE/);
 });
 
+test('only notification manager recovery survives a browser handoff, including both Android intent targets',t=>{
+ const h=fixture(t),installer=BASE+'notification-browser-install.html';
+ for(const [tool,raw,expected] of [
+  ['notification',installer+'#managerRecovery','#managerRecovery'],
+  ['notification',installer+'#untrusted',''],
+  ['notification',installer+'#managerRecovery?value=1',''],
+  ['notification',BASE+'notification-update-now.html#managerRecovery',''],
+  ['dm',installer+'#managerRecovery','']
+ ]){
+  assert.equal(new URL(h.guide.safePage(tool,raw)).hash,expected);
+  for(const browser of ['android-edge','android-firefox']){
+   const intent=h.guide.intent(tool,browser,raw),split=intent.lastIndexOf('#Intent;');
+   const target=new URL(intent.slice(0,split).replace(/^intent:/,'https:'));
+   const fallback=new URL(decodeURIComponent(intent.slice(split).match(/;S\.browser_fallback_url=([^;]+);/)[1]));
+   assert.equal(target.hash,expected);assert.equal(fallback.hash,expected);
+  }
+ }
+});
+
 test('iOS offers a selectable URL and Userscripts instructions without inventing a Safari launch URL',t=>{
  const h=fixture(t,{ua:ios+' CriOS/130.0 Mobile/15E148 Safari/604.1'});h.mount();
  assert.equal(h.guide.intent('notification','ios-safari'),'');assert.equal(h.el('.ibg-edge').hidden,true);assert.equal(h.el('.ibg-firefox').hidden,true);assert.match(h.el('.ibg-switch').textContent,/Safariを自分で起動/);
@@ -162,4 +183,30 @@ test('repeated tool-ready signals and unchanged runtime attributes do not create
  h.w.document.documentElement.setAttribute('data-mumei-notification-live-version','3.6.60');await wait(20);assert.equal(h.events.length,first+1);
  for(let i=0;i<5;i++)h.w.document.documentElement.setAttribute('data-mumei-notification-live-version','3.6.60');await wait(20);assert.equal(h.events.length,first+1);
  h.guide.setBrowser('notification','not-a-browser');h.guide.setManager('notification','unknown-manager');await wait(20);assert.equal(h.events.length,first+1);assert.equal(h.w.document.querySelectorAll('#insight-browser-guide-style').length,1);assert.deepEqual(h.errors,[]);
+});
+
+for(const device of [
+ {name:'Android Edge',ua:android+' EdgA/130.0',displayMode:'standalone'},
+ {name:'iPhone Safari',ua:ios+' Version/18.0 Mobile/15E148 Safari/604.1',iosStandalone:true}
+])test(device.name+': unverified home-screen launch shows browser handoff before the manager or script can open',async t=>{
+ const h=fixture(t,device);h.mount();
+ assert.equal(h.state().canInstall,false);
+ assert.equal(h.el('.ibg-handoff').hidden,false);
+ assert.match(h.el('.ibg-context').textContent,/ホーム画面/);
+ assert.match(h.el('.ibg-steps').textContent,/Edgeでこの画面を開く|Safariを開き/);
+ const link=h.w.document.getElementById('primary');
+ let delivered=0;
+ link.addEventListener('click',event=>{delivered++;event.preventDefault()});
+ const wrapper=BASE+'note-insight-notification-v3.user.js';
+ const official='https://www.tampermonkey.net/script_installation.php#url='+wrapper;
+ for(const target of [wrapper,official]){link.href=target;link.click()}
+ assert.equal(delivered,0);assert.equal(h.w.sessionStorage.length,0);
+ assert.equal(h.w.document.activeElement,h.el(device.name==='Android Edge'?'.ibg-edge':'.ibg-copy'));
+ // Other pages and targets on the manager's site remain normal navigations.
+ for(const target of [official.replace('/script_installation.php','/faq.php'),official.replace(wrapper,BASE+'other.user.js'),official.replace('www.tampermonkey.net/','example.net/')]){link.href=target;link.click()}
+ assert.equal(delivered,3);
+ h.w.document.documentElement.setAttribute('data-mumei-notification-live-version','1.0.0');
+ await wait(0);
+ assert.equal(h.state().canInstall,true);assert.equal(h.el('.ibg-handoff').hidden,true);
+ link.href=official;link.click();assert.equal(delivered,4);assert.deepEqual(h.errors,[]);
 });

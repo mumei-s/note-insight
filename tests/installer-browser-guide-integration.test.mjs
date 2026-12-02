@@ -25,12 +25,13 @@ for(const tool of ['notification','dm'])for(const [browser,ua,store] of browserC
  else assert.equal(url.searchParams.get('browser'),store);
 });
 
-function fixture(t,tool,{ua,platform='',touch=0,uaPlatform,query={},loadGuide=true}={}){
+function fixture(t,tool,{ua,platform='',touch=0,uaPlatform,query={},loadGuide=true,displayMode=''}={}){
  const file=tool==='dm'?'dm-browser-install.html':'notification-browser-install.html',html=readFileSync('public/'+file,'utf8');
  const params=new URLSearchParams({account:'tester',return:BASE+'?insightMode=normal&insightTab=dm#dashboard',...query});
  const dom=new JSDOM(html,{url:BASE+file+'?'+params,runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window;
  t.after(()=>w.close());Object.defineProperty(w.navigator,'userAgent',{value:ua||'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Version/18.0 Mobile/15E148 Safari/604.1'});
  Object.defineProperty(w.navigator,'platform',{value:platform});Object.defineProperty(w.navigator,'maxTouchPoints',{value:touch});
+ w.matchMedia=query=>({matches:query==='(display-mode: '+displayMode+')'});
  if(uaPlatform)Object.defineProperty(w.navigator,'userAgentData',{value:{platform:uaPlatform}});
  const calls=[];w.fetch=async(url,init={})=>{calls.push({url:String(url),init});assert.match(String(url),/insight-release\.json/);return{ok:true,json:async()=>release}};
  w.eval(shared);if(loadGuide)w.eval(browserGuide);for(const match of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi))if(match[1].trim())w.eval(match[1]);
@@ -102,7 +103,7 @@ test('Android Chromeから手動でEdgeのPC表示へ移っても通常の更新
   assert.equal(guide.browser,'android-edge');assert.equal(guide.canInstall,true);
   assert.equal(to.el('easyFirst').hidden,false);
   assert.match(to.el('easyInstallHelp').textContent,/Tampermonkeyの確認画面/);
-  assert.equal(to.el('easyInstall').href,BASE+'note-insight-notification-v3.user.js');
+  assert.equal(to.el('easyInstall').href,'https://www.tampermonkey.net/script_installation.php#url='+BASE+'note-insight-notification-v3.user.js');
  }
 });
 
@@ -112,4 +113,22 @@ test('Mac Safariで選んだTampermonkeyは同じブラウザで引き継ぐ',as
  assert.equal(h.w.MumeiInsightBrowserGuide.forTool('notification').manager,'tampermonkey');
  assert.match(h.el('easyInstallHelp').textContent,/Tampermonkeyの確認画面/);
  assert.equal(h.el('easyExtension').hidden,true);
+});
+
+test('Androidのホーム追加版は本人通知の起動を確認するまではEdge単体に引き継ぐ',async t=>{
+ const ua=browserCases.find(([id])=>id==='android-edge')[1];
+ const h=fixture(t,'notification',{ua,displayMode:'standalone'});
+ await settle();
+ assert.equal(h.el('easyFirst').hidden,true);
+ assert.equal(h.w.document.querySelector('.ibg-handoff').hidden,false);
+ assert.equal(h.el('managerRecovery').hidden,true);
+ const intent=h.w.document.querySelector('.ibg-edge').href;
+ assert.match(intent,/package=com.microsoft.emmx/);assert.match(intent,/notification-browser-install.html/);
+ const link=h.el('easyInstall'),event=new h.w.MouseEvent('click',{bubbles:true,cancelable:true});
+ link.dispatchEvent(event);assert.equal(event.defaultPrevented,true);
+ assert.equal(h.w.sessionStorage.getItem('mumei-insight-update-pending-v1:notification'),null);
+ h.w.document.documentElement.setAttribute('data-mumei-notification-live-version','1.0.0');
+ await settle();assert.equal(h.el('verifiedUpdateAction').hidden,false);
+ assert.equal(h.el('managerRecovery').hidden,false);
+ assert.equal(h.w.document.querySelector('.ibg-steps + details'),null,'本人通知の既存復旧ガイドと重複しない');
 });

@@ -24,7 +24,8 @@ function describe(nav=navigator){
  else if(/Firefox\//i.test(ua))browser='pc-firefox';
  else if(/OPR\//i.test(ua))browser='pc-opera';
  else browser='pc-chrome';
- return{browser,ios,android,embedded};
+ const standalone=Boolean((android||ios)&&(nav.standalone===true||window.matchMedia?.('(display-mode: standalone)')?.matches));
+ return{browser,ios,android,embedded,standalone};
 }
 const safariBrowser=id=>id==='ios-safari'||id==='mac-safari';
 function live(tool){
@@ -61,6 +62,7 @@ function safePage(tool,raw=location.href){
  const browser=q.get('browserRoute');if(validBrowser(browser))target.searchParams.set('browserRoute',browser);
  const manager=q.get('scriptManager');if(['userscripts','tampermonkey'].includes(manager))target.searchParams.set('scriptManager',manager);
  if(path==='dashboard-setup.html')target.searchParams.set('auto','0');
+ if(tool==='notification'&&path==='notification-browser-install.html'&&source.hash==='#managerRecovery')target.hash='managerRecovery';
  return target.href;
 }
 function intent(tool,browser,raw=location.href){
@@ -68,7 +70,7 @@ function intent(tool,browser,raw=location.href){
  if(!packages[browser])return'';
  const target=new URL(safePage(tool,raw));target.searchParams.set('browserRoute',browser);target.searchParams.set('scriptManager','tampermonkey');
  const fallback=new URL(target);fallback.searchParams.set('browserLaunchFailed',browser);
- return'intent://'+target.host+target.pathname+target.search+'#Intent;scheme=https;package='+packages[browser]+';S.browser_fallback_url='+encodeURIComponent(fallback.href)+';end';
+ return'intent://'+target.host+target.pathname+target.search+target.hash+'#Intent;scheme=https;package='+packages[browser]+';S.browser_fallback_url='+encodeURIComponent(fallback.href)+';end';
 }
 function instructions(tool,browser,manager){
  if(safariBrowser(browser)&&manager==='userscripts')return[
@@ -81,7 +83,7 @@ function instructions(tool,browser,manager){
   '移動先でスクリプトを更新し、元の更新画面へ戻って起動を確認してください。'
  ];
  if(tool==='notification'&&manager==='tampermonkey')return[
-  'この画面で「本人通知を更新」を押します。初回は本人通知を追加するボタンを押します。',
+  'この画面で「本人通知を更新」を押して、Tampermonkeyの更新案内を開きます。初回は本人通知を追加するボタンを押します。',
   'Tampermonkeyの確認画面で「更新」（初回は「インストール」）を押してください。',
   'INSIGHTへ戻ると、起動した本人通知の版を確認できます。'
  ];
@@ -98,7 +100,8 @@ function mount(root,tool){
  const requestedBrowser=q.get('browserRoute');
  // The copied URL can describe the browser the user just left. Keep a chosen
  // destination visible in the handoff screen, then use the arriving browser.
- const handoff=env.embedded||['android-other','ios-other'].includes(env.browser);
+ const mobileApp=tool==='notification'&&env.standalone;
+ const handoff=env.embedded||['android-other','ios-other'].includes(env.browser)||(mobileApp&&!live(tool));
  let selected=handoff&&validBrowser(requestedBrowser)?requestedBrowser:env.browser;
  let explicitManager=(!requestedBrowser||requestedBrowser===selected)&&['userscripts','tampermonkey'].includes(q.get('scriptManager'))?q.get('scriptManager'):'',stamp='';
  root.classList.add('ibg');root.innerHTML='<h2>更新するブラウザを確認</h2><p class="ibg-state" role="status"></p><p class="ibg-context"></p><label>操作説明の環境<select class="ibg-browser"></select></label><label class="ibg-manager-row">Safariでお使いの拡張機能<select class="ibg-manager"><option value="userscripts">Userscripts（無料）</option><option value="tampermonkey">Tampermonkey（すでにお使いの方）</option></select></label><ol class="ibg-steps"></ol><div class="ibg-handoff"><p class="ibg-switch"></p><div class="ibg-actions"><a class="ibg-edge">Edgeでこの画面を開く</a><a class="ibg-firefox">Firefoxでこの画面を開く</a><button class="ibg-copy" type="button">この更新画面のURLをコピー</button></div><input class="ibg-url" readonly aria-label="普段使うブラウザで開く更新画面URL"><p class="ibg-copy-status" role="status"></p></div><details><summary>対応する環境を確認</summary><p>Android：Edge・Firefox＋Tampermonkey。iPhone・iPad：Safari＋Userscripts。Mac：Safari＋Userscripts、またはChrome・Edge・Firefox＋Tampermonkey。Windows・Linux：Chrome・Edge・Firefox・Opera＋Tampermonkey。</p><p>アプリ内表示では、拡張機能やブラウザのログイン状態を引き継げない場合があります。更新完了は実際の起動版で確認します。</p></details>';
@@ -108,24 +111,32 @@ function mount(root,tool){
   document.head.append(style);
  }
  const el=selector=>root.querySelector(selector),browserSelect=el('.ibg-browser'),managerSelect=el('.ibg-manager');
- const recovery=tool==='notification'?document.createElement('details'):null;
+ const recovery=tool==='notification'&&!document.getElementById('managerRecovery')?document.createElement('details'):null;
  if(recovery){
-  recovery.innerHTML='<summary>文字列だけが表示された場合</summary><p>導入済みの方は、拡張機能のTampermonkeyで「ダッシュボード」→「無名S note INSIGHT 本人通知」→「設定」→「更新を確認」を押します。更新を確定したら、この画面に戻ってください。</p>';
+  recovery.innerHTML='<summary>文字列だけが表示された場合</summary><p>導入済みの方はEdgeなど普段のブラウザで拡張機能のTampermonkeyを開き、「ユーザー スクリプトの更新を確認」を押してください。本人通知の「更新を適用」が出たら押し、確認画面で「更新」を確定します。</p><p>個別に確認するには「ダッシュボード」→「無名S note INSIGHT 本人通知」→「設定」→「更新を確認」の順に開きます。最後にINSIGHTへ戻り、起動中の版を再確認してください。</p>';
   el('.ibg-steps').after(recovery);
  }
  for(const [value,label] of profiles){const option=document.createElement('option');option.value=value;option.textContent=label;browserSelect.append(option)}
+ function steps(state){
+  if(mobileApp&&!state.liveVersion)return[
+   env.android?'下の「Edgeでこの画面を開く」または「Firefoxでこの画面を開く」を押し、Tampermonkeyを使っているブラウザで更新します。':'Safariを開き、この設定画面で拡張機能から更新します。下のボタンで設定画面のURLをコピーできます。',
+   '更新を確定したら、そのブラウザで本人通知の起動版を確認してください。'
+  ];
+  return instructions(tool,state.browser,state.manager);
+ }
  function snapshot(){
   const liveVersion=live(tool),manager=explicitManager||detectedManager(tool)||(safariBrowser(selected)?'userscripts':'tampermonkey');
-  const canInstall=Boolean(liveVersion||(!env.embedded&&!['ios-other','android-other'].includes(env.browser)));
-  return{browser:selected,actualBrowser:env.browser,manager,canInstall,liveVersion,instruction:instructions(tool,selected,manager).join(' ')};
+  const canInstall=Boolean(liveVersion||(!mobileApp&&!env.embedded&&!['ios-other','android-other'].includes(env.browser)));
+  const state={browser:selected,actualBrowser:env.browser,manager,canInstall,liveVersion};
+  return{...state,instruction:steps(state).join(' ')};
  }
  function render(){
   const state=snapshot();browserSelect.value=selected;managerSelect.value=state.manager;el('.ibg-manager-row').hidden=!safariBrowser(selected);
   el('.ibg-state').textContent=state.liveVersion?labels[tool]+' v'+state.liveVersion+' の起動をこの画面で確認しています。':'この画面では拡張機能の起動をまだ確認できていません。';
-  el('.ibg-context').textContent='ChatGPTなどのアプリ内から開いた場合は、普段使うブラウザを先に起動して、このURLを開いてください。ブラウザ名の自動判定だけで更新済みにはしません。';
+  el('.ibg-context').textContent=mobileApp?'ホーム画面から開いたINSIGHTでは、まだ本人通知の起動を確認できていません。普段使っているブラウザで更新してください。':'ChatGPTなどのアプリ内から開いた場合は、普段使うブラウザを先に起動して、このURLを開いてください。ブラウザ名の自動判定だけで更新済みにはしません。';
   el('.ibg-context').hidden=Boolean(state.liveVersion);
   if(recovery)recovery.hidden=state.manager!=='tampermonkey'||!state.canInstall||['ios-other','android-other'].includes(selected);
-  el('.ibg-steps').replaceChildren();for(const text of instructions(tool,selected,state.manager)){const li=document.createElement('li');li.textContent=text;el('.ibg-steps').append(li)}
+  el('.ibg-steps').replaceChildren();for(const text of steps(state)){const li=document.createElement('li');li.textContent=text;el('.ibg-steps').append(li)}
   const page=new URL(safePage(tool));page.searchParams.set('browserRoute',selected);page.searchParams.set('scriptManager',state.manager);
   el('.ibg-url').value=page.href;el('.ibg-edge').href=intent(tool,'android-edge',page.href);el('.ibg-firefox').href=intent(tool,'android-firefox',page.href);
   el('.ibg-edge').hidden=!env.android;el('.ibg-firefox').hidden=!env.android;
@@ -147,10 +158,12 @@ function mount(root,tool){
   let url;try{url=new URL(link.href)}catch{return}
   const wrapper=[location.origin,'https://raw.githubusercontent.com'].includes(url.origin)&&url.pathname.endsWith('/'+wrappers[tool]);
   const archive=tool==='notification'&&url.origin===location.origin&&url.pathname===ROOT+'insight-notification-update.zip';
-  if(!wrapper&&!archive)return;
+  const tmConfirmation=tool==='notification'&&url.href==='https://www.tampermonkey.net/script_installation.php#url='+new URL(ROOT+wrappers.notification,location.origin).href;
+  if(!wrapper&&!archive&&!tmConfirmation)return;
   if(snapshot().canInstall)return;
   event.preventDefault();event.stopImmediatePropagation();root.hidden=false;el('.ibg-copy-status').textContent='この画面内では更新を確定できません。上の案内から普段のブラウザを先に開いてください。';
-  browserSelect.focus();
+  root.scrollIntoView?.({block:'start'});
+  (env.android?el('.ibg-edge'):el('.ibg-copy')).focus();
  },true);
  const observer=new MutationObserver(render);observer.observe(document.documentElement,{attributes:true,attributeFilter:['data-mumei-'+tool+'-live-version','data-mumei-'+tool+'-live-manager',...(tool==='dashboard'?['data-mumei-dashboard-bridge']:[])]});
  window.addEventListener('mumei-insight-tool-ready',render);render();return snapshot();
