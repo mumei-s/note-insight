@@ -198,15 +198,15 @@ for(const device of [
  let delivered=0;
  link.addEventListener('click',event=>{delivered++;event.preventDefault()});
  const wrapper=BASE+'note-insight-notification-v3.user.js';
- const official='https://www.tampermonkey.net/script_installation.php#url='+wrapper;
- for(const target of [wrapper,official]){link.href=target;link.click()}
+ const publicInstall='https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-notifications/install/note-insight-notification-v3.user.js';
+ for(const target of [wrapper,publicInstall]){link.href=target;link.click()}
  assert.equal(delivered,0);assert.equal(h.w.sessionStorage.length,0);
  assert.equal(h.w.document.activeElement,h.el(device.name==='Android Edge'?'.ibg-edge':'.ibg-copy'));
- // Other pages and targets on the manager's site remain normal navigations.
- for(const target of [official.replace('/script_installation.php','/faq.php'),official.replace(wrapper,BASE+'other.user.js'),official.replace('www.tampermonkey.net/','example.net/')]){link.href=target;link.click()}
+ // Only the specific Android install route is subject to the guard.
+ for(const target of [publicInstall+'?other',publicInstall.replace('/install/','/other/'),publicInstall.replace('xxhaerjvrgmnadxjqetz.supabase.co','example.net')]){link.href=target;link.click()}
  assert.equal(delivered,3);
  h.w.document.documentElement.setAttribute('data-mumei-notification-live-version','1.0.0');
  await wait(0);
  assert.equal(h.state().canInstall,true);assert.equal(h.el('.ibg-handoff').hidden,true);
- link.href=official;link.click();assert.equal(delivered,4);assert.deepEqual(h.errors,[]);
+ link.href=publicInstall;link.click();assert.equal(delivered,4);assert.deepEqual(h.errors,[]);
 });

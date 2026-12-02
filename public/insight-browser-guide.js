@@ -83,7 +83,7 @@ function instructions(tool,browser,manager){
   '移動先でスクリプトを更新し、元の更新画面へ戻って起動を確認してください。'
  ];
  if(tool==='notification'&&manager==='tampermonkey')return[
-  'この画面で「本人通知を更新」を押して、Tampermonkeyの更新案内を開きます。初回は本人通知を追加するボタンを押します。',
+  browser==='android-edge'?'この画面の「本人通知を更新」または「本人通知を追加・更新する」を押してください。':'この画面で「本人通知を更新」を押して、Tampermonkeyの更新案内を開きます。初回は本人通知を追加するボタンを押します。',
   'Tampermonkeyの確認画面で「更新」（初回は「インストール」）を押してください。',
   'INSIGHTへ戻ると、起動した本人通知の版を確認できます。'
  ];
@@ -158,8 +158,8 @@ function mount(root,tool){
   let url;try{url=new URL(link.href)}catch{return}
   const wrapper=[location.origin,'https://raw.githubusercontent.com'].includes(url.origin)&&url.pathname.endsWith('/'+wrappers[tool]);
   const archive=tool==='notification'&&url.origin===location.origin&&url.pathname===ROOT+'insight-notification-update.zip';
-  const tmConfirmation=tool==='notification'&&url.href==='https://www.tampermonkey.net/script_installation.php#url='+new URL(ROOT+wrappers.notification,location.origin).href;
-  if(!wrapper&&!archive&&!tmConfirmation)return;
+  const edgeInstall=tool==='notification'&&url.href==='https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-notifications/install/note-insight-notification-v3.user.js';
+  if(!wrapper&&!archive&&!edgeInstall)return;
   if(snapshot().canInstall)return;
   event.preventDefault();event.stopImmediatePropagation();root.hidden=false;el('.ibg-copy-status').textContent='この画面内では更新を確定できません。上の案内から普段のブラウザを先に開いてください。';
   root.scrollIntoView?.({block:'start'});
