@@ -91,7 +91,7 @@ jobs:
       - name: Check notification feed saved order
         run: node --experimental-vm-modules --test tests/notification-save-order.test.mjs tests/notification-board-storage.test.mjs
       - name: Check owner note actions and creator search results
-        run: node --test tests/owner-note-actions-bridge.test.mjs tests/owner-note-actions-ui.test.mjs tests/owner-note-handoff.test.mjs
+        run: node --test tests/owner-note-actions-bridge.test.mjs tests/owner-note-actions-ui.test.mjs tests/owner-note-handoff.test.mjs tests/owner-note-session.test.mjs
       - name: Check magazine search and creator presentation
         run: node --test tests/magazine-search-v23.test.mjs tests/creator-scene-v23.test.mjs
       - name: Check analysis navigation, settings and retained data presentation

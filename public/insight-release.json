@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.01.3",
-  "notificationVersion": "3.6.70",
+  "appVersion": "2026.12.02.1",
+  "notificationVersion": "3.6.71",
   "dashboardVersion": "1.7.9",
-  "releasedAt": "2026-12-01",
+  "releasedAt": "2026-12-02",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "運営用の記事一覧をアイコンから開けます。コメント自動保存の切り替えは本人通知の履歴にまとめました。",
+  "note": "記事のスキとマガジン追加を本人通知ツールに統合。アイコンから直接記事を開き、フォロー前に相手を確認できます。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }
