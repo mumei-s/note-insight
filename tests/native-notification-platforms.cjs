@@ -7,7 +7,7 @@ const { chromium, firefox, webkit, devices } = require('playwright-core');
 
 const root = 'https://mumei-s.github.io/note-insight/';
 const wrapper = 'note-insight-notification-v3.user.js';
-const guardedScript = 'https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-notifications/install/' + wrapper;
+const scriptUrl = root + wrapper;
 const files = new Set([wrapper, 'notification-browser-install.html', 'insight-update-return.js', 'insight-browser-guide.js', 'insight-release.json']);
 const back = root + '?insightMode=notifications&insightTab=notifications&notificationAccount=tester#dashboard';
 const installer = root + 'notification-browser-install.html?notificationAccount=tester&return=' + encodeURIComponent(back);
@@ -41,24 +41,26 @@ const routes = {
   ],
 };
 
-async function checkUnclaimedEdgeClick(page, link, documents) {
-  assert.equal(await link.evaluate(anchor => anchor.href), guardedScript);
-  assert.ok(['', '_self'].includes(await link.evaluate(anchor => anchor.target)));
+// This profile has no extension. One real click must request the canonical
+// userscript and leave the installer available to check its running version.
+async function checkEdgeClick(page, link, documents) {
+  assert.equal(await link.evaluate(anchor => anchor.href), scriptUrl);
+  assert.equal(await link.getAttribute('target'), '_blank');
+  assert.match(await link.getAttribute('rel'), /\bnoopener\b/);
   assert.equal(await link.getAttribute('download'), null);
   const before = documents.length;
-  const [response] = await Promise.all([
-    page.waitForResponse(response => response.url() === guardedScript && response.request().isNavigationRequest()),
-    link.click(),
-  ]);
-  assert.equal(response.status(), 204);
-  assert.equal(response.request().frame(), page.mainFrame());
-  assert.deepEqual(documents.slice(before), [guardedScript]);
-  assert.equal(page.url(), installer);
-  assert.equal(page.context().pages().length, 1);
+  const context = page.context();
+  const [tab] = await Promise.all([context.waitForEvent('page'), link.click()]);
+  await tab.waitForURL(scriptUrl, {waitUntil:'domcontentloaded'});
+  assert.match(await tab.locator('body').innerText(), /^\s*\/\/ ==UserScript==/);
+  assert.deepEqual(documents.slice(before), [scriptUrl]);
+  const current = new URL(page.url());
+  assert.equal(current.pathname, new URL(installer).pathname);
+  assert.equal(current.searchParams.get('return'), back);
   assert.equal(await page.locator('#easyStatus').isVisible(), true);
-  assert.doesNotMatch(await page.locator('body').innerText(), /\/\/ ==UserScript==/);
   assert.doesNotMatch(await page.locator('#easyStatus').innerText(), /最新版.*の起動を確認しました/);
   assert.equal(await page.locator('#verifyResult.ok').count(), 0);
+  await tab.close();
 }
 
 async function checkProfile(browser, route, options, latest, surface) {
@@ -67,7 +69,20 @@ async function checkProfile(browser, route, options, latest, surface) {
   const stale = '1.0.0';
   const documents = [];
   let releaseReads = 0;
+  const edgeAndroid = route === 'android-edge' && supported;
+  let resumeManifest;
+  const manifestGate = new Promise(resolve => { resumeManifest = resolve; });
   try {
+    // An installed script reports its running version after each document
+    // reload, including the installer's automatic resume check.
+    await context.addInitScript(() => {
+      const report = () => {
+        const value = sessionStorage.getItem('fixture-installed-version');
+        if (value) document.documentElement.setAttribute('data-mumei-notification-live-version', value);
+      };
+      if (document.documentElement) report();
+      else document.addEventListener('DOMContentLoaded', report, {once:true});
+    });
     if (surface === 'standalone') {
       await context.addInitScript(() => {
         const matchMedia = window.matchMedia.bind(window);
@@ -81,15 +96,13 @@ async function checkProfile(browser, route, options, latest, surface) {
     await context.route('**/*', async request => {
       const url = new URL(request.request().url());
       if (request.request().isNavigationRequest()) documents.push(url.href);
-      if (url.href === guardedScript) {
-        // Model the guarded server response when no manager claims the navigation.
-        assert.equal(request.request().resourceType(), 'document');
-        return request.fulfill({ status: 204 });
-      }
       const asset = url.href.startsWith(root) ? url.pathname.slice('/note-insight/'.length) : null;
       if (asset === '') return request.fulfill({ contentType: 'text/html', body: '<title>INSIGHT</title>' });
       if (!files.has(asset)) return request.abort();
-      if (asset === 'insight-release.json') releaseReads++;
+      if (asset === 'insight-release.json') {
+        releaseReads++;
+        if (edgeAndroid) await manifestGate;
+      }
       const contentType = asset.endsWith('.html') ? 'text/html' : asset.endsWith('.json') ? 'application/json' : asset === wrapper ? 'text/plain' : 'text/javascript';
       await request.fulfill({ contentType: contentType + '; charset=utf-8', path: path.join('public', asset) });
     });
@@ -113,27 +126,33 @@ async function checkProfile(browser, route, options, latest, surface) {
       return;
     }
 
-    const edgeAndroid = route === 'android-edge';
-    const expected = edgeAndroid ? guardedScript : root + wrapper;
+    const expected = scriptUrl;
     assert.equal(await page.locator('#easyInstall').evaluate(link => link.href), expected);
     assert.equal(await page.locator('#easyInstall').getAttribute('download'), null);
     assert.equal(guide.manager, route.endsWith('safari') ? 'userscripts' : 'tampermonkey');
     if (route.endsWith('safari')) assert.match(guide.instruction, /Userscripts/);
 
     if (edgeAndroid) {
-      await checkUnclaimedEdgeClick(page, page.locator('#easyInstall'), documents);
-      await page.locator('#expertHelp > summary').click();
-      await checkUnclaimedEdgeClick(page, page.locator('#install'), documents);
+      await checkEdgeClick(page, page.locator('#easyInstall'), documents);
       assert.equal(await page.locator('html').getAttribute('data-mumei-notification-live-version'), null);
     }
 
     const publish = version => page.evaluate(reported => {
+      sessionStorage.setItem('fixture-installed-version', reported);
       document.documentElement.setAttribute('data-mumei-notification-live-version', reported);
       dispatchEvent(new Event('mumei-notification-version-changed'));
     }, version);
     await publish(stale);
     const update = page.locator('#verifiedUpdateAction');
     await update.waitFor({ state: 'visible' });
+    if (edgeAndroid) {
+      // A stale installation can be updated while its release fetch is still
+      // unresolved. Opening the source alone cannot confirm an upgrade.
+      await checkEdgeClick(page, update, documents);
+      resumeManifest();
+      await page.waitForFunction(version =>
+        document.getElementById('easyStatus').textContent.includes(version), latest);
+    }
     assert.equal(await update.getAttribute('download'), null);
     assert.equal(await update.evaluate(link => link.href), expected);
     assert.doesNotMatch(await page.locator('#easyStart').innerText(), /ZIP/);
@@ -145,16 +164,16 @@ async function checkProfile(browser, route, options, latest, surface) {
       assert.match(await recovery.innerText(), /更新を確認/);
       assert.equal(await recovery.locator('a[href*=".user.js"],a[download],a[href*=".zip"]').count(), 0);
       assert.equal(context.pages().length, 1);
-      assert.equal(page.url(), installer);
+      assert.equal(new URL(page.url()).pathname, new URL(installer).pathname);
     }
     if (edgeAndroid) {
-      await checkUnclaimedEdgeClick(page, update, documents);
+      await checkEdgeClick(page, update, documents);
     } else {
       const [popup] = await Promise.all([context.waitForEvent('page'), update.click()]);
       await popup.waitForURL(expected, { waitUntil: 'domcontentloaded' });
     }
     assert.ok(await page.evaluate(key => Boolean(sessionStorage.getItem(key)), pending));
-    assert.equal(page.url(), installer);
+    assert.equal(new URL(page.url()).pathname, new URL(installer).pathname);
     assert.equal(await page.locator('html').getAttribute('data-mumei-notification-live-version'), stale);
     assert.ok(releaseReads > 0, 'the installer checked the published version');
     assert.doesNotMatch(await page.locator('#easyStatus').innerText(), /最新版.*の起動を確認しました/);
@@ -162,6 +181,7 @@ async function checkProfile(browser, route, options, latest, surface) {
     await page.waitForURL(returnUrl);
     assert.equal(await page.evaluate(key => sessionStorage.getItem(key), pending), null);
   } finally {
+    resumeManifest();
     await context.close();
   }
 }

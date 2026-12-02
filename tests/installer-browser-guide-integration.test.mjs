@@ -103,8 +103,9 @@ test('Android Chromeから手動でEdgeのPC表示へ移っても通常の更新
   assert.equal(guide.browser,'android-edge');assert.equal(guide.canInstall,true);
   assert.equal(to.el('easyFirst').hidden,false);
   assert.match(to.el('easyInstallHelp').textContent,/Tampermonkeyの確認画面/);
-  assert.equal(to.el('easyInstall').target,'_self');
-  assert.equal(to.el('easyInstall').href,'https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-notifications/install/note-insight-notification-v3.user.js');
+  assert.equal(to.el('easyInstall').target,'_blank');
+  assert.ok(to.el('easyInstall').relList.contains('noopener'));
+  assert.equal(to.el('easyInstall').href,BASE+'note-insight-notification-v3.user.js');
  }
 });
 

@@ -272,7 +272,6 @@ const updateAction=document.getElementById('verifiedUpdateAction'),archiveHelp=d
 const recoveryZip=document.getElementById('recoveryZip');
 const managerRecovery=document.getElementById('managerRecovery');
 const wrapperUrl=new URL('./note-insight-notification-v3.user.js',location.href).href;
-const edgeInstallUrl='https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-notifications/install/note-insight-notification-v3.user.js';
 const edgeUpdateStatus=document.getElementById('edgeUpdateStatus');
 const edgeExtensionHelp=document.getElementById('edgeExtensionHelp');
 let edgeAttempted=false;
@@ -331,7 +330,7 @@ function setDetected(){
   if(browsers[browserId]){easyExtension.href=browsers[browserId][0];easyExtension.textContent=browsers[browserId][1]}
   const safari=browserId==='ios-safari'||browserId==='mac-safari',userscripts=usesUserscripts();
   easyExtension.hidden=safari&&!userscripts;
-  const edge=usesEdgeHandoff();
+  const edge=isAndroidEdge();
   edgeExtensionHelp.hidden=!edge;
   document.getElementById('firstSetupHint').hidden=edge;
   if(edge&&easyExtension.parentNode!==edgeExtensionHelp)edgeExtensionHelp.append(easyExtension);
@@ -356,11 +355,11 @@ function canInstall(){
  const mobile=/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)||navigator.userAgentData?.platform==='Android'||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
  return !(mobile&&(navigator.standalone||window.matchMedia?.('(display-mode: standalone)').matches))&&!/ChatGPT|FBAN|FBAV|Instagram|Line\/|;\s*wv\b|\bWebView\b/i.test(navigator.userAgent)&&!['android-other','ios-other'].includes(env());
 }
-function usesEdgeHandoff(){
+function isAndroidEdge(){
  const actual=browserGuideState()?.actualBrowser||env();
  return actual==='android-edge'&&!usesUserscripts();
 }
-function platformInstruction(){const guide=browserGuideState();if(guide?.instruction)return guide.instruction;if(usesEdgeHandoff())return 'この画面の更新ボタンを押してください。Tampermonkeyの確認画面で「無名S note INSIGHT 本人通知」の名前と版を確認して更新します。';return usesUserscripts()?'Safariで最新版のスクリプトを開きます。文字列表示は正常な途中画面です。Safariの拡張機能メニュー → Userscriptsで追加・更新を確定し、この画面へ戻って起動版を確認してください。':'拡張機能を入れたブラウザで更新します。Tampermonkeyの確認画面で「更新／インストール」を確定します。文字列が出たら、Tampermonkeyの「ユーティリティ」から「ユーザー スクリプトの更新を確認」を押してください。この画面へ戻ると起動版を確認できます。'}
+function platformInstruction(){const guide=browserGuideState();if(guide?.instruction)return guide.instruction;if(isAndroidEdge())return 'この画面の更新ボタンを押してください。Tampermonkeyの確認画面で「無名S note INSIGHT 本人通知」の名前と版を確認して更新します。';return usesUserscripts()?'Safariで最新版のスクリプトを開きます。文字列表示は正常な途中画面です。Safariの拡張機能メニュー → Userscriptsで追加・更新を確定し、この画面へ戻って起動版を確認してください。':'拡張機能を入れたブラウザで更新します。Tampermonkeyの確認画面で「更新／インストール」を確定します。文字列が出たら、Tampermonkeyの「ユーティリティ」から「ユーザー スクリプトの更新を確認」を押してください。この画面へ戻ると起動版を確認できます。'}
 function compareVersion(a,b){const pa=String(a||'').split('.').map(v=>Number((v.match(/\d+/)||['0'])[0])),pb=String(b||'').split('.').map(v=>Number((v.match(/\d+/)||['0'])[0])),n=Math.max(pa.length,pb.length);for(let i=0;i<n;i++){const av=pa[i]||0,bv=pb[i]||0;if(av!==bv)return av>bv?1:-1}return 0}
 function paintEasyStatus(){
  const current=installed(),ready=Boolean(current),supported=canInstall();
@@ -370,18 +369,18 @@ function paintEasyStatus(){
  easyStatus.className='easy-status '+(upToDate?'ok':ready?'warn':'');
  const stale=ready&&latest&&!upToDate,tm=!usesUserscripts();
  managerRecovery.hidden=!tm||!supported||upToDate;
- edgeUpdateStatus.hidden=!usesEdgeHandoff()||!supported||upToDate||!(edgeAttempted||update.pending());
- if(!edgeUpdateStatus.hidden)edgeUpdateStatus.textContent='最新版の起動をまだ確認できません。確認画面が出たら「無名S note INSIGHT 本人通知」の更新を確定してください。この画面のままなら、EdgeでTampermonkeyが有効か確認して更新ボタンをもう一度押してください。';
+ edgeUpdateStatus.hidden=!isAndroidEdge()||!supported||upToDate||!(edgeAttempted||update.pending());
+ if(!edgeUpdateStatus.hidden)edgeUpdateStatus.textContent='最新版の起動をまだ確認できません。開いたタブで「更新」を押し、この画面に戻ってください。';
  paintInstall();
 
  archiveHelp.hidden=!supported||!tm||!latest||upToDate;
  if(archiveHelp.hidden)recoveryZip.removeAttribute('href');
  else recoveryZip.href='./insight-notification-update.zip?v='+encodeURIComponent(latest);
- updateAction.hidden=!stale;
- updateAction.textContent='本人通知を更新（v'+latest+'）';
+ updateAction.hidden=!ready||upToDate;
+ updateAction.textContent=latest?'本人通知を更新（v'+latest+'）':'本人通知を更新';
  document.getElementById('readyHint').textContent=upToDate?'自動更新が有効なら、そのまま利用できます。':stale?(tm?'次の画面でTampermonkeyの「更新」を押してください。':'Safariの拡張機能 → Userscriptsで更新を確定してください。'):'';
  easyStatus.textContent=upToDate?'✓ 最新版 v'+current+' の起動を確認しました。':stale?'未更新：起動中 v'+current+' ／ 最新版 v'+latest:ready?'起動中 v'+current+'。公開版を確認中です。':'このブラウザでは本人通知の起動が未確認です。'+(supported?'':'下のブラウザ案内から、普段使っているブラウザで開いてください。');
- if(!latest&&!loadingLatest)easyStatus.textContent+=' 公開版を取得できません。「起動中の版を再確認」を押してください。';
+ if(!latest&&!loadingLatest)easyStatus.textContent=ready?'起動中 v'+current+'。公開版を確認できません。更新ボタンから本人通知を開けます。':easyStatus.textContent+' 公開版を確認できません。';
 }
 function check(){
   const current=installed();
@@ -393,19 +392,17 @@ function check(){
 }
 async function loadLatest(){if(loadingLatest)return loadingLatest;loadingLatest=(async()=>{const c=new AbortController(),timer=setTimeout(()=>c.abort(),12000);try{const r=await fetch(RELEASE+'?ts='+Date.now(),{cache:'no-store',signal:c.signal});if(!r.ok)throw new Error('release');const p=await r.json();latest=updater.version(p.notificationVersion)}catch{latest=''}finally{clearTimeout(timer);loadingLatest=null;check()}})();return loadingLatest}
 function paintInstall(){
- const supported=canInstall(),handoff=usesEdgeHandoff();
+ const supported=canInstall(),edge=isAndroidEdge();
  for(const link of [easyInstall,updateAction,install]){
   if(!supported){
    link.href='#insightBrowserGuide';link.removeAttribute('target');link.removeAttribute('rel');continue;
   }
-  if(handoff){
-   link.href=edgeInstallUrl;link.target='_self';link.removeAttribute('rel');
-  }else{
-   link.href=link===install&&!usesUserscripts()?RAW_SCRIPT:wrapperUrl;
-   link.target='_blank';link.rel='noopener noreferrer';
-  }
+  // Keep the .user.js navigation directly on the anchor. Edge and its
+  // userscript manager must receive this tap even if the manifest is offline.
+  link.href=link===install&&!edge&&!usesUserscripts()?RAW_SCRIPT:wrapperUrl;
+  link.target='_blank';link.rel='noopener noreferrer';
  }
- install.textContent=handoff?'本人通知を追加・更新する':'最新版スクリプトを開く';
+ install.textContent=edge?'本人通知を追加・更新する':'最新版スクリプトを開く';
 }
 async function notificationSource(){
  if(!latest)await loadLatest();
@@ -469,14 +466,7 @@ function beginInstall(event){
   return;
  }
  paintInstall();
- if(usesEdgeHandoff()){
-  if(!latest){
-   event.preventDefault();edgeUpdateStatus.hidden=false;
-   edgeUpdateStatus.textContent='配信中の版を確認できていません。「起動中の版を再確認」を押してから、更新をお試しください。';
-   return;
-  }
-  edgeAttempted=true;
- }
+ if(isAndroidEdge())edgeAttempted=true;
  const recorded=update.begin(latest);
  paintEasyStatus();
  if(!recorded)return;

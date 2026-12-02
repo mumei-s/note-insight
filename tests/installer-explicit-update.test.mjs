@@ -45,12 +45,15 @@ for(const tool of ['notification','dm'])test(`${tool}: an older installed tool h
  if(tool==='dm'){
   assert.equal(next.origin,new URL(BASE).origin);assert.equal(next.pathname,'/note-insight/notification-update-now.html');assert.equal(next.searchParams.get('tool'),tool);
  }else{
-  const handoff='https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-notifications/install/note-insight-notification-v3.user.js';
+  const handoff=BASE+'note-insight-notification-v3.user.js';
   assert.equal(next.href,handoff);
   for(const id of ['easyInstall','install'])assert.equal(h.el(id).href,handoff);
   assert.equal(h.el('managerRecovery').hidden,false);
   assert.ok(!h.el('managerRecovery').querySelector('a[download],a[href*=".user.js"]'));
-  for(const id of ['verifiedUpdateAction','easyInstall','install'])assert.equal(h.el(id).target,'_self');
+  for(const id of ['verifiedUpdateAction','easyInstall','install']){
+   assert.equal(h.el(id).target,'_blank');
+   assert.ok(h.el(id).relList.contains('noopener'));
+  }
   assert.equal(action.hasAttribute('download'),false);
   assert.equal(h.el('managerRecovery').open,false);
   h.click('verifiedUpdateAction');
@@ -70,6 +73,26 @@ for(const tool of ['notification','dm'])test(`${tool}: an older installed tool h
   await settle(()=>status.textContent.includes('未更新'),'subsequent old-page repaint cannot hide the mismatch');
  }
  assert.equal(h.errors.length,0);
+});
+
+for(const releaseState of ['delayed','offline'])test('Android Edge opens the installed notification update in one tap when the release lookup is '+releaseState,async t=>{
+ let finishRelease;
+ const manifest=new Promise(resolve=>{finishRelease=resolve});
+ t.after(()=>finishRelease(release));
+ const h=fixture(t,{tool:'notification',current:'1.0.0',page:'notification-browser-install.html',manifest,fail:releaseState==='offline'});
+ if(releaseState==='offline')await wait(0);
+ const action=h.el('verifiedUpdateAction');
+ assert.equal(action.hidden,false);
+ assert.equal(action.href,BASE+'note-insight-notification-v3.user.js');
+ assert.equal(action.target,'_blank');
+ let allowed;
+ action.addEventListener('click',event=>{allowed=!event.defaultPrevented;event.preventDefault()},{once:true});
+ action.click();
+ assert.equal(allowed,true,'a delayed or failed manifest lookup must not consume the tap');
+ assert.equal(h.el('easyReady').hidden,false);
+ assert.equal(h.w.document.documentElement.getAttribute('data-mumei-notification-live-version'),'1.0.0');
+ assert.equal(h.nav.length,0);
+ assert.doesNotMatch(h.el('easyStatus').textContent,/最新版.*の起動を確認しました/);
 });
 
 test('Android Edge keeps the extension store optional on first install and tracks only the running version',async t=>{
