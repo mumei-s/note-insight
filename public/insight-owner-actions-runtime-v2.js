@@ -28,7 +28,9 @@
   const creatorPattern = /^[a-zA-Z0-9_-]{1,80}$/;
   const articlePattern = /^n[0-9a-f]{12}$/;
   const magazinePattern = /^m[0-9a-f]{12}$/;
-  const writes = new Set(['like', 'add', 'follow']);
+  const writes = new Set(['like', 'unlike', 'add', 'remove', 'follow', 'unfollow']);
+  const isFollow = action => action === 'follow' || action === 'unfollow';
+  const isMagazine = action => action === 'add' || action === 'remove';
   const pending = new Map();
 
   function localToken() {
@@ -78,7 +80,7 @@
       throw Object.assign(new Error('note へのリクエストに失敗しました（HTTP ' + status + '）。'),
         { status, detail: json?.error ?? json?.errors ?? json?.message ?? '' });
     }
-    if (!raw && method === 'POST') return {};
+    if (!raw && (method === 'POST' || method === 'DELETE')) return {};
     if (!json || typeof json !== 'object') throw new Error('note の応答を読み取れませんでした。');
     if (json.error || json.errors?.length || json.success === false) {
       throw Object.assign(new Error('note が操作を受け付けませんでした。'), { detail: json.error ?? json.errors ?? json.message });
@@ -93,7 +95,7 @@
     const data = body === undefined ? undefined : JSON.stringify(body);
     if (isNote) {
       // Match note's own client. Keep its XSRF token inside the first-party tab.
-      if (method === 'POST' && !anonymous && typeof document !== 'undefined') {
+      if ((method === 'POST' || method === 'DELETE') && !anonymous && typeof document !== 'undefined') {
         const match = String(document.cookie || '').match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/);
         if (match) {
           try { headers['X-XSRF-Token'] = decodeURIComponent(match[1]); }
@@ -263,7 +265,36 @@
     return magazineList('');
   }
 
+  // This is the article-specific catalog used by note's own magazine picker.
+  async function currentMagazines(key) {
+    const json = await note('/api/v3/magazines/add_to_magazines?note_key=' + key);
+    const data = json?.data;
+    const available = data?.available_magazine_keys ?? data?.availableMagazineKeys;
+    const added = data?.added_magazine_keys ?? data?.addedMagazineKeys;
+    if (!Array.isArray(data?.magazines) || !Array.isArray(available) || !Array.isArray(added)) {
+      throw new Error('noteのマガジン一覧と編集権限を確認できませんでした。');
+    }
+    if (![...available, ...added].every(value => typeof value === 'string' && magazinePattern.test(value))) {
+      throw new Error('noteのマガジン識別情報を確認できませんでした。');
+    }
+    const editable = new Set(available), included = new Set(added), entries = new Map(), excluded = new Set();
+    for (const row of data.magazines) {
+      const item = magazineEntry(row);
+      if (!item) continue;
+      if (!editable.has(item.key) || item.denied) excluded.add(item.key);
+      else entries.set(item.key, {key:item.key, title:item.title || item.key, added:included.has(item.key)});
+    }
+    for (const key of excluded) entries.delete(key);
+    return { entries:[...entries.values()], excluded, authoritative:true };
+  }
+
   async function magazines(key) {
+    try { return await currentMagazines(key); }
+    catch (error) {
+      // Only older servers which do not implement the new catalog use the legacy read.
+      if (![404, 410].includes(error.status)) throw error;
+    }
+
     const [base, scoped, detail] = await Promise.allSettled([
       baseMagazines(), magazineList('?includes_editable=true&note_key=' + key), articleDetail(key),
     ]);
@@ -293,8 +324,7 @@
       if (appPage && !excluded.size) throw firstPartyRequired('この画面では編集できるマガジンを確認できません。noteで一覧を確認できます。');
       if (failures.length) throw failures[0];
     }
-    return { entries: [...entries.values()], excluded, noteId: noteInfo?.article?.id ?? noteInfo?.article?.note_id ?? noteInfo?.article?.noteId,
-      detailError: detail.status === 'rejected' ? detail.reason : undefined };
+    return { entries:[...entries.values()], excluded, authoritative:false };
   }
 
   async function relationship(creator) {
@@ -372,109 +402,156 @@
     if (sessionStorage.getItem(followKey) !== '1') throw new Error('フォロー操作をONにしてください。');
   }
 
+  async function readStatus(request, assertCurrent) {
+    const keys = request.articles || [];
+    const states = keys.map(key => ({key}));
+    const result = {states};
+    if (request.creator) {
+      const {following} = await relationship(request.creator);
+      if (typeof following === 'boolean') result.following = following;
+    }
+    if (keys.length) {
+      await assertCurrent();
+      const json = await note('/api/v3/notes/lookup?keys=' + keys.join(',') + '&fields=key,is_liked,like_count');
+      if (Array.isArray(json?.data)) {
+        for (const row of states) {
+          const match = json.data.find(value => value?.key === row.key);
+          const state = firstBoolean(match?.is_liked, match?.isLiked);
+          if (state !== undefined) row.liked = state;
+        }
+      }
+      // Fetch only visible articles, with at most two magazine lookups in flight.
+      for (let i=0;i<states.length;i+=2) {
+        await assertCurrent();
+        await Promise.all(states.slice(i,i+2).map(async row => {
+          try {
+            const list = await currentMagazines(row.key);
+            row.added = list.entries.some(item => item.added);
+          } catch (error) {
+            if (error.code === 'NOTE_FIRST_PARTY_REQUIRED' || error.status === 429) throw error;
+          }
+        }));
+      }
+    }
+    await checkNoteAccount();
+    await assertCurrent();
+    return result;
+  }
+
   async function mutate(request, token, assertCurrent = () => checkSession(token), authorizeWrite = async () => {
     checkSession(token);
-    if (request.action === 'follow') checkFollow();
+    if (isFollow(request.action)) checkFollow();
   }) {
     const { action, creator, article, magazine } = request;
+    const positive = action === 'like' || action === 'add' || action === 'follow';
+    const method = positive ? 'POST' : 'DELETE';
     let before, path, body, readback;
-    if (action === 'like') {
+    if (action === 'like' || action === 'unlike') {
       before = await liked(article);
       path = '/api/v3/notes/' + article + '/likes';
       readback = () => liked(article);
-    } else if (action === 'add') {
+    } else if (isMagazine(action)) {
       const result = await magazines(article);
       const target = result.entries.find(m => m.key === magazine);
       if (!target) {
-        if (appPage && !result.excluded.has(magazine)) throw firstPartyRequired('選択したマガジンの編集権限をnoteで確認してください。');
+        if (appPage && !result.authoritative && !result.excluded.has(magazine)) throw firstPartyRequired('選択したマガジンの編集権限をnoteで確認してください。');
         throw new Error('編集できるマガジンを選んでください。');
       }
       before = target.added;
-      if (!before && result.detailError) throw result.detailError;
-      if (!before && (!/^[1-9]\d*$/.test(String(result.noteId)) || !Number.isSafeInteger(Number(result.noteId)))) {
-        throw new Error('記事IDを確認できません。');
-      }
-      path = '/api/v1/our/magazines/' + magazine + '/notes';
-      body = { note_id: Number(result.noteId), note_key: article };
+      path = '/api/v3/magazines/' + magazine + '/notes' + (positive ? '' : '/' + article);
+      if (positive) body = {note_key:article};
       readback = async () => (await magazines(article)).entries.find(m => m.key === magazine)?.added;
     } else {
       const profile = await relationship(creator);
       before = profile.following;
-      if (!before && !/^[1-9]\d*$/.test(profile.id)) throw new Error('フォロー対象のIDを確認できません。');
+      if (!/^[1-9]\d*$/.test(profile.id)) throw new Error('フォロー対象のIDを確認できません。');
       path = '/api/v3/users/' + profile.id + '/following';
+      if (positive) body = {};
       readback = async () => (await relationship(creator)).following;
     }
 
     await assertCurrent();
-    if (before === true) return { already: true };
-    if (before !== false && action === 'follow') throw new Error('現在の状態を確認できません。note でご確認ください。');
+    if (before === positive) return { already:true };
+    if (typeof before !== 'boolean' && (!positive || isFollow(action))) {
+      throw new Error('現在の状態を確認できません。noteで確認してください。');
+    }
     await checkNoteAccount();
     await authorizeWrite();
-    // The first-party handoff may have waited for a different tab to confirm.
-    if (isNote) {
-      await checkNoteAccount();
-      await assertCurrent();
-    }
+    if (isNote) await checkNoteAccount();
+    await assertCurrent();
     try {
-      // Only this request changes note. After it starts, retry reads only.
-      const receipt = await note(path, 'POST', body);
-      if (action === 'add') {
+      const receipt = await note(path, method, body);
+      if (isMagazine(action)) {
         const record = receipt?.data ?? receipt;
         const savedArticle = record.note_key ?? record.noteKey ?? record.note?.key;
         const savedMagazine = record.magazine_key ?? record.magazineKey ?? record.magazine?.key;
         if (savedArticle === article && savedMagazine === magazine &&
-            firstBoolean(record.is_added, record.isAdded, record.added) === true) return { already: false };
+            firstBoolean(record.is_added, record.isAdded, record.added) === positive) return { already:false };
       }
     } catch (error) {
       const detail = JSON.stringify(error.detail || '');
-      if (action === 'like') {
-        // A definite session/CSRF rejection is safe to continue in note. A
-        // dropped response may already have committed and must not replay.
-        if (appPage && (error.status === 401 || error.status === 419 ||
-            ([403, 422].includes(error.status) && /[cx]srf|authenticity[ _-]*token/i.test(detail)))) throw firstPartyRequired();
-        if ([409, 422].includes(error.status)) {
-          await assertCurrent();
-          if (/(?:already[ _-]+liked|スキ済み|すでにスキ|既にスキ)/i.test(detail) ||
-              await readback().catch(() => false) === true) return { already: true };
-        }
-      }
-      if (action === 'add' && [409, 422].includes(error.status)) {
+      if (appPage && (error.status === 401 || error.status === 419 ||
+          ([403, 422].includes(error.status) && /[cx]srf|authenticity[ _-]*token/i.test(detail)))) throw firstPartyRequired();
+      if (positive && [409, 422].includes(error.status)) {
+        const duplicate = action === 'like' ? /already[ _-]+liked|スキ済み|すでにスキ|既にスキ/i :
+          action === 'add' ? /already[ _-]+(?:added|included|exists|registered)|(?:追加|登録)済み|すでに.{0,16}(?:登録|追加)/i : /already[ _-]+follow/i;
         await assertCurrent();
-        const duplicate = /already[ _-]+(?:added|included|exists|registered)|(?:追加|登録)済み|すでに.{0,16}(?:登録|追加)/i.test(detail);
-        if (duplicate || await readback().catch(() => false) === true) return { already: true };
+        if (duplicate.test(detail) || await readback().catch(() => undefined) === true) return { already:true };
       }
-      // A disconnected like may have committed. Re-read its state without a
-      // second POST; other errors keep their explicit rejection.
-      if (action !== 'like' || error.status || error.detail) {
-        throw new Error(error.message + ' 操作結果は note でご確認ください。');
-      }
+      if (error.status || error.detail) throw new Error(error.message + ' 操作結果はnoteで確認してください。');
+      // An interrupted response may follow a committed change. Only read after this point.
     }
-    for (const delay of (action === 'like' ? [0, 350, 900, 1800] : [0, 350, 900])) {
+    for (const delay of [0, 350, 900, 1800]) {
       if (delay) await new Promise(resolve => setTimeout(resolve, delay));
       await assertCurrent();
-      try { if (await readback() === true) return { already: false }; } catch { /* allow readback to settle */ }
+      try {
+        await checkNoteAccount();
+        if (await readback() === positive) return { already:false };
+      } catch { /* allow readback to settle; never resubmit */ }
     }
-    if (action === 'add' || action === 'like') return { already: false, verified: false };
-    throw new Error('送信済みですが反映を確認できませんでした。note でご確認ください。');
+    return { already:false, verified:false };
+  }
+
+  async function oncePerTarget(operations, request, token, start) {
+    const { action, article, magazine, creator } = request;
+    const family = isFollow(action) ? 'follow' : isMagazine(action) ? 'magazine' : 'like';
+    const key = JSON.stringify([token, family, isFollow(action) ? String(creator).toLowerCase() : article,
+      isMagazine(action) ? magazine : null]);
+    const active = operations.get(key);
+    if (active) {
+      if (active.action !== action) throw new Error('同じ対象の操作が進行中です。');
+      return active.promise;
+    }
+    const promise = start().finally(() => operations.delete(key));
+    operations.set(key, {action, promise});
+    return promise;
   }
 
   async function act(request, token, assertCurrent = () => checkSession(token), authorizeWrite) {
     const { action } = request;
-    if (!writes.has(action) && !['ping', 'articles', 'magazines'].includes(action)) throw new Error('操作を確認できません。');
-    if (action === 'articles' || action === 'follow') validate(request.creator, creatorPattern);
-    if (['magazines', 'like', 'add'].includes(action)) validate(request.article, articlePattern);
-    if (action === 'add') validate(request.magazine, magazinePattern);
-    if (action === 'follow') {
+    if (!writes.has(action) && !['ping', 'articles', 'magazines', 'status'].includes(action)) throw new Error('操作を確認できません。');
+    if (action === 'articles' || isFollow(action)) validate(request.creator, creatorPattern);
+    if (['magazines', 'like', 'unlike', 'add', 'remove'].includes(action)) validate(request.article, articlePattern);
+    if (isMagazine(action)) validate(request.magazine, magazinePattern);
+    if (isFollow(action)) {
       if (appPage) checkFollow();
       if (request.creator.toLowerCase() === owner) throw new Error('自分自身はフォローできません。');
     }
     if (action === 'articles' && request.page !== undefined &&
         (!Number.isSafeInteger(request.page) || request.page < 1)) throw new Error('記事のページ番号を確認できません。');
 
+    if (action === 'status') {
+      if (request.creator !== undefined) validate(request.creator, creatorPattern);
+      if (request.articles !== undefined && (!Array.isArray(request.articles) || request.articles.length > 12 ||
+          new Set(request.articles).size !== request.articles.length)) throw new Error('対象記事を確認できません。');
+      for (const key of request.articles || []) validate(key, articlePattern);
+      if (!request.creator && !request.articles?.length) throw new Error('操作対象を確認できません。');
+    }
     await assertCurrent();
     if (action !== 'articles') await checkNoteAccount();
     await assertCurrent();
     if (action === 'ping') return { owner: true };
+    if (action === 'status') return readStatus(request, assertCurrent);
     if (action === 'articles' || action === 'magazines') {
       const result = action === 'articles' ? await articles(request.creator, request.page ?? 1) :
         { magazines: (await magazines(request.article)).entries };
@@ -482,17 +559,14 @@
       return result;
     }
     // Multiple cards for the same person/article share one in-flight mutation.
-    const key = JSON.stringify([token, action, action === 'follow' ? request.creator.toLowerCase() : request.article,
-      action === 'add' ? request.magazine : null]);
-    if (!pending.has(key)) pending.set(key, mutate(request, token, assertCurrent, authorizeWrite).finally(() => pending.delete(key)));
-    return pending.get(key);
+    return oncePerTarget(pending, request, token, () => mutate(request, token, assertCurrent, authorizeWrite));
   }
 
   if (ordinaryNote) {
     globalThis.InsightOwnerSession?.listen(channel,{act});
     return;
   }
-  const relayWork = new Map();
+  const relayWork = new Map(), appWrites = new Map();
   window.addEventListener('pagehide',() => { for (const controller of relayWork.values()) controller.abort(); });
   globalThis.InsightOwnerHandoff?.install({
     localToken, checkInsightAccount, checkSession, checkFollow, checkNoteAccount, articleDetail, magazines, mutate, articles, act,
@@ -500,7 +574,7 @@
   if (!appPage) return;
 
   async function handle(request) {
-    if (request.action === 'probe') return { installed: true, version: '1.2.0' };
+    if (request.action === 'probe') return { installed: true, version: '1.3.0' };
     const token = localToken();
     const controller = relayWork.get(request.id);
     const current = () => {
@@ -509,8 +583,13 @@
     };
     current(); await checkInsightAccount(token); current();
     const relay = globalThis.InsightOwnerSession;
-    const runOnNote = () => relay.run(channel,request,{current,authorize:()=>checkInsightAccount(token)},controller.signal);
-    const preferNote = relay && (request.action === 'like' || request.action === 'add');
+    const authorize = async () => {
+      await checkInsightAccount(token); current();
+      if (isFollow(request.action)) checkFollow();
+    };
+    if (isFollow(request.action)) checkFollow();
+    const runOnNote = () => relay.run(channel,request,{current,authorize},controller.signal);
+    const preferNote = relay && writes.has(request.action);
     if (preferNote) {
       // Logged-in reads may succeed cross-site while note rejects the write's
       // first-party CSRF token. Use an open note tab before submitting anything.
@@ -519,31 +598,54 @@
       current();
     }
     try { return await act(request, token, current, async () => {
-      current(); if (request.action === 'follow') checkFollow();
+      current(); if (isFollow(request.action)) checkFollow();
     }); }
     catch (error) {
-      if (error?.code !== 'NOTE_FIRST_PARTY_REQUIRED' || !relay || request.action !== 'magazines') throw error;
+      if (error?.code !== 'NOTE_FIRST_PARTY_REQUIRED' || !relay || !['status','magazines'].includes(request.action)) throw error;
       current(); return runOnNote();
     }
   }
 
-  window.addEventListener('message', async event => {
-    if (event.origin !== appOrigin || (event.source !== window && event.source !== window.self)) return;
-    const request = event.data;
-    if (request?.type === prefix + '-cancel') { relayWork.get(request.id)?.abort(); return; }
-    if (request?.type !== prefix + '-request' || typeof request.id !== 'string' ||
-        !request.id || request.id.length > 128 ||
-        (!writes.has(request.action) && !['probe', 'ping', 'articles', 'magazines'].includes(request.action))) return;
-    const envelope = { type: prefix + '-response', id: request.id };
+  async function receive(request, reply) {
+    if (typeof request?.id !== 'string' || !request.id || request.id.length > 128) return;
+    if (request.type === prefix + '-cancel') { relayWork.get(request.id)?.abort(); return; }
+    if (request.type !== prefix + '-request' ||
+        (!writes.has(request.action) && !['probe', 'ping', 'articles', 'magazines', 'status'].includes(request.action))) return;
     if (relayWork.has(request.id)) return;
+    const envelope = { type:prefix + '-response', id:request.id };
     relayWork.set(request.id,new AbortController());
     try {
-      const result = await handle(request);
-      window.postMessage({ ...envelope, ok: true, result }, appOrigin);
+      const result = writes.has(request.action)
+        ? await oncePerTarget(appWrites, request, localToken(), () => handle(request))
+        : await handle(request);
+      reply({ ...envelope, ok:true, result });
     } catch (error) {
-      window.postMessage({ ...envelope, ok: false, ...(error.code === 'NOTE_FIRST_PARTY_REQUIRED' ? { code: error.code } : {}), error: error.message || '操作を完了できませんでした。' }, appOrigin);
+      reply({ ...envelope, ok:false, ...(error.code === 'NOTE_FIRST_PARTY_REQUIRED' ? {code:error.code} : {}),
+        error:error.message || '操作を完了できませんでした。' });
     } finally { relayWork.delete(request.id); }
+  }
+  window.addEventListener('message', event => {
+    const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+    if (event.origin !== appOrigin || !event.source ||
+        (event.source !== pageWindow && event.source !== window && event.source !== window.self)) return;
+    void receive(event.data, data => window.postMessage(data,appOrigin));
   });
+  // In an isolated extension world MessageEvent.source may be null. A string
+  // CustomEvent on this top-level document crosses that boundary on Firefox too.
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    const requestType = prefix + '-request', cancelType = prefix + '-cancel';
+    const onDocument = event => {
+      if (event.target !== document || typeof event.detail !== 'string' || event.detail.length > 32768) return;
+      let request;
+      try { request = JSON.parse(event.detail); } catch { return; }
+      if (!request || request.type !== event.type) return;
+      void receive(request, data => document.dispatchEvent(new CustomEvent(prefix + '-response', {
+        detail:JSON.stringify(data)
+      })));
+    };
+    document.addEventListener(requestType,onDocument);
+    document.addEventListener(cancelType,onDocument);
+  }
   if (bundled && typeof document !== 'undefined') {
     const mark = () => document.documentElement?.setAttribute('data-insight-owner-bridge', 'notification');
     if (document.documentElement) mark(); else document.addEventListener('DOMContentLoaded', mark, {once:true});
