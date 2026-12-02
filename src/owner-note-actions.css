@@ -36,28 +36,46 @@ dialog.insight-owner-dialog {
 .insight-owner-follow button[role=switch] b {padding-left:.3rem; color:#bdcdd2}
 .insight-owner-follow button[aria-checked=true] b {color:#8af4c5}
 .insight-owner-follow span {font-size:.85rem}
-.insight-owner-article-list {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr)); gap:.65rem; align-items:start}
-.insight-owner-article {display:grid; grid-template-columns:clamp(4.8rem,21vw,7.25rem) minmax(0,1fr); align-items:start; gap:.45rem .65rem; padding:.65rem; margin:0; min-width:0; border:1px solid #2d4856; border-radius:.8rem; background:#11212b}
-.insight-owner-cover {display:grid; place-items:center; overflow:hidden; width:100%; aspect-ratio:1.68; border-radius:.4rem; background:#1a313e; color:#91b0ba; font:700 .78rem Georgia,serif}
-.insight-owner-cover img {display:block;width:100%;height:100%;object-fit:cover}
+.insight-owner-article-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,19.25rem),1fr));gap:.8rem;align-items:start}
+.insight-owner-article {display:grid;grid-template-columns:clamp(6.2rem,30vw,9rem) minmax(0,1fr);gap:.65rem .75rem;align-items:center;padding:.75rem;min-width:0;margin:0;border:1px solid #335364;border-radius:.85rem;background:linear-gradient(120deg,#19303c,#11212b 70%)}
+.insight-owner-cover {position:relative;display:grid;place-items:center;isolation:isolate;overflow:hidden;width:100%;aspect-ratio:1.7;border-radius:.42rem;background:linear-gradient(140deg,#2c4e5e,#15323f 72%);color:#a5c1cb}
+.insight-owner-cover img {width:100%;height:100%;display:block;object-fit:cover}
+.insight-owner-cover-symbol {position:relative;width:22%;aspect-ratio:.8;border:1.5px solid currentColor;border-radius:2px;box-shadow:3px 3px #294856,4px 4px currentColor;transform:rotate(-6deg)}
+.insight-owner-cover-symbol::after {content:"";position:absolute;inset:23% 20% 44%;border-block:1px solid currentColor}
+.insight-owner-cover-magazine {background:linear-gradient(140deg,#325658,#17343b)}
+.insight-owner-cover-magazine .insight-owner-cover-symbol {width:32%;aspect-ratio:1.45;border-radius:2px 3px 3px 2px;box-shadow:none;transform:none}
+.insight-owner-cover-magazine .insight-owner-cover-symbol::after {inset:0 50% 0 auto;border-block:0;border-left:1px solid currentColor}
 .insight-owner-article-body {min-width:0}
-.insight-owner-dialog .insight-owner-article-title {display:block; font-size:.96rem; font-weight:650; line-height:1.4; color:#f0f6f8; text-decoration:none; overflow-wrap:anywhere}
+.insight-owner-article time {margin:0 0 .25rem;color:#a8c2cb;font-variant-numeric:tabular-nums}
+.insight-owner-dialog .insight-owner-article-title {display:block;font-size:clamp(.94rem,2.4vw,1.06rem);font-weight:680;line-height:1.45;color:#f2f7f9;text-decoration:none;overflow-wrap:anywhere}
 .insight-owner-article-title:hover {text-decoration:underline}
-.insight-owner-card-actions {display:flex;align-items:center;flex-wrap:wrap; gap:.3rem; margin-top:.5rem}
-.insight-owner-card-actions button {font-size:.78rem; min-height:36px; padding:.32rem .55rem}
-.insight-owner-card-actions button[aria-pressed=true],.insight-owner-card-actions button[aria-expanded=true] {background:#1b4748;border-color:#6bb4b1;color:#c1f9e9}
+.insight-owner-card-actions {grid-column:1/-1;display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:.45rem;padding-top:.55rem;border-top:1px solid #35505b}
+.insight-owner-card-actions button,.insight-owner-card-actions > a {min-height:42px;min-width:0;justify-content:center;padding:.35rem .4rem;font-size:.83rem}
+.insight-owner-card-actions button[aria-pressed=true],.insight-owner-card-actions button[aria-expanded=true],.insight-owner-card-actions button:has([data-state=on]) {background:#19433f;border-color:#4c9684;color:#cbfae9}
 .insight-owner-magazines,.insight-owner-article > .insight-owner-message {grid-column:1/-1}
-.insight-owner-magazines {min-width:0; margin:.35rem 0 0; border:1px solid #375561; border-radius:.55rem; padding:.45rem .6rem .6rem}
-.insight-owner-magazines legend {font-size:.83rem;color:#b2d8de;padding:0 .25rem}
-.insight-owner-magazines > div {max-height:13rem;overflow:auto;overscroll-behavior:contain}
-.insight-owner-magazines label {display:flex;align-items:center;gap:.45rem;min-height:40px;font-size:.88rem;overflow-wrap:anywhere}
-.insight-owner-magazines input {width:1.1rem;height:1.1rem;flex:none;accent-color:#77ddd0}
-.insight-owner-magazines > button,.insight-owner-more {width:100%;margin-top:.45rem}
+.insight-owner-magazines {box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr);gap:.4rem;min-width:0;width:100%;margin:.15rem 0 0;padding:.35rem .45rem .5rem;border:1px solid #41636b;border-radius:.65rem;background:#0d1d26}
+.insight-owner-magazines legend {padding:0 .35rem;font-size:.85rem;font-weight:700;color:#c0e5e4}
+.insight-owner-magazine-search {box-sizing:border-box;min-width:0;width:100%;min-height:42px;padding:.35rem .65rem;border:1px solid #42606a;border-radius:.45rem;color:#ecf4f6;background:#152a35;font:inherit}
+.insight-owner-magazine-list {max-height:min(21rem,42vh);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.insight-owner-magazine-row {position:relative;display:grid;grid-template-columns:4rem minmax(0,1fr) auto;align-items:center;gap:.5rem;min-height:48px;padding:.35rem .38rem;border:1px solid transparent;border-bottom-color:#28414b;cursor:pointer}
+.insight-owner-magazine-row[data-selected] {background:#1a393f;border-color:#80c9c0;border-radius:.35rem}
+.insight-owner-magazine-row:focus-within {outline:2px solid #a3ebe1;outline-offset:-2px;border-radius:.35rem}
+.insight-owner-magazine-row input[type=radio] {position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;z-index:1;cursor:pointer}
+.insight-owner-magazine-title {min-width:0;font-size:.87rem;line-height:1.4;font-weight:610;overflow-wrap:anywhere;color:#e3eef0}
+.insight-owner-magazine-state {white-space:nowrap;font-size:.68rem;color:#a0e9c6}
+.insight-owner-magazine-state .insight-owner-lamp {vertical-align:.04em;margin:0}
+.insight-owner-magazine-row[data-added] .insight-owner-lamp {margin-inline-end:.3em}
+.insight-owner-magazines > button,.insight-owner-more {width:100%;margin-top:.25rem}
+.insight-owner-magazine-list p {font-size:.85rem;margin:.45rem}
 .insight-owner-message {font-size:.86rem;color:#c2e5e3;overflow-wrap:anywhere}
 .insight-owner-message :is(a,button) {display:inline-block;margin:.3rem}
 .insight-owner-history-choice {margin-top:.75rem;border-top:1px solid #2b424e}
 .insight-owner-history-choice summary {padding:.75rem .1rem;cursor:pointer;color:#acced8;font-size:.89rem}
-@media(max-width:420px){.insight-owner-heading,.insight-owner-gallery-scroll{padding:.7rem}.insight-owner-article{gap:.4rem .5rem;padding:.5rem}}
+@media(max-width:540px){
+  .insight-owner-magazine-list {max-height:clamp(6rem,30vh,14rem)}
+  .insight-owner-magazine-search + .insight-owner-magazine-list {max-height:clamp(5rem,calc(30vh - 2.6rem),11.4rem)}
+}
+@media(max-width:420px){.insight-owner-heading,.insight-owner-gallery-scroll{padding:.7rem}.insight-owner-article{gap:.5rem .6rem;padding:.6rem}}
 
 .insight-owner-follow-confirm {min-width:0;margin:.6rem 0 0;padding:.55rem .75rem .7rem;border:1px solid #4b7887;border-radius:.65rem;background:#122c36}
 .insight-owner-follow-confirm legend {padding:0 .25rem;color:#eaf6f5;font-weight:650}
