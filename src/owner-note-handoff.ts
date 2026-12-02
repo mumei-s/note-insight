@@ -1,7 +1,14 @@
 import { ACTIVE_ACCOUNT_KEY, EXPLICIT_LOGOUT_KEY_PREFIX, INSIGHT_TOKEN_KEY } from "./insight-account-store";
 
-type Request = { action: "magazines" | "like" | "follow"; article?: string; creator?: string; articleTitle?: string };
+type Request = { action: "magazines" | "like" | "follow"; article?: string; creator?: string; magazine?: string; articleTitle?: string };
 type Completion = { already?: boolean; pending?: boolean; magazineTitle?: string };
+
+// The marker is published by the running notification userscript in this
+// document. Manager storage is isolated per installed package, so a handoff
+// must return to the same package that handled its original request.
+export function ownerNoteTransport() {
+  return document.documentElement.getAttribute("data-insight-owner-bridge") === "notification" ? "notification" : "standalone";
+}
 
 // Call directly in the fallback button's click handler. Mobile browsers require
 // the tab to open while the original user gesture is still active.
@@ -14,19 +21,21 @@ export function openOwnerNoteHandoff(request: Request, token: string, signal: Ab
   };
   if (origin !== "https://mumei-s.github.io" || signal.aborted || !current())
     return Promise.reject(new Error("ss_yr でINSIGHTを開き直してください。"));
+  const bundled = ownerNoteTransport() === "notification";
+  const prefix = bundled ? "insight-owner-bundled-handoff" : "insight-owner-handoff";
   const id = window.crypto.randomUUID();
   const tab = window.open("about:blank", "_blank");
   if (!tab) return Promise.reject(new Error("noteのタブが開きませんでした。この画面のポップアップを許可して、もう一度押してください。"));
   try {
     tab.opener = null;
-    tab.location.replace("https://note.com/?insight_owner_handoff=" + id);
+    tab.location.replace("https://note.com/?insight_owner_handoff=" + id + (bundled ? "&source=notification" : ""));
   } catch {
     tab.close();
     return Promise.reject(new Error("noteを開けませんでした。INSIGHTを普段のブラウザで開いてください。"));
   }
   return new Promise((resolve, reject) => {
     let acknowledged = false;
-    let timer = window.setTimeout(() => finish(new Error("専用ツールの応答がありません。最新版に更新してINSIGHTを開き直してください。")), 7000);
+    let timer = window.setTimeout(() => finish(new Error("ブラウザ連携の応答がありません。本人通知ツールを更新してINSIGHTを開き直してください。")), 7000);
     function finish(error?: Error, result?: Completion) {
       window.clearTimeout(timer);
       signal.removeEventListener("abort", cancel);
@@ -35,12 +44,12 @@ export function openOwnerNoteHandoff(request: Request, token: string, signal: Ab
       if (error) reject(error); else resolve(result || {});
     }
     function cancel() {
-      window.postMessage({ type: "insight-owner-handoff-cancel", id }, origin);
+      window.postMessage({ type: prefix + "-cancel", id }, origin);
       finish(new Error("noteとの接続を閉じました。"));
     }
     function receive(event: MessageEvent) {
       const data = event.data;
-      if (event.origin !== origin || event.source !== window || data?.type !== "insight-owner-handoff-result" || data.id !== id) return;
+      if (event.origin !== origin || event.source !== window || data?.type !== prefix + "-result" || data.id !== id) return;
       if (!current() || signal.aborted) { cancel(); return; }
       if (data.phase === "ready") {
         if (acknowledged) return;
@@ -54,6 +63,6 @@ export function openOwnerNoteHandoff(request: Request, token: string, signal: Ab
     }
     window.addEventListener("message", receive);
     signal.addEventListener("abort", cancel, { once: true });
-    window.postMessage({type:"insight-owner-handoff-start", id, request}, origin);
+    window.postMessage({type:prefix + "-start", id, request}, origin);
   });
 }
