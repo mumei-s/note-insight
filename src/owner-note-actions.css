@@ -17,6 +17,8 @@ dialog.insight-owner-dialog {
   box-sizing:border-box; border:1px solid #3c6979; border-radius:1rem;
   background:#0b1821; color:#eaf3f6; box-shadow:0 1.5rem 5rem #0009; font:1rem/1.45 system-ui,sans-serif;
 }
+/* Keep the gallery header in place while the selected creator's first page loads. */
+.insight-owner-dialog[data-creator-gallery="true"] {height:min(85vh,47rem);height:min(85svh,47rem)}
 .insight-owner-dialog[open] {display:flex; flex-direction:column}
 .insight-owner-dialog::backdrop {background:#020910bf}
 .insight-owner-heading {flex:none; display:flex; justify-content:space-between; align-items:center; gap:1rem; padding:.85rem 1rem; border-bottom:1px solid #2f5360; background:linear-gradient(110deg,#153543,#10212d)}
@@ -56,3 +58,9 @@ dialog.insight-owner-dialog {
 .insight-owner-history-choice {margin-top:.75rem;border-top:1px solid #2b424e}
 .insight-owner-history-choice summary {padding:.75rem .1rem;cursor:pointer;color:#acced8;font-size:.89rem}
 @media(max-width:420px){.insight-owner-heading,.insight-owner-gallery-scroll{padding:.7rem}.insight-owner-article{gap:.4rem .5rem;padding:.5rem}}
+
+.insight-owner-follow-confirm {min-width:0;margin:.6rem 0 0;padding:.55rem .75rem .7rem;border:1px solid #4b7887;border-radius:.65rem;background:#122c36}
+.insight-owner-follow-confirm legend {padding:0 .25rem;color:#eaf6f5;font-weight:650}
+.insight-owner-follow-confirm p {margin:.15rem 0 .6rem;font-size:.9rem;overflow-wrap:anywhere}
+.insight-owner-follow-confirm > div {display:flex;align-items:center;flex-wrap:wrap;gap:.45rem}
+.insight-owner-follow-confirm button {min-height:44px}
