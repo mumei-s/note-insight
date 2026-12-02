@@ -276,7 +276,7 @@ test('messages from other origins or windows cannot initiate requests', async ()
 
 test('installation detection has no session or article side effects', async () => {
   const h = harness({state: {member: '', noteUser: ''}});
-  assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.5.2'});
+  assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.5.3'});
   assert.equal(h.sessionChecks(), 0);
   assert.deepEqual(h.calls, []);
 });
@@ -323,7 +323,7 @@ test('creator and article actions accept the alternative note response envelopes
 test('query and hash member routes load the bridge, unrelated Pages documents do not', async () => {
   for (const path of ['', '?tab=insight', '#member', 'index.html?tab=insight#member']) {
     const h = harness({path});
-    assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.5.2'});
+    assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.5.3'});
   }
   for (const path of ['boost-app/', 'notification-connection.html', '/another-project/']) {
     assert.equal(harness({path}).listeners.length, 0);
@@ -609,7 +609,7 @@ test('document JSON wire handles sandbox message isolation and enforces the same
     doc.dispatchEvent(new CustomEvent(prefix+'-request',{detail}));
   }
   assert.equal(h.calls.length,0);
-  assert.equal((await request('probe')).result.version,'1.5.2');
+  assert.equal((await request('probe')).result.version,'1.5.3');
   assert.equal(h.sessionChecks(),0);
   assert.deepEqual((await request('like',{article})).result,{already:false});
   assert.equal(h.writes().length,1);
@@ -694,6 +694,26 @@ test('a device retries only the missing article pickers and keeps a successfully
   assert.deepEqual(h.writes(),[]);
 });
 
+test('a scoped status reads the requested article fields and preserves independent creator following',async()=>{
+  let act;
+  const published=[], deferred=[], keys=[article,'n000000000002','n000000000003','n000000000004'];
+  const h=harness({device:{install(api){act=api.act;return {
+    observe(q){published.push(q.article);},deferMagazines(rows){deferred.push(...rows);}
+  };}},state:{following:true},envelope(url,data){return {data:url.pathname.endsWith('/lookup')?keys.map(key=>({key,is_liked:true})):data};},
+    catalog:()=>({magazines:[],available_magazine_keys:[],added_magazine_keys:[]})});
+  const liked=await act({action:'status',creator,articles:keys,fields:['liked']},()=>{},()=>{});
+  assert.deepEqual(structuredClone(liked),{following:true,states:keys.map(key=>({key,liked:true}))});
+  assert.equal(h.calls.filter(c=>c.path.endsWith('/lookup')).length,1);
+  assert.equal(h.calls.filter(c=>c.path.includes('magazines')).length,0);
+  assert.deepEqual(published,[]);assert.deepEqual(deferred,[]);
+  h.calls.length=0;
+  const added=await act({action:'status',articles:[article],fields:['added']},()=>{},()=>{});
+  assert.deepEqual(structuredClone(added),{states:[{key:article,added:false}]});
+  assert.equal(h.calls.filter(c=>c.path.endsWith('/lookup')).length,0);
+  assert.deepEqual(published,[article]);
+  await assert.rejects(act({action:'status',articles:[article],fields:['anything']},()=>{},()=>{}));
+});
+
 test('paired device verifies an entire magazine batch with a shared preflight and readback',async()=>{
   const keys=[magazine,'m000000000002','m000000000003'], inside=new Set([keys[1]]), calls=[];
   let device;
@@ -713,7 +733,9 @@ test('paired device verifies an entire magazine batch with a shared preflight an
   let authorized=0;
   const result=await device.act({action:'magazine-batch',article,changes},()=>{},()=>{authorized++;});
   assert.equal(authorized,3);
-  assert.deepEqual(structuredClone(result),{added:true,changes:changes.map(c=>({...c,verified:true}))});
+  const {timings,...accepted}=structuredClone(result);
+  assert.deepEqual(accepted,{added:true,changes:changes.map(c=>({...c,verified:true}))});
+  for (const field of ['preflightMs','mutationMs','confirmationMs']) assert.ok(Number.isFinite(timings[field]));
   assert.equal(calls.filter(([,p])=>p.endsWith('/add_to_magazines')).length,2);
   assert.deepEqual(calls.filter(([m])=>m!=='GET').map(([m])=>m),['POST','DELETE','POST']);
 });

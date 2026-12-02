@@ -24,6 +24,17 @@ test("cached magazine selection is read from INSIGHT with no write or device con
   await assert.rejects(h.callOwnerRelay("magazines",{article},token,h.signal),/ログイン/);
   assert.equal(h.calls.length,1);
 });
+test("a saved like is a complete liked-only read, and a full status request keeps its own receipt",async t=>{
+  const h=await fixture(t,r=>r.op==="read" ? ok({result:{states:[{key:article,liked:false}]}}) :
+    ok({id:r.id,status:"queued"}));
+  const args={articles:[article],fields:["liked"]};
+  const saved=await h.callOwnerRelay("status",args,token,h.signal);
+  assert.equal(saved.states[0].liked,false);assert.equal(h.calls.length,1);
+  const first=await h.requestOwnerRefresh("status",args,token,h.signal);
+  const second=await h.requestOwnerRefresh("status",{articles:[article]},token,h.signal);
+  assert.notEqual(first.jobId,second.jobId);
+  assert.deepEqual(h.calls.filter(r=>r.op==="enqueue").map(r=>r.request.fields),[["liked"],undefined]);
+});
 test("a lost receipt is retried with the original id, then confirmed after the gallery is closed",async t=>{
   let attempt=0;
   const h=await fixture(t,body=>{

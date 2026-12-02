@@ -5,9 +5,10 @@ import { listenForOwnerReceipts } from "./owner-note-wake";
 
 const endpoint = "https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-owner-actions";
 export const ownerSyncEvent = "insight-owner-sync";
+export const ownerReceiptEvent = "insight-owner-receipts-changed";
 const wakeEvent = "insight-owner-queue-changed";
 const reads = new Set(["articles", "magazines", "status"]);
-export type OwnerRelayRequest = { action: string; creator?: string; article?: string; articles?: string[]; page?: number;
+export type OwnerRelayRequest = { action: string; creator?: string; article?: string; articles?: string[]; fields?:("liked"|"added")[]; page?: number;
   magazine?: string; changes?: { magazine: string; added: boolean }[]; confirmed?: boolean };
 export type OwnerMagazineChange = { magazine: string; added?: boolean; verified?: boolean; error?: string };
 export type OwnerRelayRow = { key: string; title: string; added?: boolean; editable?: boolean; publishedAt?: number;
@@ -17,7 +18,7 @@ export type OwnerRelayReply = { added?: boolean; following?: boolean; liked?: bo
   magazines?: OwnerRelayRow[]; changes?: OwnerMagazineChange[]; hasMore?: boolean; already?: boolean; catalogOnly?: boolean; jobId?: string };
 type Job = { id: string; status: "queued"|"running"|"done"|"failed"; result?: OwnerRelayReply; error?: string; wake?:unknown };
 export type OwnerSyncDetail = OwnerRelayRequest & {jobId:string; requestedAt?:number; result?:OwnerRelayReply; error?:string};
-type Receipt = { id: string; request: OwnerRelayRequest; createdAt: number; acknowledged?:boolean };
+type Receipt = { id: string; request: OwnerRelayRequest; createdAt: number; acknowledged?:boolean; authRequired?:boolean };
 export class OwnerRelayProblem extends Error {
   constructor(message: string, readonly code = "") { super(message); }
 }
@@ -76,9 +77,11 @@ function persist(token: string, receipt:Receipt) {
     if (entries.has(receipt.id)) localStorage.setItem(scope + ":" + receipt.id,JSON.stringify(receipt));
     else localStorage.removeItem(scope + ":" + receipt.id);
   } catch { /* Retain the in-memory or session copy. */ }
+  window.dispatchEvent(new Event(ownerReceiptEvent));
 }
-export function pendingOwnerRequests(token: string): (OwnerRelayRequest & {jobId:string; acknowledged:boolean})[] {
-  return ownerSessionActive(token) ? [...receipts(token).values()].map(item => ({...item.request,jobId:item.id,acknowledged:item.acknowledged === true})) : [];
+export function pendingOwnerRequests(token: string) {
+  return ownerSessionActive(token) ? [...receipts(token).values()].map(item => ({...item.request,jobId:item.id,
+    acknowledged:item.acknowledged===true,authRequired:item.authRequired===true})) : [];
 }
 function notify(receipt:Receipt, job:Job) {
   const detail:OwnerSyncDetail = {...receipt.request, jobId:job.id, requestedAt:receipt.createdAt, ...(job.status === "failed" ?
@@ -89,9 +92,11 @@ function settle(receipt:Receipt,job:Job,token:string,announce:boolean):OwnerRela
   if (job.id !== receipt.id || !["queued","running","done","failed"].includes(job.status))
     throw new Error("INSIGHTの受付番号を確認できませんでした。");
   if (job.status === "queued" || job.status === "running") {
-    if (!receipt.acknowledged && receipts(token).has(receipt.id)) {
-      receipt.acknowledged = true;
-      persist(token,receipt);
+    const current=receipts(token).get(receipt.id);
+    if (current && (!current.acknowledged || current.authRequired)) {
+      current.acknowledged = true;
+      delete current.authRequired;
+      persist(token,current);
     }
     return {pending:true,jobId:job.id};
   }
@@ -103,7 +108,7 @@ function settle(receipt:Receipt,job:Job,token:string,announce:boolean):OwnerRela
   return job.result || {};
 }
 function signature(request: OwnerRelayRequest) {
-  return JSON.stringify([request.action,request.creator,request.article,request.page,request.magazine,
+  return JSON.stringify([request.action,request.creator,request.article,request.page,request.magazine,request.fields && [...request.fields].sort(),
     request.articles && [...request.articles].sort(), request.changes && [...request.changes].sort((a,b)=>a.magazine.localeCompare(b.magazine))]);
 }
 async function enqueue(request:OwnerRelayRequest,token:string,signal:AbortSignal) {
@@ -127,7 +132,9 @@ async function enqueue(request:OwnerRelayRequest,token:string,signal:AbortSignal
     }
     return result;
   } catch(error) {
-    if (error instanceof OwnerRelayProblem && ["400","401","403","AUTH","422"].includes(error.code)) {
+    if (previous && error instanceof OwnerRelayProblem && error.code==="AUTH") {
+      previous.authRequired=true;persist(token,previous);
+    } else if (error instanceof OwnerRelayProblem && ["400","401","403","AUTH","422"].includes(error.code)) {
       entries.delete(receipt.id); persist(token,receipt);
     }
     throw error;
@@ -136,8 +143,9 @@ async function enqueue(request:OwnerRelayRequest,token:string,signal:AbortSignal
 function completeRead(request:OwnerRelayRequest, data:OwnerRelayReply) {
   if (request.action === "magazines") return !data.catalogOnly;
   if (request.action !== "status") return true;
+  const fields=request.fields || ["liked","added"] as const;
   return (!request.creator || typeof data.following === "boolean") && (request.articles || []).every(key=>
-    data.states?.some(row=>row.key===key && typeof row.liked==="boolean"));
+    data.states?.some(row=>row.key===key && fields.every(field=>typeof row[field]==="boolean")));
 }
 const refreshed = new Map<string,number>();
 export async function readOwnerSnapshot(action:string,args:object,token:string,signal:AbortSignal) {
@@ -186,7 +194,7 @@ export function observeOwnerQueue(token:string) {
   let timer:ReturnType<typeof setTimeout> | undefined, due=0, polling=false, interval=600;
 
   function visible() { return !document.hidden && !controller.signal.aborted && ownerSessionActive(token); }
-  function writes() { return [...pending.values()].filter(entry => !reads.has(entry.request.action)); }
+  function writes() { return [...pending.values()].filter(entry => !entry.authRequired && !reads.has(entry.request.action)); }
   function syncSubscription() {
     if (!visible() || !writes().length) {
       subscription?.stop(); subscription=undefined;
@@ -202,7 +210,7 @@ export function observeOwnerQueue(token:string) {
     }
   }
   function schedule(delay:number) {
-    if (!visible() || !pending.size) return;
+    if (!visible() || ![...pending.values()].some(entry=>!entry.authRequired)) return;
     const next=Date.now()+delay;
     if (timer && due<=next) return;
     clearTimeout(timer);
@@ -221,20 +229,26 @@ export function observeOwnerQueue(token:string) {
       if (job.wake && !reads.has(receipt.request.action)) wakeConfigs.set(scope,job.wake);
       settle(receipt,job,token,true);
     } catch(error) {
-      if (error instanceof OwnerRelayProblem && error.code==="404" && Date.now()-receipt.createdAt>60000 && pending.delete(receipt.id)) {
+      const current=pending.get(receipt.id);
+      if (error instanceof OwnerRelayProblem && error.code==="AUTH" && current) {
+        if (!current.authRequired) {current.authRequired=true;persist(token,current);}
+      } else if (error instanceof OwnerRelayProblem && error.code==="404" && Date.now()-receipt.createdAt>60000 && pending.delete(receipt.id)) {
         persist(token,receipt);
         notify(receipt,{id:receipt.id,status:"failed",error:"受付を確認できませんでした。もう一度お試しください。"});
       }
     } finally {
       inFlight.delete(receipt.id);
-      if (!controller.signal.aborted) syncSubscription();
+      if (!controller.signal.aborted) {
+        syncSubscription();
+        if (!polling && pending.has(receipt.id)) schedule(interval);
+      }
       if (repeat.delete(receipt.id) && pending.has(receipt.id)) void verify(receipt);
     }
   }
   async function check() {
     if (polling || !visible()) return;
     polling=true;
-    const existing=[...pending.values()].sort((a,b)=>Number(reads.has(a.request.action))-Number(reads.has(b.request.action)));
+    const existing=[...pending.values()].filter(entry=>!entry.authRequired).sort((a,b)=>Number(reads.has(a.request.action))-Number(reads.has(b.request.action)));
     try {
       for (let i=0; i<existing.length && visible(); i+=4) {
         await Promise.all(existing.slice(i,i+4).map(receipt=>verify(receipt)));
@@ -272,7 +286,13 @@ export function observeOwnerQueue(token:string) {
       }
     } catch { /* Ignore a malformed storage event. */ }
   }
-  function resume() { syncSubscription(); if (visible()) schedule(0); }
+  function resume() {
+    syncSubscription();
+    if (visible()) {
+      for (const entry of pending.values()) if (entry.authRequired) void verify(entry);
+      schedule(0);
+    }
+  }
   window.addEventListener(wakeEvent,wake);
   window.addEventListener("storage",otherTab);
   document.addEventListener("insight-owner-job-updated",completed);

@@ -26,7 +26,10 @@ async function fixture(t, props, reply = () => ({}), options = {}) {
     assert.equal(init.method,"POST");
     assert.equal(init.headers["X-Insight-Token"],verifiedToken);
     const {op,request,id} = JSON.parse(init.body);
-    if (op === "job") return Response.json({ok:true,...(options.job?.(jobs.get(id)) ?? jobs.get(id))});
+    if (op === "job") {
+      const job=options.job?.(jobs.get(id)) ?? jobs.get(id);
+      return job instanceof Response ? job : Response.json({ok:true,...job});
+    }
     if (op === "archive") return Response.json({ok:true,result:await options.archive?.(request) ?? null});
     assert.ok(op === "read" || op === "enqueue");
     calls.push({...request,op,id});
@@ -847,6 +850,56 @@ test("queued magazine changes remain pending until the matching INSIGHT receipt 
   await report(ownArticle);
   assert.equal(badge(row),"追加済み");
   assert.equal(row.checked,false);assert.equal(h.writes().length,1);
+});
+
+test("a terminal partial batch clears waiting and keeps only the unverified magazine locked for a readback",async t=>{
+  const other="m111111111111";
+  const changes=[{magazine:magazineKey,added:true},{magazine:other,added:true}];
+  let reads=0;
+  const h=await fixture(t,{article:ownArticle,articleTitle:"一部確認"},req=>{
+    if(req.action==="magazine-batch") return {pending:true};
+    if(req.action==="magazines") return {magazines:[
+      {key:magazineKey,title:"成功した誌面",added:reads>0},{key:other,title:"再確認する誌面",added:++reads>1}]};
+    return {};
+  },{job:job=>({...job,status:"done",result:{changes:[
+    {...changes[0],verified:true}, {...changes[1],verified:false,pending:true}
+  ]}})});
+  await h.render();await h.open();const card=h.card("一部確認");
+  await h.click(h.button(card,"マガジン一覧"));
+  const first=h.checkbox(card,"成功した誌面"),second=h.checkbox(card,"再確認する誌面");
+  await h.click(first);await h.click(second);await h.click(h.button(card,"2件のマガジンに追加"));
+  assert.match(card.textContent,/反映待ち/);
+  await React.act(async()=>{
+    h.w.document.dispatchEvent(new h.w.CustomEvent("insight-owner-job-updated",{detail:JSON.stringify({id:h.writes()[0].id})}));
+    await pause();
+  });
+  assert.doesNotMatch(card.textContent,/反映待ち/);
+  assert.equal(badge(first),"追加済み");assert.equal(first.disabled,false);assert.equal(first.checked,false);
+  assert.equal(badge(second),null);assert.equal(second.disabled,true);assert.equal(second.checked,true);
+  assert.match(card.textContent,/1件反映済み・1件要確認/);
+  await h.click(h.button(card,"追加状況を再確認"));
+  assert.equal(badge(second),"追加済み");assert.equal(second.disabled,false);
+  assert.equal(h.writes().length,1);
+});
+
+test("an expired login displays the receipt verification problem and resumes without repeating the write",async t=>{
+  let authorized=false;
+  const h=await fixture(t,{article:ownArticle,articleTitle:"受付番号を保持"},req=>{
+    if (req.action==="like") return {pending:true};
+    return {};
+  },{job:job=>authorized ? {...job,status:"done",result:{verified:true}} : new Response("",{status:401})});
+  await h.render();await h.open();const card=h.card("受付番号を保持");
+  await h.click(h.button(card,"スキ"));assert.match(card.textContent,/反映待ち/);
+  await React.act(async()=>{
+    h.w.document.dispatchEvent(new h.w.CustomEvent("insight-owner-job-updated",{detail:JSON.stringify({id:h.writes()[0].id})}));
+    await pause();
+  });
+  assert.match(card.textContent,/ログインし直してください/);assert.doesNotMatch(card.textContent,/反映待ち/);
+  assert.equal(h.button(card,"スキ").disabled,true);
+  authorized=true;
+  await React.act(async()=>{h.w.dispatchEvent(new h.w.Event("pageshow"));await pause();});
+  assert.equal(h.button(card,"スキ済み").disabled,false);assert.doesNotMatch(card.textContent,/ログインし直してください/);
+  assert.equal(h.writes().length,1);
 });
 
 test("history cover from the same article is retained when the creator feed lacks a thumbnail",async t=>{

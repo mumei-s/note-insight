@@ -1,6 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2.112.4";
 import { ownerWake } from './wake.ts';
-import { Fault, check, observation, reads, request, uuid } from './protocol.ts';
+import { Fault, check, observation, reads, request, statusFields, uuid } from './protocol.ts';
 
 const secret=Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const db=createClient(Deno.env.get('SUPABASE_URL')!,secret,{auth:{persistSession:false}});
@@ -63,10 +63,10 @@ async function readSnapshot(q:Row) {
     return {result:row?(q.action==='catalog'?{magazines:row.value}:row.value):null,updatedAt:row?.observed_at??null};
   }
   if(q.action==='status'){
-    const keys=q.articles||[],following='following/'+q.creator;
-    const fields=await snapshots([...(q.creator?[following]:[]),...keys.flatMap((k:string)=>['added/'+k,'liked/'+k])]);
+    const keys=q.articles||[],following='following/'+q.creator, requested=statusFields(q);
+    const fields=await snapshots([...(q.creator?[following]:[]),...keys.flatMap((k:string)=>requested.map(field=>field+'/'+k))]);
     const result:Row={states:keys.map((k:string)=>{const state:Row={key:k};
-      for(const field of ['added','liked']){const b=fields.get(field+'/'+k)?.value;if(typeof b==='boolean')state[field]=b;}return state;})};
+      for(const field of requested){const b=fields.get(field+'/'+k)?.value;if(typeof b==='boolean')state[field]=b;}return state;})};
     if(typeof fields.get(following)?.value==='boolean')result.following=fields.get(following)!.value;
     return {result:fields.size?result:null,updatedAt:[...fields.values()].map(r=>r.observed_at).sort()[0]??null};
   }

@@ -88,8 +88,10 @@
     return json;
   }
 
-  function note(path, method = 'GET', body, anonymous = false) {
+  function note(path, method = 'GET', body, anonymous = false, timeoutMs = 12000) {
     const url = 'https://note.com' + path;
+    const brief = timeoutMs < 12000;
+    const probeTimeout = () => Object.assign(new Error('記事の追加状況の確認がタイムアウトしました。'),{code:'MEMBERSHIP_PROBE_TIMEOUT'});
     const headers = { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest',
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) };
     const data = body === undefined ? undefined : JSON.stringify(body);
@@ -103,34 +105,48 @@
         }
       }
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 12000);
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
       return fetch(url, { method, headers, body: data, cache: 'no-store', redirect: 'error',
         credentials: anonymous ? 'omit' : 'same-origin', signal: controller.signal })
-        .then(async response => readNoteResponse(response.status, await response.text(), method))
+        .then(async response => {
+          if (brief && [401,403,419,429].includes(response.status)) return readNoteResponse(response.status,'',method);
+          return readNoteResponse(response.status,await response.text(),method);
+        })
+        .catch(error => { if (brief && controller.signal.aborted) throw probeTimeout(); throw error; })
         .finally(() => clearTimeout(timer));
     }
     const send = typeof GM !== 'undefined' && typeof GM.xmlHttpRequest === 'function'
       ? GM.xmlHttpRequest.bind(GM) : typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : null;
     if (!send) throw firstPartyRequired();
     return new Promise((resolve, reject) => {
-      let received = false;
+      let received = false, request, timer;
       function receive(response) {
         if (received) return;
-        received = true;
+        received = true; clearTimeout(timer);
         if (response.finalUrl && !response.finalUrl.startsWith('https://note.com/')) {
           return reject(new Error('note の応答先を確認できませんでした。'));
         }
         try { resolve(readNoteResponse(response.status, response.responseText, method)); }
         catch (error) {
-          reject(!anonymous && method === 'GET' && [401, 403].includes(error.status) ? firstPartyRequired() : error);
+          reject(!anonymous && method === 'GET' && [401, 403].includes(error.status) ? Object.assign(firstPartyRequired(),{status:error.status}) : error);
         }
       }
-      const fail = () => reject(!anonymous && method === 'GET' ? firstPartyRequired() : new Error('note に接続できませんでした。'));
-      let request;
+      const fail = () => {
+        if (received) return;
+        received = true; clearTimeout(timer);
+        reject(!anonymous && method === 'GET' ? firstPartyRequired() : new Error('note に接続できませんでした。'));
+      };
+      function timeout() {
+        if (!brief) { fail(); return; }
+        if (received) return;
+        received = true; clearTimeout(timer); reject(probeTimeout());
+        try { request?.abort?.(); } catch { /* The read already expired. */ }
+      }
+      if (brief) timer=setTimeout(timeout,timeoutMs);
       try {
         request = send({
-          method, url, anonymous, timeout: 12000, redirect: 'error', nocache: true, headers,
-          ...(data === undefined ? {} : { data }), onerror: fail, ontimeout: fail, onabort: fail, onload: receive,
+          method, url, anonymous, timeout: timeoutMs, redirect: 'error', nocache: true, headers,
+          ...(data === undefined ? {} : { data }), onerror: fail, ontimeout: timeout, onabort: fail, onload: receive,
         });
       } catch { fail(); return; }
       // Some managers expose only the promise API. Both styles share the same request.
@@ -150,6 +166,7 @@
     const data = json?.data ?? json;
     const user = data?.user ?? data;
     if (String(user?.urlname || user?.url_name || user?.username || '').trim().replace(/^@/, '').toLowerCase() !== owner) {
+      pickerGrants.clear();
       if (appPage) throw firstPartyRequired();
       throw Object.assign(new Error('note に ss_yr でログインしてください。'),{code:'NOTE_ACCOUNT_CHANGED'});
     }
@@ -160,8 +177,8 @@
     return value;
   }
 
-  async function articleDetail(key) {
-    const json = await note('/api/v3/notes/' + key);
+  async function articleDetail(key,timeoutMs) {
+    const json = await note('/api/v3/notes/' + key,'GET',undefined,false,timeoutMs);
     const data = json?.data ?? json;
     const article = data?.note ?? data;
     if ((article?.key || article?.note_key || article?.noteKey || article?.slug) !== key) throw new Error('記事を確認できません。');
@@ -179,7 +196,7 @@
     try {
       lookup = await note('/api/v3/notes/lookup?keys=' + key + '&fields=key,is_liked,like_count');
     } catch (error) {
-      if (error.code === 'NOTE_FIRST_PARTY_REQUIRED' || error.status === 429) throw error;
+      if (error.code === 'NOTE_FIRST_PARTY_REQUIRED' || [401,403,419,429].includes(error.status)) throw error;
     }
     if (Array.isArray(lookup?.data)) {
       const row = lookup.data.find(item => item?.key === key);
@@ -322,12 +339,16 @@
       if (included.has(key) && entries.has(key)) entries.get(key).editable = false;
       else entries.delete(key);
     }
-    return {entries:[...entries.values()], excluded, authoritative:true, added:included.size > 0};
+    // Some private/read-only magazines have a membership key but no visible row.
+    // Such a response cannot disprove saved membership in unreturned magazines.
+    const complete = [...included].every(key=>entries.has(key));
+    return {entries:[...entries.values()], excluded, authoritative:true, complete, added:included.size > 0};
   }
 
-  async function magazines(key, deviceRead = false) {
+  async function magazines(key, deviceRead = false, forWrite = false, skipDetail = false) {
     try { return await currentMagazines(key); }
     catch (error) {
+      if (forWrite && [401,403,419,429].includes(error.status)) throw error;
       if (![404, 410].includes(error.status)) {
         // A manager can reach current_user or likes and still fail this larger
         // article-specific GET (timeout, status 0, unreadable or expired response).
@@ -341,8 +362,13 @@
     }
 
     const [base, scoped, detail] = await Promise.allSettled([
-      baseMagazines(), magazineList('?includes_editable=true&note_key=' + key), articleDetail(key),
+      baseMagazines(), magazineList('?includes_editable=true&note_key=' + key), skipDetail ? null : articleDetail(key),
     ]);
+    if (forWrite) {
+      for (const source of [base,scoped,detail]) {
+        if (source.status === 'rejected' && [401,403,419,429].includes(source.reason?.status)) throw source.reason;
+      }
+    }
     const noteInfo = detail.status === 'fulfilled' ? detail.value : null;
     const belonging = [noteInfo?.article, noteInfo?.data, noteInfo?.json]
       .flatMap(value => [value?.belonging_magazine_keys, value?.belongingMagazineKeys]).filter(Array.isArray);
@@ -467,10 +493,12 @@
 
   async function readStatus(request, assertCurrent, deviceSession) {
     const keys = request.articles || [];
+    const likedRequested = !request.fields || request.fields.includes('liked');
+    const addedRequested = !request.fields || request.fields.includes('added');
     const states = keys.map(key => ({key}));
     const result = {states};
     const catalogReads = new Map();
-    const reportCatalog = deviceSession?.observe;
+    const reportCatalog = addedRequested && deviceSession?.observe;
     let retryOnNote = false, limited = false;
     async function field(read) {
       if (limited) return;
@@ -486,7 +514,7 @@
     }
     if (keys.length) {
       await assertCurrent();
-      const lookup = await field(() => note('/api/v3/notes/lookup?keys=' + keys.join(',') + '&fields=key,is_liked,like_count'));
+      const lookup = likedRequested && await field(() => note('/api/v3/notes/lookup?keys=' + keys.join(',') + '&fields=key,is_liked,like_count'));
       if (Array.isArray(lookup?.data)) {
         for (const row of states) {
           const match = lookup.data.find(value => value?.key === row.key);
@@ -496,14 +524,16 @@
       }
       // Only missing fields stay unknown. One unavailable magazine must not
       // discard verified reactions for the other currently visible articles.
-      for (let i=0;i<states.length && !limited;i+=2) {
+      const remaining = states.filter(row => addedRequested || Array.isArray(lookup?.data) && typeof row.liked !== 'boolean');
+      for (let i=0;i<remaining.length && !limited;i+=2) {
         await assertCurrent();
-        await Promise.all(states.slice(i,i+2).map(async row => {
+        await Promise.all(remaining.slice(i,i+2).map(async row => {
           if (Array.isArray(lookup?.data) && typeof row.liked !== 'boolean') {
             const detail = await field(() => articleDetail(row.key));
             const liked = detail && likedFromDetail(detail);
             if (typeof liked === 'boolean') row.liked = liked;
           }
+          if (!addedRequested) return;
           const observedAt = new Date().toISOString();
           const list = await field(() => magazines(row.key,!!reportCatalog));
           if (list && reportCatalog) catalogReads.set(row.key,{observedAt,
@@ -618,47 +648,114 @@
     return { already:false, verified:false };
   }
 
+  // Only a recent article-specific note picker can grant this fast path. Previous
+  // membership never enters this cache; it cannot acknowledge a write or a no-op.
+  const pickerGrants = new Map();
+  function rememberPickerGrants(article,list) {
+    if (!list.authoritative) return;
+    const keys = new Set(list.entries.filter(row=>row.editable!==false && !list.excluded.has(row.key)).map(row=>row.key));
+    pickerGrants.delete(article);
+    pickerGrants.set(article,{keys,at:Date.now(),session:appPage ? localToken() : owner});
+    if (pickerGrants.size>24) pickerGrants.delete(pickerGrants.keys().next().value);
+  }
+  function abortMagazineRead(error) {
+    return [401,403,419,429].includes(error.status) || error.code==='NOTE_ACCOUNT_CHANGED' || error.code==='NOTE_FIRST_PARTY_REQUIRED';
+  }
+  // A matching key is positive evidence from this article. An absent key may
+  // represent a partial list, especially on a read-only or collaborative magazine.
+  async function positiveMemberships(article) {
+    // This endpoint may include the post body. Fall back to the exact picker promptly on slower articles.
+    const detail = await articleDetail(article,650);
+    const keys = new Set();
+    let present = false;
+    for (const part of [detail.article,detail.data,detail.json]) {
+      for (const list of [part?.belonging_magazine_keys,part?.belongingMagazineKeys]) {
+        if (!Array.isArray(list) || !list.every(key=>typeof key==='string' && magazinePattern.test(key))) continue;
+        present = true;
+        for (const key of list) keys.add(key);
+      }
+    }
+    return present ? keys : null;
+  }
+  async function initialBatchPicker(article,changes) {
+    const grant=pickerGrants.get(article);
+    let timedOut=false;
+    if (grant && Date.now()-grant.at<60000 && grant.session===(appPage ? localToken() : owner) &&
+        changes.every(c=>grant.keys.has(c.magazine))) {
+      let members;
+      try { members=await positiveMemberships(article); }
+      catch(error) { if (abortMagazineRead(error)) throw error; timedOut=error.code==='MEMBERSHIP_PROBE_TIMEOUT'; }
+      if (members && changes.every(c=>c.added || members.has(c.magazine))) {
+        return {entries:changes.map(c=>({key:c.magazine,added:members.has(c.magazine) ? true : undefined})),excluded:new Set()};
+      }
+    }
+    const initial=await magazines(article,true,true,timedOut);
+    return timedOut ? {...initial,skipDetail:true} : initial;
+  }
+  async function readBatchConfirmation(article) {
+    try { return await currentMagazines(article); }
+    catch(error) {
+      if (abortMagazineRead(error)) throw error;
+      // Older clients can supply an explicit article-specific membership flag.
+      // Never infer a removal from an article detail omission or a general catalog.
+      const rows=await magazineList('?includes_editable=true&note_key='+article);
+      return {entries:rows};
+    }
+  }
+
   async function batchMagazines(request,token,current,authorize) {
     const article = validate(request.article,articlePattern), changes = request.changes;
     if (!Array.isArray(changes) || !changes.length || changes.some(c=>!magazinePattern.test(c?.magazine) ||
         typeof c.added !== 'boolean') || new Set(changes.map(c=>c.magazine)).size !== changes.length)
       throw new Error('選択したマガジンを確認できません。');
-    const [initial] = await Promise.all([magazines(article,true),checkNoteAccount()]);
-    const applied = [];
+    const started=Date.now();
+    const [initial] = await Promise.all([initialBatchPicker(article,changes),checkNoteAccount()]);
+    await current();
+    rememberPickerGrants(article,initial);
+    const prepared=Date.now(), applied=[];
+    let halt=false;
     for (const c of changes) {
       await current();
-      const q = {action:c.added?'add':'remove',article,magazine:c.magazine};
+      const q={action:c.added?'add':'remove',article,magazine:c.magazine};
       try {
-        const result = await oncePerTarget(pending,q,token,()=>mutate(q,token,current,authorize,true,initial));
-        applied.push({...c,verified:result.verified !== false});
-      } catch (error) {
-        if (error.code === 'NOTE_ACCOUNT_CHANGED' || error.code === 'NOTE_FIRST_PARTY_REQUIRED') throw error;
+        const result=await oncePerTarget(pending,q,token,()=>mutate(q,token,current,authorize,true,initial));
+        applied.push({...c,verified:result.verified!==false});
+      } catch(error) {
+        if (!applied.length && ['NOTE_ACCOUNT_CHANGED','NOTE_FIRST_PARTY_REQUIRED'].includes(error.code)) throw error;
         applied.push({...c,verified:false,error:String(error.message || '反映を確認できません。').slice(0,180)});
-        if (error.status===429) {
+        if (abortMagazineRead(error)) {
+          halt=true;
           for (const rest of changes.slice(applied.length)) applied.push({...rest,verified:false,pending:true});
           break;
         }
       }
     }
-    // All non-specific receipts share a single readback of this article's memberships.
+    const submitted=Date.now();
+    const outstanding=()=>applied.filter(c=>!c.verified && !c.error && !c.pending);
     let added;
-    for (const delay of [0,350,900,1800]) {
-      const unresolved = applied.filter(c=>!c.verified && !c.error && !c.pending);
-      if (!unresolved.length) break;
-      if (delay) await new Promise(resolve=>setTimeout(resolve,delay));
+    // Additions can be positively verified together on the exact article without
+    // downloading the entire picker again. Mixed operations use one shared picker.
+    if (!halt && !initial.skipDetail && outstanding().length && outstanding().every(c=>c.added)) {
+      try {
+        await current();
+        const [members]=await Promise.all([positiveMemberships(article),checkNoteAccount()]);
+        if (members) for (const c of outstanding()) if (members.has(c.magazine)) { c.verified=true; added=true; }
+      } catch(error) { if (abortMagazineRead(error)) halt=true; }
+    }
+    if (!halt && outstanding().length) {
       await current();
-      let list;
-      try { [list] = await Promise.all([magazines(article,true),checkNoteAccount()]); }
-      catch(error) {
-        if (error.code === 'NOTE_ACCOUNT_CHANGED' || error.code === 'NOTE_FIRST_PARTY_REQUIRED') throw error;
-        break;
-      }
-      added = list.added;
-      const states = new Map(list.entries.map(m=>[m.key,m.added]));
-      for (const c of unresolved) if (states.get(c.magazine) === c.added) c.verified = true;
+      try {
+        const [list]=await Promise.all([readBatchConfirmation(article),checkNoteAccount()]);
+        if (typeof list.added==='boolean') added=list.added;
+        const states=new Map(list.entries.map(row=>[row.key,row.added]));
+        for (const c of outstanding()) if (states.get(c.magazine)===c.added) c.verified=true;
+      } catch { /* Keep the write uncertain. A new device must never replay it just to obtain a readback. */ }
     }
     await current();
-    return {changes:applied,...(typeof added === 'boolean'?{added}:{})};
+    return {changes:applied,...(typeof added==='boolean'?{added}:{}),timings:{
+      preflightMs:Math.max(0,prepared-started),mutationMs:Math.max(0,submitted-prepared),
+      confirmationMs:Math.max(0,Date.now()-submitted)
+    }};
   }
 
   async function oncePerTarget(operations, request, token, start) {
@@ -691,6 +788,8 @@
         (!Number.isSafeInteger(request.page) || request.page < 1)) throw new Error('記事のページ番号を確認できません。');
 
     if (action === 'status') {
+      if (request.fields !== undefined && (!Array.isArray(request.fields) || !request.fields.length ||
+          request.fields.some(field => !['liked','added'].includes(field)))) throw new Error('状態の取得項目を確認できません。');
       if (request.creator !== undefined) validate(request.creator, creatorPattern);
       if (request.articles !== undefined && (!Array.isArray(request.articles) || request.articles.length > 12 ||
           new Set(request.articles).size !== request.articles.length)) throw new Error('対象記事を確認できません。');
@@ -719,7 +818,8 @@
       if (action === 'articles') result = await articles(request.creator, request.page ?? 1);
       else {
         const list = await magazines(request.article,!!deviceSession);
-        result = {magazines:list.entries, ...(typeof list.added === 'boolean' ? {added:list.added} : {})};
+        if (deviceSession) { await assertCurrent(); rememberPickerGrants(request.article,list); }
+        result = {magazines:list.entries, ...(list.authoritative && list.complete ? {complete:true} : {}), ...(typeof list.added === 'boolean' ? {added:list.added} : {})};
       }
       await assertCurrent();
       return result;
@@ -745,7 +845,7 @@
   if (!appPage) return;
 
   async function handle(request) {
-    if (request.action === 'probe') return { installed: true, version: '1.5.2' };
+    if (request.action === 'probe') return { installed: true, version: '1.5.3' };
     const token = localToken();
     const controller = relayWork.get(request.id);
     const current = () => {

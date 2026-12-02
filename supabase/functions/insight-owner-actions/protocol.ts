@@ -6,6 +6,10 @@ export const article = /^n[0-9a-f]{12}$/;
 const magazine = /^m[0-9a-f]{12}$/, handle = /^[a-z0-9_-]{1,80}$/;
 export const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 export const reads = new Set(['articles','status','catalog','magazines']);
+const articleStatusFields = ['liked','added'] as const;
+export function statusFields(q:Row) {
+  return q.fields ? articleStatusFields.filter(field=>q.fields.includes(field)) : articleStatusFields;
+}
 const writes = new Set(['like','unlike','add','remove','follow','unfollow','magazine-batch']);
 export function check(test:unknown,message='INVALID_REQUEST'):asserts test { if (!test) throw new Fault(400,message); }
 function key(value:unknown,pattern:RegExp) { check(typeof value==='string'&&pattern.test(value));return value; }
@@ -28,6 +32,12 @@ export function request(value:unknown):Row {
   if(action==='status'){
     if(value.articles!==undefined){check(Array.isArray(value.articles)&&value.articles.length<=12);q.articles=[...new Set(value.articles.map((v:unknown)=>key(v,article)))];}
     check(q.creator||q.articles?.length);
+    if(value.fields!==undefined) {
+      check(Array.isArray(value.fields) && value.fields.length>0 && value.fields.length<=2 &&
+        value.fields.every((field:unknown)=>field==='liked'||field==='added') &&
+        new Set(value.fields).size===value.fields.length,'INVALID_STATUS_FIELDS');
+      q.fields=statusFields(value);
+    }
   }
   if(action==='magazine-batch'){
     check(Array.isArray(value.changes)&&value.changes.length>0&&value.changes.length<=1000);
@@ -69,7 +79,7 @@ export function observation(q:Row,value:unknown) {
       items.catalog=catalog;result={magazines:catalog};
     }else{
       items['magazines/'+q.article]=rows;
-      result={magazines:rows,...bool(value,'added')};
+      result={magazines:rows,...bool(value,'added'),...(value.complete===true?{complete:true}:{})};
       if(typeof value.added==='boolean')items['added/'+q.article]=value.added;
       // Article-specific editability can vary; a complete global catalog is published separately.
     }
@@ -78,8 +88,11 @@ export function observation(q:Row,value:unknown) {
     const known=new Set(q.articles||[]),seen=new Set<string>();
     result={states:value.states.map((r:Row)=>{
       check(plain(r)&&known.has(r.key)&&!seen.has(r.key));seen.add(r.key);
-      for(const field of ['liked','added'])if(typeof r[field]==='boolean')items[field+'/'+r.key]=r[field];
-      return {key:r.key,...bool(r,'liked'),...bool(r,'added')};
+      const state:Row={key:r.key};
+      for(const field of statusFields(q))if(typeof r[field]==='boolean'){
+        state[field]=r[field];items[field+'/'+r.key]=r[field];
+      }
+      return state;
     })};
     if(q.creator&&typeof value.following==='boolean'){result.following=value.following;items['following/'+q.creator]=value.following;}
   }else if(q.action==='magazine-batch'){
@@ -94,6 +107,14 @@ export function observation(q:Row,value:unknown) {
     });
     for(const [m,added] of desired)if(!seen.has(m))changes.push({magazine:m,added,verified:false,pending:true});
     result={changes,...bool(value,'added'),...(value.pending===true?{pending:true}:{})};
+    if(plain(value.timings)) {
+      const timings: Record<string,number> = {};
+      for(const phase of ['preflightMs','mutationMs','confirmationMs']){
+        const ms=value.timings[phase];
+        if(Number.isSafeInteger(ms)&&ms>=0&&ms<=12*60*60*1000)timings[phase]=ms;
+      }
+      if(Object.keys(timings).length)result.timings=timings;
+    }
     if(typeof value.added==='boolean')items['added/'+q.article]=value.added;
     else if(changed)items['added/'+q.article]=changes.some((c:Row)=>c.verified&&c.added)?true:null;
   }else{

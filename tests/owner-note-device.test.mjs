@@ -55,6 +55,34 @@ test('worker rejects unconfirmed follow before calling note and never finishes a
   assert.match(h.posts.find(r=>r.op==='finish').error,/確認/);
 });
 
+test('a confirmed reaction needs no second status job, an ambiguous one rereads only liked',async t=>{
+  for (const verified of [true,false]) {
+    const h=fixture(t,{jobs:[job({action:'like',article})],write:()=>({already:false,verified})});
+    for(let i=0;i<6;i++)await h.step();
+    const calls=h.actions.filter(q=>q.action==='status'&&q.articles?.includes(article));
+    assert.deepEqual(calls,verified?[]:[{action:'status',articles:[article],fields:['liked']}]);
+    const saved=h.posts.filter(p=>p.op==='publish'&&p.request?.articles?.includes(article));
+    if (!verified) assert.deepEqual(saved[0].request.fields,['liked']);
+  }
+});
+
+test('an interactive claim yields an in-flight warm read and resumes it after the click',async t=>{
+  let releaseRead,releaseWrite,attempts=0;
+  const paused=new Promise(resolve=>{releaseRead=resolve;}),writing=new Promise(resolve=>{releaseWrite=resolve;});
+  const h=fixture(t,{jobs:[null,job({action:'like',article})],api:{catalog:false,async act(q,current,authorize){
+    if(q.action==='articles'){if(++attempts===1)await paused;await current();return {articles:[],hasMore:false};}
+    if(q.action==='like'){await writing;await authorize();return {already:false};}
+    return {states:[]};
+  }}});
+  await h.step();assert.equal(attempts,1);h.engine.wake();await h.step();
+  assert.equal(h.posts.filter(p=>p.op==='claim').at(-1).writesOnly,true);
+  releaseRead();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(h.posts.filter(p=>p.op==='publish').length,0,'the stale warm read stops before uploading');
+  releaseWrite();await new Promise(resolve=>setImmediate(resolve));await h.step();
+  assert.equal(attempts,2);
+  assert.equal(h.posts.filter(p=>p.op==='publish'&&p.request.action==='articles').length,1);
+});
+
 test('an advisory wake claims promptly and a slow batch does not hold up an independent like',async t=>{
   let resume,wake,stops=0;
   const config={topic:'fixture',apiKey:'fixture'}, received=[], completed=[];

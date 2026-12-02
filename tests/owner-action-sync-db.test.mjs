@@ -8,6 +8,30 @@ const protocol=await readFile(new URL('supabase/functions/insight-owner-actions/
 const {request,observation}=await import('data:text/javascript;base64,'+
   Buffer.from(ts.transpileModule(protocol,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText).toString('base64'));
 const a='n000000000001',m='m000000000001',m2='m000000000002';
+test('gallery requests only the displayed lamps and ignores unsolicited magazine status from an old reader',()=>{
+  const q=request({action:'status',creator:'alice',articles:[a],fields:['liked']});
+  assert.deepEqual(q.fields,['liked']);
+  assert.deepEqual(observation(q,{states:[{key:a,liked:true,added:false}],following:false}),{
+    result:{states:[{key:a,liked:true}],following:false},items:{['liked/'+a]:true,'following/alice':false}
+  });
+  assert.deepEqual(request({...q,fields:['added','liked']}).fields,['liked','added']);
+  for (const fields of [[],true,['email'],['liked','liked']]) assert.throws(()=>request({...q,fields}));
+  assert.deepEqual(observation(request({action:'status',articles:[a]}),{states:[{key:a,liked:true,added:false}]}).result.states[0],
+    {key:a,liked:true,added:false});
+});
+test('magazine timing diagnostics accept bounded numeric phases without changing membership',()=>{
+  const q=request({action:'magazine-batch',article:a,changes:[{magazine:m,added:true}]});
+  const {result,items}=observation(q,{changes:[],timings:{preflightMs:1100,mutationMs:-1,confirmationMs:980,untrusted:'text'}});
+  assert.deepEqual(result.timings,{preflightMs:1100,confirmationMs:980});
+  assert.deepEqual(items,{});
+});
+test('a complete picker marks its receipt without adding fields to a saved snapshot',()=>{
+  const q=request({action:'magazines',article:a});
+  const result=observation(q,{magazines:[],complete:true});
+  assert.equal(result.result.complete,true);
+  assert.deepEqual(result.items,{['magazines/'+a]:[]});
+  assert.equal(observation(q,{magazines:[]}).result.complete,undefined);
+});
 test('only the specified article and verified magazine outcomes can change the stored lamps',()=>{
   const q=request({action:'magazine-batch',article:a,changes:[{magazine:m,added:true},{magazine:m2,added:false}]});
   const {items,result}=observation(q,{changes:[{magazine:m,added:true,verified:true}]});
@@ -44,6 +68,7 @@ test('PostgreSQL priority, lease fencing, atomic independent observations, priva
     await db.exec(await readFile(new URL('supabase/migrations/20261202120000_insight_owner_action_sync.sql',base),'utf8'));
     await db.exec(await readFile(new URL('supabase/migrations/20261202133327_insight_owner_action_interactive_queue.sql',base),'utf8'));
     await db.exec(await readFile(new URL('supabase/migrations/20261202135244_insight_owner_action_write_slot.sql',base),'utf8'));
+    await db.exec(await readFile(new URL('supabase/migrations/20261202212206_insight_owner_action_confirmed_membership.sql',base),'utf8'));
     async function one(sql,params=[]){return (await db.query(sql,params)).rows[0];}
     async function value(k){return (await one('select value from insight_owner_action_snapshots where key=$1',[k]))?.value;}
     assert.deepEqual((await value('catalog')).map(r=>r.key),[m2,m]);
@@ -57,7 +82,7 @@ test('PostgreSQL priority, lease fencing, atomic independent observations, priva
     const id='00000000-0000-4000-8000-000000000010',id2='00000000-0000-4000-8000-000000000011',sid='00000000-0000-4000-8000-000000000002';
     for(const k of [id,id2])await db.query('insert into insight_owner_action_jobs(id,session_id,request) values ($1,$2,$3)',[k,sid,JSON.stringify({action:'like',article:a})]);
     const claim=async worker=>(await one('select insight_owner_action_claim($1) as job',[worker])).job;
-    const ack=async(op,worker,k,l,observations={})=>(await one('select insight_owner_action_ack($1,$2,$3,$4,$5,null,$6,now()) as ack',[op,worker,k,l,'{"verified":true}',JSON.stringify(observations)])).ack;
+    const ack=async(op,worker,k,l,observations={},result={verified:true})=>(await one('select insight_owner_action_ack($1,$2,$3,$4,$5,null,$6,now()) as ack',[op,worker,k,l,JSON.stringify(result),JSON.stringify(observations)])).ack;
     const j1=await claim('first');assert.equal(j1.id,id);assert.equal(await claim('second'),null);
     assert.equal(await ack('renew','second',id,j1.lease),false);assert.equal(await ack('renew','first',id,j1.lease),true);
     assert.equal(await ack('release','first',id,j1.lease),true);
@@ -121,11 +146,70 @@ test('PostgreSQL priority, lease fencing, atomic independent observations, priva
     assert.equal(fresh.id,listRead);
     assert.notEqual(fresh.lease,reading.lease);
     const magazineChange=await submit({action:'add',article:a,magazine:m2});
-    assert.equal(await claimWrite('device'),null,'a legacy status reader can publish membership outside its lease');
-    await ack('finish','device',listRead,fresh.lease);
     const adding=await claimWrite('device');
-    assert.equal(adding.id,magazineChange);
-    await ack('finish','device',magazineChange,adding.lease,{['member/'+a+'/'+m2]:true});
+    assert.equal(adding.id,magazineChange,'a magazine click immediately preempts the same-article legacy status read');
+    assert.equal(await ack('finish','device',listRead,fresh.lease,{['added/'+a]:false}),false);
+    const preWriteClock=new Date(Date.now()-5000).toISOString();
+    await ack('finish','device',magazineChange,adding.lease,{['member/'+a+'/'+m2]:true,['added/'+a]:true});
+    const done=await one('select first_claimed_at,last_claimed_at,finished_at from insight_owner_action_jobs where id=$1',[magazineChange]);
+    assert.ok(done.first_claimed_at && done.finished_at && done.last_claimed_at);
+    await ack('finish','device',magazineChange,adding.lease,{['member/'+a+'/'+m2]:false});
+    assert.deepEqual(await one('select first_claimed_at,last_claimed_at,finished_at from insight_owner_action_jobs where id=$1',[magazineChange]),done);
+    await db.query('insert into insight_owner_action_devices(token_hash,session_id) values ($1,$2)',['paired-test',sid]);
+    const m3='m000000000003';
+    const listKey='magazines/'+a, memberKey='member/'+a+'/'+m2;
+    const wrongPicker={[listKey]:[{key:m2,title:'renamed',added:false},{key:m3,title:'other',added:true}],['added/'+a]:true};
+    const publish=async(items,at)=>db.query('select insight_owner_action_apply($1,$2)',[JSON.stringify(items),at]);
+    await publish(wrongPicker,preWriteClock);
+    assert.equal((await value(listKey)).find(x=>x.key===m2).added,true);
+    await publish({[listKey]:[{key:m3,title:'different magazine',added:false}],['added/'+a]:false},preWriteClock);
+    const truncated=await value(listKey);
+    assert.equal(truncated.find(x=>x.key===m2)?.title,'renamed','a truncated legacy picker retains verified membership and its label');
+    assert.equal(truncated.find(x=>x.key===m2)?.added,true);
+    assert.equal(await value('added/'+a),true);
+    const rechecks=async()=>(await db.query("select id from insight_owner_action_jobs where request=$1 and status in ('queued','running')",[JSON.stringify({action:'magazines',article:a})])).rows;
+    assert.equal((await rechecks()).length,0,'known pre-write packets do not enqueue follow-up work');
+    const future='2099-01-01T00:00:00Z';
+    await publish(wrongPicker,future);
+    await publish(wrongPicker,future);
+    assert.deepEqual(await value(listKey),[{key:m2,title:'renamed',added:true},{key:m3,title:'other',added:true}]);
+    assert.equal(await value('added/'+a),true);
+    assert.equal((await rechecks()).length,1,'simultaneous contradictory unsigned observations coalesce');
+    const recheck=(await rechecks())[0].id;
+    const canonical=await claim('device');
+    assert.equal(canonical.id,recheck);
+    const external={[listKey]:[{key:m2,title:'external',added:false},{key:m3,title:'other',added:true}],['added/'+a]:true};
+    assert.equal(await ack('finish','device',recheck,canonical.lease,external),true);
+    assert.equal(await value(memberKey),false,'a fresh scoped read can confirm an external change');
+    assert.equal((await value(listKey))[1].added,true);
+    await publish({[listKey]:[{key:m2,title:'lagging device',added:true},{key:m3,title:'other',added:false}],['added/'+a]:true},future);
+    assert.equal((await value(listKey))[0].added,false);
+    assert.equal((await rechecks()).length,0,'a stale hint cannot create a self-sustaining recheck loop');
+    const retriedRead=await claim('device');
+    assert.equal(retriedRead.id,listRead);
+    assert.equal(await ack('finish','device',listRead,retriedRead.lease),true);
+    const retriedTimes=await one('select first_claimed_at<last_claimed_at as retried,finished_at is not null as finished from insight_owner_action_jobs where id=$1',[listRead]);
+    assert.deepEqual(retriedTimes,{retried:true,finished:true});
+    const scoped=await one('select insight_owner_action_resources($1) as resources',[JSON.stringify({action:'status',articles:[a],fields:['liked']})]);
+    assert.deepEqual(scoped.resources,['like/'+a]);
+    const changedAgain=await submit({action:'add',article:a,magazine:m2});
+    const anotherWrite=await claimWrite('device');
+    assert.equal(anotherWrite.id,changedAgain);
+    await ack('finish','device',changedAgain,anotherWrite.lease,{[memberKey]:true,['added/'+a]:true});
+    const incomplete={[listKey]:[{key:m3,title:'sole visible',added:false}],['added/'+a]:false};
+    const partialRead=await submit({action:'magazines',article:a});
+    const partial=await claim('device');
+    assert.equal(partial.id,partialRead);
+    await ack('finish','device',partialRead,partial.lease,incomplete,{magazines:incomplete[listKey],added:false});
+    assert.equal((await value(listKey)).find(x=>x.key===m2)?.added,true);
+    assert.equal((await one('select result from insight_owner_action_jobs where id=$1',[partialRead])).result.added,true);
+    const fullRead=await submit({action:'magazines',article:a});
+    const full=await claim('device');
+    assert.equal(full.id,fullRead);
+    await ack('finish','device',fullRead,full.lease,incomplete,{magazines:incomplete[listKey],added:false,complete:true});
+    assert.equal((await value(listKey)).some(x=>x.key===m2),false,'a fresh complete native picker can retire deleted or revoked rows');
+    assert.equal(await value(memberKey),false);
+    assert.equal(await value('added/'+a),false);
     const duringPicker=await submit({action:'add',article:'n000000000002',magazine:m2});
     const updating=await claimWrite('device');
     assert.equal(updating.id,duringPicker,'ordinary magazine reads are safely superseded');

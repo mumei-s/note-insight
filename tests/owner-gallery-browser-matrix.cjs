@@ -6,6 +6,7 @@ const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { build } = require('esbuild');
 const { chromium, firefox, webkit, devices } = require('playwright-core');
+const { openOwnerQueue } = require('./fixtures/owner-action-sql-queue.cjs');
 
 const base = 'https://mumei-s.github.io/note-insight/';
 const article = 'n123456789abc';
@@ -117,12 +118,13 @@ async function pushedWrites(page, fixture, controls) {
   const workerPage=await page.context().newPage();
   const wake={topic:'insight-owner-'+'b'.repeat(64),apiKey:'sb_publishable_fixture'};
   const topic='realtime:'+wake.topic;
-  const readId=randomUUID(), jobs=new Map([[readId,{id:readId,request:{action:'status',articles:[article]},status:'queued'}]]);
+  const queue=await openOwnerQueue(), readId=randomUUID(), writeIds=[], checked=new Set();
   const sockets=new Set(), results=[];
   const previousRelay=fixture.relay;
-  let releaseRead, readStarted=false, releaseWrite, recordJoin;
+  let releaseRead, readStarted=false, readLease, releaseWrite, activeWrite, recordJoin, recordRejection;
   const firstJoin=new Promise(resolve=>{recordJoin=resolve;});
   const heldRead = new Promise(resolve=>{releaseRead=resolve;});
+  const staleFinish = new Promise(resolve=>{recordRejection=resolve;});
   function routeSocket(ws) {
     ws.onMessage(text=>{
       const frame=JSON.parse(text);
@@ -145,6 +147,9 @@ async function pushedWrites(page, fixture, controls) {
     window.restoreTimers=()=>{window.setTimeout=real;};
   }
   try {
+    // An already-running legacy reader observes both likes and memberships.
+    // Keep its actual work alive while the newer worker requests a write slot.
+    await queue.enqueue(readId,{action:'status',articles:[article]});
     const socketUrl='wss://xxhaerjvrgmnadxjqetz.supabase.co/realtime/v1/websocket*';
     await page.routeWebSocket(socketUrl,routeSocket);
     await workerPage.routeWebSocket(socketUrl,routeSocket);
@@ -152,34 +157,43 @@ async function pushedWrites(page, fixture, controls) {
     await workerPage.goto('https://linked-device.example.test/');
     await workerPage.addScriptTag({path:'public/insight-owner-wake-v1.js'});
     await workerPage.addScriptTag({path:'public/insight-owner-device-v1.js'});
-    await workerPage.exposeFunction('fixtureClaim',body=>{
+    await workerPage.exposeFunction('fixtureClaim',async body=>{
       if(body.op==='claim') {
-        const job=[...jobs.values()].find(job=>job.status==='queued');
-        if(!job)return {ok:true,job:null,wake};
-        job.status='running';job.lease=randomUUID();
-        return {ok:true,job:{id:job.id,lease:job.lease,request:job.request},wake};
+        const job=await queue.claim(body.writesOnly===true);
+        if(job?.id===readId && !readLease) readLease=job.lease;
+        if(job && writeIds.includes(job.id)) {
+          assert.equal(body.writesOnly,true,'the second worker slot only claims writes');
+          activeWrite=job.id;
+        }
+        return {ok:true,job,wake};
       }
-      const job=jobs.get(body.id);assert.ok(job);assert.equal(body.lease,job.lease);
-      if(body.op==='renew')return {ok:true};
-      assert.equal(body.op,'finish'); assert.equal(body.error,undefined);
-      job.status='done';job.result=body.result; signal('settled'); return {ok:true};
+      const job=await queue.job(body.id);
+      assert.ok(job); assert.equal(body.error,undefined);
+      const accepted=await queue.ack(body,job.request);
+      if(!accepted) {
+        if(body.id===readId && body.op==='finish' && body.lease===readLease) recordRejection();
+        return {ok:false,status:409};
+      }
+      if(body.op==='finish') signal('settled');
+      return {ok:true};
     });
     await workerPage.exposeFunction('fixtureAct',async req=>{
-      if(req.action==='status'){readStarted=true;await heldRead;return {states:[]};}
+      if(req.action==='status'){readStarted=true;await heldRead;return {states:[{key:article,liked:false,added:false}]};}
       // Release the note response only after the gallery has received the
       // initial queued result and made its first authenticated receipt check.
-      const current=[...jobs.values()].find(j=>j.request.action===req.action && j.status==='running');
-      if (!current.checked) await new Promise(resolve=>{releaseWrite=resolve;});
+      if (!checked.has(activeWrite)) await new Promise(resolve=>{releaseWrite=resolve;});
       return fixture.write(req);
     });
-    fixture.relay=body=>{
+    fixture.relay=async body=>{
       if(body.op==='enqueue') {
-        assert.ok(!jobs.has(body.id)); jobs.set(body.id,{id:body.id,request:body.request,status:'queued'});
+        await queue.enqueue(body.id,body.request); writeIds.push(body.id);
         signal('queued');
         return {ok:true,id:body.id,status:'queued',wake};
       }
-      if(body.op==='job' && jobs.has(body.id)) {
-        const job=jobs.get(body.id); job.checked=true; releaseWrite?.(); releaseWrite=undefined;
+      if(body.op==='job' && writeIds.includes(body.id)) {
+        const job=await queue.job(body.id);
+        checked.add(body.id);
+        if(activeWrite===body.id) {releaseWrite?.();releaseWrite=undefined;}
         return {ok:true,id:body.id,status:job.status,result:job.result,wake};
       }
       return previousRelay(body);
@@ -187,7 +201,11 @@ async function pushedWrites(page, fixture, controls) {
     await workerPage.evaluate(parkTimers,1800);
     await workerPage.evaluate(()=>{
       window.testDevice=InsightOwnerDevice.start({token:async()=>'test-worker',ready:async()=>{},prefetch:false,batchMagazines:true,
-        rpc:(_token,body)=>window.fixtureClaim(body),act:async(request,current,authorize)=>{
+        rpc:async(_token,body)=>{
+          const reply=await window.fixtureClaim(body);
+          if(!reply.ok) throw Object.assign(new Error('Lease lost'),{status:reply.status});
+          return reply;
+        },act:async(request,current,authorize)=>{
           await current(); if(request.action!=='status')await authorize(); return window.fixtureAct(request);
         }});
     });
@@ -195,39 +213,50 @@ async function pushedWrites(page, fixture, controls) {
     await workerPage.waitForFunction(()=>window.parkedTimers>0);
     await page.bringToFront();
     assert.ok(readStarted); assert.equal(sockets.size,1);
+    assert.equal((await queue.job(readId)).status,'running');
     // Playwright routes WebSocket connections in documents opened after the route.
     await page.reload(); await click('Ownerの記事と操作'); await lamp('スキ済み','on');
     await page.evaluate(parkTimers,550);
     const run=async(action,submit,confirm)=>{
       const start=performance.now(); await submit(); await confirm();
       results.push([action,Math.round(performance.now()-start)]);
-      assert.equal(jobs.get(readId).status,'running');
+      const superseded=await queue.job(readId);
+      assert.equal(superseded.status,'queued');
+      assert.equal(superseded.lease,null);
     };
-    await click('スキ済み');
-    await run('unlike',()=>click('スキを取り消す'),()=>lamp('スキ','off'));
-    await run('like',()=>click('スキ'),()=>lamp('スキ済み','on'));
+    // Run the magazine change first: an intervening like would already revoke
+    // the status lease on the previous release, masking the magazine-only wait.
     await click('マガジン一覧');
     await press(box(/Owned Second/)); await press(box(/Owned Next/));
     await run('add two magazines',()=>click('2件のマガジンに追加'),async()=>{
       await membership(/Owned Second/,'on'); await membership(/Owned Next/,'on');
     });
+    for(const key of [magazine,fixture.fourth]) assert.equal(await queue.snapshot('member/'+article+'/'+key),true);
     await press(box(/Owned Second/)); await press(box(/Owned Next/));
     await click('2件のマガジンから外す');
     await run('remove two magazines',()=>click('外す'),async()=>{
       await membership(/Owned Second/,'off'); await membership(/Owned Next/,'off');
     });
+    await click('マガジン一覧'); await click('スキ済み');
+    await run('unlike',()=>click('スキを取り消す'),()=>lamp('スキ','off'));
+    await run('like',()=>click('スキ'),()=>lamp('スキ済み','on'));
     assert.ok(await page.evaluate(()=>window.parkedTimers>0));
-    assert.equal(jobs.size,5);
-    assert.deepEqual([...jobs.values()].slice(1).map(j=>j.status),['done','done','done','done']);
+    assert.equal(writeIds.length,4);
+    for(const id of writeIds) assert.equal((await queue.job(id)).status,'done');
+    releaseRead();
+    assert.ok(await Promise.race([staleFinish.then(()=>true),delay(12000,false,{ref:false})]),'the SQL queue rejected the superseded reader’s completion');
+    assert.equal(await queue.snapshot('liked/'+article),true);
+    for(const key of [magazine,fixture.fourth]) assert.equal(await queue.snapshot('member/'+article+'/'+key),false);
     return results;
   } catch(error) {
-    console.error("Push fixture", [...jobs.values()], "connections",sockets.size,await page.locator("dialog").innerText().catch(()=>""));
+    console.error("Push fixture", await Promise.all([readId,...writeIds].map(id=>queue.job(id))), "connections",sockets.size,await page.locator("dialog").innerText().catch(()=>""));
     throw error;
   } finally {
     await workerPage.evaluate(()=>window.testDevice?.stop()).catch(()=>{});
     releaseRead(); releaseWrite?.(); fixture.relay=previousRelay;
     await page.evaluate(()=>window.restoreTimers?.()).catch(()=>{});
     await workerPage.close().catch(()=>{});
+    await queue.close();
   }
 }
 
@@ -255,7 +284,7 @@ async function exercise(browser, name, device, content) {
         if(url.pathname.endsWith('/insight-owner-actions')) {
           assert.equal((await req.allHeaders())['x-insight-token'],'fixture');
           if(holdPicker && data.op==='read' && ['catalog','magazines'].includes(data.request.action)) await holdPicker;
-          return route.fulfill({headers,json:fixture.relay(data)});
+          return route.fulfill({headers,json:await fixture.relay(data)});
         }
         if(url.pathname.endsWith('/insight-member-extras')) return route.fulfill({headers,json:{
           ok:true,hasNext:false,rows:data.creatorKey==='ss_yr'?[fixture.articleRow]:[]

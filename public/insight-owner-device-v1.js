@@ -10,11 +10,11 @@
     let lastReady = 0, warmIdentity = '', wakeAgain = false, idle = 0, unlock, seeking = false, leader = false;
     const pendingReads = new Map(), recentReads = new Map(), retries = new Map(), pages = new Map();
     const activeJobs = new Map();
-    let signal, signalToken, retryAt = 0;
+    let signal, signalToken, retryAt = 0, writeGeneration = 0;
     function disconnect() { signal?.stop(); signal = undefined; signalToken = undefined; }
     const closed = () => { if (stopped) throw new Error('同期を終了しました。'); };
     const keyOf = r => r.action + ':' + (r.creator || '') + ':' + (r.page || '') + ':' +
-      (r.article || '') + ':' + (r.articles || []).join(',');
+      (r.article || '') + ':' + (r.articles || []).join(',') + ':' + (r.fields || []).join(',');
     const later = ms => { if (!stopped) { clearTimeout(timer); timer = setTimeout(tick,ms); } };
     function enqueue(request, force = false) {
       const k = keyOf(request);
@@ -71,7 +71,7 @@
     async function observe(input, result, observedAt = iso(), fixedToken, committed = false) {
       if (!reads.has(input.action) || !result || stopped) return;
       const request = {action:input.action};
-      for (const key of ['creator','page','article','articles']) if (input[key] !== undefined) request[key] = input[key];
+      for (const key of ['creator','page','article','articles','fields']) if (input[key] !== undefined) request[key] = input[key];
       const token = fixedToken || await ownerToken();
       closed();
       if (!committed) await api.rpc(token,{op:'publish',request,result,observedAt});
@@ -88,8 +88,10 @@
         const chain = pages.get(creator) || new Map();
         const previous = chain.get(page-1), unchanged = chain.get(page) === signature;
         chain.set(page,signature); pages.set(creator,chain);
-        for (let i=0;i<keys.length;i+=6) enqueue({action:'status',creator,articles:keys.slice(i,i+6)});
-        if (!keys.length && page === 1) enqueue({action:'status',creator});
+        const checkFollowing = creator !== 'ss_yr' && page === 1;
+        for (let i=0;i<keys.length;i+=6) enqueue({action:'status',articles:keys.slice(i,i+6),
+          ...(i===0 && checkFollowing?{creator}:{})});
+        if (!keys.length && checkFollowing) enqueue({action:'status',creator});
         if (!api.statusPublishesMagazines) for (const article of keys) enqueue({action:'magazines',article});
         // A server that ignores page= can return the same last page forever.
         const repeated = signature ? previous === signature : previous === '' && chain.get(page-2) === '';
@@ -97,10 +99,12 @@
         checkpoint();
       }
     }
-    function refreshAfter(request) {
+    function refreshAfter(request,result) {
       if (['add','remove','magazine-batch'].includes(request.action)) enqueue({action:'magazines',article:request.article},true);
-      else if (request.article) enqueue({action:'status',articles:[request.article]},true);
-      else if (request.creator) enqueue({action:'status',creator:request.creator},true);
+      else if (result?.pending || result?.verified === false || typeof result?.already !== 'boolean' && result?.verified !== true) {
+        if (request.article) enqueue({action:'status',articles:[request.article],fields:['liked']},true);
+        else if (request.creator) enqueue({action:'status',creator:request.creator},true);
+      }
     }
     async function work(token, job) {
       const {id,lease,request} = job;
@@ -157,7 +161,7 @@
         if (reads.has(request.action)) {
           // The server has committed the read atomically with finish. Articles also start prefetching related rows.
           if (request.action === 'articles') await observe(request,result,seenAt,token,true);
-        } else refreshAfter(request);
+        } else refreshAfter(request,result);
       } catch (error) {
         if (!active || stopped || lost) return;
         if (error?.code === 'NOTE_FIRST_PARTY_REQUIRED' || error?.code === 'NOTE_ACCOUNT_CHANGED') {
@@ -186,7 +190,11 @@
       pendingReads.delete(k);
       warming = true;
       const seenAt = task.observedAt || iso();
-      async function current() { closed(); if (token !== await ownerToken()) throw new Error('連携端末の接続が変わりました。'); }
+      const generation = writeGeneration;
+      async function current() {
+        closed(); if (token !== await ownerToken()) throw new Error('連携端末の接続が変わりました。');
+        if (generation !== writeGeneration) throw Object.assign(new Error('操作を先に反映します。'),{code:'WARM_READ_PAUSED'});
+      }
       try {
         await current();
         const answer = task.result || await api.act(r,current,async () => { throw new Error('読み込み専用です。'); });
@@ -195,9 +203,12 @@
         retries.delete(k);
         recentReads.set(k,Date.now());
         if (recentReads.size > 1000) for (const [key,time] of recentReads) { if (time < Date.now()-300000) recentReads.delete(key); }
-      } catch {
+      } catch(error) {
         // Keep a failed intermediate page or article queued, without blocking newer reads.
-        if (!stopped) retryRead(k,task);
+        if (!stopped) {
+          if (error?.code==='WARM_READ_PAUSED') { if (!pendingReads.has(k)) pendingReads.set(k,{request:r}); }
+          else retryRead(k,task);
+        }
       } finally { warming = false; checkpoint(); }
     }
     // Hold the origin's reader lock through idle periods. Additional tabs remain available for failover.
@@ -227,13 +238,14 @@
         await ready();
         if (api.prefetch !== false) await loadCheckpoint(token);
         closed();
-        const {job,wake:config} = await api.rpc(token,{op:'claim',...(activeJobs.size?{writesOnly:true}:{})});
+        const {job,wake:config} = await api.rpc(token,{op:'claim',...(activeJobs.size || warming?{writesOnly:true}:{})});
         if (config) {
           if (!signal) { signal=globalThis.InsightOwnerWake?.listen('queued',wake); signalToken=token; }
           signal?.update(config);
         }
         if (job && activeJobs.get(job.id)!==job.lease) {
           idle=0; activeJobs.set(job.id,job.lease);
+          if (writes.has(job.request?.action)) writeGeneration++;
           void work(token,job).catch(()=>{}).finally(()=>{
             if (activeJobs.get(job.id)===job.lease) { activeJobs.delete(job.id); wake(); }
           });

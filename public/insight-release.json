@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.02.8",
-  "notificationVersion": "3.6.76",
+  "appVersion": "2026.12.03.1",
+  "notificationVersion": "3.6.77",
   "dashboardVersion": "1.7.9",
-  "releasedAt": "2026-12-02",
+  "releasedAt": "2026-12-03",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "マガジン一覧をすぐに開き、追加済みのマガジンを一覧内で確認できます。追加・解除の反映も速くなりました。",
+  "note": "記事の読み込み中もマガジン一覧を開けます。スキやマガジンの追加・解除が反映されるまでの待ち時間を短くしました。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }

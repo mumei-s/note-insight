@@ -23,7 +23,7 @@ async function fixture(t) {
   async function view(items, visible=true) {
     await flush(()=>observer.notify(items.map(key=>({target:h.w.document.querySelector('[data-owner-status-key="'+key+'"]'),isIntersecting:visible}))));
   }
-  return {calls,flush,view,status:()=>status,render:(token,creator='writer')=>h.render(Screen,{token,creator})};
+  return {calls,flush,view,w:h.w,status:()=>status,render:(token,creator='writer')=>h.render(Screen,{token,creator})};
 }
 
 test('status reads only visible articles in bounded serial batches and preserves unknown values',async t=>{
@@ -37,15 +37,31 @@ test('status reads only visible articles in bounded serial batches and preserves
   await h.flush(()=>h.calls[0].resolve({following:false}));
   assert.equal(h.status().following,false);
   assert.deepEqual([...h.calls[1].request.articles],keys.slice(0,4));
+  assert.deepEqual([...h.calls[1].request.fields],['liked']);
   await h.view([keys[6],keys[7]],false);
   await h.flush(()=>h.calls[1].resolve({states:[{key:keys[0],liked:true,added:false}]}));
   assert.deepEqual({...h.status().articles[keys[0]]},{liked:true,added:false});
   assert.equal(h.status().articles[keys[1]].liked,'unknown');
   assert.deepEqual([...h.calls[2].request.articles],keys.slice(4,6));
   await h.flush(()=>h.calls[2].reject(new Error('unavailable')));
-  assert.equal(h.status().articles[keys[4]].added,'error');
+  assert.equal(h.status().articles[keys[4]].liked,'error');
+  assert.equal(h.status().articles[keys[4]].added,'unknown');
   assert.equal(h.status().articles[keys[8]],undefined);
   assert.equal(h.calls.length,3);
+});
+
+test('liked-only receipts keep known membership and do not refetch missing membership on focus',async t=>{
+  const h=await fixture(t);
+  await h.render('owner-ok','');await h.view(keys.slice(0,2));
+  assert.deepEqual([...h.calls[0].request.fields],['liked']);
+  await h.flush(()=>h.status().setArticle(keys[0],{added:true}));
+  await h.flush(()=>h.calls[0].resolve({states:keys.slice(0,2).map(key=>({key,liked:false}))}));
+  assert.deepEqual({...h.status().articles[keys[0]]},{liked:false,added:true});
+  assert.deepEqual({...h.status().articles[keys[1]]},{liked:false,added:'unknown'});
+  await h.flush(()=>{
+    h.w.dispatchEvent(new h.w.Event('blur'));h.w.dispatchEvent(new h.w.Event('focus'));
+  });
+  assert.equal(h.calls.length,1);
 });
 
 test('verified writes take precedence over a delayed read, field by field',async t=>{
