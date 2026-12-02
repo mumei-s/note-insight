@@ -7,7 +7,9 @@ import ts from 'typescript';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const shared = read('public/insight-owner-handoff-v1.js');
+const runtime = read('public/insight-owner-actions-runtime-v2.js');
 const installer = read('public/insight-owner-actions.user.js');
+const combined = read('public/note-insight-notification-v3.user.js');
 const compile = path => ts.transpileModule(read(path), { compilerOptions:{
   target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS,
 } }).outputText;
@@ -29,7 +31,7 @@ async function waitFor(f) {
 
 // Runs the signed-in INSIGHT tab, the installed script and the first-party note
 // tab in separate realms, joined only by the manager's private value storage.
-function browser(t) {
+function browser(t, packages = 'standalone') {
   const values = new Map(), listeners = new Map(), events = [], tabs = [];
   let seq = 0, panel, noteTab, noteUser = 'ss_yr', active = true;
   let addState = false, reportMembership = true, sessionChecks = 0;
@@ -62,7 +64,11 @@ function browser(t) {
     return Response.json({ok:active,application:{status:'active',noteId:'ss_yr'}});
   };
   w.postMessage = (data,origin) => queueMicrotask(() => w.dispatchEvent(new w.MessageEvent('message',{source:w,data,origin})));
-  function load(w) { w.eval(shared); w.eval(installer); }
+  function load(w) {
+    w.eval(shared); w.eval(runtime);
+    if (packages !== 'notification') w.eval(installer);
+    if (packages !== 'standalone') w.eval(combined);
+  }
   function launchNote(url) {
     const nw = realm(url);
     noteTab = nw;
@@ -138,6 +144,20 @@ test('revoking the active INSIGHT login before first-party confirmation prevents
   await waitFor(() => !b.panel.querySelector('section > button').disabled);
 });
 
+test('the note follow handoff names the target and cancellation closes it without a write', async t => {
+  const b = browser(t);
+  b.w.sessionStorage.setItem('insight-owner-follow-enabled','1');
+  const done = b.start({action:'follow',creator:'reader'});
+  await b.submit();
+  assert.equal(b.panel.querySelector('h1').textContent,'本当にフォローしますか？');
+  assert.match(b.panel.textContent,/@reader/);
+  const cancel = b.panel.querySelector('section > button');
+  assert.equal(cancel.textContent,'キャンセル');
+  assert.equal(b.panel.activeElement,cancel);
+  const rejected = assert.rejects(done,/閉じました/);
+  cancel.click(); await rejected; assert.deepEqual(b.writes,[]);
+});
+
 test('turning off follow after opening its confirmation prevents the POST', async t => {
   const b = browser(t);
   b.w.sessionStorage.setItem('insight-owner-follow-enabled','1');
@@ -167,3 +187,37 @@ test('ordinary note pages and extra parameters never install the confirmation pa
   }
   assert.deepEqual(b.writes,[]);
 });
+
+test('a destination selected in INSIGHT is verified on note and preserved until the explicit confirmation', async t => {
+  const b = browser(t), done = b.start({action:'magazines',article,magazine});
+  const submit = await b.submit(), select = b.panel.querySelector('select');
+  assert.equal(select.value,magazine); assert.equal(select.disabled,true);
+  assert.equal(select.selectedOptions[0].textContent,'企画のお気に入り');
+  assert.equal(submit.disabled,false); assert.deepEqual(b.writes,[]);
+  submit.click(); await done;
+  assert.equal(b.writes.length,1); assert.equal(b.writes[0].pathname,'/api/v1/our/magazines/'+magazine+'/notes');
+});
+
+test('a stale saved destination cannot select a different editable magazine', async t => {
+  const b = browser(t);
+  await assert.rejects(b.start({action:'magazines',article,magazine:'m000000000009'}),/選択したマガジン/);
+  assert.deepEqual(b.writes,[]); assert.equal(b.panel.querySelector('[data-primary]'),null);
+});
+
+for (const packages of ['notification','both']) {
+  test('the combined notification install opens one account-bound magazine handoff: ' + packages, async t => {
+    for (const required of ['insight-owner-handoff-v1.js?v=120','insight-owner-session-v1.js?v=100','insight-owner-actions-runtime-v2.js?v=120']) {
+      assert.ok(combined.includes('// @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/'+required));
+    }
+    const b = browser(t,packages), done = b.start({action:'magazines',article});
+    const url = new URL(b.urls[0]);
+    assert.equal(url.searchParams.get('source'),'notification');
+    const submit=await b.submit(), select=b.panel.querySelector('select');
+    assert.equal(b.w.document.documentElement.getAttribute('data-insight-owner-bridge'),'notification');
+    assert.equal(b.noteTab.document.querySelectorAll('body > div').length,1);
+    select.value=magazine; select.dispatchEvent(new b.noteTab.Event('change'));
+    submit.click(); submit.click();
+    assert.equal((await done).magazineTitle,'企画のお気に入り');
+    assert.equal(b.writes.length,1); assert.equal(b.sessionChecks,2);
+  });
+}

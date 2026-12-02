@@ -64,26 +64,31 @@
   function ticket(input) {
     if (input?.action === 'follow' && typeof input.creator === 'string' && handle.test(input.creator) && input.creator.toLowerCase() !== 'ss_yr')
       return { action:'follow', creator:input.creator.toLowerCase() };
-    if ((input?.action === 'like' || input?.action === 'magazines') && noteKey.test(input.article || ''))
+    if ((input?.action === 'like' || input?.action === 'magazines') && noteKey.test(input.article || '')) {
+      if (input.action === 'magazines' && input.magazine != null) {
+        if (!magKey.test(input.magazine)) throw new Error('選択したマガジンを確認できません。');
+        return { action:input.action, article:input.article, magazine:input.magazine };
+      }
       return { action:input.action, article:input.article };
+    }
     throw new Error('操作対象を確認できません。');
   }
 
-  function attachSource(api) {
+  function attachSource(api, prefix) {
     const active = new Map(), used = new Map();
     window.addEventListener('pagehide', () => { for (const controller of active.values()) controller.abort(); });
     window.addEventListener('message', async event => {
       if (event.origin !== app || (event.source !== window && event.source !== window.self)) return;
       const message = event.data, id = message?.id;
       if (!uuid.test(id || '')) return;
-      if (message.type === 'insight-owner-handoff-cancel') { active.get(id)?.abort(); return; }
-      if (message.type !== 'insight-owner-handoff-start') return;
+      if (message.type === prefix + '-cancel') { active.get(id)?.abort(); return; }
+      if (message.type !== prefix + '-start') return;
       for (const [previous, until] of used) if (Date.now() >= until) used.delete(previous);
       if (used.has(id) || active.has(id)) return;
       const controller = new AbortController(), {signal} = controller;
       used.set(id, Date.now() + lifetime);
       active.set(id, controller);
-      const output = payload => window.postMessage({ type:'insight-owner-handoff-result', id, ...payload }, app);
+      const output = payload => window.postMessage({ type:prefix + '-result', id, ...payload }, app);
       let store;
       const scratch = [keys(id,'request'), keys(id,'event')];
       try {
@@ -182,7 +187,11 @@
       current(); await api.checkNoteAccount(); current();
       const text = { like:'スキ', magazines:'マガジン追加', follow:'フォロー' }[action.action];
       ui.heading.textContent = 'INSIGHT｜' + text;
-      if (action.action === 'follow') ui.target.textContent = '@' + action.creator;
+      if (action.action === 'follow') {
+        ui.heading.textContent = '本当にフォローしますか？';
+        ui.target.textContent = 'フォローする相手　@' + action.creator;
+        ui.back.textContent = 'キャンセル';
+      }
       else {
         const {article} = await api.articleDetail(action.article); current();
         const link = document.createElement('a'); link.href = note + '/n/' + action.article;
@@ -200,6 +209,16 @@
           option.disabled = mag.added === true; select.add(option);
         }
         ui.controls.append(select);
+        if (action.magazine) {
+          const chosen = (list.magazines || []).find(mag => mag.key === action.magazine);
+          if (!chosen) throw new Error('選択したマガジンをnoteの編集可能な一覧で確認できません。INSIGHTに戻って選び直してください。');
+          select.value = chosen.key; select.disabled = true;
+          if (chosen.added === true) {
+            ui.status.textContent = chosen.title + 'に追加済みです。';
+            await result(true, {result:{already:true,magazineTitle:chosen.title}});
+            return;
+          }
+        }
         if (![...select.options].some(option => option.value && !option.disabled)) {
           const error = select.options.length > 1 ? '表示されたマガジンにはすべて追加済みです。' : '編集できるマガジンがありません。';
           ui.status.textContent = error;
@@ -210,13 +229,14 @@
       }
       const submit = document.createElement('button');
       submit.type='button'; submit.dataset.primary=''; submit.textContent = action.action==='magazines'?'選んだマガジンに追加':text+'する';
-      submit.disabled=!!select; if(select) select.onchange=()=>{submit.disabled=!select.value || writing;};
+      submit.disabled=!!select && !select.value; if(select && !action.magazine) select.onchange=()=>{submit.disabled=!select.value || writing;};
       ui.controls.append(submit); ui.status.textContent = 'noteログイン　@ss_yr';
+      if (action.action === 'follow') ui.back.focus({preventScroll:true});
       submit.onclick = async () => {
         if (writing || finished || (select && !magKey.test(select.value))) return;
         writing = true; submit.disabled = true; ui.back.disabled = true;
         if(select) select.disabled=true;
-        const body = select ? { ...action, action:'add', magazine:select.value } : action;
+        const body = select ? { ...action, action:'add', magazine:action.magazine || select.value } : action;
         const magazineTitle = select?.selectedOptions[0]?.textContent;
         try {
           current(); ui.status.textContent='INSIGHTのログインとnoteの反映を確認中…';
@@ -245,11 +265,13 @@
     }
   }
 
-  function install(api) {
+  function install(api, channel = 'standalone') {
+    const bundled = channel === 'notification';
     if (window.top !== window.self) return;
-    if (location.origin === app && ['/note-insight/','/note-insight/index.html'].includes(location.pathname)) attachSource(api);
+    if (location.origin === app && ['/note-insight/','/note-insight/index.html'].includes(location.pathname)) attachSource(api, bundled ? 'insight-owner-bundled-handoff' : 'insight-owner-handoff');
     else if (location.origin === note && location.pathname === '/' && !location.hash) {
-      const match = /^\?insight_owner_handoff=([\w-]+)$/.exec(location.search);
+      const pattern = bundled ? /^\?insight_owner_handoff=([\w-]+)&source=notification$/ : /^\?insight_owner_handoff=([\w-]+)$/;
+      const match = pattern.exec(location.search);
       if (match && uuid.test(match[1])) void receiveOnNote(api,match[1]);
     }
   }
