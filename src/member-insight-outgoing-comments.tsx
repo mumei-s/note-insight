@@ -1,6 +1,7 @@
 import { OwnerNoteActions } from "./owner-note-actions";
 import { useEffect, useRef, useState } from "react";
 import { INSIGHT_TOKEN_KEY } from "./insight-account-store";
+import { notificationInstallerHref } from "./insight-update-return";
 import { readSavedInsightView, removeSavedInsightView, writeSavedInsightView } from "./insight-saved-view";
 import { fetchInsightResource } from "./insight-view-lifecycle";
 import "./member-insight-outgoing-comments.css";
@@ -184,7 +185,7 @@ function CommentSaveControl({ account, token }: { account: string; token: string
       onClick={event => { if (event.isTrusted) void run(!setting ? "status" : on || setting.pendingDisable ? "disable" : "enable"); }}>
       {busy ? "確認中…" : !setting ? "状態を再確認" : setting.pendingDisable ? "OFF · 停止を再確認" : on ? "ON" : "OFF"}
     </button>
-    {error && <p role="status">{error} <a href="https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-notification-v3.user.js">本人通知ツールを更新</a></p>}
+    {error && <p role="status">{error} <a href={notificationInstallerHref({ mode: "notifications", tab: "notifications", account })}>本人通知ツールを更新</a></p>}
     {setting?.paired === false && <p role="status">このブラウザで本人通知の連携を設定してください。</p>}
     {setting?.pendingDisable && <p role="status">端末の自動保存は停止中です。通信復帰後に停止を再確認してください。</p>}
     {Number(setting?.lastConfirmed) > 0 && <small>最終保存確認 {date(new Date(Number(setting?.lastConfirmed)).toISOString())}</small>}

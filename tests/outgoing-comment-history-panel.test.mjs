@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as React from 'react';
 import { sceneFixture, pause } from './react-scene-fixture.mjs';
+import { browserSourceModule } from './browser-source-module.mjs';
 
 const tokenKey = 'mumei-insight-access-token';
 const row = (change = {}) => ({ id: 'self:n123:nc1', articleKey: 'n123', commentKey: 'nc1', parentKey: null,
@@ -56,6 +57,23 @@ test('mount reads only device state; switch is outside closed history and synthe
   await h.click(button); assert.deepEqual(h.bridgeCalls.map(c=>c.action), ['status']); assert.equal(h.calls.length, 0);
   await h.open(); await h.resolve(0, listing()); await h.click(h.button('コメント履歴を閉じる'));
   assert.equal(h.w.document.querySelector('.mioc').open, false);
+});
+test('コメント保存のエラーから同じタブで本人通知の更新案内に入り、元の本人通知履歴へ戻れる', async t => {
+  const h = await fixture(t);
+  browserSourceModule(h.w, 'src/insight-update-return.ts');
+  h.w.postMessage = request => queueMicrotask(() => h.w.dispatchEvent(new h.w.MessageEvent('message', {
+    source: h.w, origin: h.w.location.origin, data: { ...request, type: 'insight-own-comment-settings-result', ok: false },
+  })));
+  await settle(() => h.w.document.dispatchEvent(new h.w.Event('visibilitychange')));
+  const link = h.w.document.querySelector('.mioc-setting a');
+  const next = new URL(link.href), back = new URL(next.searchParams.get('return'));
+  assert.equal(link.target, '');
+  assert.equal(next.origin, h.w.location.origin);
+  assert.equal(next.pathname, '/note-insight/notification-browser-install.html');
+  assert.equal(next.searchParams.get('notificationAccount'), 'self');
+  assert.equal(back.searchParams.get('insightMode'), 'notifications');
+  assert.equal(back.searchParams.get('insightTab'), 'notifications');
+  assert.equal(back.searchParams.get('notificationAccount'), 'self');
 });
 test('same-account prior archive is immediate, not a fresh check, and another token cannot reuse it', async t => {
   const saved = { rows: [row({ bodyPreview: '前回の保存本文' })], details: {}, hasMore: false };
