@@ -10,7 +10,7 @@ const app='https://mumei-s.github.io/note-insight/', note='https://note.com/read
 const article='n111111111111', magazine='m222222222222', creator='reader', secret='only-on-INSIGHT';
 function fixture(t,options={}) {
   const values=new Map(), hooks=new Map(), calls=[], notes=[], writes=[], reads=[], listeners=[];
-  let n=0, liked=false, added=false, following=false, session='ss_yr', checks=0;
+  let n=0, liked=false, added=!!options.preadded, following=false, session='ss_yr', checks=0;
   const gm={
     async getValue(k,fallback){return values.get(k) ?? fallback;},
     async deleteValue(k){values.delete(k);},
@@ -60,8 +60,13 @@ function fixture(t,options={}) {
       if(path.endsWith('/current_user'))return Response.json({data:{user:{urlname:options.noteUser||'ss_yr'}}});
       if(path==='/api/v2/creators/'+creator)return Response.json({data:{id:17,urlname:creator,isFollowing:following}});
       if(path==='/api/v3/notes/lookup')return Response.json({data:[{key:article,is_liked:liked}]});
+      if(path==='/api/v3/magazines/add_to_magazines' && options.catalogFailure){
+        if(options.catalogFailure==='network')throw new TypeError('suspended note tab');
+        return Response.json({error:'too many requests'},{status:429});
+      }
       if(path==='/api/v3/magazines/add_to_magazines')return Response.json({data:{
-        magazines:[{key:magazine,name:'保存先'}],added_magazine_keys:added?[magazine]:[],available_magazine_keys:[magazine],
+        magazines:[{key:magazine,name:'保存先',cover_image_url:'https://assets.st-note.com/fixture-cover.jpg'}],
+        added_magazine_keys:added?[magazine]:[],available_magazine_keys:options.readOnlyMagazine?[]:[magazine],
       }});
       if(path==='/api/v3/notes/'+article)return Response.json({data:{key:article,id:3,isLiked:liked,belonging_magazine_keys:added?[magazine]:[]}});
       if(path==='/api/v1/my/magazines')return Response.json({data:{magazines:[{key:magazine,name:'保存先',is_added:added}]}});
@@ -94,6 +99,26 @@ test('magazine list reads and the selected add round-trip from INSIGHT without c
   assert.equal(b.writes.length,1);assert.equal(b.writes[0].path,'/api/v3/magazines/'+magazine+'/notes');
   assert.equal((await b.click('magazines')).result.magazines[0].added,true);
   assert.equal(w.document.body.childElementCount,0);
+});
+test('a preexisting read-only magazine keeps its cover and both lamps through the note tab relay',async t=>{
+  const b=fixture(t,{preadded:true,readOnlyMagazine:true}); b.openNote();
+  const catalog=await b.click('magazines');
+  assert.equal(catalog.result?.added,true,catalog.error);
+  assert.deepEqual({...catalog.result.magazines[0]},{
+    key:magazine,title:'保存先',thumbnail:'https://assets.st-note.com/fixture-cover.jpg',added:true,editable:false
+  });
+  const status=await b.click('status',{articles:[article]});
+  assert.equal(status.result?.states[0].added,true,status.error);
+  assert.deepEqual(b.writes,[]);
+});
+test('a suspended Edge note tab can offer a foreground catalog read; a rate limit never replays it',async t=>{
+  for (const [catalogFailure,expectedCode] of [['network','NOTE_FIRST_PARTY_REQUIRED'],['limited',undefined]]) {
+    const b=fixture(t,{catalogFailure}); b.openNote();
+    const result=await b.click('magazines');
+    assert.equal(result.ok,false); assert.equal(result.code,expectedCode,result.error);
+    assert.equal(b.reads.filter(read=>read.path==='/api/v3/magazines/add_to_magazines').length,1);
+    assert.deepEqual(b.writes,[]);
+  }
 });
 test('a revoked INSIGHT identity and a different note identity cannot write',async t=>{
   for(const options of [{revokeBeforeGrant:true},{noteUser:'other'}]){

@@ -4,8 +4,8 @@
   const uuid = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
   const article = /^n[\da-f]{12}$/, magazine = /^m[\da-f]{12}$/;
   const creator = /^[a-z\d_-]{1,80}$/i;
-  // An already-open tab running the old worker cannot serve status or reversals.
-  const scope = 'insight-owner-session:v2:';
+  // Older note tabs discard magazine covers and read-only memberships.
+  const scope = 'insight-owner-session:v3:';
   const offerTime = 1500, maxTime = 85000;
   const unavailable = () => Object.assign(new Error('利用できるnoteタブがありません。noteで本人確認を続けてください。'), {code:'NOTE_FIRST_PARTY_REQUIRED'});
   const stopped = () => new Error('INSIGHTとの接続を終了しました。');
@@ -30,6 +30,22 @@
       return {action, article:input.article, magazine:input.magazine};
     throw new Error('操作を確認できません。');
   }
+  function magazineResult(reply) {
+    if (!Array.isArray(reply?.magazines)) throw new Error('マガジン一覧を確認できませんでした。');
+    const rows = reply.magazines.filter(row => magazine.test(row?.key || '')).map(row => {
+      let cover;
+      if (typeof row.thumbnail === 'string' && row.thumbnail.startsWith('https://')) {
+        try {
+          const url = new URL(row.thumbnail);
+          if (!url.username && !url.password) cover = url.href;
+        } catch { /* This row can still be rendered without a cover. */ }
+      }
+      return {key:row.key, title:String(row.title || row.key), ...(cover ? {thumbnail:cover} : {}),
+        ...(typeof row.added === 'boolean' ? {added:row.added} : {}),
+        ...(row.editable === false ? {editable:false} : {})};
+    });
+    return {magazines:rows, ...(typeof reply.added === 'boolean' ? {added:reply.added} : {})};
+  }
   function safeResult(request, reply) {
     const action = request.action;
     if (action === 'status') {
@@ -42,12 +58,7 @@
       }
       return {states:[...states.values()], ...(request.creator && typeof reply?.following === 'boolean' ? {following:reply.following} : {})};
     }
-    if (action === 'magazines') {
-      if (!Array.isArray(reply?.magazines)) throw new Error('マガジン一覧を確認できませんでした。');
-      return {magazines:reply.magazines.filter(row => magazine.test(row?.key || '')).map(row => ({
-        key:row.key, title:String(row.title || row.key), ...(typeof row.added === 'boolean' ? {added:row.added} : {}),
-      }))};
-    }
+    if (action === 'magazines') return magazineResult(reply);
     if (typeof reply?.already !== 'boolean') throw new Error('noteの反映を確認できませんでした。');
     return {already:reply.already,...(reply.verified === false ? {verified:false} : {})};
   }
@@ -120,6 +131,7 @@
         await store.set(result,{worker,kind:'done',ok:true,value:safeResult(action,answer)});
       } catch (error) {
         if (selected && (await store.get(chosen,null))?.worker === worker) await Promise.resolve(store.set(result,{worker,kind:'done',ok:false,
+          ...(error?.code === 'NOTE_FIRST_PARTY_REQUIRED' ? {code:error.code} : {}),
           error:String(error?.message || 'noteとの通信に失敗しました。').slice(0,300)})).catch(()=>{});
       } finally { active.delete(id); }
     }
@@ -160,7 +172,11 @@
           (v.kind === 'authorize' && uuid.test(v.seq || '') && v.seq !== seen)),until,signal);
         await checkChoice();
         if (message.kind === 'done') {
-          if (!message.ok) throw new Error(String(message.error || 'noteの反映を確認できませんでした。'));
+          if (!message.ok) {
+            const error = new Error(String(message.error || 'noteの反映を確認できませんでした。'));
+            if (!granted && message.code === 'NOTE_FIRST_PARTY_REQUIRED') error.code = message.code;
+            throw error;
+          }
           const value = safeResult(action,message.value);
           if (!readOnly && !granted && !value.already) throw stopped();
           return value;
@@ -182,5 +198,5 @@
       await Promise.allSettled([offer,chosen,result,permit].map(slot => Promise.resolve().then(() => store.remove(slot))));
     }
   }
-  globalThis.InsightOwnerSession = Object.freeze({listen,run});
+  globalThis.InsightOwnerSession = Object.freeze({listen,run,magazineResult});
 })();
