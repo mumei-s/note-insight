@@ -65,6 +65,7 @@ dialog.insight-owner-dialog {
 .insight-owner-magazine-title {min-width:0;font-size:.88rem;line-height:1.35;font-weight:610;overflow-wrap:anywhere;color:#e3eef0}
 .insight-owner-magazine-title small {display:block;margin-top:.2rem;color:#acc5ce;font-size:.69rem;font-weight:500}
 .insight-owner-magazine-row[data-added] small {color:#9feac5}
+.insight-owner-magazine-title small.insight-owner-magazine-badge {display:inline-block;margin:.08rem 0 .08rem .4rem;padding:.08rem .36rem;border-radius:.3rem;background:#193d32;color:#a8edcc;white-space:nowrap}
 .insight-owner-magazine-title .insight-owner-row-error {color:#ffbf9e}
 .insight-owner-batch-status {font-size:.8rem;color:#b6d7d7}
 .insight-owner-magazines > button,.insight-owner-more {width:100%;margin-top:.25rem}

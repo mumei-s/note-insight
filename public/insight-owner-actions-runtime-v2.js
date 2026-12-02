@@ -537,17 +537,17 @@
   async function mutate(request, token, assertCurrent = () => checkSession(token), authorizeWrite = async () => {
     checkSession(token);
     if (isFollow(request.action)) checkFollow();
-  }, deviceRead = false) {
+  }, deviceRead = false, batchCatalog) {
     const { action, creator, article, magazine } = request;
     const positive = action === 'like' || action === 'add' || action === 'follow';
     const method = positive ? 'POST' : 'DELETE';
     let before, path, body, readback;
     if (action === 'like' || action === 'unlike') {
-      before = await liked(article);
+      [before] = await Promise.all([liked(article),checkNoteAccount()]);
       path = '/api/v3/notes/' + article + '/likes';
       readback = () => liked(article);
     } else if (isMagazine(action)) {
-      const result = await magazines(article,deviceRead);
+      const result = batchCatalog || await magazines(article,deviceRead);
       const target = result.entries.find(m => m.key === magazine);
       if (!target || result.excluded.has(magazine)) {
         if (appPage && !result.authoritative && !result.excluded.has(magazine)) throw firstPartyRequired('選択したマガジンの編集権限をnoteで確認してください。');
@@ -571,12 +571,16 @@
     if (typeof before !== 'boolean' && (!positive || isFollow(action))) {
       throw new Error('現在の状態を確認できません。noteで確認してください。');
     }
-    await checkNoteAccount();
     await authorizeWrite();
-    if (isNote) await checkNoteAccount();
+    await checkNoteAccount();
     await assertCurrent();
     try {
       const receipt = await note(path, method, body);
+      if (action === 'like' || action === 'unlike') {
+        const record = receipt?.data?.note ?? receipt?.data ?? receipt;
+        if ((record?.key ?? record?.note_key ?? record?.noteKey) === article &&
+            firstBoolean(record.is_liked,record.isLiked) === positive) return {already:false};
+      }
       if (isMagazine(action)) {
         const record = receipt?.data ?? receipt;
         const savedArticle = record.note_key ?? record.noteKey ?? record.note?.key;
@@ -592,20 +596,69 @@
         const duplicate = action === 'like' ? /already[ _-]+liked|スキ済み|すでにスキ|既にスキ/i :
           action === 'add' ? /already[ _-]+(?:added|included|exists|registered)|(?:追加|登録)済み|すでに.{0,16}(?:登録|追加)/i : /already[ _-]+follow/i;
         await assertCurrent();
-        if (duplicate.test(detail) || await readback().catch(() => undefined) === true) return { already:true };
+        if (duplicate.test(detail) || !batchCatalog && await readback().catch(() => undefined) === true) return { already:true };
+        if (batchCatalog) return {already:false,verified:false};
       }
-      if (error.status || error.detail) throw new Error(error.message + ' 操作結果はnoteで確認してください。');
+      if (error.status || error.detail) throw Object.assign(new Error(error.message + ' 操作結果はnoteで確認してください。'),{status:error.status});
       // An interrupted response may follow a committed change. Only read after this point.
     }
+    if (batchCatalog) return {already:false,verified:false};
     for (const delay of [0, 350, 900, 1800]) {
       if (delay) await new Promise(resolve => setTimeout(resolve, delay));
       await assertCurrent();
       try {
-        await checkNoteAccount();
-        if (await readback() === positive) return { already:false };
-      } catch { /* allow readback to settle; never resubmit */ }
+        const [value] = await Promise.all([readback(),checkNoteAccount()]);
+        await assertCurrent();
+        if (value === positive) return { already:false };
+      } catch (error) {
+        if (error.code === 'NOTE_ACCOUNT_CHANGED' || error.code === 'NOTE_FIRST_PARTY_REQUIRED') throw error;
+        break;
+      }
     }
     return { already:false, verified:false };
+  }
+
+  async function batchMagazines(request,token,current,authorize) {
+    const article = validate(request.article,articlePattern), changes = request.changes;
+    if (!Array.isArray(changes) || !changes.length || changes.some(c=>!magazinePattern.test(c?.magazine) ||
+        typeof c.added !== 'boolean') || new Set(changes.map(c=>c.magazine)).size !== changes.length)
+      throw new Error('選択したマガジンを確認できません。');
+    const [initial] = await Promise.all([magazines(article,true),checkNoteAccount()]);
+    const applied = [];
+    for (const c of changes) {
+      await current();
+      const q = {action:c.added?'add':'remove',article,magazine:c.magazine};
+      try {
+        const result = await oncePerTarget(pending,q,token,()=>mutate(q,token,current,authorize,true,initial));
+        applied.push({...c,verified:result.verified !== false});
+      } catch (error) {
+        if (error.code === 'NOTE_ACCOUNT_CHANGED' || error.code === 'NOTE_FIRST_PARTY_REQUIRED') throw error;
+        applied.push({...c,verified:false,error:String(error.message || '反映を確認できません。').slice(0,180)});
+        if (error.status===429) {
+          for (const rest of changes.slice(applied.length)) applied.push({...rest,verified:false,pending:true});
+          break;
+        }
+      }
+    }
+    // All non-specific receipts share a single readback of this article's memberships.
+    let added;
+    for (const delay of [0,350,900,1800]) {
+      const unresolved = applied.filter(c=>!c.verified && !c.error && !c.pending);
+      if (!unresolved.length) break;
+      if (delay) await new Promise(resolve=>setTimeout(resolve,delay));
+      await current();
+      let list;
+      try { [list] = await Promise.all([magazines(article,true),checkNoteAccount()]); }
+      catch(error) {
+        if (error.code === 'NOTE_ACCOUNT_CHANGED' || error.code === 'NOTE_FIRST_PARTY_REQUIRED') throw error;
+        break;
+      }
+      added = list.added;
+      const states = new Map(list.entries.map(m=>[m.key,m.added]));
+      for (const c of unresolved) if (states.get(c.magazine) === c.added) c.verified = true;
+    }
+    await current();
+    return {changes:applied,...(typeof added === 'boolean'?{added}:{})};
   }
 
   async function oncePerTarget(operations, request, token, start) {
@@ -625,7 +678,7 @@
 
   async function act(request, token, assertCurrent = () => checkSession(token), authorizeWrite, deviceSession) {
     const { action } = request;
-    if (!writes.has(action) && !['ping', 'articles', 'magazines', 'status'].includes(action) && !(deviceSession && action === 'catalog')) throw new Error('操作を確認できません。');
+    if (!writes.has(action) && !['ping', 'articles', 'magazines', 'status'].includes(action) && !(deviceSession && ['catalog','magazine-batch'].includes(action))) throw new Error('操作を確認できません。');
     if (action === 'articles' || isFollow(action)) validate(request.creator, creatorPattern);
     if (['magazines', 'like', 'unlike', 'add', 'remove'].includes(action)) validate(request.article, articlePattern);
     if (isMagazine(action)) validate(request.magazine, magazinePattern);
@@ -645,9 +698,10 @@
       if (!request.creator && !request.articles?.length) throw new Error('操作対象を確認できません。');
     }
     await assertCurrent();
-    if (action !== 'articles') await checkNoteAccount();
+    if (!['articles','like','unlike','magazine-batch'].includes(action)) await checkNoteAccount();
     await assertCurrent();
     if (action === 'ping') return { owner: true };
+    if (action === 'magazine-batch') return batchMagazines(request,token,assertCurrent,authorizeWrite);
     if (action === 'status') return readStatus(request, assertCurrent, deviceSession);
     if (action === 'catalog') {
       const rows = new Map();
@@ -676,7 +730,7 @@
 
   let device;
   if (appPage || ordinaryNote) device = globalThis.InsightOwnerDevice?.install?.({
-    appPage, localToken, checkInsightAccount, checkNoteAccount,
+    appPage, localToken, checkInsightAccount, checkNoteAccount, batchMagazines:true,
     act:(request,current,authorize) => act(request,'owner-device',current,authorize,device)
   });
   if (ordinaryNote) {
@@ -691,7 +745,7 @@
   if (!appPage) return;
 
   async function handle(request) {
-    if (request.action === 'probe') return { installed: true, version: '1.5.1' };
+    if (request.action === 'probe') return { installed: true, version: '1.5.2' };
     const token = localToken();
     const controller = relayWork.get(request.id);
     const current = () => {

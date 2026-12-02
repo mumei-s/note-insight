@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2.112.4";
+import { ownerWake } from './wake.ts';
 import { Fault, check, observation, reads, request, uuid } from './protocol.ts';
 
 const secret=Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -9,6 +10,11 @@ const hex=(x:ArrayBuffer)=>[...new Uint8Array(x)].map(b=>b.toString(16).padStart
 const bytes=new TextEncoder();
 const sha=async (s:string)=>hex(await crypto.subtle.digest('SHA-256',bytes.encode(s)));
 const hmac=crypto.subtle.importKey('raw',bytes.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+const wake = ownerWake(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY') || '', hmac);
+declare const EdgeRuntime: { waitUntil(work:Promise<unknown>):void };
+function announce(work:Promise<void>) {
+  if (typeof EdgeRuntime !== 'undefined') EdgeRuntime.waitUntil(work);
+}
 const deviceTable='insight_owner_action_devices',jobTable='insight_owner_action_jobs',snapTable='insight_owner_action_snapshots';
 const jobFields='id,request,status,result,error,expires_at';
 type Row=Record<string,any>;
@@ -120,7 +126,11 @@ Deno.serve(async req=>{
     const b=await bodyOf(req);
     if(['claim','finish','publish','renew','release'].includes(b.op)){
       const who=await worker(req);
-      if(b.op==='claim')return out({ok:true,job:data(await db.rpc('insight_owner_action_claim',{p_worker:who}))});
+      if(b.op==='claim') {
+        const args=b.writesOnly===true ? {p_worker:who,p_writes_only:true} : {p_worker:who};
+        const job=data(await db.rpc('insight_owner_action_claim',args));
+        return out({ok:true,job,wake:await wake.config()});
+      }
       if(b.op==='publish'){
         const q=request(b.request);check(reads.has(q.action),'READ_SNAPSHOTS_ONLY');
         const {items}=observation(q,b.result);
@@ -137,6 +147,7 @@ Deno.serve(async req=>{
       }
       const ok=data(await db.rpc('insight_owner_action_ack',{p_op:b.op,p_worker:who,p_id:b.id,p_lease:b.lease,p_result:result,p_error:error,p_items:items,p_at:observed(b.observedAt)}));
       if(!ok)throw new Fault(409,'LEASE_LOST');
+      if (b.op==='finish') announce(wake.config().then(channel=>wake.broadcast('settled',channel)));
       return out({ok:true});
     }
     const session=await owner(req);
@@ -150,10 +161,15 @@ Deno.serve(async req=>{
     if(b.op==='job'||b.op==='enqueue'){
       check(typeof b.id==='string'&&uuid.test(b.id));
       const q=b.op==='enqueue'?request(b.request):null;
-      if(q)data(await db.from(jobTable).upsert({id:b.id,session_id:session.id,request:q},{onConflict:'id',ignoreDuplicates:true}));
-      const job=data(await db.from(jobTable).select(jobFields).eq('id',b.id).maybeSingle());if(!job)throw new Fault(404,'JOB_NOT_FOUND');
+      const inserted=q ? data(await db.from(jobTable).upsert({id:b.id,session_id:session.id,request:q},
+        {onConflict:'id',ignoreDuplicates:true}).select(jobFields).maybeSingle()) : null;
+      const job=inserted || data(await db.from(jobTable).select(jobFields).eq('id',b.id).maybeSingle());
+      if(!job)throw new Fault(404,'JOB_NOT_FOUND');
       if(q&&canonical(q)!==canonical(job.request))throw new Fault(409,'REQUEST_ID_CONFLICT');
-      return out({ok:true,...view(job)});
+      const receipt=view(job);
+      const channel=receipt.status==='queued'||receipt.status==='running' ? await wake.config() : null;
+      if(q&&receipt.status==='queued') announce(wake.broadcast('queued',channel));
+      return out({ok:true,...receipt,...(channel?{wake:channel}:{})});
     }
     throw new Fault(400,'UNKNOWN_OPERATION');
   }catch(e){return out({ok:false,error:e instanceof Fault?e.message:'SYNC_UNAVAILABLE'},e instanceof Fault?e.status:503);}

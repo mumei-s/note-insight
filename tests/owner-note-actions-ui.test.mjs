@@ -15,6 +15,10 @@ const mockAvatar = ({ name }) => React.createElement("img", { alt: name + "の�
 const mutations = new Set(["like","unlike","add","remove","magazine-batch","follow","unfollow"]);
 const avatarSelector = 'button.insight-owner-avatar-trigger';
 
+function badge(checkbox) {
+  return checkbox.closest("label").querySelector(".insight-owner-magazine-badge")?.textContent ?? null;
+}
+
 async function fixture(t, props, reply = () => ({}), options = {}) {
   const calls = [], jobs = new Map(), endpoint = "/insight-owner-actions";
   async function relay(url, init) {
@@ -171,7 +175,7 @@ test("an article-only entry offers its own card and repeated clicks cannot undo 
   const h = await fixture(t,{article:articleUrl(actor,ownArticle),articleTitle:"表示中の記事"},req=>({already:req.action==="like"}));
   await h.render(); await h.open();
   const card = h.card("表示中の記事"), like = h.button(card,"スキ");
-  h.button(card,"マガジン追加");
+  h.button(card,"マガジン一覧");
   assert.equal(h.calls.some(c => c.action === "articles"), false);
   assert.deepEqual(h.writes(), []);
   await React.act(async () => { like.click(); like.click(); await pause(); });
@@ -202,7 +206,7 @@ test("the first tap shows the selected creator's distinct thumbnail cards withou
   assert.equal(h.gallery().querySelectorAll("article").length, 2);
   assert.equal(h.card("作者の新しい記事").querySelector("img")?.getAttribute("src"),image);
   const first=h.card("作者の新しい記事"), second=h.card("表示していた記事");
-  h.button(first,"マガジン追加"); h.button(second,"マガジン追加");
+  h.button(first,"マガジン一覧"); h.button(second,"マガジン一覧");
   assert.deepEqual(h.writes(), []);
   await h.click(h.button(first,"スキ"));
   assert.deepEqual(h.writes().map(c=>[c.action,c.article]), [["like",ownArticle]]);
@@ -242,7 +246,7 @@ test("a legacy article key keeps its actions but never guesses a note link or it
   assert.ok(heading.open);
   assert.equal(heading.querySelector("a"),null);
   assert.ok(heading.textContent.includes(received));
-  h.button(card,"スキ"); h.button(card,"マガジン追加");
+  h.button(card,"スキ"); h.button(card,"マガジン一覧");
 });
 
 test("a cloud gallery uses all archived pages when the current public feed is unavailable", async t => {
@@ -305,10 +309,10 @@ test("magazine choices and submit belong to the requested article and already-ad
   await h.render(); await h.open();
   const first=h.card(posts[0].title), second=h.card(posts[1].title);
   assert.equal(h.calls.some(c=>c.action==="magazines"),false);
-  await h.click(h.button(second,"マガジン追加"));
+  await h.click(h.button(second,"マガジン一覧"));
   assert.equal(first.querySelector('input[type="checkbox"],[role="checkbox"]'),null);
   assert.equal(h.checkbox(second,"追加済み").disabled,false);
-  assert.equal(h.checkbox(second,"追加済み").closest("label").querySelector(".insight-owner-lamp").dataset.state,"on");
+  assert.equal(badge(h.checkbox(second,"追加済み")),"追加済み");
   const submit=h.button(second,"このマガジンに追加");
   assert.equal(submit.disabled,true);
   await h.click(h.checkbox(second,"読み返すマガジン"));
@@ -316,7 +320,39 @@ test("magazine choices and submit belong to the requested article and already-ad
   await h.click(submit);
   assert.deepEqual(h.calls.filter(c=>c.action==="magazines").map(c=>c.article),[received]);
   assert.deepEqual(h.writes().map(c=>[c.action,c.article,c.changes]), [["magazine-batch",received,[{magazine:magazineKey,added:true}]]]);
-  assert.equal(h.button(second,"マガジン追加済み").querySelector(".insight-owner-lamp").dataset.state,"on");
+  assert.equal(badge(h.checkbox(second,"読み返すマガジン")),"追加済み");
+});
+
+test("a shared list renders before article checks and gives each article only its own confirmed badges",async t=>{
+  const posts=[{key:ownArticle,title:"最初の記事"},{key:received,title:"別の記事"}];
+  const magazine={key:magazineKey,title:"いつものマガジン",owned:true};
+  const releases=new Map();
+  const h=await fixture(t,{creator:actor},req=>{
+    if(req.action==="articles") return {articles:posts};
+    if(req.action==="catalog") return {magazines:[magazine]};
+    if(req.action==="magazines") return new Promise(resolve=>releases.set(req.article,resolve));
+    return {};
+  });
+  await h.render();await h.open();
+  const first=h.card(posts[0].title),second=h.card(posts[1].title);
+  for(const card of [first,second]) {
+    await h.click(h.button(card,"マガジン一覧"));
+    assert.equal(badge(h.checkbox(card,magazine.title)),null);
+  }
+  assert.deepEqual([...releases.keys()],[ownArticle,received]);
+  assert.equal(h.calls.filter(q=>q.action==="catalog").length,1);
+  await React.act(async()=>{releases.get(ownArticle)({magazines:[{...magazine,added:true}]});await pause();});
+  assert.equal(badge(h.checkbox(first,magazine.title)),"追加済み");
+  assert.equal(badge(h.checkbox(second,magazine.title)),null);
+  await React.act(async()=>{releases.get(received)({magazines:[{...magazine,added:false}]});await pause();});
+  assert.equal(badge(h.checkbox(second,magazine.title)),null);
+  assert.equal(badge(h.checkbox(first,magazine.title)),"追加済み");
+  await h.close();await h.open();
+  const reopened=h.card(posts[0].title);
+  await h.click(h.button(reopened,"マガジン一覧"));
+  assert.equal(badge(h.checkbox(reopened,magazine.title)),"追加済み");
+  assert.equal(h.calls.filter(q=>q.action==="catalog").length,1);
+  assert.deepEqual(h.writes(),[]);
 });
 
 test("a failed article lookup can be retried without a write",async t=>{
@@ -384,7 +420,7 @@ test("a retained article can be added even when the notification actor is no lon
   assert.match(h.gallery().textContent, /公開記事を確認できません/);
   await h.openHistory();
   const card=h.card("保存済みの記事");
-  await h.click(h.button(card,"マガジン追加"));
+  await h.click(h.button(card,"マガジン一覧"));
   await h.click(h.checkbox(card,"保存先"));
   await h.click(h.button(card,"このマガジンに追加"));
   assert.deepEqual(h.writes().map(c=>[c.article,c.changes]),[[received,[{magazine:magazineKey,added:true}]]]);
@@ -468,7 +504,7 @@ test("loading the next article page keeps the chosen article and magazine and de
   });
   await h.render(); await h.open();
   let card=h.card(first.title);
-  await h.click(h.button(card,"マガジン追加")); await h.click(h.checkbox(card,"保存先"));
+  await h.click(h.button(card,"マガジン一覧")); await h.click(h.checkbox(card,"保存先"));
   await h.click(h.button(h.gallery(),"次の記事を読み込む"));
   assert.deepEqual(h.calls.filter(c=>c.action==="articles").map(c=>c.page),[1,2]);
   assert.equal(h.gallery().querySelectorAll("article").length,2);
@@ -523,6 +559,7 @@ test("owner avatar stays inside the same gallery while the saved session is bein
     const {op,request} = JSON.parse(init.body);
     calls.push(request.action);
     assert.equal(op,"read");
+    if (request.action === "catalog") return Response.json({ok:true,result:{magazines:[{key:magazineKey,title:"保存先",owned:true}]}});
     if (request.action === "status") return Response.json({ok:true,result:{following:false,states:(request.articles || []).map(key=>({key,liked:false,added:false}))}});
     return new Promise(resolve => { releaseFeed = () => resolve(Response.json({ok:true,result:{articles:[
       {key:ownArticle,title:"選んだ人の記事",url:articleUrl(actor,ownArticle),thumbnail:"https://assets.st-note.com/cover.jpg"}
@@ -547,7 +584,7 @@ test("owner avatar stays inside the same gallery while the saved session is bein
   await render(verifiedToken);
   assert.equal(h.w.document.querySelector("dialog[open]"),gallery);
   assert.equal(gallery.querySelector("details"),null,"the received article must not flash as the gallery's only entry");
-  assert.deepEqual([...calls].sort(),["articles","status"]);
+  assert.deepEqual([...calls].sort(),["articles","catalog","status"]);
   await React.act(async()=>{releaseFeed();await pause();});
   assert.equal(h.w.document.querySelector("dialog[open]"),gallery);
   assert.match(gallery.querySelector("article").textContent,/選んだ人の記事/);
@@ -572,8 +609,8 @@ test("マガジンを押すとnote連携の応答を待たず本人の保存済�
     ]});
   }});
   await h.render();await h.open();
-  const card=h.card("対象の記事");assert.equal(requests.length,0);
-  await h.click(h.button(card,"マガジン追加"));
+  const card=h.card("対象の記事");assert.equal(requests.length,1);
+  await h.click(h.button(card,"マガジン一覧"));
   assert.equal(requests.length,1);
   await h.click(h.checkbox(card,"参加中の共同マガジン"));
   assert.doesNotMatch(card.textContent,/別アカウント|購読のみ/);
@@ -603,7 +640,7 @@ test("existing reactions light up on gallery open; each confirmed undo targets i
   await h.render();await h.open();
   const gallery=h.gallery(),card=h.card("確認対象"),lamp=el=>el.querySelector(".insight-owner-lamp").dataset.state;
   assert.equal(lamp(h.button(card,"スキ済み")),"on");
-  assert.equal(lamp(h.button(card,"マガジン追加済み")),"on");
+  assert.equal(h.button(card,"マガジン一覧").querySelector(".insight-owner-lamp"),null);
   assert.equal(lamp(h.button(gallery,"フォロー中")),"on");
   assert.equal(h.button(gallery,"フォロー中").disabled,true);
   assert.deepEqual(h.writes(),[]);
@@ -614,14 +651,14 @@ test("existing reactions light up on gallery open; each confirmed undo targets i
   await h.click(h.button(card,"スキを取り消す"));
   assert.equal(lamp(h.button(card,"スキ")),"off");
 
-  await h.click(h.button(card,"マガジン追加済み"));
+  await h.click(h.button(card,"マガジン一覧"));
   const entry=h.checkbox(card,"共同マガジン");
-  assert.equal(lamp(entry.closest("label")),"on");
+  assert.equal(badge(entry),"追加済み");
   await h.click(entry);await h.click(h.button(card,"このマガジンから外す"));
   assert.match(card.textContent,/共同マガジンから外しますか/);
   assert.deepEqual(h.writes().map(r=>r.action),["unlike"]);
   await h.click(h.button(card,"外す"));
-  assert.equal(lamp(h.button(card,"マガジン追加")),"off");
+  assert.equal(badge(entry),null);
 
   await h.click(h.query('[role="switch"]'));await h.click(h.button(gallery,"フォロー中"));
   assert.match(gallery.textContent,/本当にフォローを解除しますか/);
@@ -678,16 +715,16 @@ test("a magazine row keeps its saved cover while live membership lights the corr
     ? [{key:existing,title:"愛読マガジン",coverImageUrl:cover,relation:"owner",meNoteId:"ss_yr"}]:[]})});
   await h.render();await h.open();
   const card=h.card("対象");
-  await h.click(h.button(card,"マガジン追加"));
+  await h.click(h.button(card,"マガジン一覧"));
   const first=card.querySelector(".insight-owner-magazine-row");
   assert.equal(first.querySelector("input").value,existing);
   assert.equal(first.querySelector("img").getAttribute("src"),cover);
-  assert.equal(first.querySelector(".insight-owner-lamp").dataset.state,"on");
+  assert.equal(badge(first.querySelector("input")),"追加済み");
   assert.equal(h.checkbox(card,"閲覧マガジン").disabled,true);
   const next=h.checkbox(card,"追加先");
   await h.click(next);
-  assert.equal(next.closest("label").querySelector(".insight-owner-lamp").dataset.state,"off");
-  assert.equal(h.button(card,"マガジン追加済み").querySelector("i").dataset.state,"on");
+  assert.equal(badge(next),null);
+  assert.equal(h.button(card,"マガジン一覧").querySelector(".insight-owner-lamp"),null);
   assert.deepEqual(h.writes(),[]);
 });
 
@@ -712,7 +749,7 @@ test("owned magazines retain their source order and filtered selections submit o
   h.w.open=()=>assert.fail("the picker must stay inside INSIGHT");
   await h.render();await h.open();
   const card=h.card("一括変更");
-  await h.click(h.button(card,"マガジン追加"));
+  await h.click(h.button(card,"マガジン一覧"));
   assert.deepEqual([...card.querySelectorAll("label input")].slice(0,3).map(el=>el.value),[second,first,third]);
   assert.equal(card.querySelector(".insight-owner-magazine-list h3").textContent,"所有マガジン");
   await h.click(h.checkbox(card,"所有その二"));await h.click(h.checkbox(card,"所有その一"));
@@ -728,8 +765,8 @@ test("owned magazines retain their source order and filtered selections submit o
   assert.match(card.textContent,/2件反映済み・1件失敗/);
   const failed=h.checkbox(card,"所有その一"),succeeded=h.checkbox(card,"所有その二");
   assert.equal(failed.checked,true);assert.match(failed.closest("label").textContent,/権限を確認/);
-  assert.equal(succeeded.checked,false);assert.equal(succeeded.closest("label").querySelector(".insight-owner-lamp").dataset.state,"on");
-  assert.equal(h.checkbox(card,"参加中").closest("label").querySelector(".insight-owner-lamp").dataset.state,"off");
+  assert.equal(succeeded.checked,false);assert.equal(badge(succeeded),"追加済み");
+  assert.equal(badge(h.checkbox(card,"参加中")),null);
   await h.click(h.button(card,"このマガジンに追加"));
   assert.deepEqual(h.writes().at(-1).changes,[{magazine:first,added:true}]);
   assert.equal(failed.checked,false);
@@ -744,11 +781,11 @@ test("a saved selection can finish before a slow catalog without losing its conf
   },{fetch:async(url)=>Response.json({ok:true,rows:String(url).endsWith("insight-member-history")
     ? [{key:magazineKey,relation:"owner",meNoteId:"ss_yr",title:"保存済み一覧"}] : []})});
   await h.render();await h.open();const card=h.card("先に反映");
-  await h.click(h.button(card,"マガジン追加"));await h.click(h.checkbox(card,"保存済み一覧"));
+  await h.click(h.button(card,"マガジン一覧"));await h.click(h.checkbox(card,"保存済み一覧"));
   await h.click(h.button(card,"このマガジンに追加"));
   await React.act(async()=>{resolveCatalog({magazines:[{key:magazineKey,title:"保存済み一覧",added:false}],added:false});await pause()});
-  assert.equal(h.checkbox(card,"保存済み一覧").closest("label").querySelector(".insight-owner-lamp").dataset.state,"on");
-  assert.equal(h.button(card,"マガジン追加済み").querySelector("i").dataset.state,"on");
+  assert.equal(badge(h.checkbox(card,"保存済み一覧")),"追加済み");
+  assert.equal(h.button(card,"マガジン一覧").querySelector(".insight-owner-lamp"),null);
 });
 
 test("an unverified batch can recheck memberships from INSIGHT before any retry",async t=>{
@@ -758,12 +795,12 @@ test("an unverified batch can recheck memberships from INSIGHT before any retry"
     return {};
   },{explicitWrites:true});
   await h.render();await h.open();const card=h.card("要再確認");
-  await h.click(h.button(card,"マガジン追加"));const entry=h.checkbox(card,"再確認用");
+  await h.click(h.button(card,"マガジン一覧"));const entry=h.checkbox(card,"再確認用");
   await h.click(entry);await h.click(h.button(card,"このマガジンに追加"));
   assert.equal(entry.disabled,true);assert.match(card.textContent,/1件要確認/);
   await h.click(h.button(card,"追加状況を再確認"));
   assert.equal(entry.disabled,false);assert.equal(entry.checked,false);
-  assert.equal(entry.closest("label").querySelector(".insight-owner-lamp").dataset.state,"on");
+  assert.equal(badge(entry),"追加済み");
   assert.equal(h.writes().length,1);
 });
 
@@ -779,7 +816,7 @@ test("a failed queued catalog read leaves waiting and retries inside the open pi
     }
   },{job(job){report();return {...job,status:"failed",error:"連携端末で一覧を取得できませんでした。"};}});
   await h.render();await h.open();const card=h.card("追加先の再読込");
-  await h.click(h.button(card,"マガジン追加"));
+  await h.click(h.button(card,"マガジン一覧"));
   assert.match(card.textContent,/一覧を待っています/);
   await React.act(async()=>{await polled;await pause();});
   assert.doesNotMatch(card.textContent,/一覧を待っています/);
@@ -797,9 +834,9 @@ test("queued magazine changes remain pending until the matching INSIGHT receipt 
     return {};
   });
   await h.render();await h.open();const card=h.card("待機中");
-  await h.click(h.button(card,"マガジン追加"));const row=h.checkbox(card,"保存先");
+  await h.click(h.button(card,"マガジン一覧"));const row=h.checkbox(card,"保存先");
   await h.click(row);await h.click(h.button(card,"このマガジンに追加"));
-  assert.equal(row.disabled,true);assert.equal(row.closest("label").querySelector(".insight-owner-lamp").dataset.state,"off");
+  assert.equal(row.disabled,true);assert.equal(badge(row),null);
   const changes=[{magazine:magazineKey,added:true}];
   const report=async article=>React.act(async()=>{
     h.w.dispatchEvent(new h.w.CustomEvent("insight-owner-sync",{detail:{action:"magazine-batch",article,changes,result:{
@@ -808,7 +845,7 @@ test("queued magazine changes remain pending until the matching INSIGHT receipt 
   });
   await report(received);assert.equal(row.disabled,true);
   await report(ownArticle);
-  assert.equal(row.closest("label").querySelector(".insight-owner-lamp").dataset.state,"on");
+  assert.equal(badge(row),"追加済み");
   assert.equal(row.checked,false);assert.equal(h.writes().length,1);
 });
 

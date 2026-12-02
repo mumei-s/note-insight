@@ -1,6 +1,7 @@
 import { ACTIVE_ACCOUNT_KEY, EXPLICIT_LOGOUT_KEY_PREFIX, INSIGHT_TOKEN_KEY } from "./insight-account-store";
 import { savedInsightViewKey } from "./insight-saved-view";
 import { fetchInsightResource } from "./insight-view-lifecycle";
+import { listenForOwnerReceipts } from "./owner-note-wake";
 
 const endpoint = "https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-owner-actions";
 export const ownerSyncEvent = "insight-owner-sync";
@@ -14,9 +15,9 @@ export type OwnerRelayRow = { key: string; title: string; added?: boolean; edita
 export type OwnerRelayReply = { added?: boolean; following?: boolean; liked?: boolean; states?: {key:string; liked?:boolean; added?:boolean}[];
   magazine?: string; verified?: boolean; pending?: boolean; magazineTitle?: string; articles?: OwnerRelayRow[];
   magazines?: OwnerRelayRow[]; changes?: OwnerMagazineChange[]; hasMore?: boolean; already?: boolean; catalogOnly?: boolean; jobId?: string };
-type Job = { id: string; status: "queued"|"running"|"done"|"failed"; result?: OwnerRelayReply; error?: string };
+type Job = { id: string; status: "queued"|"running"|"done"|"failed"; result?: OwnerRelayReply; error?: string; wake?:unknown };
 export type OwnerSyncDetail = OwnerRelayRequest & {jobId:string; requestedAt?:number; result?:OwnerRelayReply; error?:string};
-type Receipt = { id: string; request: OwnerRelayRequest; createdAt: number };
+type Receipt = { id: string; request: OwnerRelayRequest; createdAt: number; acknowledged?:boolean };
 export class OwnerRelayProblem extends Error {
   constructor(message: string, readonly code = "") { super(message); }
 }
@@ -42,6 +43,10 @@ async function send<T>(token: string, body: object, signal: AbortSignal): Promis
 }
 function scopeKey(token: string) { return savedInsightViewKey("owner-relay-receipts",{account:"ss_yr",token}); }
 const memory = new Map<string, Map<string,Receipt>>();
+const wakeConfigs = new Map<string,unknown>();
+function validReceipt(receipt:Receipt) {
+  return /^[a-f\d-]{36}$/i.test(receipt?.id) && typeof receipt.request?.action === "string" && Number.isFinite(receipt.createdAt);
+}
 function receipts(token:string) {
   const scope = scopeKey(token);
   let entries = memory.get(scope);
@@ -49,18 +54,31 @@ function receipts(token:string) {
     entries = new Map();
     try {
       const saved: Receipt[] = JSON.parse(sessionStorage.getItem(scope) || "[]");
-      for (const receipt of saved) if (/^[a-f\d-]{36}$/i.test(receipt?.id) && typeof receipt.request?.action === "string"
-          && Number.isFinite(receipt.createdAt)) entries.set(receipt.id,receipt);
+      for (const receipt of saved) if (validReceipt(receipt)) entries.set(receipt.id,receipt);
     } catch { /* In-memory receipts still work when browser storage is unavailable. */ }
+    // A closed tab loses sessionStorage, but its write still executes on the device.
+    // Independent keys prevent concurrent tabs from overwriting other receipts.
+    try {
+      for (const key of Object.keys(localStorage)) {
+        if (!key.startsWith(scope + ":")) continue;
+        const receipt = JSON.parse(localStorage.getItem(key) || "null");
+        if (validReceipt(receipt) && key === scope + ":" + receipt.id) entries.set(receipt.id,receipt);
+      }
+    } catch { /* The session copy remains usable. */ }
     memory.set(scope,entries);
   }
   return entries;
 }
-function persist(token: string) {
-  try { sessionStorage.setItem(scopeKey(token), JSON.stringify([...receipts(token).values()])); } catch { /* volatile session */ }
+function persist(token: string, receipt:Receipt) {
+  const scope = scopeKey(token), entries = receipts(token);
+  try { sessionStorage.setItem(scope, JSON.stringify([...entries.values()])); } catch { /* volatile session */ }
+  if (!reads.has(receipt.request.action)) try {
+    if (entries.has(receipt.id)) localStorage.setItem(scope + ":" + receipt.id,JSON.stringify(receipt));
+    else localStorage.removeItem(scope + ":" + receipt.id);
+  } catch { /* Retain the in-memory or session copy. */ }
 }
-export function pendingOwnerRequests(token: string): (OwnerRelayRequest & {jobId:string})[] {
-  return ownerSessionActive(token) ? [...receipts(token).values()].map(item => ({...item.request,jobId:item.id})) : [];
+export function pendingOwnerRequests(token: string): (OwnerRelayRequest & {jobId:string; acknowledged:boolean})[] {
+  return ownerSessionActive(token) ? [...receipts(token).values()].map(item => ({...item.request,jobId:item.id,acknowledged:item.acknowledged === true})) : [];
 }
 function notify(receipt:Receipt, job:Job) {
   const detail:OwnerSyncDetail = {...receipt.request, jobId:job.id, requestedAt:receipt.createdAt, ...(job.status === "failed" ?
@@ -70,9 +88,15 @@ function notify(receipt:Receipt, job:Job) {
 function settle(receipt:Receipt,job:Job,token:string,announce:boolean):OwnerRelayReply {
   if (job.id !== receipt.id || !["queued","running","done","failed"].includes(job.status))
     throw new Error("INSIGHTの受付番号を確認できませんでした。");
-  if (job.status === "queued" || job.status === "running") return {pending:true,jobId:job.id};
+  if (job.status === "queued" || job.status === "running") {
+    if (!receipt.acknowledged && receipts(token).has(receipt.id)) {
+      receipt.acknowledged = true;
+      persist(token,receipt);
+    }
+    return {pending:true,jobId:job.id};
+  }
   if (receipts(token).delete(receipt.id)) {
-    persist(token);
+    persist(token,receipt);
     if (announce) notify(receipt,job);
   }
   if (job.status === "failed") throw new OwnerRelayProblem(job.error || "連携端末で操作を完了できませんでした。");
@@ -88,13 +112,23 @@ async function enqueue(request:OwnerRelayRequest,token:string,signal:AbortSignal
   const previous = [...entries.values()].find(row => signature(row.request) === signatureKey);
   // Resending the same id to enqueue also resolves an acknowledgement lost in transit.
   const receipt = previous || {id:window.crypto.randomUUID(),request,createdAt:Date.now()};
-  entries.set(receipt.id,receipt); persist(token);
+  entries.set(receipt.id,receipt); persist(token,receipt);
   try {
-    const job = await send<Job>(token,{op:"enqueue",id:receipt.id,request:receipt.request},signal);
-    return settle(receipt, job, token, false);
+    let job = await send<Job>(token,{op:"enqueue",id:receipt.id,request:receipt.request},signal);
+    // The receipt observer can finish a previous submission while its repeated
+    // acknowledgement is still in transit. Never replace that result with "waiting".
+    if (!entries.has(receipt.id) && (job.status === "queued" || job.status === "running")) {
+      job = await send<Job>(token,{op:"job",id:receipt.id},signal);
+    }
+    const result = settle(receipt, job, token, false);
+    if (result.pending && !reads.has(request.action)) {
+      if (job.wake) wakeConfigs.set(scopeKey(token),job.wake);
+      document.dispatchEvent(new CustomEvent("insight-owner-job-ready",{detail:JSON.stringify({id:receipt.id})}));
+    }
+    return result;
   } catch(error) {
     if (error instanceof OwnerRelayProblem && ["400","401","403","AUTH","422"].includes(error.code)) {
-      entries.delete(receipt.id); persist(token);
+      entries.delete(receipt.id); persist(token,receipt);
     }
     throw error;
   } finally { window.dispatchEvent(new Event(wakeEvent)); }
@@ -103,13 +137,13 @@ function completeRead(request:OwnerRelayRequest, data:OwnerRelayReply) {
   if (request.action === "magazines") return !data.catalogOnly;
   if (request.action !== "status") return true;
   return (!request.creator || typeof data.following === "boolean") && (request.articles || []).every(key=>
-    data.states?.some(row=>row.key===key && typeof row.liked==="boolean" && typeof row.added==="boolean"));
+    data.states?.some(row=>row.key===key && typeof row.liked==="boolean"));
 }
 const refreshed = new Map<string,number>();
 export async function readOwnerSnapshot(action:string,args:object,token:string,signal:AbortSignal) {
   const request={...args,action};
   const data = await send<{result:OwnerRelayReply|null;updatedAt?:string|null}>(token,{op:"read",request},signal);
-  if (!data.result) return null;
+  if (!data.result || action==="catalog") return data.result;
   const savedAt=Date.parse(data.updatedAt || "");
   const maxAge=action==="articles" ? 900000 : 300000;
   if (!completeRead(request,data.result) || Number.isFinite(savedAt) && Date.now()-savedAt>maxAge) {
@@ -146,33 +180,113 @@ export async function callOwnerRelay(action:string,args:object,token:string,sign
 // reloaded. The worker owns execution; closing a browser never resubmits writes.
 export function observeOwnerQueue(token:string) {
   const controller = new AbortController();
-  let timer:ReturnType<typeof setTimeout> | undefined, checking=false, interval=900;
+  const pending = receipts(token), scope = scopeKey(token);
+  const inFlight = new Set<string>(), repeat = new Set<string>();
+  let subscription:ReturnType<typeof listenForOwnerReceipts> | undefined;
+  let timer:ReturnType<typeof setTimeout> | undefined, due=0, polling=false, interval=600;
+
+  function visible() { return !document.hidden && !controller.signal.aborted && ownerSessionActive(token); }
+  function writes() { return [...pending.values()].filter(entry => !reads.has(entry.request.action)); }
+  function syncSubscription() {
+    if (!visible() || !writes().length) {
+      subscription?.stop(); subscription=undefined;
+      if (!writes().length) wakeConfigs.delete(scope);
+      return;
+    }
+    const config=wakeConfigs.get(scope);
+    if (config) {
+      subscription ??= listenForOwnerReceipts(() => {
+        if (visible()) for (const item of writes()) void verify(item,true);
+      });
+      subscription.update(config);
+    }
+  }
   function schedule(delay:number) {
-    if (timer || checking || document.hidden || controller.signal.aborted || !ownerSessionActive(token) || !receipts(token).size) return;
-    timer = setTimeout(()=>{ timer=undefined; void check(); },delay);
+    if (!visible() || !pending.size) return;
+    const next=Date.now()+delay;
+    if (timer && due<=next) return;
+    clearTimeout(timer);
+    due=next;
+    timer=setTimeout(()=>{ timer=undefined; void check(); },delay);
+  }
+  async function verify(receipt:Receipt,hinted=false) {
+    if (!visible() || !pending.has(receipt.id)) return;
+    if (inFlight.has(receipt.id)) {
+      if (hinted) repeat.add(receipt.id);
+      return;
+    }
+    inFlight.add(receipt.id);
+    try {
+      const job=await send<Job>(token,{op:"job",id:receipt.id},controller.signal);
+      if (job.wake && !reads.has(receipt.request.action)) wakeConfigs.set(scope,job.wake);
+      settle(receipt,job,token,true);
+    } catch(error) {
+      if (error instanceof OwnerRelayProblem && error.code==="404" && Date.now()-receipt.createdAt>60000 && pending.delete(receipt.id)) {
+        persist(token,receipt);
+        notify(receipt,{id:receipt.id,status:"failed",error:"受付を確認できませんでした。もう一度お試しください。"});
+      }
+    } finally {
+      inFlight.delete(receipt.id);
+      if (!controller.signal.aborted) syncSubscription();
+      if (repeat.delete(receipt.id) && pending.has(receipt.id)) void verify(receipt);
+    }
   }
   async function check() {
-    checking=true;
-    const existing=[...receipts(token).values()];
-    for (let i=0; i<existing.length && !controller.signal.aborted && ownerSessionActive(token); i+=4) {
-      await Promise.all(existing.slice(i,i+4).map(async receipt=>{
-        try {
-          const job=await send<Job>(token,{op:"job",id:receipt.id},controller.signal);
-          settle(receipt,job,token,true);
-        } catch(error) {
-          if (error instanceof OwnerRelayProblem && error.code==="404" && Date.now()-receipt.createdAt>60000) {
-            if (receipts(token).delete(receipt.id)) {
-              persist(token); notify(receipt,{id:receipt.id,status:"failed",error:"受付を確認できませんでした。もう一度お試しください。"});
-            }
-          }
-        }
-      }));
+    if (polling || !visible()) return;
+    polling=true;
+    const existing=[...pending.values()].sort((a,b)=>Number(reads.has(a.request.action))-Number(reads.has(b.request.action)));
+    try {
+      for (let i=0; i<existing.length && visible(); i+=4) {
+        await Promise.all(existing.slice(i,i+4).map(receipt=>verify(receipt)));
+      }
+    } finally {
+      polling=false;
+      interval=Math.min(10000,interval*1.5);
+      schedule(interval);
     }
-    checking=false;
-    schedule(interval=Math.min(10000,interval*1.5));
   }
-  const wake=()=>{ interval=900; schedule(interval); };
-  window.addEventListener(wakeEvent,wake); document.addEventListener("visibilitychange",wake);
+  function wake() {
+    syncSubscription();
+    interval=600; schedule(interval);
+  }
+  function completed(event:Event) {
+    const detail=(event as CustomEvent).detail;
+    if (!visible() || typeof detail !== "string" || detail.length>80) return;
+    try {
+      const receipt=pending.get(JSON.parse(detail)?.id);
+      if (receipt) void verify(receipt,true);
+    } catch { /* Only an id for a receipt in this session can trigger a check. */ }
+  }
+  function otherTab(event:StorageEvent) {
+    if (!ownerSessionActive(token) || !event.key?.startsWith(scope+":")) return;
+    const id=event.key.slice(scope.length+1);
+    if (!event.newValue) {
+      const receipt=pending.get(id);
+      if (receipt) void verify(receipt,true);
+      return;
+    }
+    try {
+      const receipt=JSON.parse(event.newValue);
+      if (validReceipt(receipt) && receipt.id===id && !reads.has(receipt.request.action)) {
+        pending.set(id,receipt);wake();
+      }
+    } catch { /* Ignore a malformed storage event. */ }
+  }
+  function resume() { syncSubscription(); if (visible()) schedule(0); }
+  window.addEventListener(wakeEvent,wake);
+  window.addEventListener("storage",otherTab);
+  document.addEventListener("insight-owner-job-updated",completed);
+  document.addEventListener("visibilitychange",resume);
+  window.addEventListener("pageshow",resume);
+  window.addEventListener("online",resume);
   wake();
-  return ()=>{controller.abort();clearTimeout(timer);window.removeEventListener(wakeEvent,wake);document.removeEventListener("visibilitychange",wake);};
+  return ()=>{
+    controller.abort(); clearTimeout(timer); subscription?.stop(); wakeConfigs.delete(scope);
+    window.removeEventListener(wakeEvent,wake);
+    window.removeEventListener("storage",otherTab);
+    document.removeEventListener("insight-owner-job-updated",completed);
+    document.removeEventListener("visibilitychange",resume);
+    window.removeEventListener("pageshow",resume);
+    window.removeEventListener("online",resume);
+  };
 }

@@ -64,3 +64,7 @@ jobs:
           npm ci --no-audit --no-fund
           NODE_PATH="$RUNNER_TEMP/native-notice/node_modules" \
             node tests/native-owner-gallery.cjs "$RUNNER_TEMP/native-notice/tampermonkey"
+      - name: Verify delivery of isolated wake and completion signals
+        env:
+          INSIGHT_VERIFY_LIVE_WAKE: '1'
+        run: node --test tests/owner-note-wake-server.test.mjs

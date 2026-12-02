@@ -271,28 +271,33 @@ async function verify() {
       await page.waitForFunction(src=>[...document.images].some(img=>
         img.currentSrc===src && img.complete && img.naturalWidth>0),url,{timeout:12000});
     };
-    const rowLamp = (name, state) => page.locator('label').filter({has:page.getByRole('checkbox',{name})})
-      .locator('[data-state="'+state+'"]').waitFor();
+    const membership = async (name,state) => {
+      const row=page.locator(state==='on'?'label[data-added="true"]':'label:not([data-added="true"])').filter({has:page.getByRole('checkbox',{name})});
+      await row.waitFor();
+      assert.equal(await row.getByText('追加済み',{exact:true}).count(),state==='on'?1:0);
+    };
     await tap('Fixture Ownerの記事と操作');
     await hasImage(cover(key));
-    await button('マガジン追加済み').locator('[data-state="on"]').waitFor();
+    await button('マガジン一覧').waitFor();
+    assert.equal(await button('マガジン一覧').locator('[data-state]').count(),0);
     await button('スキ済み').locator('[data-state="on"]').waitFor();
-    await tap('マガジン追加済み');
-    await rowLamp(/Already Included/,'on'); await rowLamp(/Fixture Magazine/,'off');
+    await tap('マガジン一覧');
+    await membership(/Already Included/,'on'); await membership(/Fixture Magazine/,'off');
     assert.ok(await page.getByRole('checkbox',{name:/Already Included/}).isDisabled(),
       'an existing membership remains visible when this magazine is read-only');
     await hasImage(cover(previous)); await hasImage(cover(mag));
-    await page.getByRole('checkbox',{name:/Fixture Magazine/}).check(); await rowLamp(/Fixture Magazine/,'off');
-    await tap('マガジン追加済み'); assert.deepEqual(writes,[]);
+    await page.getByRole('checkbox',{name:/Fixture Magazine/}).check(); await membership(/Fixture Magazine/,'off');
+    await tap('マガジン一覧'); assert.deepEqual(writes,[]);
     await tap('スキ済み');await tap('スキを取り消す');await tap('スキ');
     await button('スキ済み').locator('[data-state="on"]').waitFor();
-    await tap('マガジン追加済み');
+    await tap('マガジン一覧');
     await page.getByRole('checkbox',{name:/Fixture Magazine/}).check();
     await tap('このマガジンに追加');
-    await rowLamp(/Fixture Magazine/,'on');
+    await membership(/Fixture Magazine/,'on');
     await page.getByRole('checkbox',{name:/Fixture Magazine/}).check();await tap('このマガジンから外す');await tap('外す');
-    await button('マガジン追加済み').locator('[data-state="on"]').waitFor();
-    await rowLamp(/Fixture Magazine/,'off'); await rowLamp(/Already Included/,'on');
+    await button('マガジン一覧').waitFor();
+    assert.equal(await button('マガジン一覧').locator('[data-state]').count(),0);
+    await membership(/Fixture Magazine/,'off'); await membership(/Already Included/,'on');
     await tap('閉じる');
     await tap('Fixture Altの記事と操作');const toggle=page.getByRole('switch',{name:'フォロー操作'});
     await button('フォロー中').locator('[data-state="on"]').waitFor();

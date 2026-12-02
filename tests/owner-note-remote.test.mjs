@@ -4,9 +4,9 @@ import {sceneFixture} from "./react-scene-fixture.mjs";
 
 const token="private-owner-session",article="naaaaaaaaaaaa",magazine="mbbbbbbbbbbbb";
 const ok=data=>Response.json({ok:true,...data});
-async function fixture(t,handler) {
+async function fixture(t,handler,dependencies={}) {
   const calls=[];
-  const env=await sceneFixture(t,{fetch:async(url,init)=>{
+  const env=await sceneFixture(t,{dependencies,fetch:async(url,init)=>{
     assert.equal(new URL(url).pathname,"/functions/v1/insight-owner-actions");
     assert.equal(init.headers["X-Insight-Token"],token);
     const request=JSON.parse(init.body);calls.push(request);return handler(request);
@@ -48,6 +48,62 @@ test("terminal failure is reported without retaining an active entry",async t=>{
   const h=await fixture(t,r=>ok({id:r.id,status:"failed",error:"マガジンが削除されました。"}));
   await assert.rejects(h.callOwnerRelay("magazine-batch",{article,changes:[{magazine,added:true}]},token,h.signal),/削除/);
   assert.equal(h.pendingOwnerRequests(token).length,0);
+});
+test("a local wake sends only the accepted id and completion verifies just that receipt",async t=>{
+  let reads=0;
+  const h=await fixture(t,body=>body.op==="enqueue" ? ok({id:body.id,status:"queued"}) :
+    (++reads,ok({id:body.id,status:"done",result:{verified:true,already:false}})));
+  const sent=[];
+  h.w.document.addEventListener("insight-owner-job-ready",e=>sent.push(JSON.parse(e.detail)));
+  const stop=h.observeOwnerQueue(token);t.after(stop);
+  const batch=await h.callOwnerRelay("magazine-batch",{article,changes:[{magazine,added:true}]},token,h.signal);
+  const like=await h.callOwnerRelay("like",{article},token,h.signal);
+  assert.deepEqual(sent,[{id:batch.jobId},{id:like.jobId}]);
+  const verified=new Promise(resolve=>h.w.addEventListener(h.ownerSyncEvent,e=>resolve(e.detail),{once:true}));
+  const hint=id=>h.w.document.dispatchEvent(new h.w.CustomEvent("insight-owner-job-updated",{detail:JSON.stringify({id})}));
+  hint("unknown");assert.equal(reads,0);
+  hint(like.jobId);
+  assert.equal(reads,1,"a local completion starts the server read without a polling tick");
+  const result=await verified;
+  assert.equal(result.jobId,like.jobId);assert.equal(result.result.verified,true);
+  assert.deepEqual(h.calls.filter(row=>row.op==="job").map(row=>row.id),[like.jobId]);
+  assert.equal(h.pendingOwnerRequests(token)[0].jobId,batch.jobId);
+});
+
+test("a cloud completion hint during an in-flight check retrieves the terminal result without resubmitting",async t=>{
+  let hint,stops=0,polls=0,release;
+  const config={topic:"owner-test",apiKey:"example"};
+  const h=await fixture(t,body=>{
+    if(body.op==="enqueue")return ok({id:body.id,status:"queued",wake:config});
+    if (!polls++) return new Promise(resolve=>{release=()=>resolve(ok({id:body.id,status:"running",wake:config}))});
+    return ok({id:body.id,status:"done",result:{changes:[{magazine,added:true,verified:true}]}});
+  },{"./owner-note-wake":{listenForOwnerReceipts(cb){hint=cb;return {
+    update(value){assert.equal(value.topic,config.topic)},stop(){stops++}
+  }}}});
+  const stop=h.observeOwnerQueue(token);t.after(stop);
+  const queued=await h.callOwnerRelay("magazine-batch",{article,changes:[{magazine,added:true}]},token,h.signal);
+  const verified=new Promise(resolve=>h.w.addEventListener(h.ownerSyncEvent,e=>resolve(e.detail),{once:true}));
+  hint();assert.equal(polls,1);hint();assert.equal(polls,1);
+  release();const result=await verified;
+  assert.equal(result.jobId,queued.jobId);assert.equal(result.result.changes[0].verified,true);
+  assert.equal(polls,2);assert.equal(stops,1);
+  assert.equal(h.calls.filter(row=>row.op==="enqueue").length,1);
+});
+
+test("reopening INSIGHT restores a pending write after session storage is gone",async t=>{
+  const h=await fixture(t,body=>ok({id:body.id,status:"queued"}));
+  const queued=await h.callOwnerRelay("like",{article},token,h.signal);
+  const reopened=await fixture(t,body=>ok({id:body.id,status:"done",result:{verified:true}}));
+  for(const key of Object.keys(h.w.localStorage)) reopened.w.localStorage.setItem(key,h.w.localStorage.getItem(key));
+  const jobs=reopened.pendingOwnerRequests(token);
+  assert.equal(jobs.length,1);assert.equal(jobs[0].jobId,queued.jobId);
+  assert.equal(jobs[0].acknowledged,true);
+  const verified=new Promise(resolve=>reopened.w.addEventListener(reopened.ownerSyncEvent,e=>resolve(e.detail),{once:true}));
+  const stop=reopened.observeOwnerQueue(token);t.after(stop);
+  reopened.w.dispatchEvent(new reopened.w.Event("pageshow"));
+  await verified;
+  assert.equal(reopened.calls.filter(row=>row.op==="enqueue").length,0);
+  assert.equal(Object.keys(reopened.w.localStorage).some(key=>key.endsWith(queued.jobId)),false);
 });
 test("stale positive lamps stay visible while a single refresh is queued on an offline device",async t=>{
   const old=JSON.stringify({ok:true,updatedAt:"2025-01-01T00:00:00Z",result:{following:true,states:[]}});

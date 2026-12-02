@@ -1,6 +1,9 @@
 // Start a clean INSIGHT browser with no userscript, no note login, and no
 // access to note.com. The server fixture is shared across page reloads.
 const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const { randomUUID } = require('node:crypto');
+const { setTimeout: delay } = require('node:timers/promises');
 const { build } = require('esbuild');
 const { chromium, firefox, webkit, devices } = require('playwright-core');
 
@@ -47,6 +50,7 @@ function cloudFixture() {
     if (req.action==='catalog' || req.action==='magazines') {
       if (req.action==='magazines') assert.equal(req.article, article);
       const magazines = catalog.map(row=>({...row,owned:row.relation==='owner',editable:true,thumbnail:images+row.key+'.png'}));
+      if (req.action==='catalog') return {magazines:magazines.map(({added,...metadata})=>metadata)};
       return {magazines,added:magazines.some(row=>row.added)};
     }
     if (req.action==='status') {
@@ -103,13 +107,135 @@ function cloudFixture() {
     for (const [id,request] of waiting) jobs.set(id,{ok:true,id,status:'done',result:write(request)});
     waiting.clear();
   }
-  return {relay,reconnect,catalog,writes,state,articleRow,fourth,third};
+  return {relay,reconnect,write,catalog,writes,state,articleRow,fourth,third};
+}
+
+// Freeze the ordinary patrol and receipt timers. The worker and gallery can only
+// discover new jobs and their confirmed results through their separate sockets.
+async function pushedWrites(page, fixture, controls) {
+  const {click,press,box,lamp,membership}=controls;
+  const workerPage=await page.context().newPage();
+  const wake={topic:'insight-owner-'+'b'.repeat(64),apiKey:'sb_publishable_fixture'};
+  const topic='realtime:'+wake.topic;
+  const readId=randomUUID(), jobs=new Map([[readId,{id:readId,request:{action:'status',articles:[article]},status:'queued'}]]);
+  const sockets=new Set(), results=[];
+  const previousRelay=fixture.relay;
+  let releaseRead, readStarted=false, releaseWrite, recordJoin;
+  const firstJoin=new Promise(resolve=>{recordJoin=resolve;});
+  const heldRead = new Promise(resolve=>{releaseRead=resolve;});
+  function routeSocket(ws) {
+    ws.onMessage(text=>{
+      const frame=JSON.parse(text);
+      if (frame.event==='phx_join') { assert.equal(frame.topic,topic); sockets.add(ws); recordJoin(); }
+      if (frame.event==='phx_join' || frame.event==='heartbeat')
+        ws.send(JSON.stringify({...frame,event:'phx_reply',payload:{status:'ok',response:{}}}));
+    });
+    ws.onClose(()=>sockets.delete(ws));
+  }
+  function signal(event) {
+    for(const ws of sockets) ws.send(JSON.stringify({topic,event:'broadcast',payload:{type:'broadcast',event,payload:{}}}));
+  }
+  function parkTimers(minimum) {
+    const real=window.setTimeout;
+    window.parkedTimers=0;
+    window.setTimeout=(fn,ms,...args)=>{
+      if(ms>=minimum && ms<=18000 && ms!==10000) {window.parkedTimers++; return real(()=>{},60000);}
+      return real(fn,ms,...args);
+    };
+    window.restoreTimers=()=>{window.setTimeout=real;};
+  }
+  try {
+    const socketUrl='wss://xxhaerjvrgmnadxjqetz.supabase.co/realtime/v1/websocket*';
+    await page.routeWebSocket(socketUrl,routeSocket);
+    await workerPage.routeWebSocket(socketUrl,routeSocket);
+    await workerPage.route('https://linked-device.example.test/',r=>r.fulfill({contentType:'text/html',body:'<title>Linked device</title>'}));
+    await workerPage.goto('https://linked-device.example.test/');
+    await workerPage.addScriptTag({path:'public/insight-owner-wake-v1.js'});
+    await workerPage.addScriptTag({path:'public/insight-owner-device-v1.js'});
+    await workerPage.exposeFunction('fixtureClaim',body=>{
+      if(body.op==='claim') {
+        const job=[...jobs.values()].find(job=>job.status==='queued');
+        if(!job)return {ok:true,job:null,wake};
+        job.status='running';job.lease=randomUUID();
+        return {ok:true,job:{id:job.id,lease:job.lease,request:job.request},wake};
+      }
+      const job=jobs.get(body.id);assert.ok(job);assert.equal(body.lease,job.lease);
+      if(body.op==='renew')return {ok:true};
+      assert.equal(body.op,'finish'); assert.equal(body.error,undefined);
+      job.status='done';job.result=body.result; signal('settled'); return {ok:true};
+    });
+    await workerPage.exposeFunction('fixtureAct',async req=>{
+      if(req.action==='status'){readStarted=true;await heldRead;return {states:[]};}
+      // Release the note response only after the gallery has received the
+      // initial queued result and made its first authenticated receipt check.
+      const current=[...jobs.values()].find(j=>j.request.action===req.action && j.status==='running');
+      if (!current.checked) await new Promise(resolve=>{releaseWrite=resolve;});
+      return fixture.write(req);
+    });
+    fixture.relay=body=>{
+      if(body.op==='enqueue') {
+        assert.ok(!jobs.has(body.id)); jobs.set(body.id,{id:body.id,request:body.request,status:'queued'});
+        signal('queued');
+        return {ok:true,id:body.id,status:'queued',wake};
+      }
+      if(body.op==='job' && jobs.has(body.id)) {
+        const job=jobs.get(body.id); job.checked=true; releaseWrite?.(); releaseWrite=undefined;
+        return {ok:true,id:body.id,status:job.status,result:job.result,wake};
+      }
+      return previousRelay(body);
+    };
+    await workerPage.evaluate(parkTimers,1800);
+    await workerPage.evaluate(()=>{
+      window.testDevice=InsightOwnerDevice.start({token:async()=>'test-worker',ready:async()=>{},prefetch:false,batchMagazines:true,
+        rpc:(_token,body)=>window.fixtureClaim(body),act:async(request,current,authorize)=>{
+          await current(); if(request.action!=='status')await authorize(); return window.fixtureAct(request);
+        }});
+    });
+    assert.ok(await Promise.race([firstJoin.then(()=>true),delay(12000,false,{ref:false})]),'worker subscribed to queued-job wakes');
+    await workerPage.waitForFunction(()=>window.parkedTimers>0);
+    await page.bringToFront();
+    assert.ok(readStarted); assert.equal(sockets.size,1);
+    // Playwright routes WebSocket connections in documents opened after the route.
+    await page.reload(); await click('Ownerの記事と操作'); await lamp('スキ済み','on');
+    await page.evaluate(parkTimers,550);
+    const run=async(action,submit,confirm)=>{
+      const start=performance.now(); await submit(); await confirm();
+      results.push([action,Math.round(performance.now()-start)]);
+      assert.equal(jobs.get(readId).status,'running');
+    };
+    await click('スキ済み');
+    await run('unlike',()=>click('スキを取り消す'),()=>lamp('スキ','off'));
+    await run('like',()=>click('スキ'),()=>lamp('スキ済み','on'));
+    await click('マガジン一覧');
+    await press(box(/Owned Second/)); await press(box(/Owned Next/));
+    await run('add two magazines',()=>click('2件のマガジンに追加'),async()=>{
+      await membership(/Owned Second/,'on'); await membership(/Owned Next/,'on');
+    });
+    await press(box(/Owned Second/)); await press(box(/Owned Next/));
+    await click('2件のマガジンから外す');
+    await run('remove two magazines',()=>click('外す'),async()=>{
+      await membership(/Owned Second/,'off'); await membership(/Owned Next/,'off');
+    });
+    assert.ok(await page.evaluate(()=>window.parkedTimers>0));
+    assert.equal(jobs.size,5);
+    assert.deepEqual([...jobs.values()].slice(1).map(j=>j.status),['done','done','done','done']);
+    return results;
+  } catch(error) {
+    console.error("Push fixture", [...jobs.values()], "connections",sockets.size,await page.locator("dialog").innerText().catch(()=>""));
+    throw error;
+  } finally {
+    await workerPage.evaluate(()=>window.testDevice?.stop()).catch(()=>{});
+    releaseRead(); releaseWrite?.(); fixture.relay=previousRelay;
+    await page.evaluate(()=>window.restoreTimers?.()).catch(()=>{});
+    await workerPage.close().catch(()=>{});
+  }
 }
 
 async function exercise(browser, name, device, content) {
   const mobile=!!device;
   const context=await browser.newContext(mobile?{hasTouch:true,viewport:device.viewport,userAgent:device.userAgent}:{viewport:{width:1280,height:840}});
   const fixture=cloudFixture(), forbidden=[], failures=[];
+  let holdPicker;
   try {
     await context.route('**/*',async route=>{
       const req=route.request(), url=new URL(req.url());
@@ -119,6 +245,7 @@ async function exercise(browser, name, device, content) {
         }
         if(url.href===base) return route.fulfill({contentType:'text/html',body:'<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="fixture.css"><div id="root"></div><script src="fixture.js"></script>'});
         if(url.href===base+'fixture.js') return route.fulfill({contentType:'text/javascript',body:content.js});
+        if(url.pathname==='/note-insight/insight-owner-wake-v1.js')return route.fulfill({contentType:'text/javascript',body:await fs.readFile('public/insight-owner-wake-v1.js')});
         if(url.href===base+'fixture.css') return route.fulfill({contentType:'text/css',body:content.css});
         if(url.href.startsWith(images)) return route.fulfill({contentType:'image/png',body:pixel});
         const headers={'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'OPTIONS,POST'};
@@ -127,6 +254,7 @@ async function exercise(browser, name, device, content) {
         const data=req.postDataJSON();
         if(url.pathname.endsWith('/insight-owner-actions')) {
           assert.equal((await req.allHeaders())['x-insight-token'],'fixture');
+          if(holdPicker && data.op==='read' && ['catalog','magazines'].includes(data.request.action)) await holdPicker;
           return route.fulfill({headers,json:fixture.relay(data)});
         }
         if(url.pathname.endsWith('/insight-member-extras')) return route.fulfill({headers,json:{
@@ -149,12 +277,18 @@ async function exercise(browser, name, device, content) {
     const lamp=(label,state)=>button(label).locator('[data-state="'+state+'"]').waitFor();
     const own=()=>click('Ownerの記事と操作');
     const box=name=>page.getByRole('checkbox',{name});
-    const rowLamp=(name, state)=>page.locator('label').filter({has:box(name)}).locator('[data-state="'+state+'"]').waitFor();
+    const membership=async(name,state)=>{
+      const row=page.locator(state==='on'?'label[data-added="true"]':'label:not([data-added="true"])').filter({has:box(name)});
+      await row.waitFor();
+      assert.equal(await row.getByText('追加済み',{exact:true}).count(),state==='on'?1:0);
+    };
     const picture=async id=>page.waitForFunction(src=>[...document.images].some(img=>
       img.currentSrc===src && img.complete && img.naturalWidth>0),images+id+'.png');
-    const selector=()=>click('マガジン追加済み');
+    const selector=()=>click('マガジン一覧');
     await own();
-    await lamp('スキ済み','on'); await lamp('マガジン追加済み','on'); await picture(article);
+    await lamp('スキ済み','on'); await button('マガジン一覧').waitFor();
+    assert.equal(await button('マガジン一覧').locator('[data-state]').count(),0);
+    await picture(article);
     const articleDetails=page.locator('article[data-owner-status-key="'+article+'"] details.insight-owner-article-details');
     await press(articleDetails.locator('summary'));
     assert.equal(await articleDetails.getAttribute('open'),'');
@@ -162,22 +296,29 @@ async function exercise(browser, name, device, content) {
     assert.equal(context.pages().length,1);
     assert.equal(page.url(),base);
     await press(articleDetails.locator('summary'));
-    await selector(); await rowLamp(/Already Included/,'on'); await rowLamp(/Owned Second/,'off');
-    await rowLamp(/Owned Next/,'off'); await picture(magazine); await picture(previous);
+    await selector(); await membership(/Already Included/,'on'); await membership(/Owned Second/,'off');
+    await membership(/Owned Next/,'off'); await picture(magazine); await picture(previous);
     const order=await page.locator('label').filter({has:page.getByRole('checkbox')}).allInnerTexts();
     assert.deepEqual(order.map(text=>fixture.catalog.find(row=>text.includes(row.title))?.key),[magazine,fixture.fourth,previous,fixture.third]);
     await press(box(/Owned Second/)); await press(box(/Owned Next/));
     assert.deepEqual(fixture.writes,[]);
-    await click('2件のマガジンに追加'); await rowLamp(/Owned Second/,'on');
-    await rowLamp(/Owned Next/,'off'); assert.ok(await box(/Owned Next/).isChecked());
+    await click('2件のマガジンに追加'); await membership(/Owned Second/,'on');
+    await membership(/Owned Next/,'off'); assert.ok(await box(/Owned Next/).isChecked());
     assert.equal(await box(/Owned Second/).isChecked(),false);
     assert.ok(await page.getByText('保存に失敗しました',{exact:false}).first().isVisible());
-    await click('このマガジンに追加'); await rowLamp(/Owned Next/,'on');
-    await page.reload(); await own(); await selector();
-    await rowLamp(/Owned Second/,'on'); await rowLamp(/Owned Next/,'on');
+    await click('このマガジンに追加'); await membership(/Owned Next/,'on');
+    let releasePicker;
+    holdPicker=new Promise(resolve=>{releasePicker=resolve;});
+    try {
+      await page.reload(); await own();
+      const start=performance.now(); await selector();
+      await membership(/Owned Second/,'on'); await membership(/Owned Next/,'on');
+      await membership(/Joined Third/,'off');
+      console.log(name+' '+(mobile?'touch':'desktop')+' saved picker visible in '+Math.round(performance.now()-start)+'ms with live catalog and memberships held');
+    } finally {releasePicker();holdPicker=undefined;}
     await press(box(/Owned Second/)); await press(box(/Owned Next/));
     await click('2件のマガジンから外す'); await click('外す');
-    await rowLamp(/Owned Second/,'off'); await rowLamp(/Owned Next/,'off'); await rowLamp(/Already Included/,'on');
+    await membership(/Owned Second/,'off'); await membership(/Owned Next/,'off'); await membership(/Already Included/,'on');
     await selector();
     await click('スキ済み'); await click('スキを取り消す');
     await page.getByText('スキの変更は反映待ちです。',{exact:true}).waitFor();
@@ -201,6 +342,9 @@ async function exercise(browser, name, device, content) {
     assert.deepEqual(fixture.catalog.map(row=>row.added),[true,false,false,false]);
     assert.deepEqual(fixture.state,{liked:true,following:true}); assert.deepEqual(errors,[]);
     assert.deepEqual(forbidden,[]); assert.deepEqual(failures,[]); assert.equal(context.pages().length,1);
+    const times=await pushedWrites(page,fixture,{click,press,box,lamp,membership});
+    console.log(name+' '+(mobile?'touch':'desktop')+' click-to-confirm ms (parked polling, blocked read): '+JSON.stringify(times));
+    assert.deepEqual(forbidden,[]);assert.deepEqual(failures,[]);assert.deepEqual(errors,[]);
     console.log(name+' '+(mobile?'touch':'desktop')+': saved owner gallery, ordered covers, batch add/remove, partial retry, fresh page lamps, like and follow restoration, zero note.com requests.');
   } catch(error) {
     console.error('Failed requests:',failures,'forbidden:',forbidden,'writes:',fixture.writes.map(req=>req.action));

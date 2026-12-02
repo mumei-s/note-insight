@@ -8,14 +8,17 @@ const article='n1234abcde567', magazines=['m000000000001','m000000000002','m0000
 function fixture(t,options={}) {
   const timers=new Map(), posts=[], actions=[], queue=[...(options.jobs || [])]; let seq=0;
   const window=new EventTarget(),document=new EventTarget();document.visibilityState='visible';
-  const realm=vm.createContext({window,document,Promise,Map,Set,Date:options.clock || Date,
+  const realm=vm.createContext({window,document,Promise,Map,Set,Date:options.clock || Date,InsightOwnerWake:options.wake,
     setTimeout(fn,ms){timers.set(++seq,{fn,ms});return seq;},clearTimeout(id){timers.delete(id);},
     setInterval(){return ++seq;},clearInterval(){}});
   vm.runInContext(script,realm);
   const api={async token(){return 'scoped-private-device';},async ready(){},
     async rpc(key,b) {
       assert.equal(key,'scoped-private-device'); posts.push(structuredClone(b));
-      if (b.op==='claim') return {ok:true,job:queue.shift() || null};
+      if (b.op==='claim') {
+        const index=b.writesOnly?queue.findIndex(j=>j&&['like','unlike','add','remove','follow','unfollow','magazine-batch'].includes(j.request.action)):0;
+        return {ok:true,job:(index<0?null:queue.splice(index,1)[0]) || null,wake:options.config};
+      }
       if (options.failRenew && b.op==='renew') throw Object.assign(Error('lease lost'),{status:409});
       return {ok:true};
     },
@@ -32,7 +35,7 @@ function fixture(t,options={}) {
     timers.delete(first[0]);first[1].fn();
     for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));
   }
-  return {step,posts,actions,engine};
+  return {step,posts,actions,engine,nextDelay:()=>timers.values().next().value?.ms};
 }
 function job(request){return {id:'job',lease:'lease',request};}
 test('device commits each absolute magazine selection only with a live lease and returns partial verification',async t=>{
@@ -50,6 +53,43 @@ test('worker rejects unconfirmed follow before calling note and never finishes a
   assert.equal(h.actions.some(r=>r.action==='follow'),false);
   assert.equal(h.posts.filter(r=>r.op==='finish').length,1);
   assert.match(h.posts.find(r=>r.op==='finish').error,/確認/);
+});
+
+test('an advisory wake claims promptly and a slow batch does not hold up an independent like',async t=>{
+  let resume,wake,stops=0;
+  const config={topic:'fixture',apiKey:'fixture'}, received=[], completed=[];
+  const held=new Promise(resolve=>{resume=resolve;});
+  const h=fixture(t,{config,wake:{listen(kind,callback){assert.equal(kind,'queued');wake=callback;
+      return {update(v){received.push(v.topic);},stop(){stops++;}};}},
+    jobs:[null,{id:'batch',lease:'one',request:{action:'magazine-batch',article,changes:[{magazine:magazines[0],added:true}]}},
+      {id:'like',lease:'two',request:{action:'like',article}}],
+    api:{batchMagazines:true,prefetch:false,completed:id=>completed.push(id),async act(q,current,authorize){
+      if(q.action==='magazine-batch')await held;
+      await current();await authorize();return q.action==='like'?{already:false}:{changes:q.changes.map(c=>({...c,verified:true}))};
+    }}});
+  await h.step();assert.ok(h.nextDelay()>1000);wake();assert.equal(h.nextDelay(),20);
+  await h.step();await h.step();
+  assert.deepEqual(completed,['like']);
+  assert.equal(h.posts.filter(p=>p.op==='claim').at(-1).writesOnly,true);
+  resume();await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(completed,['like','batch']);
+  assert.ok(received.length>0);h.engine.stop();assert.equal(stops,1);
+});
+
+test('a passive read leaves the second claim exclusively for a click',async t=>{
+  let resume;
+  const held=new Promise(resolve=>{resume=resolve;}), seen=[];
+  const h=fixture(t,{jobs:[{id:'read',lease:'one',request:{action:'articles',creator:'ss_yr',page:1}},
+    {id:'further-read',lease:'two',request:{action:'status',articles:[article]}},{id:'click',lease:'three',request:{action:'like',article}}],
+    api:{prefetch:false,async act(q,current,authorize){seen.push(q.action);
+      if(q.action==='articles') {await held;return {articles:[],hasMore:false};}
+      if(q.action==='like'){await current();await authorize();return {already:false};}
+      return {states:[]};
+    }}});
+  await h.step();h.engine.wake();await h.step();await h.step();
+  assert.deepEqual(seen,['articles','like']);
+  assert.deepEqual(h.posts.filter(p=>p.op==='claim').map(c=>!!c.writesOnly),[false,true,true]);
+  resume();await new Promise(resolve=>setImmediate(resolve));await h.step();
+  assert.deepEqual(seen,['articles','like','status']);
 });
 test('prefetch preserves sparse pages, stops repeated empties, and silently hydrates all fields',async t=>{
   const h=fixture(t,{read(r){return r.action==='articles'?{articles:r.page===2?[{key:article,title:'本人の記事'}]:[],hasMore:true}:r.action==='status'?{states:[]}:{magazines:[]};}});
@@ -116,4 +156,6 @@ test('installing the extension in a cloud controller never probes note without p
   assert.equal(posts.filter(b=>b.op==='claim').length,1);
   values.set(heart,Date.now());await step();
   assert.equal(posts.filter(b=>b.op==='claim').length,1,'yield immediately to an active first-party device even when ready is cached');
+  values.set(heart,{at:Date.now(),visible:false,tab:'hidden'});await step();
+  assert.equal(posts.filter(b=>b.op==='claim').length,2,'a hidden note tab permits a paired INSIGHT tab to claim');
 });

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         無名S note INSIGHT 本人通知 V3
 // @namespace    https://github.com/mumei-s/note-insight/notification-v3
-// @version      3.6.75
-// @description  本人通知V3.6.75。運営者用の記事・マガジン操作を同梱。
+// @version      3.6.76
+// @description  本人通知V3.6.76。運営者用の記事・マガジン操作を同梱。
 // @match        https://note.com/*
 // @match        https://mumei-s.github.io/note-insight/*
 // @run-at       document-start
@@ -39,8 +39,9 @@
 // @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-social-compare-v1.js?v=109
 // @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/insight-owner-handoff-v1.js?v=140
 // @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/insight-owner-session-v1.js?v=120
-// @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/insight-owner-device-v1.js?v=101
-// @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/insight-owner-actions-runtime-v2.js?v=151
+// @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/insight-owner-wake-v1.js?v=100
+// @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/insight-owner-device-v1.js?v=102
+// @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/insight-owner-actions-runtime-v2.js?v=152
 // @updateURL    https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-notification-v3.user.js
 // @downloadURL  https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-notification-v3.user.js
 // ==/UserScript==
@@ -49,7 +50,7 @@ globalThis.InsightOwnerActions?.install("notification");
 
 (function(){
 'use strict';
-const VERSION='3.6.75',TOOL_KEY='mumei-notification-tool-version',RUNTIME_KEY='mumei-notification-v3-loader',ACTIVE_GM_KEY='mumei-notification-active-runtime-version-v1';
+const VERSION='3.6.76',TOOL_KEY='mumei-notification-tool-version',RUNTIME_KEY='mumei-notification-v3-loader',ACTIVE_GM_KEY='mumei-notification-active-runtime-version-v1';
 const modern=()=>(typeof GM!=='undefined'&&Boolean(GM));
 async function setActive(v){try{if(modern()&&typeof GM.setValue==='function')return await GM.setValue(ACTIVE_GM_KEY,String(v||''));if(typeof GM_setValue==='function')return GM_setValue(ACTIVE_GM_KEY,String(v||''))}catch{}}
 function liveManager(){try{const info=typeof GM_info!=='undefined'?GM_info:typeof GM!=='undefined'?GM?.info:null,name=String(info?.scriptHandler||'').toLowerCase();return ['Userscripts','Tampermonkey','Violentmonkey','Greasemonkey','Stay'].find(value=>value.toLowerCase()===name)||''}catch{return''}}

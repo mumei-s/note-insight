@@ -1,3 +1,4 @@
+import { loadOwnerWake } from "./owner-note-wake";
 // Keep an already installed 3.6.73 collector useful when the INSIGHT website
 // updates ahead of the owner's extension. Its note session stays in that browser.
 type Fields = Record<string, unknown>;
@@ -23,7 +24,7 @@ function loadEngine(): Promise<Engine> {
   if (!loading) {
     loading = new Promise<Engine>((resolve, reject) => {
       const script = document.createElement("script");
-      script.src = new URL("./insight-owner-device-v1.js?v=101", document.baseURI).href;
+      script.src = new URL("./insight-owner-device-v1.js?v=102", document.baseURI).href;
       script.onload = () => host.InsightOwnerDevice ? resolve(host.InsightOwnerDevice) : reject(new Error("端末連携を読み込めませんでした。"));
       script.onerror = () => { script.remove(); reject(new Error("端末連携を読み込めませんでした。")); };
       document.head.append(script);
@@ -80,6 +81,7 @@ export function startLegacyOwnerDevice(token: string, current: (token: string) =
     if (worker || starting) return;
     starting=true;
     try {
+      void loadOwnerWake().catch(() => {});
       const engine = await loadEngine();
       check();
       worker=engine.start({

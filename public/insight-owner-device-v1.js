@@ -9,6 +9,9 @@
     let stopped = false, timer = 0, busy = false, warming = false, warmedAt = 0;
     let lastReady = 0, warmIdentity = '', wakeAgain = false, idle = 0, unlock, seeking = false, leader = false;
     const pendingReads = new Map(), recentReads = new Map(), retries = new Map(), pages = new Map();
+    const activeJobs = new Map();
+    let signal, signalToken, retryAt = 0;
+    function disconnect() { signal?.stop(); signal = undefined; signalToken = undefined; }
     const closed = () => { if (stopped) throw new Error('同期を終了しました。'); };
     const keyOf = r => r.action + ':' + (r.creator || '') + ':' + (r.page || '') + ':' +
       (r.article || '') + ':' + (r.articles || []).join(',');
@@ -95,25 +98,28 @@
       }
     }
     function refreshAfter(request) {
-      if (request.article) {
-        enqueue({action:'status',articles:[request.article]},true);
-        if (['add','remove','magazine-batch'].includes(request.action)) enqueue({action:'magazines',article:request.article},true);
-      } else if (request.creator) enqueue({action:'status',creator:request.creator},true);
+      if (['add','remove','magazine-batch'].includes(request.action)) enqueue({action:'magazines',article:request.article},true);
+      else if (request.article) enqueue({action:'status',articles:[request.article]},true);
+      else if (request.creator) enqueue({action:'status',creator:request.creator},true);
     }
     async function work(token, job) {
       const {id,lease,request} = job;
       const claim = {id,lease};
       let touched = Date.now(), active = true, lost = false, renewing;
+      function lostLease() {
+        lost = true;
+        if (activeJobs.get(id) === lease) { activeJobs.delete(id); wake(); }
+      }
       async function current() {
         closed();
-        if (!active || lost || token !== await ownerToken()) throw new Error('連携端末の接続が変わりました。');
+        if (!active || lost || activeJobs.get(id)!==lease || token !== await ownerToken()) throw new Error('連携端末の接続が変わりました。');
         if (Date.now()-touched >= 20000) await renew();
       }
       async function renew() {
         if (!active || lost || stopped) throw new Error('同期を終了しました。');
         if (!renewing) renewing = Promise.resolve(api.rpc(token,{op:'renew',...claim}))
           .then(() => { touched = Date.now(); })
-          .catch(error => { lost = true; throw error; }).finally(() => { renewing = null; });
+          .catch(error => { lostLease(); throw error; }).finally(() => { renewing = null; });
         return renewing;
       }
       async function authorize() { await current(); await renew(); }
@@ -124,7 +130,7 @@
         if (['follow','unfollow'].includes(request.action) && request.confirmed !== true) throw new Error('フォロー操作の確認が必要です。');
         await current();
         let result;
-        if (request.action === 'magazine-batch') {
+        if (request.action === 'magazine-batch' && !api.batchMagazines) {
           const {article,changes} = request;
           if (!articleKey.test(article) || !Array.isArray(changes) || !changes.length ||
               changes.some(c => !magazineKey.test(c?.magazine) || typeof c.added !== 'boolean') ||
@@ -145,7 +151,9 @@
           result = await api.act(request,current,authorize);
         }
         await current();
-        await api.rpc(token,{op:'finish',...claim,result,observedAt:seenAt});
+        try { await api.rpc(token,{op:'finish',...claim,result,observedAt:seenAt}); }
+        catch (error) { if (error?.status===409) lostLease(); throw error; }
+        if (writes.has(request.action)) api.completed?.(id);
         if (reads.has(request.action)) {
           // The server has committed the read atomically with finish. Articles also start prefetching related rows.
           if (request.action === 'articles') await observe(request,result,seenAt,token,true);
@@ -154,9 +162,12 @@
         if (!active || stopped || lost) return;
         if (error?.code === 'NOTE_FIRST_PARTY_REQUIRED' || error?.code === 'NOTE_ACCOUNT_CHANGED') {
           lastReady = 0;
+          retryAt = Date.now()+15000;
           await api.rpc(token,{op:'release',...claim});
+          api.released?.(id);
         } else {
           await api.rpc(token,{op:'finish',...claim,error:String(error?.message || '操作結果を確認できません。').slice(0,250)});
+          if (writes.has(request.action)) api.completed?.(id);
         }
       } finally { active = false; clearInterval(heartbeat); }
     }
@@ -209,21 +220,33 @@
       if (busy || stopped) return;
       busy = true; let delay = 6500;
       try {
+        if (activeJobs.size >= 2 || Date.now()<retryAt) { delay=Math.max(1000,retryAt-Date.now()); return; }
         const token = await ownerToken();
+        if (signalToken && signalToken !== token) disconnect();
         await api.admit?.();
         await ready();
         if (api.prefetch !== false) await loadCheckpoint(token);
         closed();
-        const {job} = await api.rpc(token,{op:'claim'});
-        if (job) { idle=0; await work(token,job); delay = 120; }
+        const {job,wake:config} = await api.rpc(token,{op:'claim',...(activeJobs.size?{writesOnly:true}:{})});
+        if (config) {
+          if (!signal) { signal=globalThis.InsightOwnerWake?.listen('queued',wake); signalToken=token; }
+          signal?.update(config);
+        }
+        if (job && activeJobs.get(job.id)!==job.lease) {
+          idle=0; activeJobs.set(job.id,job.lease);
+          void work(token,job).catch(()=>{}).finally(()=>{
+            if (activeJobs.get(job.id)===job.lease) { activeJobs.delete(job.id); wake(); }
+          });
+          delay=120;
+        }
         else {
           idle++;
-          void warm(token).catch(()=>{});
+          if (!activeJobs.size) void warm(token).catch(()=>{});
           delay = document.visibilityState === 'hidden' ? Math.min(18000,5000+1000*idle) : Math.min(9500,1800+450*idle);
         }
       } catch (error) {
         if (error?.status === 401 && typeof api.onUnauthorized === 'function') await Promise.resolve(api.onUnauthorized()).catch(()=>{});
-        unlock?.();
+        disconnect(); unlock?.();
         lastReady = 0; delay = 15000;
       } finally {
         busy = false;
@@ -231,14 +254,16 @@
         later(delay);
       }
     }
-    function wake() { idle=0; if (busy) wakeAgain = true; else later(20); }
-    function suspend() { unlock?.(); clearTimeout(timer); }
+    function wake() { if(stopped)return; idle=0; if (busy) wakeAgain = true; else later(Math.max(20,retryAt-Date.now())); }
+    function suspend() { disconnect(); unlock?.(); clearTimeout(timer); }
     function stop() {
       stopped = true; suspend();
       window.removeEventListener('online',wake); window.removeEventListener('pageshow',wake);
       window.removeEventListener('pagehide',suspend); document.removeEventListener('freeze',suspend); document.removeEventListener('resume',wake);
+      window.removeEventListener('focus',wake); document.removeEventListener('visibilitychange',wake);
     }
     window.addEventListener('online',wake); window.addEventListener('pageshow',wake); window.addEventListener('pagehide',suspend);
+    window.addEventListener('focus',wake); document.addEventListener('visibilitychange',wake);
     document.addEventListener('freeze',suspend); document.addEventListener('resume',wake); later(80);
     return {wake,stop,observe,deferMagazines};
   }
@@ -246,11 +271,15 @@
     const gm = typeof GM !== 'undefined' ? GM : {};
     const get = gm.getValue?.bind(gm) || (typeof GM_getValue === 'function' && GM_getValue);
     const set = gm.setValue?.bind(gm) || (typeof GM_setValue === 'function' && GM_setValue);
+    const listen = gm.addValueChangeListener?.bind(gm) || (typeof GM_addValueChangeListener === 'function' && GM_addValueChangeListener);
+    const unlisten = gm.removeValueChangeListener?.bind(gm) || (typeof GM_removeValueChangeListener === 'function' && GM_removeValueChangeListener);
     const send = gm.xmlHttpRequest?.bind(gm) || (typeof GM_xmlhttpRequest === 'function' && GM_xmlhttpRequest);
     if (!get || !set || (!api.appPage && !send)) return;
     const endpoint = 'https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-owner-actions';
-    const slot = 'insight-owner-device-v1', presence = slot+':note-active';
-    let login = '', fingerprint = '', previous, stopped = false;
+    const slot = 'insight-owner-device-v1', presence = slot+':note-active', bus=slot+':signal';
+    const tabId = String(Math.random()).slice(2);
+    const jobId = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
+    let login = '', fingerprint = '', previous, stopped = false, verifiedHere = false;
     const sessionError = () => Object.assign(new Error('連携端末の本人確認を待っています。'),{code:'NOTE_ACCOUNT_CHANGED'});
     function response(status,data) {
       if (status < 200 || status >= 300 || !data?.ok)
@@ -304,7 +333,7 @@
     }
     async function admit() {
       if (!api.appPage) return;
-      const at = Number(await get(presence,0));
+      const marker = await get(presence,0), at = Number(marker?.at ?? marker);
       const witnessed = Number.isFinite(at) && at > 0 && at <= Date.now()+2000;
       // A signed-in INSIGHT or a freshly installed extension alone is a controller.
       // Both pieces of evidence live in this installation's private manager store.
@@ -313,21 +342,57 @@
         if (typeof paired !== 'string' || !paired.trim()) throw sessionError();
       }
       // A fresh first-party heartbeat wins immediately, even while ready() is cached.
-      if (witnessed && at > Date.now()-65000) throw sessionError();
+      if (witnessed && marker?.visible !== false && at > Date.now()-65000) throw sessionError();
+    }
+    async function presenceChanged(visible) {
+      if (api.appPage || !verifiedHere) return;
+      if (!visible) {
+        const marker=await get(presence,null);
+        if (marker?.visible && marker.tab!==tabId && marker.at>Date.now()-65000) return;
+      }
+      await set(presence,{at:Date.now(),visible,tab:tabId});
     }
     async function ready() {
       await api.checkNoteAccount();
-      if (!api.appPage) await set(presence,Date.now());
+      verifiedHere=true;
+      await presenceChanged(document.visibilityState!=='hidden');
     }
-    const engine = start({token,rpc,admit,ready,async act(request,current,authorize) {
+    const emit = (type,id) => { void Promise.resolve(set(bus,{type,id,at:Date.now()})).catch(()=>{}); };
+    const announce = id => document.dispatchEvent(new CustomEvent('insight-owner-job-updated',{detail:JSON.stringify({id})}));
+    const engine = start({token,rpc,admit,ready,batchMagazines:api.batchMagazines,completed(id) {
+      if (api.appPage) announce(id);
+      emit('done',id);
+    },released(id) { emit('ready',id); },async act(request,current,authorize) {
       await admit();
       return api.act(request,current,async()=>{await admit();await authorize();});
     },statusPublishesMagazines:true,
       loadCheckpoint:()=>get(slot+':progress',null),saveCheckpoint:value=>set(slot+':progress',value),async onUnauthorized() {
       if ((await get(slot,null))?.workerToken === previous) await set(slot,null);
     }});
+    function jobReady(event) {
+      let id; try { id=JSON.parse(event.detail).id; } catch { return; }
+      if (!jobId.test(id)) return;
+      emit('ready',id); engine.wake();
+    }
+    const visible = () => { void presenceChanged(document.visibilityState!=='hidden').catch(()=>{}); };
+    const inactive = () => { void presenceChanged(false).catch(()=>{}); };
+    if (api.appPage) document.addEventListener('insight-owner-job-ready',jobReady);
+    else {
+      document.addEventListener('visibilitychange',visible);
+      window.addEventListener('pagehide',inactive); document.addEventListener('freeze',inactive);
+    }
+    const listener = listen && listen(bus,(_key,_old,value,remote)=>{
+      if (!remote || !jobId.test(value?.id)) return;
+      if (value.type==='ready') engine.wake();
+      else if (value.type==='done' && api.appPage) announce(value.id);
+    });
     // BFCache suspends timers. The resumed tab can reacquire a fresh lease normally.
-    window.addEventListener('pagehide',event=>{ if (!event.persisted) { stopped = true; engine.stop(); } });
+    window.addEventListener('pagehide',event=>{ if (!event.persisted) {
+      stopped = true; engine.stop(); document.removeEventListener('insight-owner-job-ready',jobReady);
+      document.removeEventListener('visibilitychange',visible); document.removeEventListener('freeze',inactive);
+      window.removeEventListener('pagehide',inactive);
+      if (listener != null && unlisten) void Promise.resolve(listener).then(id=>unlisten(id)).catch(()=>{});
+    } });
     if (api.appPage) {
       const mark = () => document.documentElement?.setAttribute('data-insight-owner-device','1');
       if (document.documentElement) mark(); else document.addEventListener('DOMContentLoaded',mark,{once:true});

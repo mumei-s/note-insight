@@ -276,7 +276,7 @@ test('messages from other origins or windows cannot initiate requests', async ()
 
 test('installation detection has no session or article side effects', async () => {
   const h = harness({state: {member: '', noteUser: ''}});
-  assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.5.1'});
+  assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.5.2'});
   assert.equal(h.sessionChecks(), 0);
   assert.deepEqual(h.calls, []);
 });
@@ -323,7 +323,7 @@ test('creator and article actions accept the alternative note response envelopes
 test('query and hash member routes load the bridge, unrelated Pages documents do not', async () => {
   for (const path of ['', '?tab=insight', '#member', 'index.html?tab=insight#member']) {
     const h = harness({path});
-    assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.5.1'});
+    assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.5.2'});
   }
   for (const path of ['boost-app/', 'notification-connection.html', '/another-project/']) {
     assert.equal(harness({path}).listeners.length, 0);
@@ -609,7 +609,7 @@ test('document JSON wire handles sandbox message isolation and enforces the same
     doc.dispatchEvent(new CustomEvent(prefix+'-request',{detail}));
   }
   assert.equal(h.calls.length,0);
-  assert.equal((await request('probe')).result.version,'1.5.1');
+  assert.equal((await request('probe')).result.version,'1.5.2');
   assert.equal(h.sessionChecks(),0);
   assert.deepEqual((await request('like',{article})).result,{already:false});
   assert.equal(h.writes().length,1);
@@ -692,6 +692,43 @@ test('a device retries only the missing article pickers and keeps a successfully
   assert.ok(Number.isFinite(Date.parse(deferred[0].observedAt)));
   assert.deepEqual(deferred[1],{article:keys[2]});
   assert.deepEqual(h.writes(),[]);
+});
+
+test('paired device verifies an entire magazine batch with a shared preflight and readback',async()=>{
+  const keys=[magazine,'m000000000002','m000000000003'], inside=new Set([keys[1]]), calls=[];
+  let device;
+  harness({path:'https://note.com/notifications',document:{cookie:''},device:{install(api){device=api;return {};}},
+    async nativeFetch(address,options){
+      const path=new URL(address).pathname;
+      calls.push([options.method,path]);
+      if(path.endsWith('/current_user')) return Response.json({data:{user:{urlname:'ss_yr'}}});
+      if(path.endsWith('/add_to_magazines'))return Response.json({data:{magazines:keys.map(key=>({key,name:key})),
+        available_magazine_keys:keys,added_magazine_keys:[...inside]}});
+      const key=keys.find(k=>path.startsWith('/api/v3/magazines/'+k+'/notes'));
+      assert.ok(key);
+      if(options.method==='POST')inside.add(key);else if(options.method==='DELETE')inside.delete(key);else assert.fail();
+      return Response.json({data:{}});
+    }});
+  const changes=keys.map((magazine,i)=>({magazine,added:i!==1}));
+  let authorized=0;
+  const result=await device.act({action:'magazine-batch',article,changes},()=>{},()=>{authorized++;});
+  assert.equal(authorized,3);
+  assert.deepEqual(structuredClone(result),{added:true,changes:changes.map(c=>({...c,verified:true}))});
+  assert.equal(calls.filter(([,p])=>p.endsWith('/add_to_magazines')).length,2);
+  assert.deepEqual(calls.filter(([m])=>m!=='GET').map(([m])=>m),['POST','DELETE','POST']);
+});
+
+test('only an exact liked-state receipt from note can skip a separate verification read',async()=>{
+  for(const key of [article,'n000000000002']){
+    const h=harness({envelope(url,data,state){
+      if (url.pathname.endsWith('/lookup')) return {data:[{key:article,is_liked:state.liked}]};
+      if (url.pathname.endsWith('/likes')) return {data:{note_key:key,is_liked:true}};
+      return {data};
+    }});
+    assert.deepEqual((await h.run('like',{article})).result,{already:false});
+    assert.equal(h.calls.filter(r=>r.path.endsWith('/lookup')).length,key===article?1:2);
+    assert.equal(h.writes().length,1);
+  }
 });
 
 test('owned magazine source order survives mixed editable groups and canonical magazine links',async()=>{

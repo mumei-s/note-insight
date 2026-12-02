@@ -1,6 +1,6 @@
 import { startLegacyOwnerDevice } from "./owner-note-legacy-device";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { readSavedInsightView } from "./insight-saved-view";
+import { readSavedInsightView, writeSavedInsightView } from "./insight-saved-view";
 import { fetchInsightResource } from "./insight-view-lifecycle";
 import { ownerNoteTransport, listenOwnerReply, sendOwnerEnvelope, type OwnerNoteWire } from "./owner-note-handoff";
 import { callOwnerRelay, readOwnerSnapshot, readOwnerArchive, requestOwnerRefresh, OwnerRelayProblem, pendingOwnerRequests, observeOwnerQueue, ownerSyncEvent, type OwnerSyncDetail, type OwnerMagazineChange } from "./owner-note-remote";
@@ -317,8 +317,9 @@ function FollowControl({ creator, name, token, status }: { creator: string; name
 }
 
 type SavedMagazine = Record<string,unknown> & { key?: string; magazineKey?: string; magazine_key?: string; url?: string; title?: string; relation?: string; meNoteId?: string; owner?: {urlname?: string}; members?: {urlname?: string}[] };
-function magazineChoices(rows: unknown, article: string): Choice[] {
-  const choices = new Map<string,Choice>();
+type CatalogChoice = Choice & { recentKeys?:string[] };
+function magazineChoices(rows: unknown): CatalogChoice[] {
+  const choices = new Map<string,CatalogChoice>();
   if (!Array.isArray(rows)) return [];
   for (const row of rows as SavedMagazine[]) {
     if (!row || row.meNoteId && row.meNoteId !== "ss_yr") continue;
@@ -327,16 +328,16 @@ function magazineChoices(rows: unknown, article: string): Choice[] {
     if (!related) continue;
     const key = row.key || row.magazineKey || row.magazine_key || noteUrl(String(row.url))?.pathname.match(/\/m\/(m[0-9a-f]{12})\/?$/i)?.[1];
     if (key && /^m[0-9a-f]{12}$/i.test(key)) {
-      const included = Array.isArray(row.recentArticles) && row.recentArticles.some(entry =>
-        entry && (entry.key === article || targetFor({article:entry.url}).key === article));
+      const recentKeys = Array.isArray(row.recentArticles) ? row.recentArticles.map(entry =>
+        entry?.key || targetFor({article:entry?.url}).key).filter(key => keyPattern.test(key)) : [];
       choices.set(key, {key, title:row.title || key, thumbnail:coverOf(row,true),
-        owned:row.relation === "owner" || row.owner?.urlname === "ss_yr", ...(included ? {added:true} : {})});
+        owned:row.relation === "owner" || row.owner?.urlname === "ss_yr", ...(recentKeys.length ? {recentKeys} : {})});
     }
   }
   return [...choices.values()];
 }
 
-async function readOwnerMagazines(article: string, token: string, signal: AbortSignal): Promise<Choice[]> {
+async function readOwnerMagazines(token:string, signal:AbortSignal):Promise<CatalogChoice[]> {
   const response = await fetchInsightResource("https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-member-history", {
     method:"POST", headers:{"Content-Type":"application/json","X-Insight-Token":token},
     body:JSON.stringify({action:"magazines"}), cache:"no-store", signal
@@ -345,7 +346,49 @@ async function readOwnerMagazines(article: string, token: string, signal: AbortS
   if (!response.ok) throw new Error("保存済みマガジンの一覧を取得できませんでした。");
   const data = await response.json();
   if (data.ok !== true || !Array.isArray(data.rows)) throw new Error("保存済みマガジンの一覧を確認できませんでした。");
-  return magazineChoices(data.rows,article);
+  return magazineChoices(data.rows);
+}
+
+type PickerCache = {token:string; catalog:CatalogChoice[]; checkedAt:number; loading?:Promise<void>; articles:Map<string,Choice[]>};
+let pickerCache:PickerCache | undefined;
+function ownerPickerCache(token:string): PickerCache {
+  if (pickerCache?.token === token) return pickerCache;
+  const scope={account:"ss_yr",token};
+  const copy=readSavedInsightView<CatalogChoice[]>("owner-picker-catalog",scope);
+  const last=readSavedInsightView<{article:string; rows:Choice[]}>("owner-picker-last-article",scope)?.value;
+  const catalog=Array.isArray(copy?.value) ? copy.value :
+    magazineChoices(readSavedInsightView<{rows?:SavedMagazine[]}>("magazines-last",scope)?.value?.rows);
+  pickerCache={token,catalog,checkedAt:0,articles:new Map()};
+  if (last && keyPattern.test(last.article) && Array.isArray(last.rows)) pickerCache.articles.set(last.article,last.rows);
+  return pickerCache;
+}
+function savePickerRows(cache:PickerCache,article:string,rows:Choice[]) {
+  if (!sameLogin(cache.token)) return;
+  cache.articles.delete(article);
+  cache.articles.set(article,rows);
+  if (cache.articles.size>48) cache.articles.delete(cache.articles.keys().next().value!);
+  writeSavedInsightView("owner-picker-last-article",{account:"ss_yr",token:cache.token},{article,rows});
+}
+function primeCatalog(cache:PickerCache) {
+  if (cache.loading) return cache.loading;
+  if (cache.checkedAt>Date.now()-60000) return Promise.resolve();
+  const signal=new AbortController().signal;
+  cache.loading=(async()=>{
+    let rows:CatalogChoice[] | undefined;
+    try {
+      const snapshot=await readOwnerSnapshot("catalog",{},cache.token,signal);
+      if (Array.isArray(snapshot?.magazines)) rows=snapshot.magazines.map(({added:_,...magazine})=>magazine);
+    } catch(error) {
+      if (!sameLogin(cache.token) || error instanceof OwnerRelayProblem && error.code==="AUTH") return;
+    }
+    if (!sameLogin(cache.token)) return;
+    // Older linked devices published magazine history before a separate catalog existed.
+    rows ??= await readOwnerMagazines(cache.token,signal);
+    if (!sameLogin(cache.token)) return;
+    cache.catalog=rows;cache.checkedAt=Date.now();
+    writeSavedInsightView("owner-picker-catalog",{account:"ss_yr",token:cache.token},rows);
+  })().finally(()=>{cache.loading=undefined;});
+  return cache.loading;
 }
 
 function articleLink(row:Choice) {
@@ -385,7 +428,7 @@ function mergeMagazineChoices(live: Choice[] | null, saved: Choice[]) {
   const readable = new Map((live || []).map(m => [m.key,m]));
   const stored = new Map(saved.map(m => [m.key,m]));
   const source = live?.some(m => m.owned === true || m.relation === "owner") ? [...live,...saved] : [...saved,...(live || [])];
-  const keys = [...new Set(source.map(m => m.key))];
+  const keys = [...new Set(source.map(m => m.key))].filter(key => !live || readable.has(key));
   return keys.map(key => {
     const current = readable.get(key), prior = stored.get(key);
     return { ...prior, ...current, key, title:current?.title || prior?.title || key,
@@ -395,21 +438,20 @@ function mergeMagazineChoices(live: Choice[] | null, saved: Choice[]) {
   }).sort((a,b) => Number(b.owned === true) - Number(a.owned === true));
 }
 
-function ArticleCard({ row, token, status,onCoverError }: {row: Choice; token: string; status:StatusView; onCoverError?: () => void}) {
+function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError }: {row: Choice; token: string; status:StatusView;
+  cache:PickerCache;catalog:CatalogChoice[];catalogBusy:boolean;onCoverError?: () => void}) {
   const op = useOperation(token), listOp = useOperation(token);
-  const [choices, setChoices] = useState<Choice[] | null>(null), [catalog, setCatalog] = useState<Choice[]>([]);
+  const [choices, setChoices] = useState<Choice[] | null>(null);
   const [selected,setSelected] = useState<string[]>([]), [outcomes,setOutcomes] = useState<Record<string,MagazineOutcome>>({});
-  const [listOpen,setListOpen] = useState(false), [catalogBusy,setCatalogBusy] = useState(false);
+  const [listOpen,setListOpen] = useState(false);
   const [query,setQuery] = useState(""), [batchMessage,setBatchMessage] = useState("");
   const [confirm,setConfirm] = useState<"unlike"|"magazines"|null>(null);
   const [review,setReview] = useState<(MagazineChange & {title:string})[]>([]);
   const [likeNotice,setLikeNotice] = useState("");
   const [checkLike,setCheckLike] = useState(false);
   const confirmedWrites = useRef(new Map<string,{at:number;added:boolean}>());
-  const catalogRequest = useRef<AbortController | null>(null);
-  useEffect(() => () => catalogRequest.current?.abort(), [token]);
-
-  const visibleChoices = mergeMagazineChoices(choices,catalog);
+  const visibleChoices = listOpen || choices ? mergeMagazineChoices(choices,catalog.map(m=>
+    m.recentKeys?.includes(row.key) ? {...m,added:true} : m)) : [];
   const needle = query.trim().toLocaleLowerCase("ja");
   const shownChoices = visibleChoices.filter(m => !needle || m.title.toLocaleLowerCase("ja").includes(needle));
   const jobs = pendingOwnerRequests(token).filter(job => job.article === row.key);
@@ -423,8 +465,8 @@ function ArticleCard({ row, token, status,onCoverError }: {row: Choice; token: s
     remove.length ? (remove.length === 1 ? "このマガジンから外す" : remove.length+"件のマガジンから外す") :
     addCount > 1 ? addCount+"件のマガジンに追加" : "このマガジンに追加";
   const liked = status.articles[row.key]?.liked;
-  const added = visibleChoices.some(m => m.added === true) ? true : status.articles[row.key]?.added;
-  const likePending = jobs.some(job => job.action === "like" || job.action === "unlike");
+  const likeRequest = jobs.find(job => job.action === "like" || job.action === "unlike");
+  const likePending = !!likeRequest;
   const cover = imageUrl(row.thumbnail);
 
   function receiveList(data:Reply, requestedAt:number, fresh = false) {
@@ -434,16 +476,18 @@ function ArticleCard({ row, token, status,onCoverError }: {row: Choice; token: s
       return;
     }
     listOp.clearProblem();
+    const prior=cache.articles.get(row.key) || [];
+    const priorByKey=new Map(prior.map(m=>[m.key,m]));
     const current = data.magazines.map(m => {
       const confirmed = confirmedWrites.current.get(m.key);
-      return {...m,thumbnail:coverOf(m,true),added:confirmed && confirmed.at >= requestedAt ? confirmed.added : m.added};
+      const previous=priorByKey.get(m.key);
+      return {...m,thumbnail:coverOf(m,true),added:confirmed && confirmed.at >= requestedAt ? confirmed.added :
+        data.catalogOnly && typeof m.added !== "boolean" ? previous?.added : m.added};
     });
-    setChoices(previous => {
-      const present = new Set(current.map(m => m.key));
-      const retained = (previous || []).filter(m => !present.has(m.key) &&
-        (confirmedWrites.current.get(m.key)?.at ?? -1) >= requestedAt);
-      return [...current,...retained];
-    });
+    const present = new Set(current.map(m => m.key));
+    const retained = prior.filter(m => !present.has(m.key) && (confirmedWrites.current.get(m.key)?.at ?? -1) >= requestedAt);
+    const rows=[...current,...retained];
+    setChoices(rows);savePickerRows(cache,row.key,rows);
     if (current.some(m => m.added === true)) status.setArticle(row.key,{added:true});
     else if (typeof data.added === "boolean" && ![...confirmedWrites.current.values()].some(m => m.at >= requestedAt)) {
       status.setArticle(row.key,{added:data.added});
@@ -470,14 +514,8 @@ function ArticleCard({ row, token, status,onCoverError }: {row: Choice; token: s
     if (listOpen) { setListOpen(false); setSelected([]); setQuery(""); return; }
     setListOpen(true);
     if (choices || listOp.busy) return;
-    const copy = readSavedInsightView<{rows?: SavedMagazine[]}>("magazines-last",{account:"ss_yr",token});
-    const cached = magazineChoices(copy?.value?.rows,row.key);
-    if (cached.length) setCatalog(cached);
-    catalogRequest.current?.abort();
-    const read = new AbortController(); catalogRequest.current = read; setCatalogBusy(true);
-    void readOwnerMagazines(row.key,token,read.signal).then(rows => {
-      if (!read.signal.aborted && sameLogin(token) && rows.length) setCatalog(rows);
-    }).catch(() => {}).finally(() => { if (!read.signal.aborted) setCatalogBusy(false); });
+    const saved=cache.articles.get(row.key);
+    if (saved) setChoices(saved);
     refreshCatalog();
   }
   function finishBatch(changes:MagazineChange[], result:Reply, error?:string) {
@@ -501,11 +539,11 @@ function ArticleCard({ row, token, status,onCoverError }: {row: Choice; token: s
       return next;
     });
     if (verified.size) {
-      const updated = visibleChoices.map(m => verified.has(m.key) ? {...m,added:verified.get(m.key)} : m);
-      setChoices(updated);
+      const source=visibleChoices.length ? visibleChoices : cache.articles.get(row.key) || catalog;
+      const updated = source.map(m => verified.has(m.key) ? {...m,added:verified.get(m.key)} : m);
+      if (updated.length) {setChoices(updated);savePickerRows(cache,row.key,updated);}
       if (typeof result.added === "boolean") status.setArticle(row.key,{added:result.added});
       else if (updated.some(m => m.added === true)) status.setArticle(row.key,{added:true});
-      else status.refreshArticle(row.key,"added");
       setSelected(previous => previous.filter(key => !verified.has(key)));
     }
     const failed = Object.values(problems).filter(r => r.state === "failed").length;
@@ -568,13 +606,13 @@ function ArticleCard({ row, token, status,onCoverError }: {row: Choice; token: s
         title={liked===true?"スキを取り消す":stateHint(liked)} disabled={op.busy || likePending || checkLike}
         onClick={()=>{op.clearProblem();setListOpen(false); if(liked===true)setConfirm("unlike");else like("like");}}>
         <Lamp value={liked}/>{liked===true?"スキ済み":"スキ"}</button>
-      <button type="button" aria-expanded={listOpen} disabled={op.busy} aria-description={stateHint(added)} onClick={magazines}>
-        <Lamp value={added}/>{added===true?"マガジン追加済み":"マガジン追加"}</button>
+      <button type="button" aria-expanded={listOpen} onClick={magazines}>マガジン一覧</button>
     </div>
-    {likePending && <span className="insight-owner-message" role="status">スキの変更は反映待ちです。</span>}
+    {likeRequest && <span className="insight-owner-message" role="status">{likeRequest.acknowledged ?
+      "スキの変更は反映待ちです。" : op.busy ? "スキの変更を送信中…" : "スキの変更の受付を確認中…"}</span>}
     {likeNotice && <span className="insight-owner-message" role="status">{likeNotice}{checkLike && <button type="button"
       disabled={op.busy} onClick={()=>op.run(signal => requestOwnerRefresh("status",{articles:[row.key]},token,signal),receiveLikeState)}>状態を再確認</button>}</span>}
-    {listOpen && <fieldset className="insight-owner-magazines"><legend>追加先マガジン（複数選択）</legend>
+    {listOpen && <fieldset className="insight-owner-magazines"><legend>マガジン一覧（複数選択）</legend>
       {visibleChoices.length > 0 && <>
         {visibleChoices.length > 7 && <input type="search" className="insight-owner-magazine-search" value={query}
           aria-label="マガジン名で絞り込み" placeholder="マガジン名で絞り込み" onChange={event=>setQuery(event.target.value)} />}
@@ -585,6 +623,8 @@ function ArticleCard({ row, token, status,onCoverError }: {row: Choice; token: s
             {group.map(m => <label key={m.key} className="insight-owner-magazine-row"
               data-selected={selected.includes(m.key) || undefined} data-added={m.added === true || undefined}>
               <input type="checkbox" aria-label={m.title + (m.added === true ? "（追加済み）" : "")} value={m.key}
+                aria-description={pending(m.key) ? "反映待ち" : m.editable === false ? "閲覧のみ" :
+                  m.added === true ? "追加済み" : m.added === false ? "未追加" : "追加状況未確認"}
                 checked={selected.includes(m.key)} disabled={m.editable === false || op.busy || protectedKey(m.key)}
                 onChange={event => {
                   const checked = event.target.checked;
@@ -592,9 +632,9 @@ function ArticleCard({ row, token, status,onCoverError }: {row: Choice; token: s
                   setConfirm(null); setBatchMessage(""); op.clearProblem();
                 }} />
               <Cover kind="magazine" src={m.thumbnail}/>
-              <span className="insight-owner-magazine-title">{m.title}<small><Lamp value={m.added}/>{
-                pending(m.key) ? "反映待ち" : m.added === true ? "追加済み" : m.editable === false ? "閲覧のみ" :
-                m.added === false ? "未追加" : "追加状況未確認"}</small>
+              <span className="insight-owner-magazine-title">{m.title}
+                {m.added === true && <small className="insight-owner-magazine-badge">追加済み</small>}
+                {pending(m.key) && <small>反映待ち</small>}
                 {(outcomes[m.key]?.state === "failed" || outcomes[m.key]?.state === "unverified") && <small className="insight-owner-row-error">{outcomes[m.key].message}</small>}
               </span>
             </label>)}</div>;
@@ -647,6 +687,14 @@ function GalleryDialog({ item, close, children }: { item: Target; close: () => v
 }
 
 function Gallery({ item, token }: { item: Target; token: string }) {
+  const cache=ownerPickerCache(token);
+  const [catalog,setCatalog]=useState(cache.catalog),[catalogBusy,setCatalogBusy]=useState(!cache.checkedAt);
+  useEffect(()=>{
+    let active=true;
+    void primeCatalog(cache).then(()=>{if(active && sameLogin(token))setCatalog(cache.catalog);})
+      .catch(()=>{}).finally(()=>{if(active)setCatalogBusy(false);});
+    return ()=>{active=false;};
+  },[cache,token]);
   const source = useRef<"insight" | "tool" | "archive" | null>(null);
   const [rows, setRows] = useState<Choice[]>([]), [more, setMore] = useState(false), [page, setPage] = useState(0);
   const [covers, setCovers] = useState<Record<string,string>>({});
@@ -740,6 +788,7 @@ function Gallery({ item, token }: { item: Target; token: string }) {
     const first = imageUrl(row.thumbnail) || (row.key === item.key ? item.thumbnail : "");
     const src = first && first !== failedCovers[row.key] ? first : covers[row.key];
     return <ArticleCard key={row.key} row={{...row,thumbnail:src}} status={status} token={token}
+      cache={cache} catalog={catalog} catalogBusy={catalogBusy}
       onCoverError={first && src === first ? () => setFailedCovers(previous => previous[row.key] === first ? previous : {...previous,[row.key]:first}) : undefined} />;
   }
   const history: Choice = {key:item.key,author:item.articleAuthor,title:item.title || item.key,thumbnail:item.thumbnail};
