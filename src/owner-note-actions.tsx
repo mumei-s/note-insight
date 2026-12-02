@@ -9,13 +9,41 @@ import "./owner-note-actions.css";
 
 type Props = { creator?: string | unknown[] | null; article?: string | null; creatorName?: string | null; articleTitle?: string | null; articleThumbnail?: string | null; children?: ReactNode; fallbackHref?: string | null; className?: string };
 type Target = { creator: string; key: string; hasActor: boolean; name: string; title: string; thumbnail: string };
-type Choice = { key: string; title: string; added?: boolean; publishedAt?: number; thumbnail?: string };
+type Choice = { key: string; title: string; added?: boolean; editable?: boolean; publishedAt?: number; thumbnail?: string };
 const followFlag = "insight-owner-follow-enabled";
 const OwnerContext = createContext<((item: Target) => void) | null>(null);
 
 function imageUrl(value: unknown) {
+  if (value && typeof value === "object") {
+    const image = value as Record<string,unknown>;
+    value = [image.url, image.src, image.originalUrl, image.original_url].find(candidate => typeof candidate === "string" && candidate);
+  }
   if (typeof value !== "string") return "";
   try { const url = new URL(value); return url.protocol === "https:" && !url.username && !url.password ? url.href : ""; } catch { return ""; }
+}
+
+function coverOf(source: Record<string,unknown>, magazine = false) {
+  const fields = magazine
+    ? ["thumbnail","coverImageUrl","cover_image_url","cover_rectangle","cover_landscape_sp","cover_landscape","cover","cover_original"]
+    : ["thumbnail","eyecatch","eyecatchUrl","eyecatch_url","spEyecatch","sp_eyecatch","thumbnailExternalUrl","thumbnail_external_url","imageUrl","image_url","thumbnailUrl","thumbnail_url"];
+  for (const field of fields) {
+    const url = imageUrl(source[field]);
+    if (url) return url;
+  }
+  return "";
+}
+
+function Cover({src,kind,onFailure}: {src?: string; kind:"article"|"magazine"; onFailure?: () => void}) {
+  const [failed,setFailed] = useState("");
+  const size = kind === "magazine" ? 160 : 320;
+  let srcSet: string | undefined;
+  if (src?.startsWith("https://assets.st-note.com/production/uploads/images/") && !src.includes("?")) {
+    srcSet = [size, size * 2].map(width => src + "?width=" + width + "&fit=bounds&format=jpeg&quality=82 " + width + "w").join(", ");
+  }
+  return <span className={"insight-owner-cover insight-owner-cover-" + kind} aria-hidden="true">
+    {src && src !== failed ? <img src={src} srcSet={srcSet} sizes={srcSet ? kind === "magazine" ? "64px" : "144px" : undefined} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"
+      onError={() => { setFailed(src); onFailure?.(); }} /> : <i className="insight-owner-cover-symbol" />}
+  </span>;
 }
 
 function noteUrl(value: string) {
@@ -56,8 +84,8 @@ function sameLogin(token: string) {
 }
 
 type Transport = ReturnType<typeof ownerNoteTransport>;
-type Reply = { following?: boolean; states?: {key:string; liked?:boolean; added?:boolean}[]; magazine?:string; installed?: boolean; version?: string; verified?: boolean; pending?: boolean; magazineTitle?: string;  articles?: Choice[]; magazines?: Choice[]; hasMore?: boolean; already?: boolean };
-class BridgeProblem extends Error { constructor(message: string, readonly code: string, readonly transport?: Transport, readonly wire?:OwnerNoteWire) { super(message); } }
+type Reply = { added?:boolean; following?: boolean; states?: {key:string; liked?:boolean; added?:boolean}[]; magazine?:string; installed?: boolean; version?: string; verified?: boolean; pending?: boolean; magazineTitle?: string;  articles?: Choice[]; magazines?: Choice[]; hasMore?: boolean; already?: boolean };
+class BridgeProblem extends Error { constructor(message: string, readonly code: string, readonly transport?: Transport, readonly wire?:OwnerNoteWire, readonly minor?:number) { super(message); } }
 function request(action: string, args: object, signal: AbortSignal, transport: Transport, wire:OwnerNoteWire): Promise<Reply> {
   const prefix = transport === "notification" ? "insight-owner-bundled" : "insight-owner";
   return new Promise((resolve, reject) => {
@@ -106,7 +134,7 @@ async function readMemberArticles(creator: string, page: number, token: string, 
     const target = targetFor({ article: row.url });
     if (!target.key || target.creator !== creator || (row.key && row.key !== target.key && row.key !== row.url)) continue;
     const date = Date.parse(row.publishedAt || "");
-    articles.push({ key: target.key, title: String(row.title || target.key), thumbnail: imageUrl(row.thumbnail), publishedAt: Number.isFinite(date) ? date : undefined });
+    articles.push({ key: target.key, title: String(row.title || target.key), thumbnail: coverOf(row), publishedAt: Number.isFinite(date) ? date : undefined });
   }
   return { articles, hasMore: feed.hasNext === true };
 }
@@ -175,7 +203,7 @@ function probeChannel(transport:Transport, wire:OwnerNoteWire): Promise<Connecti
   channels.set(key,{doc:document,until:Date.now()+6000,probe});
   return probe;
 }
-async function findBridge(minimum:number):Promise<Connection> {
+async function findBridge(minimum:number, preferredMinor = 3):Promise<Connection> {
   const preferred = ownerNoteTransport();
   const transports:Transport[] = [preferred,preferred === "notification" ? "standalone" : "notification"];
   const probes = transports.flatMap(transport => (["dom","message"] as const).map(wire=>probeChannel(transport,wire)));
@@ -184,16 +212,21 @@ async function findBridge(minimum:number):Promise<Connection> {
     if (connection.minor < minimumMinor) throw new Error("この連携は未対応です。");
     return connection;
   }));
-  try { return await compatible(Math.max(3,minimum)); } catch {
-    if (minimum < 3) { try {return await compatible(minimum);} catch { /* Native target below. */ } }
+  try { return await compatible(Math.max(preferredMinor,minimum)); } catch {
+    if (minimum < preferredMinor) { try {return await compatible(minimum);} catch { /* Native target below. */ } }
     throw new BridgeProblem("noteで操作できます。","NATIVE");
   }
 }
 async function callInstalledTool(action: string, args: object, token: string, signal: AbortSignal) {
   const minimum = ["status","unlike","remove","unfollow"].includes(action) ? 3 : action === "articles" ? 0 : 2;
-  const {transport,wire} = await findBridge(minimum);
+  const readingMagazine = ["magazines","status","add","remove"].includes(action);
+  const {transport,wire,minor} = await findBridge(minimum,readingMagazine ? 4 : 3);
   if (!sameLogin(token) || signal.aborted) throw new Error("ログインを確認してください。");
-  return request(action, args, signal, transport,wire);
+  try { return await request(action, args, signal, transport,wire); }
+  catch (error) {
+    if (error instanceof BridgeProblem) throw new BridgeProblem(error.message,error.code,transport,wire,minor);
+    throw error;
+  }
 }
 function readStatus(args: {creator?:string; articles?:string[]}, token: string, signal: AbortSignal) {
   return callInstalledTool("status", args, token, signal);
@@ -282,7 +315,7 @@ function FollowControl({ creator, name, token, status, native }: { creator: stri
   {blocked && <a href={href} target="_blank" rel="noopener noreferrer">noteで状態を確認 ↗</a>}</div>;
 }
 
-type SavedMagazine = { key?: string; magazineKey?: string; magazine_key?: string; url?: string; title?: string; relation?: string; meNoteId?: string; owner?: {urlname?: string}; members?: {urlname?: string}[] };
+type SavedMagazine = Record<string,unknown> & { key?: string; magazineKey?: string; magazine_key?: string; url?: string; title?: string; relation?: string; meNoteId?: string; owner?: {urlname?: string}; members?: {urlname?: string}[] };
 function magazineChoices(rows: unknown): Choice[] {
   const choices = new Map<string,Choice>();
   if (!Array.isArray(rows)) return [];
@@ -292,7 +325,7 @@ function magazineChoices(rows: unknown): Choice[] {
       row.owner?.urlname === "ss_yr" || Array.isArray(row.members) && row.members.some(member => member?.urlname === "ss_yr");
     if (!related) continue;
     const key = row.key || row.magazineKey || row.magazine_key || noteUrl(String(row.url))?.pathname.match(/\/m\/(m[0-9a-f]{12})\/?$/i)?.[1];
-    if (key && /^m[0-9a-f]{12}$/i.test(key)) choices.set(key, {key, title:row.title || key});
+    if (key && /^m[0-9a-f]{12}$/i.test(key)) choices.set(key, {key, title:row.title || key, thumbnail:coverOf(row,true)});
   }
   return [...choices.values()];
 }
@@ -309,16 +342,22 @@ async function readOwnerMagazines(token: string, signal: AbortSignal): Promise<C
   return magazineChoices(data.rows);
 }
 
-function ArticleCard({ row, token, status, native }: {row: Choice; token: string; status:StatusView; native:boolean}) {
+function ArticleCard({ row, token, status, native,onCoverError }: {row: Choice; token: string; status:StatusView; native:boolean; onCoverError?: () => void}) {
   const op = useOperation(token), listOp = useOperation(token);
   const [choices, setChoices] = useState<Choice[] | null>(null), [selected, setSelected] = useState("");
   const [catalog, setCatalog] = useState<Choice[]>([]), [listOpen, setListOpen] = useState(false), [catalogBusy, setCatalogBusy] = useState(false);
-  const [confirm,setConfirm] = useState<"unlike"|"remove"|null>(null), [imgFailed,setImgFailed] = useState("");
-  const [action,setAction] = useState<Exclude<OwnerNoteRequest["action"],"follow"|"unfollow">>("like");
+  const [confirm,setConfirm] = useState<"unlike"|"remove"|null>(null);
+  const [query,setQuery] = useState("");
+  const firstParty = useRef<{transport?:Transport; wire?:OwnerNoteWire} | null>(null);
+  const [action,setAction] = useState<"like"|"unlike"|"magazines"|"remove">("like");
   const [uncertainLike,setUncertainLike] = useState(false), [uncertainMag,setUncertainMag] = useState("");
   const catalogRequest = useRef<AbortController | null>(null);
   useEffect(() => () => catalogRequest.current?.abort(), [token]);
-  const visibleChoices = choices ?? catalog;
+  const savedCovers = new Map(catalog.map(m => [m.key,m.thumbnail]));
+  const visibleChoices = choices?.map(m => ({...m,thumbnail:m.thumbnail || savedCovers.get(m.key)})) ?? catalog;
+  const needle = query.trim().toLocaleLowerCase("ja");
+  const shownChoices = visibleChoices.filter(m => !needle || m.title.toLocaleLowerCase("ja").includes(needle))
+    .sort((a,b) => Number(b.added === true) - Number(a.added === true));
   const choice = visibleChoices.find(m=>m.key===selected);
   const state = status.articles[row.key], liked = state?.liked, added = state?.added;
   const nativeAction = native || op.problem?.code==="NATIVE";
@@ -331,33 +370,35 @@ function ArticleCard({ row, token, status, native }: {row: Choice; token: string
     if (unverified(result)) {
       if (isLike) setUncertainLike(true);
       else {setUncertainMag(magazine||"*"); setChoices(null);}
-      status.refreshArticle(row.key); return;
+      status.refreshArticle(row.key,isLike ? "liked" : "added"); return;
     }
     if (isLike) {
       setUncertainLike(false); status.setArticle(row.key,{liked:kind==="like"}); return;
     }
-    const present = kind!=="remove";
+    const present = typeof result.added === "boolean" ? result.added : kind!=="remove";
     setUncertainMag("");
     if (magazine) {
       const updated=visibleChoices.map(m=>m.key===magazine?{...m,added:present}:m);
       setChoices(updated);
       if (present || updated.some(m=>m.added===true)) status.setArticle(row.key,{added:true});
-      else status.refreshArticle(row.key);
-    } else {setChoices(null);status.refreshArticle(row.key);}
+      else status.refreshArticle(row.key,"added");
+    } else {setChoices(null);status.refreshArticle(row.key,"added");}
     setSelected("");setListOpen(false);
   }
   function write(kind:"like"|"unlike"|"magazines"|"remove", handoff=false) {
     const isMagazine=kind==="magazines"||kind==="remove";
-    if (isMagazine && !handoff && (!choice || uncertainMag==="*" || uncertainMag===selected)) return;
+    if (isMagazine && (!choice || choice.editable === false || uncertainMag==="*" || uncertainMag===selected)) return;
+    const channel = op.problem || firstParty.current;
+    const useNoteTab = handoff || Boolean(isMagazine && firstParty.current);
     setAction(kind);
-    op.run(signal => handoff ? openOwnerNoteHandoff({action:kind, article:row.key, articleTitle:row.title,
-      ...(isMagazine && selected ? {magazine:selected} : {})}, token, signal,(op.problem||listOp.problem)?.transport,(op.problem||listOp.problem)?.wire) :
+    op.run(signal => useNoteTab ? openOwnerNoteHandoff({action:kind, article:row.key, articleTitle:row.title,
+      ...(isMagazine && selected ? {magazine:selected} : {})}, token, signal,channel?.transport,channel?.wire) :
       callInstalledTool(kind==="magazines"?"add":kind,{article:row.key,...(isMagazine?{magazine:selected}:{})},token,signal),
       result=>finish(kind,result));
   }
   function magazines() {
     op.clearProblem(); setConfirm(null);
-    if (listOpen) {setListOpen(false);setSelected("");return;}
+    if (listOpen) {setListOpen(false);setSelected("");setQuery("");return;}
     setListOpen(true);setAction("magazines");
     if (choices || listOp.busy) return;
     const copy = readSavedInsightView<{rows?: SavedMagazine[]}>("magazines-last",{account:"ss_yr",token});
@@ -369,21 +410,36 @@ function ArticleCard({ row, token, status, native }: {row: Choice; token: string
       if (!read.signal.aborted && sameLogin(token)) setCatalog(rows);
     }).catch(() => {}).finally(() => { if (!read.signal.aborted) setCatalogBusy(false); });
     if (native) return;
-    listOp.run(signal => callInstalledTool("magazines", {article:row.key}, token, signal), data => {
-      const live = data.magazines || [];
-      setChoices(live); setSelected(key => live.some(m => m.key === key) ? key : "");
-      if (live.some(m=>m.added===true)) status.setArticle(row.key,{added:true});
-      else if (live.length && live.every(m=>m.added===false)) status.setArticle(row.key,{added:false});
-      if (uncertainMag && live.some(m=>m.key===uncertainMag && typeof m.added==="boolean")) setUncertainMag("");
-    });
+    listOp.run(signal => callInstalledTool("magazines", {article:row.key}, token, signal), receiveList);
+  }
+  function receiveList(data:Reply) {
+    if (!Array.isArray(data.magazines)) return;
+    const live = data.magazines.map(m => ({...m,thumbnail:coverOf(m,true)}));
+    setChoices(live);
+    setSelected(key => live.some(m => m.key === key && m.editable !== false) ? key : "");
+    const anyAdded = live.some(m => m.added === true);
+    if (anyAdded || typeof data.added === "boolean") status.setArticle(row.key,{added:anyAdded || data.added === true});
+    if (uncertainMag && live.some(m => m.key === uncertainMag && typeof m.added === "boolean")) setUncertainMag("");
+  }
+  function openListOnNote() {
+    const error = listOp.problem;
+    if (!error) return;
+    if (error.minor !== undefined && error.minor < 4) {
+      op.run(signal => openOwnerNoteHandoff({action:"magazines",article:row.key,articleTitle:row.title},token,signal,error.transport,error.wire),
+        result => finish("magazines",result));
+      return;
+    }
+    const channel: Pick<BridgeProblem,"transport"|"wire"> = error;
+    listOp.run(signal => openOwnerNoteHandoff({action:"magazine-list",article:row.key,articleTitle:row.title},token,signal,channel.transport,channel.wire),
+      result => { firstParty.current = channel; receiveList(result); });
   }
   return <article className="insight-owner-article" data-owner-status-key={row.key}>
-    <div className="insight-owner-cover" aria-hidden="true">{cover && imgFailed !== cover
-      ? <img src={cover} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setImgFailed(cover)} /> : <span>note</span>}</div>
+    <Cover kind="article" src={cover} onFailure={onCoverError} />
     <div className="insight-owner-article-body">
       {row.publishedAt && <time dateTime={new Date(row.publishedAt).toISOString()}>{new Date(row.publishedAt).toLocaleDateString("ja-JP",{timeZone:"Asia/Tokyo"})}</time>}
       <a className="insight-owner-article-title" href={url} target="_blank" rel="noreferrer">{row.title}</a>
-      <div className="insight-owner-card-actions">
+    </div>
+    <div className="insight-owner-card-actions">
         {nativeAction && liked!==true ? <a href={url} target="_blank" rel="noopener noreferrer" aria-label="noteでスキ"><Lamp value={liked}/>スキ ↗</a> :
           <button type="button" aria-pressed={typeof liked==="boolean"?liked:"mixed"} aria-description={stateHint(liked)}
             title={liked===true?"スキを取り消す":stateHint(liked)} disabled={op.busy || uncertain}
@@ -391,14 +447,30 @@ function ArticleCard({ row, token, status, native }: {row: Choice; token: string
             <Lamp value={liked}/>{liked===true?"スキ済み":"スキ"}</button>}
         <button type="button" aria-expanded={listOpen} disabled={op.busy} aria-description={stateHint(added)} onClick={magazines}>
           <Lamp value={added}/>{added===true?"マガジン追加済み":"マガジン追加"}</button>
-      </div>
     </div>
     {listOpen && <fieldset className="insight-owner-magazines"><legend>追加先マガジン</legend>
-      {visibleChoices.length ? <><div>{visibleChoices.map(m => <label key={m.key}><input type="radio" name={"owner-mag-" + row.key}
-        checked={selected === m.key} disabled={op.busy || uncertainMag===m.key || uncertainMag==="*"} onChange={() => {setSelected(m.key);setConfirm(null);op.clearProblem();}} value={m.key} />
-        <span><Lamp value={m.added}/>{m.title}{m.added===true?"（追加済み）":""}</span></label>)}</div>
-        {!nativeAction && listOp.problem?.code!=="NATIVE" && <button type="button" disabled={!choice||op.busy||uncertainMag==="*"||uncertainMag===selected} onClick={()=>{
-            if(choice?.added===true)setConfirm("remove");else write("magazines");}}>{choice?.added===true?"このマガジンから外す":"このマガジンに追加"}</button>}</> :
+      {visibleChoices.length ? <>
+        {visibleChoices.length > 7 && <input type="search" className="insight-owner-magazine-search" value={query}
+          aria-label="マガジン名で絞り込み" placeholder="マガジン名で絞り込み" onChange={event=>{
+            const next = event.target.value;
+            setQuery(next);
+            if (choice && !choice.title.toLocaleLowerCase("ja").includes(next.trim().toLocaleLowerCase("ja"))) {
+              setSelected(""); setConfirm(null);
+            }
+          }} />}
+        <div className="insight-owner-magazine-list">{shownChoices.map(m => <label key={m.key} className="insight-owner-magazine-row"
+          data-selected={selected === m.key || undefined} data-added={m.added === true || undefined}>
+          <input type="radio" name={"owner-mag-" + row.key} aria-label={m.title + (m.added === true ? "（追加済み）" : "")}
+            checked={selected === m.key} disabled={m.editable===false || op.busy || uncertainMag===m.key || uncertainMag==="*"}
+            onChange={() => {setSelected(m.key);setConfirm(null);op.clearProblem();}} value={m.key} />
+          <Cover kind="magazine" src={m.thumbnail}/>
+          <span className="insight-owner-magazine-title">{m.title}</span>
+          <span className="insight-owner-magazine-state" title={stateHint(m.added)}><Lamp value={m.added}/>{m.added===true?"追加済み":""}</span>
+        </label>)}
+        {!shownChoices.length && <p>一致するマガジンはありません。</p>}</div>
+        {!nativeAction && listOp.problem?.code!=="NATIVE" && (!listOp.problem || firstParty.current) && <button type="button"
+          disabled={!choice || choice.editable === false || !choices || op.busy || listOp.busy || uncertainMag==="*" || uncertainMag===selected}
+          onClick={()=>{if(choice?.added===true)setConfirm("remove");else write("magazines");}}>{choice?.added===true?"このマガジンから外す":"このマガジンに追加"}</button>}</> :
         listOp.busy || catalogBusy ? <span role="status">追加先を読み込み中…</span> : !listOp.problem && !nativeAction ? <span>追加できるマガジンは見つかりませんでした。</span> : null}
       {(nativeAction || listOp.problem?.code==="NATIVE") && <a href={url} target="_blank" rel="noopener noreferrer">noteでマガジンを編集 ↗</a>}
     </fieldset>}
@@ -408,7 +480,7 @@ function ArticleCard({ row, token, status, native }: {row: Choice; token: string
       {nativeAction ? <a href={url} target="_blank" rel="noopener noreferrer">noteで取り消す ↗</a> :
         <button type="button" disabled={op.busy} onClick={()=>write(confirm)}>{confirm==="unlike"?"スキを取り消す":"外す"}</button>}
     </div>}
-    {listOpen && !op.problem && listOp.problem?.code!=="NATIVE" && <OperationMessage problem={listOp.problem} href={url} handoff={()=>write("magazines",true)} />}
+    {listOpen && !op.problem && listOp.problem?.code!=="NATIVE" && <OperationMessage problem={listOp.problem} href={url} handoff={openListOnNote} />}
     {op.problem?.code!=="NATIVE" && <OperationMessage problem={op.problem} href={url} handoff={()=>write(action,true)} />}
     {(uncertain || uncertainMag) && <a href={url} target="_blank" rel="noopener noreferrer">noteで状態を確認 ↗</a>}
   </article>;
@@ -436,6 +508,7 @@ function Gallery({ item, token }: { item: Target; token: string }) {
   const source = useRef<"insight" | "tool" | null>(null);
   const [rows, setRows] = useState<Choice[]>([]), [more, setMore] = useState(false), [page, setPage] = useState(0);
   const [covers, setCovers] = useState<Record<string,string>>({});
+  const [failedCovers,setFailedCovers] = useState<Record<string,string>>({});
   const attempted = useRef(new Set<string>());
   const op = useOperation(token);
   function load(next: number) {
@@ -459,7 +532,8 @@ function Gallery({ item, token }: { item: Target; token: string }) {
   useEffect(() => { if (item.hasActor) load(1); }, []);
   useEffect(() => {
     if (!sameLogin(token)) return;
-    const keys = [...new Set([...rows.filter(r => !imageUrl(r.thumbnail)).map(r => r.key), ...(!item.thumbnail && item.key ? [item.key] : [])])].filter(k => !attempted.current.has(k));
+    const keys = [...new Set([...rows.filter(r => !(r.thumbnail || r.key === item.key && item.thumbnail) || failedCovers[r.key]).map(r => r.key),
+      ...(item.key && (!item.thumbnail || failedCovers[item.key]) ? [item.key] : [])])].filter(k => !attempted.current.has(k));
     if (!keys.length) return;
     const controller = new AbortController();
     void (async () => {
@@ -474,14 +548,23 @@ function Gallery({ item, token }: { item: Target; token: string }) {
           const data = await response.json();
           if (!Array.isArray(data.rows) || controller.signal.aborted || !sameLogin(token)) return;
           const found: Record<string,string> = {};
-          for (const row of data.rows) { if (batch.includes(row.key) && imageUrl(row.thumbnail)) found[row.key] = row.thumbnail; }
+          for (const row of data.rows) {
+            const image = coverOf(row);
+            if (batch.includes(row.key) && image) found[row.key] = image;
+          }
           batch.forEach(key => attempted.current.add(key)); setCovers(previous => ({...previous,...found}));
         } catch { return; }
       }
     })();
     return () => controller.abort();
-  }, [rows, item, token]);
-  const history: Choice = {key:item.key,title:item.title || item.key,thumbnail:item.thumbnail || covers[item.key]};
+  }, [rows, item, token, failedCovers]);
+  function articleCard(row:Choice) {
+    const first = imageUrl(row.thumbnail) || (row.key === item.key ? item.thumbnail : "");
+    const src = first && first !== failedCovers[row.key] ? first : covers[row.key];
+    return <ArticleCard key={row.key} row={{...row,thumbnail:src}} status={status} token={token} native={native}
+      onCoverError={first && src === first ? () => setFailedCovers(previous => previous[row.key] === first ? previous : {...previous,[row.key]:first}) : undefined} />;
+  }
+  const history: Choice = {key:item.key,title:item.title || item.key,thumbnail:item.thumbnail};
   const status = useOwnerNoteStatus(token,item.creator === "ss_yr" ? "" : item.creator,[...rows.map(r=>r.key),item.key].filter(Boolean),readStatus);
   const [native,setNative] = useState(false);
   useEffect(() => {
@@ -492,13 +575,12 @@ function Gallery({ item, token }: { item: Target; token: string }) {
   },[token]);
   return <div className="insight-owner-gallery-scroll" ref={status.viewportRef}>
       {item.creator && item.creator !== "ss_yr" && <FollowControl status={status} native={native} creator={item.creator} name={item.name} token={token} />}
-      <div className="insight-owner-article-list">{(item.hasActor ? rows : item.key ? [history] : []).map(r =>
-        <ArticleCard status={status} native={native} key={r.key} row={{...r, thumbnail:r.thumbnail || covers[r.key]}} token={token} />)}</div>
+      <div className="insight-owner-article-list">{(item.hasActor ? rows : item.key ? [history] : []).map(articleCard)}</div>
       {(op.busy || item.hasActor && !page && !op.problem) && <p role="status">記事一覧を読み込み中…</p>}
       {op.problem && <><OperationMessage problem={op.problem} /><button type="button" onClick={() => load(page + 1)}>再確認</button></>}
       {item.hasActor && page > 0 && !rows.length && !more && <p>公開記事は見つかりませんでした。</p>}
       {more && !op.problem && <button className="insight-owner-more" type="button" disabled={op.busy} onClick={() => load(page+1)}>次の記事を読み込む</button>}
       {item.hasActor && (page > 0 || op.problem) && item.key && !rows.some(r => r.key === item.key) && <details className="insight-owner-history-choice">
-        <summary>履歴に表示された記事</summary><ArticleCard status={status} native={native} row={history} token={token} /></details>}
+        <summary>履歴に表示された記事</summary>{articleCard(history)}</details>}
   </div>;
 }

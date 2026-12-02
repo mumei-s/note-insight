@@ -37,7 +37,7 @@ async function fixture(t, props, reply = () => ({}), options = {}) {
     calls.push(request);
     if(request.type !== peer+"-request") return;
     Promise.resolve().then(async() => {
-      if(request.action === "probe") return {installed:true,version:options.version||"1.3.0"};
+      if(request.action === "probe") return {installed:true,version:options.version||"1.4.0"};
       const result=await reply(request);
       if(mutations.has(request.action) && (!result || !Object.keys(result).length) && !options.explicitWrites)
         return {already:false,verified:true};
@@ -582,7 +582,7 @@ test("a modern DOM-only bridge wins over an older message responder and sends ex
     assert.equal(typeof event.detail,"string");
     const data=JSON.parse(event.detail);
     sent.push(data);
-    const result=data.action==="probe"?{installed:true,version:"1.3.0"}:
+    const result=data.action==="probe"?{installed:true,version:"1.4.0"}:
       data.action==="status"?{states:[{key:ownArticle,liked:false,added:false}]}:{already:false,verified:true};
     const envelope={type:peer+"-response",id:data.id,ok:true,result};
     // Browsers can dispatch other frames' or old requests' replies first.
@@ -596,4 +596,66 @@ test("a modern DOM-only bridge wins over an older message responder and sends ex
   assert.equal(h.button(row,"スキ済み").querySelector(".insight-owner-lamp").dataset.state,"on");
   assert.deepEqual(h.writes(),[]);
   assert.deepEqual(sent.filter(r=>mutations.has(r.action)).map(r=>[r.action,r.article]),[["like",ownArticle]]);
+});
+
+test("a magazine row keeps its saved cover while live membership lights the correct existing and read-only entries",async t=>{
+  const existing="m111111111111",locked="m222222222222", cover="https://assets.st-note.com/production/uploads/images/cover.jpg";
+  const h=await fixture(t,{article:ownArticle,articleTitle:"対象"},req=>{
+    if(req.action==="magazines") return {added:true,magazines:[
+      {key:magazineKey,title:"追加先",added:false},
+      {key:existing,title:"愛読マガジン",added:true},
+      {key:locked,title:"閲覧マガジン",added:true,editable:false}
+    ]};
+    return {};
+  },{fetch:async (_url,init)=>Response.json({ok:true,rows:JSON.parse(init.body).action==="magazines"
+    ? [{key:existing,title:"愛読マガジン",coverImageUrl:cover,relation:"owner",meNoteId:"ss_yr"}]:[]})});
+  await h.render();await h.open();
+  const card=h.card("対象");
+  await h.click(h.button(card,"マガジン追加"));
+  const first=card.querySelector(".insight-owner-magazine-row");
+  assert.equal(first.querySelector("input").value,existing);
+  assert.equal(first.querySelector("img").getAttribute("src"),cover);
+  assert.equal(first.querySelector(".insight-owner-lamp").dataset.state,"on");
+  assert.equal(h.radio(card,"閲覧マガジン").disabled,true);
+  const next=h.radio(card,"追加先");
+  await h.click(next);
+  assert.equal(next.closest("label").querySelector(".insight-owner-lamp").dataset.state,"off");
+  assert.equal(h.button(card,"マガジン追加済み").querySelector("i").dataset.state,"on");
+  assert.deepEqual(h.writes(),[]);
+});
+
+test("opening the Edge fallback catalog reads the exact article without applying a magazine",async t=>{
+  const h=await fixture(t,{article:ownArticle,articleTitle:"対象"},req=>{
+    if(req.action==="magazines") throw Object.assign(new Error("noteへの接続を確認"),{code:"NOTE_FIRST_PARTY_REQUIRED"});
+    return {};
+  });
+  let request;
+  const original=h.w.postMessage;
+  h.w.open=()=>({opener:{},location:{replace(){}},close(){}});
+  h.w.postMessage=(data,origin)=>{
+    if(!data.type.endsWith("-handoff-start")) return original(data,origin);
+    request=data.request;
+    const event={type:data.type.replace(/-start$/,"-result"),id:data.id,ok:true,result:{
+      article:ownArticle,added:true,magazines:[{key:magazineKey,title:"接続済みの一覧",added:true,editable:false,thumbnail:"https://assets.st-note.com/mag.jpg"}]
+    }};
+    h.w.dispatchEvent(new h.w.MessageEvent("message",{origin,source:h.w,data:event}));
+  };
+  await h.render();await h.open();
+  const card=h.card("対象");await h.click(h.button(card,"マガジン追加"));
+  await h.click(h.button(card,"noteで続ける"));
+  assert.equal(request.action,"magazine-list");assert.equal(request.article,ownArticle);
+  assert.equal(request.magazine,undefined);
+  const row=h.radio(card,"接続済みの一覧").closest("label");
+  assert.equal(row.querySelector(".insight-owner-lamp").dataset.state,"on");
+  assert.equal(row.querySelector("img").getAttribute("src"),"https://assets.st-note.com/mag.jpg");
+  assert.deepEqual(h.writes(),[]);
+});
+
+test("history cover from the same article is retained when the creator feed lacks a thumbnail",async t=>{
+  const cover="https://assets.st-note.com/known-card.jpg";
+  const h=await fixture(t,{creator:actor,article:articleUrl(actor,ownArticle),articleTitle:"記事",articleThumbnail:cover},undefined,{
+    fetch:async (_url,init)=>{const body=JSON.parse(init.body);return Response.json({ok:true,rows:body.action==="favorite_articles"?
+      [{key:ownArticle,url:articleUrl(actor,ownArticle),title:"記事"}]:[]})}});
+  await h.render();await h.open();
+  assert.equal(h.card("記事").querySelector("img")?.getAttribute("src"),cover);
 });
