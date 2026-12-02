@@ -66,7 +66,7 @@
     if (['follow','unfollow'].includes(action) && typeof input.creator === 'string' &&
         handle.test(input.creator) && input.creator.toLowerCase() !== 'ss_yr')
       return { action, creator:input.creator.toLowerCase() };
-    if (['like','unlike','magazines','remove'].includes(action) && typeof input.article === 'string' && noteKey.test(input.article)) {
+    if (['like','unlike','magazines','magazine-list','remove'].includes(action) && typeof input.article === 'string' && noteKey.test(input.article)) {
       if (action === 'remove' || (action === 'magazines' && input.magazine != null)) {
         if (typeof input.magazine !== 'string' || !magKey.test(input.magazine)) throw new Error('選択したマガジンを確認できません。');
         return { action, article:input.article, magazine:input.magazine };
@@ -110,6 +110,11 @@
           if (incoming.type === 'result') {
             current();
             if (!incoming.ok) throw new Error(String(incoming.error || interrupted));
+            if (request.action === 'magazine-list') {
+              if (incoming.result?.article !== request.article) throw new Error('対象記事を確認できませんでした。');
+              output({ok:true, result:{article:request.article, ...globalThis.InsightOwnerSession.magazineResult(incoming.result)}});
+              break;
+            }
             if (!consumed && incoming.result?.already !== true) throw new Error('操作の完了を確認できませんでした。');
             const magazine = incoming.result?.magazine;
             if (magazine !== undefined && (typeof magazine !== 'string' || !magKey.test(magazine) ||
@@ -122,6 +127,7 @@
           const reply = keys(id,'permit:' + incoming.seq); scratch.push(reply);
           try {
             current();
+            if (request.action === 'magazine-list') throw new Error('一覧の読み込み中は記事を変更できません。');
             if (consumed) throw new Error('この操作は送信済みです。');
             await api.checkInsightAccount(token); current();
             // Each launch authorizes at most one outbound write, including when
@@ -166,7 +172,16 @@
     document.body.append(host);
     const root = host.attachShadow({mode:'closed'});
     const style = document.createElement('style');
-    style.textContent = ':host{color-scheme:dark}main{box-sizing:border-box;display:grid;align-content:center;justify-items:center;gap:12px;height:100%;background:#081821;color:#ecf8ff;font:16px/1.55 system-ui,sans-serif;padding:20px}section{box-sizing:border-box;width:min(100%,26rem);max-height:85dvh;overflow:auto;background:#102934;border:1px solid #507782;border-radius:14px;padding:18px;overflow-wrap:anywhere}h1{font-size:19px;margin:0}p{margin:10px 0}button,select{box-sizing:border-box;width:100%;padding:10px;margin:5px 0;border-radius:7px;border:1px solid #638a98;background:#183840;color:#effaff;font:inherit}button:disabled{opacity:.55}button[data-primary]{background:#1f5b55}a{color:#abe5fd}';
+    style.textContent = ':host{color-scheme:dark}main{box-sizing:border-box;display:grid;align-content:center;justify-items:center;gap:12px;height:100%;background:#081821;color:#ecf8ff;font:16px/1.55 system-ui,sans-serif;padding:20px}section{box-sizing:border-box;width:min(100%,26rem);max-height:85dvh;overflow:auto;background:#102934;border:1px solid #507782;border-radius:14px;padding:18px;overflow-wrap:anywhere}h1{font-size:19px;margin:0}p{margin:10px 0}button{box-sizing:border-box;width:100%;padding:10px;margin:5px 0;border-radius:7px;border:1px solid #638a98;background:#183840;color:#effaff;font:inherit}button:disabled{opacity:.55}button[data-primary]{background:#1f5b55}a{color:#abe5fd}';
+    style.textContent += `
+      fieldset{margin:0;padding:0;border:0;min-width:0}legend{padding:0 0 6px;font-weight:650}
+      .mag{display:grid;grid-template-columns:auto 66px minmax(0,1fr);align-items:center;gap:9px;min-height:48px;padding:7px 0;border-bottom:1px solid #34515e}
+      .mag input{accent-color:#80e2c7}.mag img,.cover{width:66px;aspect-ratio:16/10;object-fit:cover;border-radius:5px;background:#264650}
+      .cover{display:grid;place-items:center;font-weight:700;color:#c0e1dc}.name{display:block;line-height:1.35}
+      .state{display:inline-flex;gap:5px;align-items:center;font-size:12px;color:#c1d8e0}
+      .state::before{content:"";width:8px;height:8px;box-sizing:border-box;border-radius:50%;border:1px solid #96aab4}
+      .state[data-state=on]::before{background:#76e8b8;border-color:#76e8b8;box-shadow:0 0 5px #6be1ad}
+      .state[data-state=off]::before{background:#516774}`;
     const main = document.createElement('main'), section = document.createElement('section');
     const heading = document.createElement('h1'), status = document.createElement('p'), target = document.createElement('p');
     const controls = document.createElement('div'), back = document.createElement('button');
@@ -175,6 +190,27 @@
     back.type = 'button'; back.textContent = 'INSIGHTに戻る';
     section.append(heading,target,status,controls,back); main.append(section); root.append(style,main);
     return {heading,target,status,controls,back};
+  }
+
+  function renderMagazine(row, fieldset, locked, removing) {
+    const label = document.createElement('label'), radio = document.createElement('input');
+    const cover = document.createElement('span'), copy = document.createElement('span');
+    const name = document.createElement('span'), state = document.createElement('span');
+    label.className = 'mag'; radio.type = 'radio'; radio.name = 'magazine'; radio.value = row.key;
+    radio.checked = locked; radio.disabled = locked || row.editable === false || (removing ? row.added !== true : row.added === true);
+    cover.className = 'cover'; cover.textContent = Array.from(row.title)[0] || '本'; cover.setAttribute('aria-hidden','true');
+    if (row.thumbnail) {
+      const image = document.createElement('img');
+      image.alt = ''; image.loading = 'lazy'; image.referrerPolicy = 'no-referrer';
+      image.addEventListener('error', () => image.replaceWith(cover), {once:true});
+      image.src = row.thumbnail; label.append(radio,image,copy);
+    } else label.append(radio,cover,copy);
+    name.className = 'name'; name.textContent = row.title;
+    state.className = 'state'; state.dataset.state = row.added === true ? 'on' : row.added === false ? 'off' : 'unknown';
+    state.textContent = row.added === true ? '追加済み' : row.added === false ? '未追加' : '状態未確認';
+    if (row.editable === false) state.append('・閲覧のみ');
+    copy.append(name,state); fieldset.append(label);
+    return radio;
   }
 
   async function receiveOnNote(api, id) {
@@ -206,6 +242,17 @@
         if (controller.signal.aborted || Date.now() >= request.expires || request.expires > Date.now()+lifetime+1000) throw new Error(timeout);
       };
       current(); await api.checkNoteAccount(); current();
+      if (action.action === 'magazine-list') {
+        ui.heading.textContent = '追加先マガジン';
+        ui.status.textContent = 'この記事の追加状況を確認中…';
+        const catalog = await api.act({action:'magazines', article:action.article}, null, current,
+          () => { throw new Error('一覧の読み込み中は記事を変更できません。'); });
+        await api.checkNoteAccount(); current();
+        await result(true,{result:{article:action.article,...globalThis.InsightOwnerSession.magazineResult(catalog)}});
+        ui.status.textContent = 'INSIGHTにマガジン一覧を表示しました。';
+        window.close();
+        return;
+      }
       const followAction = action.action === 'follow' || action.action === 'unfollow';
       const removing = action.action === 'remove';
       const text = {like:'スキ', unlike:'スキの解除', magazines:'マガジン追加', remove:'マガジンからの削除',
@@ -222,50 +269,50 @@
         link.target='_blank'; link.rel='noopener noreferrer'; link.textContent = String(article.name || article.title || action.article);
         ui.target.append(link);
       }
-      let select;
+      let choices, selected;
       const magazineAction = action.action === 'magazines' || removing;
-      if (magazineAction) {
-        const list = await api.act({action:'magazines', article:action.article}, null, current, async () => {throw new Error('読み込み中です。');}); current();
-        select = document.createElement('select'); select.setAttribute('aria-label',removing ? '削除するマガジン' : '追加先マガジン');
-        select.add(new Option(removing ? '削除するマガジンを選択' : '追加先マガジンを選択', ''));
-        for (const mag of list.magazines || []) {
-          if (!magKey.test(mag.key || '')) continue;
-          const option = new Option(String(mag.title)+(mag.added === true && !removing?'（追加済み）':''),mag.key);
-          option.disabled = removing ? mag.added !== true : mag.added === true; select.add(option);
-        }
-        ui.controls.append(select);
-        if (action.magazine) {
-          const chosen = (list.magazines || []).find(mag => mag.key === action.magazine);
-          if (!chosen) throw new Error('選択したマガジンをnoteの編集可能な一覧で確認できません。INSIGHTに戻って選び直してください。');
-          select.value = chosen.key; select.disabled = true;
-          if (removing && typeof chosen.added !== 'boolean') throw new Error('記事の登録状態を確認できませんでした。');
-          if (chosen.added === !removing) {
-            ui.status.textContent = chosen.title + (removing ? 'から削除済みです。' : 'に追加済みです。');
-            await result(true, {result:{already:true,magazine:chosen.key,magazineTitle:chosen.title}});
-            return;
-          }
-        }
-        if (![...select.options].some(option => option.value && !option.disabled)) {
-          const error = select.options.length > 1 ? '表示されたマガジンにはすべて追加済みです。' : '編集できるマガジンがありません。';
-          ui.status.textContent = error;
-          select.disabled = true;
-          await result(false, {error});
-          return;
-        }
-      }
       const submit = document.createElement('button');
       submit.type='button'; submit.dataset.primary='';
       submit.textContent = {like:'スキする', unlike:'スキを解除する', follow:'フォローする', unfollow:'フォローを解除する',
         magazines:'選んだマガジンに追加', remove:'このマガジンから記事を削除'}[action.action];
-      submit.disabled=!!select && !select.value; if(select && !action.magazine) select.onchange=()=>{submit.disabled=!select.value || writing;};
+      if (magazineAction) {
+        const list = await api.act({action:'magazines', article:action.article}, null, current, () => {throw new Error('読み込み中です。');}); current();
+        const rows = globalThis.InsightOwnerSession.magazineResult(list).magazines;
+        selected = action.magazine ? rows.find(row => row.key === action.magazine) : null;
+        if (action.magazine && !selected) throw new Error('選択したマガジンをnoteの一覧で確認できません。INSIGHTに戻って選び直してください。');
+        choices = document.createElement('fieldset');
+        const legend = document.createElement('legend'); legend.textContent = removing ? '削除するマガジン' : '追加先マガジン';
+        choices.append(legend); ui.controls.append(choices);
+        let available = false;
+        for (const row of selected ? [selected] : rows) {
+          const radio = renderMagazine(row,choices,Boolean(action.magazine),removing);
+          if (!radio.disabled) available = true;
+          radio.onchange = () => { if (radio.checked && !writing) { selected = row; submit.disabled = false; } };
+        }
+        if (selected) {
+          if (selected.added === !removing) {
+            ui.status.textContent = selected.title + (removing ? 'から削除済みです。' : 'に追加済みです。');
+            await result(true, {result:{already:true,magazine:selected.key,magazineTitle:selected.title}});
+            return;
+          }
+          if (selected.editable === false) throw new Error('選択したマガジンを編集できません。');
+          if (removing && selected.added !== true) throw new Error('記事の登録状態を確認できませんでした。');
+        } else if (!available) {
+          const error = rows.length && rows.every(row => row.added === true) ? '表示されたマガジンにはすべて追加済みです。' : '追加できるマガジンがありません。';
+          ui.status.textContent = error;
+          await result(false, {error});
+          return;
+        }
+        submit.disabled = !selected;
+      }
       ui.controls.append(submit); ui.status.textContent = 'noteログイン　@ss_yr';
       if (followAction || removing || action.action === 'unlike') ui.back.focus({preventScroll:true});
       submit.onclick = async () => {
-        if (writing || finished || (select && !magKey.test(select.value))) return;
+        if (writing || finished || (magazineAction && !selected)) return;
         writing = true; submit.disabled = true; ui.back.disabled = true;
-        if(select) select.disabled=true;
-        const body = select ? { ...action, action:removing ? 'remove' : 'add', magazine:action.magazine || select.value } : action;
-        const magazineTitle = select?.selectedOptions[0]?.textContent;
+        if (choices) choices.disabled=true;
+        const body = selected ? { ...action, action:removing ? 'remove' : 'add', magazine:selected.key } : action;
+        const magazineTitle = selected?.title;
         try {
           current(); ui.status.textContent='INSIGHTのログインとnoteの反映を確認中…';
           const verified = await api.act(body, null, current, async () => {

@@ -7,6 +7,7 @@ import ts from 'typescript';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const shared = read('public/insight-owner-handoff-v1.js');
+const session = read('public/insight-owner-session-v1.js');
 const runtime = read('public/insight-owner-actions-runtime-v2.js');
 const installer = read('public/insight-owner-actions.user.js');
 const combined = read('public/note-insight-notification-v3.user.js');
@@ -65,7 +66,7 @@ function browser(t, packages = 'standalone') {
   };
   w.postMessage = (data,origin) => queueMicrotask(() => w.dispatchEvent(new w.MessageEvent('message',{source:w,data,origin})));
   function load(w) {
-    w.eval(shared); w.eval(runtime);
+    w.eval(shared); w.eval(session); w.eval(runtime);
     if (packages !== 'notification') w.eval(installer);
     if (packages !== 'standalone') w.eval(combined);
   }
@@ -92,7 +93,7 @@ function browser(t, packages = 'standalone') {
       else if (pathname === '/api/v3/notes/'+article) data = {key:article,id:111,name:'選んだ読者の記事',isLiked:liked};
       else if (pathname === '/api/v3/notes/lookup') data = [{key:article,is_liked:liked}];
       else if (pathname === '/api/v3/magazines/add_to_magazines') data = {
-        magazines:[{key:magazine,name:'企画のお気に入り'}],available_magazine_keys:[magazine],
+        magazines:[{key:magazine,name:'企画のお気に入り',cover_image_url:'https://assets.st-note.com/fixture-cover.jpg'}],available_magazine_keys:[magazine],
         added_magazine_keys:reportMembership && addState ? [magazine] : [],
       };
       else if (pathname === '/api/v2/creators/reader') data = {urlname:'reader',id:112,followings:{actively:following}};
@@ -115,6 +116,7 @@ function browser(t, packages = 'standalone') {
   return {w,urls,events,writes,controller,launchNote,
     owner(name){noteUser=name;}, session(value){active=value;}, showMembership(value){reportMembership=value;},
     get sessionChecks(){return sessionChecks;}, get panel(){return panel;}, get noteTab(){return noteTab;},
+    existing(value){addState=value;},
     start(request,transport,wire){return openOwnerNoteHandoff(request,token,controller.signal,transport,wire);},
     submit(){return waitFor(() => panel?.querySelector('button[data-primary]'));},
   };
@@ -125,11 +127,11 @@ test('mobile gesture opens one note tab, displays the requested article and edit
   assert.equal(b.urls.length,1);
   const url = new URL(b.urls[0]); assert.equal(url.origin,'https://note.com');
   assert.deepEqual([...url.searchParams.keys()],['insight_owner_handoff']);
-  const submit = await b.submit(), select = b.panel.querySelector('select');
-  assert.equal(select.value,''); assert.equal(submit.disabled,true);
+  const submit = await b.submit(), radio = b.panel.querySelector('input[type=radio]');
+  assert.equal(radio.checked,false); assert.equal(submit.disabled,true);
   assert.equal(b.panel.querySelector('a').textContent,'選んだ読者の記事'); assert.equal(b.sessionChecks,1);
   assert.deepEqual(b.writes,[]);
-  select.value = magazine; select.dispatchEvent(new b.noteTab.Event('change'));
+  radio.click();
   submit.click(); submit.click();
   const completed = await result;
   assert.deepEqual({...completed},{already:false,pending:false,magazine,magazineTitle:'企画のお気に入り'});
@@ -180,8 +182,7 @@ test('the selected DOM-only bridge can confirm and reverse a first-party action'
 test('unverified accepted add is reported as pending after one POST and readbacks', async t => {
   const b = browser(t); b.showMembership(false);
   const done = b.start({action:'magazines',article}), submit = await b.submit();
-  const select = b.panel.querySelector('select'); select.value=magazine;
-  select.dispatchEvent(new b.noteTab.Event('change')); submit.click();
+  b.panel.querySelector('input[type=radio]').click(); submit.click();
   assert.equal((await done).pending,true); assert.equal(b.writes.length,1);
   await waitFor(() => b.panel.querySelector('[role=status]').textContent.includes('送信済み'));
 });
@@ -239,9 +240,9 @@ test('ordinary note pages and extra parameters never install the confirmation pa
 
 test('a destination selected in INSIGHT is verified on note and preserved until the explicit confirmation', async t => {
   const b = browser(t), done = b.start({action:'magazines',article,magazine});
-  const submit = await b.submit(), select = b.panel.querySelector('select');
-  assert.equal(select.value,magazine); assert.equal(select.disabled,true);
-  assert.equal(select.selectedOptions[0].textContent,'企画のお気に入り');
+  const submit = await b.submit(), radio = b.panel.querySelector('input[type=radio]');
+  assert.equal(radio.value,magazine); assert.equal(radio.checked,true); assert.equal(radio.disabled,true);
+  assert.equal(radio.closest('label').querySelector('.name').textContent,'企画のお気に入り');
   assert.equal(submit.disabled,false); assert.deepEqual(b.writes,[]);
   submit.click(); await done;
   assert.equal(b.writes.length,1); assert.equal(b.writes[0].pathname,'/api/v3/magazines/'+magazine+'/notes');
@@ -255,18 +256,46 @@ test('a stale saved destination cannot select a different editable magazine', as
 
 for (const packages of ['notification','both']) {
   test('the combined notification install opens one account-bound magazine handoff: ' + packages, async t => {
-    for (const required of ['insight-owner-handoff-v1.js?v=130','insight-owner-session-v1.js?v=110','insight-owner-actions-runtime-v2.js?v=130']) {
+    for (const required of ['insight-owner-handoff-v1.js?v=140','insight-owner-session-v1.js?v=120','insight-owner-actions-runtime-v2.js?v=140']) {
       assert.ok(combined.includes('// @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/'+required));
     }
     const b = browser(t,packages), done = b.start({action:'magazines',article});
     const url = new URL(b.urls[0]);
     assert.equal(url.searchParams.get('source'),'notification');
-    const submit=await b.submit(), select=b.panel.querySelector('select');
+    const submit=await b.submit(), radio=b.panel.querySelector('input[type=radio]');
     assert.equal(b.w.document.documentElement.getAttribute('data-insight-owner-bridge'),'notification');
     assert.equal(b.noteTab.document.querySelectorAll('body > div').length,1);
-    select.value=magazine; select.dispatchEvent(new b.noteTab.Event('change'));
+    radio.click();
     submit.click(); submit.click();
     assert.equal((await done).magazineTitle,'企画のお気に入り');
     assert.equal(b.writes.length,1); assert.equal(b.sessionChecks,2);
   });
 }
+
+
+test('Edge first-party catalog returns existing lamps and covers to the original gallery without a mutation', async t => {
+  const b = browser(t,'notification');
+  b.existing(true);
+  const result = await b.start({action:'magazine-list',article},'notification','dom');
+  assert.equal(result.magazines.length,1);
+  const choice = result.magazines[0];
+  assert.equal(choice.key,magazine); assert.equal(choice.added,true);
+  assert.equal(choice.thumbnail,'https://assets.st-note.com/fixture-cover.jpg');
+  assert.equal(result.added,true);
+  assert.equal(b.sessionChecks,1);
+  assert.deepEqual(b.writes,[]);
+  assert.ok(!b.events.some(([key])=>key.includes(':permit:')));
+});
+
+test('confirmation displays the existing article membership before a remove tap', async t => {
+  const b=browser(t); b.existing(true);
+  const done=b.start({action:'remove',article,magazine});
+  const submit=await b.submit();
+  const row=b.panel.querySelector('label.mag');
+  assert.equal(row.querySelector('.state').dataset.state,'on');
+  assert.equal(row.querySelector('img').src,'https://assets.st-note.com/fixture-cover.jpg');
+  assert.deepEqual(b.writes,[]);
+  submit.click();
+  assert.equal((await done).pending,false);
+  assert.equal(b.writes.length,1);
+});
