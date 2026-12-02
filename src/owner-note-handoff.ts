@@ -1,7 +1,8 @@
 import { ACTIVE_ACCOUNT_KEY, EXPLICIT_LOGOUT_KEY_PREFIX, INSIGHT_TOKEN_KEY } from "./insight-account-store";
 
-export type OwnerNoteRequest = { action: "magazines" | "like" | "unlike" | "remove" | "follow" | "unfollow"; article?: string; creator?: string; magazine?: string; articleTitle?: string };
-type Completion = { already?: boolean; pending?: boolean; magazineTitle?: string; magazine?: string };
+export type OwnerNoteRequest = { action: "magazine-list" | "magazines" | "like" | "unlike" | "remove" | "follow" | "unfollow"; article?: string; creator?: string; magazine?: string; articleTitle?: string };
+type MagazineChoice = { key:string; title:string; thumbnail?:string; added?:boolean; editable?:boolean };
+type Completion = { already?: boolean; pending?: boolean; magazineTitle?: string; magazine?: string; magazines?: MagazineChoice[]; added?:boolean };
 
 export type OwnerNoteWire = "message" | "dom";
 export function sendOwnerEnvelope(type:string, payload:object, wire:OwnerNoteWire) {
@@ -81,6 +82,14 @@ export function openOwnerNoteHandoff(request: OwnerNoteRequest, token: string, s
         window.clearTimeout(timer);
         timer = window.setTimeout(() => cancel(), 4 * 60_000);
       } else if (data.ok === true) {
+        if (request.action === "magazine-list") {
+          if (data.result?.article !== request.article || !Array.isArray(data.result?.magazines)) {
+            finish(new Error("対象記事のマガジン一覧を確認できませんでした。"));
+          } else {
+            finish(undefined, {magazines:data.result.magazines, ...(typeof data.result.added === "boolean" ? {added:data.result.added} : {})});
+          }
+          return;
+        }
         finish(undefined, { already: data.result?.already === true, pending: data.result?.pending === true || typeof data.result?.already !== "boolean",
           ...(typeof data.result?.magazine === "string" && /^m[0-9a-f]{12}$/.test(data.result.magazine) ? {magazine:data.result.magazine} : {}),
           magazineTitle: typeof data.result?.magazineTitle === "string" ? data.result.magazineTitle : undefined });
