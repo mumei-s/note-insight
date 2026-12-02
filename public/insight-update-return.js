@@ -70,8 +70,22 @@ function create(options){
   const current=live(tool);if(!current||compare(current,latestVersion)<0||p.targetVersion&&compare(current,p.targetVersion)<0)return false;
   if(!cancel())return false;finished=true;status('confirmed');(options.navigate||((href)=>location.replace(href)))(p.returnTo);return true;
  }
- function reload(){const p=pending();if(!p||p.away||document.visibilityState==='hidden'||!sameScope(p)||lastReload(p)===cycle(p))return false;const saved=put({...p,reloaded:true,lastReloadCycle:cycle(p)});if(saved)selfReloading=true;return saved}
- return{begin,pending,finish,reload,cancel};
+ function reload(observedVersion=''){
+  const p=pending();
+  if(!p||p.away||document.visibilityState==='hidden'||!sameScope(p))return false;
+  // Returning focus can reload an old document before the manager commits.
+  // A newer runtime in a fresh document allows one more reload for that version.
+  if(observedVersion){
+   const current=live(tool);
+   if(!version(observedVersion)||p.observedReload===observedVersion||
+      (current&&compare(observedVersion,current)<=0)||(p.targetVersion&&compare(observedVersion,p.targetVersion)<0))return false;
+  }else if(lastReload(p)===cycle(p))return false;
+  const saved=put({...p,reloaded:true,lastReloadCycle:cycle(p),...(observedVersion?{observedReload:observedVersion}:{})});
+  if(saved)selfReloading=true;
+  return saved;
+ }
+ function activePending(){const p=pending();return p&&sameScope(p)?p:null}
+ return{begin,pending,activePending,finish,reload,cancel};
 }
 window.MumeiInsightUpdateReturn=Object.freeze({resolve,capture,live,create,version,compare});
 // Installed is not the same as current. Keep the actual update action visible
