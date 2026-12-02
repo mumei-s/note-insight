@@ -7,10 +7,10 @@ import { JSDOM } from 'jsdom';
 const file = name => readFileSync(new URL('../public/'+name,import.meta.url),'utf8');
 const relay = file('insight-owner-session-v1.js'), runtime = file('insight-owner-actions-runtime-v2.js');
 const app='https://mumei-s.github.io/note-insight/', note='https://note.com/reader/n/n111111111111';
-const article='n111111111111', magazine='m222222222222', secret='only-on-INSIGHT';
+const article='n111111111111', magazine='m222222222222', creator='reader', secret='only-on-INSIGHT';
 function fixture(t,options={}) {
   const values=new Map(), hooks=new Map(), calls=[], notes=[], writes=[], reads=[], listeners=[];
-  let n=0, liked=false, added=false, session='ss_yr', checks=0;
+  let n=0, liked=false, added=false, following=false, session='ss_yr', checks=0;
   const gm={
     async getValue(k,fallback){return values.get(k) ?? fallback;},
     async deleteValue(k){values.delete(k);},
@@ -46,16 +46,23 @@ function fixture(t,options={}) {
       assert.equal(init.credentials,'same-origin');
       assert.ok(!JSON.stringify(init).includes(secret));
       const path=new URL(url).pathname;
-      if (init.method==='POST') {
-        writes.push({w,path,body:JSON.parse(init.body || '{}')});
+      if (init.method==='POST' || init.method==='DELETE') {
+        writes.push({w,path,method:init.method,body:JSON.parse(init.body || '{}')});
         if(options.ambiguous)throw new Error('lost response');
-        if (path.endsWith('/likes'))liked=true;
+        if (path.endsWith('/likes'))liked=init.method==='POST';
         else if(path.endsWith('/notes'))added=true;
+        else if(path==='/api/v3/magazines/'+magazine+'/notes/'+article)added=false;
+        else if(path==='/api/v3/users/17/following')following=init.method==='POST';
         else assert.fail(path);
         return Response.json({data:{}});
       }
       reads.push({w,path});
       if(path.endsWith('/current_user'))return Response.json({data:{user:{urlname:options.noteUser||'ss_yr'}}});
+      if(path==='/api/v2/creators/'+creator)return Response.json({data:{id:17,urlname:creator,isFollowing:following}});
+      if(path==='/api/v3/notes/lookup')return Response.json({data:[{key:article,is_liked:liked}]});
+      if(path==='/api/v3/magazines/add_to_magazines')return Response.json({data:{
+        magazines:[{key:magazine,name:'保存先'}],added_magazine_keys:added?[magazine]:[],available_magazine_keys:[magazine],
+      }});
       if(path==='/api/v3/notes/'+article)return Response.json({data:{key:article,id:3,isLiked:liked,belonging_magazine_keys:added?[magazine]:[]}});
       if(path==='/api/v1/my/magazines')return Response.json({data:{magazines:[{key:magazine,name:'保存先',is_added:added}]}});
       return Response.json({error:'not found'},{status:404});
@@ -84,7 +91,7 @@ test('magazine list reads and the selected add round-trip from INSIGHT without c
   const b=fixture(t);const w=b.openNote();
   const list=await b.click('magazines');assert.equal(list.ok,true,list.error);assert.equal(list.result.magazines[0].key,magazine);
   assert.equal(b.writes.length,0);const added=await b.click('add',{magazine});assert.equal(added.ok,true,added.error);
-  assert.equal(b.writes.length,1);assert.equal(b.writes[0].path,'/api/v1/our/magazines/'+magazine+'/notes');
+  assert.equal(b.writes.length,1);assert.equal(b.writes[0].path,'/api/v3/magazines/'+magazine+'/notes');
   assert.equal((await b.click('magazines')).result.magazines[0].added,true);
   assert.equal(w.document.body.childElementCount,0);
 });
@@ -111,5 +118,61 @@ test('closing the gallery while the owner grant is being checked prevents the no
   b.openNote();const result=b.click('like');await waiting;
   b.cancel();await Promise.resolve();resume();
   assert.equal((await result).ok,false);assert.equal(b.writes.length,0);
+  assert.equal(b.calls.some(item=>item.k.endsWith(':permit') && item.v.ok),false);
+});
+
+test('read-only lamps follow verified transitions in both directions on the signed-in note tab',async t=>{
+  const b=fixture(t,{firstPartyOnly:true});
+  b.openNote();
+  b.src.sessionStorage.setItem('insight-owner-follow-enabled','1');
+  async function checkState(value) {
+    const reply=await b.click('status',{creator,articles:[article]});
+    assert.equal(reply.ok,true,reply.error);
+    assert.equal(reply.result.following,value);
+    assert.deepEqual({...reply.result.states[0]},{key:article,liked:value,added:value});
+  }
+  await checkState(false);
+  assert.equal(b.writes.length,0);
+  for(const [action,args] of [['like',{}],['add',{magazine}],['follow',{creator}]]){
+    const reply=await b.click(action,args);
+    assert.equal(reply.ok,true,reply.error);assert.notEqual(reply.result.verified,false);
+  }
+  await checkState(true);
+  for(const [action,args] of [['unlike',{}],['remove',{magazine}],['unfollow',{creator}]]){
+    const reply=await b.click(action,args);
+    assert.equal(reply.ok,true,reply.error);assert.notEqual(reply.result.verified,false);
+    const repeated=await b.click(action,args);
+    assert.equal(repeated.result?.already,true,repeated.error);
+  }
+  await checkState(false);
+  assert.deepEqual(b.writes.map(row=>[row.method,row.path]),[
+    ['POST','/api/v3/notes/'+article+'/likes'],['POST','/api/v3/magazines/'+magazine+'/notes'],
+    ['POST','/api/v3/users/17/following'],['DELETE','/api/v3/notes/'+article+'/likes'],
+    ['DELETE','/api/v3/magazines/'+magazine+'/notes/'+article],['DELETE','/api/v3/users/17/following'],
+  ]);
+  assert.equal(JSON.stringify(b.calls).includes(secret),false);
+});
+
+test('status and mutation relay reject invalid batches and incomplete targets before discovery',async t=>{
+  const b=fixture(t);
+  for (const action of [
+    {action:'status'},{action:'status',articles:[article,article]},
+    {action:'status',creator:'@invalid'},{action:'status',articles:['invalid']},
+    {action:'status',articles:Array.from({length:13},(_,i)=>'n'+i.toString(16).padStart(12,'0'))},
+    {action:'unfollow',creator:'ss_yr'},{action:'remove',article},
+  ]) {
+    await assert.rejects(b.src.InsightOwnerSession.run('notification',action,
+      {current:()=>{},authorize:async()=>{}},new b.src.AbortController().signal));
+  }
+  assert.equal(b.calls.length,0);
+});
+
+test('turning follow OFF while INSIGHT is authorizing cancels before a follow grant',async t=>{
+  let b;
+  b=fixture(t,{beforeGrant:()=>b.src.sessionStorage.removeItem('insight-owner-follow-enabled')});
+  b.src.sessionStorage.setItem('insight-owner-follow-enabled','1');b.openNote();
+  const reply=await b.click('follow',{creator});
+  assert.equal(reply.ok,false);
+  assert.equal(b.writes.length,0);
   assert.equal(b.calls.some(item=>item.k.endsWith(':permit') && item.v.ok),false);
 });

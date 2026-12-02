@@ -3,19 +3,45 @@
   'use strict';
   const uuid = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
   const article = /^n[\da-f]{12}$/, magazine = /^m[\da-f]{12}$/;
-  const scope = 'insight-owner-session:v1:';
+  const creator = /^[a-z\d_-]{1,80}$/i;
+  // An already-open tab running the old worker cannot serve status or reversals.
+  const scope = 'insight-owner-session:v2:';
   const offerTime = 1500, maxTime = 85000;
   const unavailable = () => Object.assign(new Error('利用できるnoteタブがありません。noteで本人確認を続けてください。'), {code:'NOTE_FIRST_PARTY_REQUIRED'});
   const stopped = () => new Error('INSIGHTとの接続を終了しました。');
   const key = (id, kind) => scope + id + ':' + kind;
   function operation(input) {
+    const action = input?.action;
+    const hasCreator = typeof input?.creator === 'string' && creator.test(input.creator);
+    if (action === 'status') {
+      const keys = input.articles === undefined ? [] : input.articles;
+      if ((input.creator !== undefined && !hasCreator) || !Array.isArray(keys) || keys.length > 12 ||
+          !keys.every(key => typeof key === 'string' && article.test(key)) ||
+          new Set(keys).size !== keys.length || (!hasCreator && !keys.length)) throw new Error('操作対象を確認できません。');
+      return {action, ...(hasCreator ? {creator:input.creator} : {}), articles:[...keys]};
+    }
+    if (action === 'follow' || action === 'unfollow') {
+      if (!hasCreator || input.creator.toLowerCase() === 'ss_yr') throw new Error('操作対象を確認できません。');
+      return {action, creator:input.creator};
+    }
     if (typeof input?.article !== 'string' || !article.test(input.article)) throw new Error('記事を確認できません。');
-    if (input.action === 'magazines' || input.action === 'like') return {action:input.action,article:input.article};
-    if (input.action === 'add' && typeof input.magazine === 'string' && magazine.test(input.magazine))
-      return {action:'add',article:input.article,magazine:input.magazine};
+    if (['magazines','like','unlike'].includes(action)) return {action, article:input.article};
+    if (['add','remove'].includes(action) && typeof input.magazine === 'string' && magazine.test(input.magazine))
+      return {action, article:input.article, magazine:input.magazine};
     throw new Error('操作を確認できません。');
   }
-  function safeResult(action, reply) {
+  function safeResult(request, reply) {
+    const action = request.action;
+    if (action === 'status') {
+      const states = new Map();
+      if (reply?.states !== undefined && !Array.isArray(reply.states)) throw new Error('記事の状態を確認できません。');
+      for (const row of reply?.states || []) {
+        if (!request.articles.includes(row?.key)) continue;
+        states.set(row.key, {key:row.key, ...(typeof row.liked === 'boolean' ? {liked:row.liked} : {}),
+          ...(typeof row.added === 'boolean' ? {added:row.added} : {})});
+      }
+      return {states:[...states.values()], ...(request.creator && typeof reply?.following === 'boolean' ? {following:reply.following} : {})};
+    }
     if (action === 'magazines') {
       if (!Array.isArray(reply?.magazines)) throw new Error('マガジン一覧を確認できませんでした。');
       return {magazines:reply.magazines.filter(row => magazine.test(row?.key || '')).map(row => ({
@@ -77,8 +103,8 @@
           if (lifetime.signal.aborted || !Number.isFinite(until) || Date.now() >= until || until > Date.now()+maxTime+1000)
             throw stopped();
           const now = await store.get(chosen,null);
-          if (now?.worker !== worker || now?.until !== until || now?.action !== action.action ||
-              now?.article !== action.article || now?.magazine !== action.magazine) throw stopped();
+          if (now?.worker !== worker || now?.until !== until ||
+              JSON.stringify(operation(now)) !== JSON.stringify(action)) throw stopped();
         }
         async function authorize() {
           await current();
@@ -91,7 +117,7 @@
         await current();
         const answer = await api.act(action,null,current,authorize);
         await current();
-        await store.set(result,{worker,kind:'done',ok:true,value:safeResult(action.action,answer)});
+        await store.set(result,{worker,kind:'done',ok:true,value:safeResult(action,answer)});
       } catch (error) {
         if (selected && (await store.get(chosen,null))?.worker === worker) await Promise.resolve(store.set(result,{worker,kind:'done',ok:false,
           error:String(error?.message || 'noteとの通信に失敗しました。').slice(0,300)})).catch(()=>{});
@@ -107,6 +133,8 @@
   async function run(channel, input, {current,authorize}, signal) {
     if (location.origin !== 'https://mumei-s.github.io' || window.top !== window.self) throw unavailable();
     const store = storage(), action = operation(input);
+    const readOnly = action.action === 'status' || action.action === 'magazines';
+    const followOperation = action.action === 'follow' || action.action === 'unfollow';
     if (!store) throw unavailable();
     const id = crypto.randomUUID(), until = Date.now()+maxTime, searchUntil = Date.now()+offerTime;
     const offer=key(id,'offer'), chosen=key(id,'request'), result=key(id,'event'), permit=key(id,'permit');
@@ -120,20 +148,28 @@
       catch { assertCurrent(); throw unavailable(); }
       const worker = candidate.worker;
       assertCurrent(); await store.set(chosen,{...action,worker,until});
+      async function checkChoice() {
+        const choice = await store.get(chosen,null);
+        if (choice?.worker !== worker || choice?.until !== until ||
+            JSON.stringify(operation(choice)) !== JSON.stringify(action)) throw stopped();
+        assertCurrent();
+      }
       let seen = '';
       for (;;) {
         const message = await wait(store,result,v => v.worker === worker && (v.kind === 'done' ||
           (v.kind === 'authorize' && uuid.test(v.seq || '') && v.seq !== seen)),until,signal);
-        assertCurrent();
+        await checkChoice();
         if (message.kind === 'done') {
           if (!message.ok) throw new Error(String(message.error || 'noteの反映を確認できませんでした。'));
-          const value = safeResult(action.action,message.value);
-          if (action.action !== 'magazines' && !granted && !value.already) throw stopped();
+          const value = safeResult(action,message.value);
+          if (!readOnly && !granted && !value.already) throw stopped();
           return value;
         }
-        if (granted || action.action === 'magazines') throw stopped();
+        if (granted || readOnly) throw stopped();
         seen = message.seq;
-        await authorize(); assertCurrent();
+        await authorize(); await checkChoice();
+        if (followOperation && sessionStorage.getItem('insight-owner-follow-enabled') !== '1')
+          throw new Error('フォロー操作をONにしてください。');
         // Permission is specific to one address, one worker and one challenge.
         granted = true; await store.set(permit,{worker,seq:seen,ok:true,until:Math.min(until,Date.now()+8000)});
       }
