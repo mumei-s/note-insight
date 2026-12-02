@@ -34,6 +34,12 @@ self.addEventListener("fetch", event => {
   if (request.method !== "GET" || url.origin !== SCOPE.origin || !url.pathname.startsWith(SCOPE.pathname)) return;
 
   const relative = url.pathname.slice(SCOPE.pathname.length);
+  if (relative === "note-insight-notification-v3.user.js") {
+    // Let the extension see the user's navigation as a main-frame request.
+    if (request.mode === "navigate") return;
+    event.respondWith(fetch(request, { cache: "no-store" }).catch(() => new Response("", { status: 503 })));
+    return;
+  }
   const updateResource = relative === "insight-release.json" || relative === "insight-owner-nav.js" || relative === "insight-editor-isolation.js" || relative.endsWith(".user.js") || /^(?:notification|dashboard|tool)-(?:setup|update|install|browser-install|entry).*\.(?:html|js)$/.test(relative);
   if (updateResource) {
     event.respondWith(fetch(request, { cache: "no-store" }).catch(async () => {

@@ -83,6 +83,23 @@ test('cross-origin, out-of-scope and write requests are left to the browser', as
   assert.equal(w.calls.length, 0);
 });
 
+test('notification install navigation reaches the browser while explicit source reads require the network', async () => {
+  const w = worker();
+  const path = 'note-insight-notification-v3.user.js';
+  w.entries.set(scope + path, new Response('old script'));
+  assert.equal(await w.request(path, { mode: 'navigate' }), undefined);
+  assert.equal(w.calls.length, 0, 'the worker does not fetch the wrapper on behalf of the tab');
+
+  assert.equal(await (await w.request(path + '?_script=123')).text(), 'downloaded');
+  assert.equal(w.calls[0].options.cache, 'no-store');
+  w.network(async () => { throw new Error('offline'); });
+  assert.equal((await w.request(path)).status, 503);
+
+  const dm = 'note-insight-dm.user.js';
+  w.entries.set(scope + dm, new Response('existing DM fallback'));
+  assert.equal(await (await w.request(dm, { mode: 'navigate' })).text(), 'existing DM fallback');
+});
+
 test('a failed bundle response is not cached, and storage failure still allows online startup', async () => {
   const w = worker(), path = 'assets/index-AAAAAAAA.js';
   w.network(async () => new Response('missing', { status: 404 }));
