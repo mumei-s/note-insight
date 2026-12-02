@@ -1,6 +1,7 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { readSavedInsightView } from "./insight-saved-view";
 import { fetchInsightResource } from "./insight-view-lifecycle";
-import { openOwnerNoteHandoff } from "./owner-note-handoff";
+import { openOwnerNoteHandoff, ownerNoteTransport } from "./owner-note-handoff";
 import { createPortal } from "react-dom";
 import { ACTIVE_ACCOUNT_KEY, EXPLICIT_LOGOUT_KEY_PREFIX, INSIGHT_TOKEN_KEY } from "./insight-account-store";
 import "./owner-note-actions.css";
@@ -55,27 +56,28 @@ function sameLogin(token: string) {
 
 type Reply = { installed?: boolean; version?: string; verified?: boolean; pending?: boolean; magazineTitle?: string;  articles?: Choice[]; magazines?: Choice[]; hasMore?: boolean; already?: boolean };
 class BridgeProblem extends Error { constructor(message: string, readonly code: string) { super(message); } }
-function request(action: string, args: object, signal: AbortSignal): Promise<Reply> {
+function request(action: string, args: object, signal: AbortSignal, transport: ReturnType<typeof ownerNoteTransport>): Promise<Reply> {
+  const prefix = transport === "notification" ? "insight-owner-bundled" : "insight-owner";
   return new Promise((resolve, reject) => {
     if (signal.aborted) { reject(new Error("操作を閉じました")); return; }
     const id = window.crypto.randomUUID(), origin = window.location.origin;
     function clean() { window.clearTimeout(timer); window.removeEventListener("message", receive); signal.removeEventListener("abort", abort); }
-    function abort() { clean(); reject(new Error("操作を閉じました")); }
+    function abort() { clean(); window.postMessage({type:prefix + "-cancel", id}, origin); reject(new Error("操作を閉じました")); }
     function receive(event: MessageEvent) {
       const data = event.data;
-      if (event.origin !== origin || event.source !== window || data?.type !== "insight-owner-response" || data.id !== id) return;
+      if (event.origin !== origin || event.source !== window || data?.type !== prefix + "-response" || data.id !== id) return;
       clean();
       if (data.ok === true) resolve(data.result || {});
       else reject(new BridgeProblem(String(data.error || "noteで確認できませんでした"), String(data.code || "")));
     }
     const timer = window.setTimeout(() => {
       clean();
-      reject(action === "probe" ? new BridgeProblem("このブラウザで専用ツールを有効にしてください。", "INSTALL") :
+      reject(action === "probe" ? new BridgeProblem("このブラウザで本人通知ツールを更新して、INSIGHTを開き直してください。", "INSTALL") :
         new Error("noteから結果が届きませんでした。操作状況をnoteで確認してください。"));
     }, action === "probe" ? 1800 : 120000);
     signal.addEventListener("abort", abort, { once: true });
     window.addEventListener("message", receive);
-    window.postMessage({ type: "insight-owner-request", id, action, ...args }, origin);
+    window.postMessage({ type: prefix + "-request", id, action, ...args }, origin);
   });
 }
 
@@ -118,12 +120,17 @@ export function OwnerNoteActions(props: Props) {
     }}>{props.children}</button>;
 }
 
-export function OwnerNoteActionProvider({ token, children }: { token: string; children: ReactNode }) {
+export function OwnerNoteActionProvider({ token, pendingOwnerToken = "", recheckOwner, children }: {
+  token: string; pendingOwnerToken?: string; recheckOwner?: () => void; children: ReactNode;
+}) {
+  // The saved owner identity can reserve the in-app button, but only the verified
+  // token may mount the article reader or the write controls.
+  const scope = token || pendingOwnerToken;
   const [picked, setPicked] = useState<{token: string; item: Target} | null>(null), [, redraw] = useState(0);
   useEffect(() => {
     const reset = () => { sessionStorage.removeItem(followFlag); setPicked(null); };
     reset();
-    const changed = () => { if (!sameLogin(token)) reset(); redraw(n => n + 1); };
+    const changed = () => { if (!sameLogin(scope)) reset(); redraw(n => n + 1); };
     window.addEventListener("storage", changed);
     window.addEventListener("mumei-insight-accounts", changed);
     window.addEventListener("pagehide", reset);
@@ -131,24 +138,34 @@ export function OwnerNoteActionProvider({ token, children }: { token: string; ch
       sessionStorage.removeItem(followFlag);
       window.removeEventListener("storage", changed); window.removeEventListener("mumei-insight-accounts", changed); window.removeEventListener("pagehide", reset);
     };
-  }, [token]);
-  const active = sameLogin(token);
-  return <OwnerContext.Provider value={active ? item => { if (sameLogin(token)) setPicked({token, item}); } : null}>
+  }, [scope]);
+  const active = sameLogin(scope);
+  return <OwnerContext.Provider value={active ? item => {
+    if (!sameLogin(scope)) return;
+    setPicked({token:scope, item});
+    if (!token) recheckOwner?.();
+  } : null}>
     {children}
-    {active && picked?.token === token && <Gallery key={picked.item.creator + picked.item.key} token={token} item={picked.item} close={() => setPicked(null)} />}
+    {active && picked?.token === scope && <GalleryDialog key={picked.item.creator + ":" + picked.item.key} item={picked.item} close={() => setPicked(null)}>
+      {token && sameLogin(token) ? <Gallery item={picked.item} token={token} /> : <div className="insight-owner-gallery-scroll">
+        <p role="status">ss_yr のログインを確認しています。</p>
+        {recheckOwner && <button type="button" onClick={recheckOwner}>ログインを再確認</button>}
+      </div>}
+    </GalleryDialog>}
   </OwnerContext.Provider>;
 }
 
 async function callInstalledTool(action: string, args: object, token: string, signal: AbortSignal) {
-  const probe = await request("probe", {}, signal);
+  const transport = ownerNoteTransport();
+  const probe = await request("probe", {}, signal, transport);
   if (!sameLogin(token) || signal.aborted) throw new Error("ログインを確認してください。");
   // Older builds use an incompatible magazine lookup and cannot open the note handoff.
   if (action !== "articles" && probe.installed) {
     const [major, minor] = (probe.version || "0.0").split(".").map(Number);
-    if (!(major > 1 || major === 1 && minor >= 1))
-      throw new BridgeProblem("この操作には専用ツールの更新が必要です。", "UPDATE");
+    if (!(major > 1 || major === 1 && minor >= 2))
+      throw new BridgeProblem("本人通知ツールを更新して、INSIGHTを開き直してください。", "UPDATE");
   }
-  return request(action, args, signal);
+  return request(action, args, signal, transport);
 }
 
 function useOperation(token: string) {
@@ -166,22 +183,27 @@ function useOperation(token: string) {
         if (controller.current === active) { controller.current = null; setBusy(false); }
       });
   }
-  return { busy, problem, run };
+  return { busy, problem, run, clearProblem: () => setProblem(null) };
 }
 
 function OperationMessage({ problem, handoff }: { problem: BridgeProblem | null; handoff?: () => void }) {
   if (!problem) return null;
   return <div className="insight-owner-message" role="status">{problem.message}
     {problem.code === "NOTE_FIRST_PARTY_REQUIRED" && handoff && <button type="button" onClick={handoff}>noteで続ける</button>}
-    {(problem.code === "UPDATE" || problem.code === "INSTALL") && <a href="./insight-owner-actions.user.js" target="_blank" rel="noreferrer">
-      {problem.code === "UPDATE" ? "専用ツールを更新" : "専用ツールをインストール"}</a>}
+    {(problem.code === "UPDATE" || problem.code === "INSTALL") && <a href="./notification-browser-install.html" target="_blank" rel="noreferrer">本人通知ツールを設定・更新</a>}
   </div>;
 }
 
-function FollowControl({ creator, token }: { creator: string; token: string }) {
+function FollowControl({ creator, name, token }: { creator: string; name: string; token: string }) {
   const [enabled, setEnabled] = useState(false), [confirm, setConfirm] = useState(false);
   const [finished, setFinished] = useState(false), [message, setMessage] = useState("");
   const op = useOperation(token);
+  const followButton = useRef<HTMLButtonElement>(null), cancelButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (confirm) cancelButton.current?.focus({preventScroll:true}); }, [confirm]);
+  function cancel() {
+    setConfirm(false);
+    followButton.current?.focus({preventScroll:true});
+  }
   useEffect(() => { sessionStorage.removeItem(followFlag); return () => sessionStorage.removeItem(followFlag); }, []);
   function submit(handoff = false) {
     if (!enabled || !confirm || sessionStorage.getItem(followFlag) !== "1") return;
@@ -196,16 +218,56 @@ function FollowControl({ creator, token }: { creator: string; token: string }) {
       if (enabled) sessionStorage.removeItem(followFlag); else sessionStorage.setItem(followFlag, "1");
       setEnabled(!enabled); setConfirm(false);
     }}>フォロー操作 <b>{enabled ? "ON" : "OFF"}</b></button>
-    <button type="button" disabled={!enabled || op.busy || finished} onClick={() => confirm ? submit() : setConfirm(true)}>{confirm ? "フォローする" : "フォロー"}</button>
-    {confirm && <span>@{creator} をフォローしますか？</span>}
-  </div><OperationMessage problem={op.problem} handoff={enabled && confirm ? () => submit(true) : undefined} />
+    <button ref={followButton} type="button" disabled={!enabled || op.busy || finished} aria-expanded={confirm}
+      onClick={() => { if (enabled && !confirm) setConfirm(true); }}>フォロー</button>
+  </div>
+  {confirm && <fieldset className="insight-owner-follow-confirm">
+    <legend>本当にフォローしますか？</legend>
+    <p>{name && name !== creator && name !== "@" + creator ? <strong>{name} </strong> : null}@{creator}</p>
+    <div><button ref={cancelButton} type="button" disabled={op.busy} onClick={cancel}>キャンセル</button>
+      <button type="button" disabled={op.busy} onClick={() => submit()}>フォローする</button></div>
+    <OperationMessage problem={op.problem} handoff={enabled ? () => submit(true) : undefined} />
+  </fieldset>}
   <span role="status">{op.busy ? "確認中…" : message}</span></div>;
+}
+
+type SavedMagazine = { key?: string; magazineKey?: string; magazine_key?: string; url?: string; title?: string; relation?: string; meNoteId?: string; owner?: {urlname?: string}; members?: {urlname?: string}[] };
+function magazineChoices(rows: unknown): Choice[] {
+  const choices = new Map<string,Choice>();
+  if (!Array.isArray(rows)) return [];
+  for (const row of rows as SavedMagazine[]) {
+    if (!row || row.meNoteId && row.meNoteId !== "ss_yr") continue;
+    const related = row.relation === "owner" || row.relation === "member" ||
+      row.owner?.urlname === "ss_yr" || Array.isArray(row.members) && row.members.some(member => member?.urlname === "ss_yr");
+    if (!related) continue;
+    const key = row.key || row.magazineKey || row.magazine_key || noteUrl(String(row.url))?.pathname.match(/\/m\/(m[0-9a-f]{12})\/?$/i)?.[1];
+    if (key && /^m[0-9a-f]{12}$/i.test(key)) choices.set(key, {key, title:row.title || key});
+  }
+  return [...choices.values()];
+}
+
+async function readOwnerMagazines(token: string, signal: AbortSignal): Promise<Choice[]> {
+  const response = await fetchInsightResource("https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-member-history", {
+    method:"POST", headers:{"Content-Type":"application/json","X-Insight-Token":token},
+    body:JSON.stringify({action:"magazines"}), cache:"no-store", signal
+  });
+  if (response.status === 401 || response.status === 403 || signal.aborted || !sameLogin(token)) return [];
+  if (!response.ok) throw new Error("保存済みマガジンの一覧を取得できませんでした。");
+  const data = await response.json();
+  if (data.ok !== true || !Array.isArray(data.rows)) throw new Error("保存済みマガジンの一覧を確認できませんでした。");
+  return magazineChoices(data.rows);
 }
 
 function ArticleCard({ row, token }: {row: Choice; token: string}) {
   const op = useOperation(token), [liked, setLiked] = useState(false);
   const [choices, setChoices] = useState<Choice[] | null>(null), [selected, setSelected] = useState("");
   const [mode, setMode] = useState<"like" | "magazines">("like");
+  const [catalog, setCatalog] = useState<Choice[]>([]), [listOpen, setListOpen] = useState(false), [catalogBusy, setCatalogBusy] = useState(false);
+  const listOp = useOperation(token);
+  const catalogRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => catalogRequest.current?.abort(), [token]);
+  const visibleChoices = choices?.length ? choices : catalog;
+  const openPicker = listOpen && mode === "magazines";
   const [message, setMessage] = useState(""), [imgFailed, setImgFailed] = useState("");
   const [uncertain, setUncertain] = useState(""), [uncertainLike, setUncertainLike] = useState(false);
   const url = "https://note.com/n/" + row.key, cover = imageUrl(row.thumbnail);
@@ -217,9 +279,9 @@ function ArticleCard({ row, token }: {row: Choice; token: string}) {
     }
     if (action === "like") { setLiked(true); setMessage(result.already ? "スキ済みです" : "スキしました"); }
     else {
-      const name = result.magazineTitle || choices?.find(m => m.key === selected)?.title || "マガジン";
+      const name = result.magazineTitle || visibleChoices.find(m => m.key === selected)?.title || "マガジン";
       setMessage(name + (result.already ? "に追加済みです" : "に追加しました"));
-      setSelected(""); setChoices(null);
+      setSelected(""); setChoices(null); setListOpen(false);
     }
   }
   function like() {
@@ -228,17 +290,31 @@ function ArticleCard({ row, token }: {row: Choice; token: string}) {
     op.run(signal => callInstalledTool("like", {article:row.key}, token, signal), result => finish("like", result));
   }
   function magazines() {
-    setMode("magazines"); setMessage("");
-    if (choices) { setChoices(null); setSelected(""); return; }
-    op.run(signal => callInstalledTool("magazines", {article:row.key}, token, signal), data => setChoices(data.magazines || []));
+    setMode("magazines"); setMessage(""); op.clearProblem();
+    if (openPicker) { setListOpen(false); setSelected(""); return; }
+    setListOpen(true);
+    if (choices || listOp.busy) return;
+    const copy = readSavedInsightView<{rows?: SavedMagazine[]}>("magazines-last",{account:"ss_yr",token});
+    const cached = magazineChoices(copy?.value?.rows);
+    if (cached.length) setCatalog(cached);
+    catalogRequest.current?.abort();
+    const read = new AbortController(); catalogRequest.current = read; setCatalogBusy(true);
+    void readOwnerMagazines(token, read.signal).then(rows => {
+      if (!read.signal.aborted && sameLogin(token)) setCatalog(rows);
+    }).catch(() => {}).finally(() => { if (!read.signal.aborted) setCatalogBusy(false); });
+    listOp.run(signal => callInstalledTool("magazines", {article:row.key}, token, signal), data => {
+      const live = data.magazines || [];
+      setChoices(live);
+      if (live.length) setSelected(key => live.some(m => m.key === key && !m.added) ? key : "");
+    });
   }
   function add() {
-    if (uncertain === "*" || selected === uncertain || !choices?.some(m => m.key === selected && !m.added)) return;
+    if (uncertain === "*" || selected === uncertain || !visibleChoices.some(m => m.key === selected && !m.added)) return;
     setMode("magazines");
     op.run(signal => callInstalledTool("add", {article:row.key, magazine:selected}, token, signal), result => finish("magazines", result));
   }
   function handoff() {
-    op.run(signal => openOwnerNoteHandoff({action:mode, article:row.key, articleTitle:row.title}, token, signal), result => finish(mode, result));
+    op.run(signal => openOwnerNoteHandoff({action:mode, article:row.key, articleTitle:row.title, ...(mode === "magazines" && selected ? {magazine:selected} : {})}, token, signal), result => finish(mode, result));
   }
   return <article className="insight-owner-article">
     <div className="insight-owner-cover" aria-hidden="true">{cover && imgFailed !== cover
@@ -247,35 +323,46 @@ function ArticleCard({ row, token }: {row: Choice; token: string}) {
       {row.publishedAt && <time dateTime={new Date(row.publishedAt).toISOString()}>{new Date(row.publishedAt).toLocaleDateString("ja-JP",{timeZone:"Asia/Tokyo"})}</time>}
       <a className="insight-owner-article-title" href={url} target="_blank" rel="noreferrer">{row.title}</a>
       <div className="insight-owner-card-actions">
-        <button type="button" aria-pressed={liked} disabled={op.busy || liked || uncertainLike} onClick={like}>スキ</button>
-        <button type="button" aria-expanded={choices !== null} disabled={op.busy} onClick={magazines}>マガジン追加</button>
+        <button type="button" aria-pressed={liked} disabled={op.busy || liked || uncertainLike} onClick={like}>{liked ? "スキ済み" : "スキ"}</button>
+        <button type="button" aria-expanded={openPicker} disabled={op.busy} onClick={magazines}>マガジン追加</button>
       </div>
     </div>
-    {choices !== null && <fieldset className="insight-owner-magazines"><legend>追加先マガジン</legend>
-      {choices.length ? <><div>{choices.map(m => <label key={m.key}><input type="radio" name={"owner-mag-" + row.key}
+    {openPicker && <fieldset className="insight-owner-magazines"><legend>追加先マガジン</legend>
+      {visibleChoices.length ? <><div>{visibleChoices.map(m => <label key={m.key}><input type="radio" name={"owner-mag-" + row.key}
         checked={selected === m.key} disabled={m.added || op.busy || uncertain === m.key || uncertain === "*"} onChange={() => setSelected(m.key)} value={m.key} />
         <span>{m.title}{m.added ? "（追加済み）" : ""}</span></label>)}</div>
-        <button type="button" disabled={!selected || op.busy || selected === uncertain || uncertain === "*"} onClick={add}>このマガジンに追加</button></> : <span>追加できるマガジンは見つかりませんでした。</span>}
+        <button type="button" disabled={!selected || op.busy || !visibleChoices.some(m => m.key === selected && !m.added) || selected === uncertain || uncertain === "*"} onClick={add}>このマガジンに追加</button></> : listOp.busy || catalogBusy ? <span role="status">追加先を読み込み中…</span> : !listOp.problem ? <span>追加できるマガジンは見つかりませんでした。</span> : null}
     </fieldset>}
+    {openPicker && !op.problem && <OperationMessage problem={listOp.problem} handoff={handoff} />}
     <OperationMessage problem={op.problem} handoff={handoff} />
     {(op.busy || message) && <div className="insight-owner-message" role="status">{op.busy ? "確認中…" : message}</div>}
   </article>;
 }
 
-function Gallery({ item, token, close }: { item: Target; token: string; close: () => void }) {
+function GalleryDialog({ item, close, children }: { item: Target; close: () => void; children: ReactNode }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const source = useRef<"insight" | "tool" | null>(null);
-  const [rows, setRows] = useState<Choice[]>([]), [more, setMore] = useState(false), [page, setPage] = useState(0);
-  const [covers, setCovers] = useState<Record<string,string>>({});
-  const attempted = useRef(new Set<string>());
-  const op = useOperation(token);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = dialog.current;
     if (el && typeof el.showModal === "function") el.showModal(); else el?.setAttribute("open", "");
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => { document.body.style.overflow = previous; el?.close?.(); };
   }, []);
+  const label = item.name || (item.creator ? "@" + item.creator : "記事");
+  return createPortal(<dialog className="insight-owner-dialog" ref={dialog} data-creator-gallery={item.hasActor || undefined} aria-labelledby="insight-gallery-title"
+    onCancel={event => {event.preventDefault(); close();}}>
+    <div className="insight-owner-heading"><div><small>{item.hasActor ? "クリエイターの記事一覧" : "記事と操作"}</small><h2 id="insight-gallery-title">{label}</h2>
+      {item.name && item.creator && <span>@{item.creator}</span>}</div><button type="button" autoFocus onClick={close}>閉じる</button></div>
+    {children}
+  </dialog>, document.body);
+}
+
+function Gallery({ item, token }: { item: Target; token: string }) {
+  const source = useRef<"insight" | "tool" | null>(null);
+  const [rows, setRows] = useState<Choice[]>([]), [more, setMore] = useState(false), [page, setPage] = useState(0);
+  const [covers, setCovers] = useState<Record<string,string>>({});
+  const attempted = useRef(new Set<string>());
+  const op = useOperation(token);
   function load(next: number) {
     op.run(async signal => {
       if (source.current !== "tool") {
@@ -320,21 +407,15 @@ function Gallery({ item, token, close }: { item: Target; token: string; close: (
     return () => controller.abort();
   }, [rows, item, token]);
   const history: Choice = {key:item.key,title:item.title || item.key,thumbnail:item.thumbnail || covers[item.key]};
-  const label = item.name || (item.creator ? "@" + item.creator : "記事");
-  return createPortal(<dialog className="insight-owner-dialog" ref={dialog} aria-labelledby="insight-gallery-title"
-    onCancel={event => {event.preventDefault(); close();}}>
-    <div className="insight-owner-heading"><div><small>{item.hasActor ? "クリエイターの記事一覧" : "記事と操作"}</small><h2 id="insight-gallery-title">{label}</h2>
-      {item.name && item.creator && <span>@{item.creator}</span>}</div><button type="button" autoFocus onClick={close}>閉じる</button></div>
-    <div className="insight-owner-gallery-scroll">
-      {item.creator && item.creator !== "ss_yr" && <FollowControl creator={item.creator} token={token} />}
+  return <div className="insight-owner-gallery-scroll">
+      {item.creator && item.creator !== "ss_yr" && <FollowControl creator={item.creator} name={item.name} token={token} />}
       <div className="insight-owner-article-list">{(item.hasActor ? rows : item.key ? [history] : []).map(r =>
         <ArticleCard key={r.key} row={{...r, thumbnail:r.thumbnail || covers[r.key]}} token={token} />)}</div>
-      {op.busy && <p role="status">記事一覧を読み込み中…</p>}
+      {(op.busy || item.hasActor && !page && !op.problem) && <p role="status">記事一覧を読み込み中…</p>}
       {op.problem && <><OperationMessage problem={op.problem} /><button type="button" onClick={() => load(page + 1)}>再確認</button></>}
       {item.hasActor && page > 0 && !rows.length && !more && <p>公開記事は見つかりませんでした。</p>}
       {more && !op.problem && <button className="insight-owner-more" type="button" disabled={op.busy} onClick={() => load(page+1)}>次の記事を読み込む</button>}
-      {item.hasActor && item.key && !rows.some(r => r.key === item.key) && <details className="insight-owner-history-choice">
+      {item.hasActor && (page > 0 || op.problem) && item.key && !rows.some(r => r.key === item.key) && <details className="insight-owner-history-choice">
         <summary>履歴に表示された記事</summary><ArticleCard row={history} token={token} /></details>}
-    </div>
-  </dialog>, document.body);
+  </div>;
 }

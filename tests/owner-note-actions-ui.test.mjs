@@ -111,7 +111,19 @@ test("only the owner’s existing avatar opens the gallery, which contains its d
   await h.click(follow()); assert.deepEqual(h.writes(), []);
   await h.click(toggle()); assert.equal(toggle().getAttribute("aria-checked"), "true");
   await h.click(follow()); assert.deepEqual(h.writes(), []);
-  await h.click(h.button(h.gallery(),"フォローする"));
+  const confirm = () => h.query("dialog .insight-owner-follow-confirm");
+  assert.equal(confirm().querySelector("legend").textContent, "本当にフォローしますか？");
+  assert.match(confirm().textContent, /読者さん.*@reader_one/);
+  await h.click(follow()); assert.deepEqual(h.writes(), []);
+  const cancel = h.button(confirm(), "キャンセル");
+  assert.equal(h.w.document.activeElement, cancel);
+  await h.click(cancel);
+  assert.equal(confirm(), null); assert.deepEqual(h.writes(), []);
+  assert.equal(h.w.document.activeElement, follow());
+  await h.click(follow()); await h.click(toggle());
+  assert.equal(confirm(), null); assert.deepEqual(h.writes(), []);
+  await h.click(toggle()); await h.click(follow());
+  await h.click(h.button(confirm(),"フォローする"));
   assert.deepEqual(h.writes().map(r => [r.action, r.creator]), [["follow", actor]]);
   await React.act(async () => {
     h.w.localStorage.removeItem(h.tokenKey);
@@ -297,7 +309,7 @@ test("the public article list is still readable without a bridge, while writing 
   assert.equal(reads[0].token,verifiedToken);
   await h.click(h.button(h.card("公開記事の一覧"),"スキ")); await settle();
   assert.deepEqual(h.writes(),[]);
-  assert.ok(h.query('dialog a[href*="insight-owner-actions.user.js"]'));
+  assert.ok(h.query('dialog a[href*="notification-browser-install.html"]'));
 });
 
 test("historical Likes rows keep the correct actor even when the recorded article belongs to ss_yr", async t => {
@@ -393,4 +405,70 @@ test("closing a loading gallery and reopening it ignores the first article respo
   assert.doesNotMatch(h.gallery().textContent, /閉じた一覧の遅い応答/);
   h.button(h.card("開き直した一覧"), "スキ");
   assert.deepEqual(h.writes(), []);
+});
+
+test("owner avatar stays inside the same gallery while the saved session is being verified", async t => {
+  let releaseFeed;
+  const calls = [];
+  const h = await sceneFixture(t, {fetch: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push(body.action);
+    return new Promise(resolve => { releaseFeed = () => resolve(Response.json({ok:true,rows:[
+      {key:ownArticle,title:"選んだ人の記事",url:articleUrl(actor,ownArticle),thumbnail:"https://assets.st-note.com/cover.jpg"}
+    ],hasNext:false})); });
+  }});
+  const {OwnerNoteActionProvider,OwnerNoteActions} = h.load("src/owner-note-actions.tsx");
+  const {INSIGHT_TOKEN_KEY,ACTIVE_ACCOUNT_KEY} = h.load("src/insight-account-store.ts");
+  h.w.localStorage.setItem(INSIGHT_TOKEN_KEY,verifiedToken);
+  h.w.localStorage.setItem(ACTIVE_ACCOUNT_KEY,"ss_yr");
+  const item = React.createElement(OwnerNoteActions,{creator:actor,article:received,articleThumbnail:"https://assets.st-note.com/received.jpg",fallbackHref:profile(actor)},React.createElement(mockAvatar,{name:"読者"}));
+  const render = token => h.render(OwnerNoteActionProvider,{token,pendingOwnerToken:token?"":verifiedToken,children:item});
+  const before = h.w.location.href;
+  await render("");
+  const avatar = h.w.document.querySelector(avatarSelector);
+  assert.ok(avatar,"a known pending owner avatar must never become an external profile link");
+  assert.equal(h.w.document.querySelector('a[href="'+profile(actor)+'"]'),null);
+  await h.click(avatar);
+  const gallery = h.w.document.querySelector("dialog[open]");
+  assert.ok(gallery);
+  assert.equal(gallery.querySelector("article, [role=switch], details"),null);
+  assert.deepEqual(calls,[]);
+  await render(verifiedToken);
+  assert.equal(h.w.document.querySelector("dialog[open]"),gallery);
+  assert.equal(gallery.querySelector("details"),null,"the received article must not flash as the gallery's only entry");
+  assert.deepEqual(calls,["favorite_articles"]);
+  await React.act(async()=>{releaseFeed();await pause();});
+  assert.equal(h.w.document.querySelector("dialog[open]"),gallery);
+  assert.match(gallery.querySelector("article").textContent,/選んだ人の記事/);
+  assert.equal(h.w.location.href,before);
+});
+
+test("マガジンを押すとnote連携の応答を待たず本人の保存済み追加先を選べる", async t => {
+  let resolveLive;
+  const requests = [];
+  const h = await fixture(t, {article:articleUrl(actor, ownArticle),articleTitle:"対象の記事"}, req => {
+    if (req.action === "magazines") return new Promise(resolve => { resolveLive = resolve; });
+    return {};
+  }, {fetch: async (_url, init) => {
+    const request = JSON.parse(init.body);
+    if (request.action !== "magazines") return Response.json({ok:true,rows:[]});
+    requests.push(request);
+    assert.equal(init.headers["X-Insight-Token"],verifiedToken);
+    return Response.json({ok:true,rows:[
+      {key:magazineKey,relation:"member",title:"参加中の共同マガジン",meNoteId:"ss_yr"},
+      {key:"m222222222222",relation:"member",title:"別アカウント",meNoteId:"elsewhere"},
+      {key:"m333333333333",relation:"follower",title:"購読のみ",meNoteId:"ss_yr"}
+    ]});
+  }});
+  await h.render();await h.open();
+  const card=h.card("対象の記事");assert.equal(requests.length,0);
+  await h.click(h.button(card,"マガジン追加"));
+  assert.equal(requests.length,1);
+  await h.click(h.radio(card,"参加中の共同マガジン"));
+  assert.doesNotMatch(card.textContent,/別アカウント|購読のみ/);
+  assert.deepEqual(h.writes(),[]);
+  await React.act(async()=>{resolveLive({magazines:[{key:magazineKey,title:"参加中の共同マガジン",added:true}]});await pause();});
+  assert.equal(h.radio(card,"参加中の共同マガジン").disabled,true);
+  assert.equal(h.button(card,"このマガジンに追加").disabled,true);
+  assert.deepEqual(h.writes(),[]);
 });
