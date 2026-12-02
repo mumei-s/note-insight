@@ -124,11 +124,15 @@ test('app-contained update click is blocked; manual browser or manager choices n
  primary.href=BASE+'insight-notification-update.zip?v=3.6.71';primary.click();assert.equal(reached,0);
 });
 
-test('notification on Edge offers manager update and file import when script links show source',t=>{
+test('notification on Edge uses the install confirmation and reserves dashboard recovery for raw text',t=>{
  const h=fixture(t);h.mount();const steps=[...h.root.querySelectorAll('.ibg-steps li')].map(li=>li.textContent);
- assert.match(steps[0],/本人通知 V3.*更新を確認/);assert.match(steps[1],/ZIP.*ユーティリティ.*ファイルからインポート/);
- assert.doesNotMatch(h.state().instruction,/URLからインポート|スクリプトを開き/);
+ assert.match(steps[0],/本人通知を更新/);assert.match(steps[1],/Tampermonkeyの確認画面で「更新」/);
+ assert.match(steps[2],/INSIGHTへ戻/);assert.doesNotMatch(h.state().instruction,/ZIP|ダッシュボード|インポート/);
  assert.equal(h.state().instruction,steps.join(' '));
+ const recovery=h.el('.ibg-steps').nextElementSibling;
+ assert.equal(recovery.open,false);assert.equal(recovery.hidden,false);
+ assert.match(recovery.textContent,/文字列だけ.*ダッシュボード.*更新を確認/);
+ h.guide.setBrowser('notification','ios-safari');assert.equal(recovery.hidden,true);
 });
 
 test('preset handoff and actual dropdown actions change instructions without elevating an unsupported original surface',t=>{

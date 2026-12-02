@@ -25,11 +25,13 @@ for(const tool of ['notification','dm'])for(const [browser,ua,store] of browserC
  else assert.equal(url.searchParams.get('browser'),store);
 });
 
-function fixture(t,tool,{ua,platform='',touch=0,loadGuide=true}={}){
+function fixture(t,tool,{ua,platform='',touch=0,uaPlatform,query={},loadGuide=true}={}){
  const file=tool==='dm'?'dm-browser-install.html':'notification-browser-install.html',html=readFileSync('public/'+file,'utf8');
- const dom=new JSDOM(html,{url:BASE+file+'?account=tester&return='+encodeURIComponent(BASE+'?insightMode=normal&insightTab=dm#dashboard'),runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window;
+ const params=new URLSearchParams({account:'tester',return:BASE+'?insightMode=normal&insightTab=dm#dashboard',...query});
+ const dom=new JSDOM(html,{url:BASE+file+'?'+params,runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window;
  t.after(()=>w.close());Object.defineProperty(w.navigator,'userAgent',{value:ua||'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Version/18.0 Mobile/15E148 Safari/604.1'});
  Object.defineProperty(w.navigator,'platform',{value:platform});Object.defineProperty(w.navigator,'maxTouchPoints',{value:touch});
+ if(uaPlatform)Object.defineProperty(w.navigator,'userAgentData',{value:{platform:uaPlatform}});
  const calls=[];w.fetch=async(url,init={})=>{calls.push({url:String(url),init});assert.match(String(url),/insight-release\.json/);return{ok:true,json:async()=>release}};
  w.eval(shared);if(loadGuide)w.eval(browserGuide);for(const match of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi))if(match[1].trim())w.eval(match[1]);
  return{w,calls,el:id=>w.document.getElementById(id),file,html};
@@ -71,4 +73,43 @@ for(const file of ['notification-browser-install.html','dm-browser-install.html'
   const guide=dom.window.document.querySelector('[data-insight-browser-guide]');assert.ok(guide);assert.match(guide.textContent,/Safari/);assert.match(guide.textContent,/Userscripts/);assert.match(guide.textContent,/文字列/);assert.match(guide.textContent,/確定/);
   const src=dom.window.document.querySelector('script[src*="insight-browser-guide.js"]');assert.equal(src?.defer,true);
  }finally{dom.window.close()}
+});
+
+
+test('iOSのChrome・Edgeから貼り直した更新URLはSafariのUserscriptsで続けられる',async t=>{
+ const safariUa='Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1';
+ for(const browser of ['CriOS/130.0','EdgiOS/130.0']){
+  const from=fixture(t,'notification',{ua:safariUa.replace('Version/18.0',browser)});await settle();
+  assert.equal(from.el('easyFirst').hidden,true);
+  const query=Object.fromEntries(new URL(from.w.document.querySelector('.ibg-url').value).searchParams);
+  const to=fixture(t,'notification',{ua:safariUa,query});await settle();
+  assert.equal(to.w.MumeiInsightBrowserGuide.forTool('notification').manager,'userscripts');
+  assert.match(to.el('easyInstallHelp').textContent,/Userscripts/);
+  assert.equal(to.el('easyFirst').hidden,false);
+  assert.match(to.el('easyStatus').textContent,/未確認/);
+  assert.equal(to.el('easyInstall').hasAttribute('download'),false);
+ }
+});
+
+test('Android Chromeから手動でEdgeのPC表示へ移っても通常の更新を使える',async t=>{
+ const android='Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/143.0 Safari/537.36';
+ const from=fixture(t,'notification',{ua:android});await settle();
+ assert.equal(from.el('easyFirst').hidden,true);
+ const query=Object.fromEntries(new URL(from.w.document.querySelector('.ibg-url').value).searchParams);
+ for(const ua of [android+' Edg/143.0',browserCases[1][1]]){
+  const to=fixture(t,'notification',{ua,uaPlatform:'Android',query});await settle();
+  const guide=to.w.MumeiInsightBrowserGuide.forTool('notification');
+  assert.equal(guide.browser,'android-edge');assert.equal(guide.canInstall,true);
+  assert.equal(to.el('easyFirst').hidden,false);
+  assert.match(to.el('easyInstallHelp').textContent,/Tampermonkeyの確認画面/);
+  assert.equal(to.el('easyInstall').href,BASE+'note-insight-notification-v3.user.js');
+ }
+});
+
+test('Mac Safariで選んだTampermonkeyは同じブラウザで引き継ぐ',async t=>{
+ const ua='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15';
+ const h=fixture(t,'notification',{ua,platform:'MacIntel',query:{browserRoute:'mac-safari',scriptManager:'tampermonkey'}});await settle();
+ assert.equal(h.w.MumeiInsightBrowserGuide.forTool('notification').manager,'tampermonkey');
+ assert.match(h.el('easyInstallHelp').textContent,/Tampermonkeyの確認画面/);
+ assert.equal(h.el('easyExtension').hidden,true);
 });
