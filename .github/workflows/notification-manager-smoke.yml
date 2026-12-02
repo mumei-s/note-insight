@@ -46,3 +46,7 @@ jobs:
         run: |
           NODE_PATH="$RUNNER_TEMP/native-notice/node_modules" \
             node tests/native-notification-confirmation.cjs "$RUNNER_TEMP/native-notice/tampermonkey" --popup
+      - name: Open the published INSIGHT update in the real manager
+        run: |
+          NODE_PATH="$RUNNER_TEMP/native-notice/node_modules" \
+            node tests/native-notification-confirmation.cjs "$RUNNER_TEMP/native-notice/tampermonkey" --published

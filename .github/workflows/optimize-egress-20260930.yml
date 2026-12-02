@@ -11,6 +11,7 @@ on:
       - supabase/functions/insight-avatar-refresh/index.ts
       - supabase/functions/insight-relations/index.ts
       - supabase/functions/insight-notifications/index.ts
+      - supabase/functions/insight-notifications/install.ts
 permissions:
   contents: read
 concurrency:
@@ -50,4 +51,5 @@ jobs:
             supabase/functions/insight-avatar-refresh/index.ts
             supabase/functions/insight-relations/index.ts
             supabase/functions/insight-notifications/index.ts
+            supabase/functions/insight-notifications/install.ts
           retention-days: 7

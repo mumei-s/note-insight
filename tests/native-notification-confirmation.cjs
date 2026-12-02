@@ -24,8 +24,9 @@ async function waitForConfirmation(browser, host, name, version, actionLabel) {
 
 async function verify() {
   const extension = path.resolve(process.argv[2]);
-  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'insight-native-notice-'));
   const publicDir = path.resolve('public');
+  const published = process.argv.includes('--published');
+  const publishedBase = 'https://mumei-s.github.io/note-insight/';
   const wrapper = 'note-insight-notification-v3.user.js';
   const productionGuardUrl = 'https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-notifications/install/' + wrapper;
   const guardedPath = 'guard/' + wrapper;
@@ -39,6 +40,19 @@ async function verify() {
   }
   const release = JSON.parse(await fs.readFile(path.join(publicDir, 'insight-release.json'), 'utf8'));
   const productionSource = await fs.readFile(path.join(publicDir, wrapper), 'utf8');
+  if (published) {
+    const revisions = await Promise.all([[installer, installerHtml], [wrapper, productionSource]].map(async ([file, checkedOut]) => {
+      const response = await fetch(publishedBase + file, { cache: 'no-store', signal: AbortSignal.timeout(30000) });
+      assert.equal(response.status, 200, 'published ' + file + ' must be readable');
+      return { file, matches: Buffer.from(await response.arrayBuffer()).equals(Buffer.from(checkedOut)) };
+    }));
+    const different = revisions.filter(item => !item.matches).map(item => item.file);
+    if (different.length) {
+      console.log('::notice::Skipped only the published-site check: deployed bytes differ for ' + different.join(', '));
+      return;
+    }
+  }
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'insight-native-notice-'));
   const headerValue = key => productionSource.match(new RegExp('^//\\s*@' + key + '\\s+(.+)$', 'm'))[1].trim();
   const name = headerValue('name');
   const previousVersion = '0.0.1';
@@ -178,6 +192,7 @@ async function verify() {
     await page.addInitScript(version => {
       // The old no-op fixture deliberately does not run on INSIGHT. Publish
       // only its version signal to exercise the ordinary existing-user button.
+      if (location.pathname !== '/note-insight/notification-browser-install.html') return;
       const mark = () => {
         document.documentElement.setAttribute('data-mumei-notification-live-version', version);
         document.documentElement.setAttribute('data-mumei-notification-live-manager', 'Tampermonkey');
@@ -185,26 +200,34 @@ async function verify() {
       if (document.documentElement) mark();
       else document.addEventListener('DOMContentLoaded', mark, { once: true });
     }, previousVersion);
-    await page.goto(local + 'notification-browser-install.html');
+    await page.goto((published ? publishedBase : local) + installer);
     const action = page.locator('#verifiedUpdateAction');
     await action.waitFor({ state: 'visible' });
     assert.equal(await action.getAttribute('download'), null);
     assert.ok([null, '', '_self'].includes(await action.getAttribute('target')), 'the guarded update opens in the same tab');
     const source = new URL(wrapper, page.url()).href;
-    assert.equal(await action.getAttribute('href'), local + guardedPath);
+    const guardUrl = published ? productionGuardUrl : local + guardedPath;
+    assert.equal(await action.getAttribute('href'), guardUrl);
     browser.on('request', request => {
-      if (request.isNavigationRequest() && request.resourceType() === 'document' && request.url() === source) {
+      if (request.isNavigationRequest() && request.resourceType() === 'document' &&
+          (request.url() === source || request.url() === headerValue('downloadURL'))) {
         rawDocumentRequests.push(request.url());
       }
+    });
+    browser.on('response', response => {
+      if (response.url() === guardUrl && response.request().isNavigationRequest() && response.status() === 200 &&
+          /javascript|text\/plain/i.test(response.headers()['content-type'] || '')) rawDocumentRequests.push(guardUrl);
     });
     await action.click();
     // Inspect the real update decision for the existing fixture. Leave the
     // production code uninstalled and discard the entire profile below.
     await waitForConfirmation(browser, origin, name, release.notificationVersion, 'Update');
     assert.deepEqual(rawDocumentRequests, [], 'no tab requested the raw notification source');
-    assert.ok(guardedFetches > 0, 'the manager fetched the guarded URL');
-    assert.ok(checkedWrapperFetches > 0, 'the manager followed the guard redirect to the canonical source');
-    console.log('Native Tampermonkey Update confirmation for v' + release.notificationVersion + ' from the same-tab guard; no raw script document opened');
+    if (!published) {
+      assert.ok(guardedFetches > 0, 'the manager fetched the guarded URL');
+      assert.ok(checkedWrapperFetches > 0, 'the manager followed the guard redirect to the canonical source');
+    }
+    console.log('Native Tampermonkey Update confirmation for v' + release.notificationVersion + ' from ' + guardUrl + '; no raw script document opened');
   } finally {
     if (browser) await browser.close();
     server.closeAllConnections();

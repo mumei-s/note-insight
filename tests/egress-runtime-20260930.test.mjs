@@ -10,7 +10,7 @@ function contextFor(name, state = {authorized:true,maintenance:true}, fetchImpl)
   let calls=0, network=0, tableCalls=0, handler;
   const client={rpc:async()=>{calls++;return {data:state,error:null}},from:()=>{tableCalls++;throw Error('Unexpected table access while paused')}};
   const context=vm.createContext({
-    Request,Response,URL,TextEncoder,AbortController,Date,setTimeout,clearTimeout,crypto:webcrypto,
+    Request,Response,Headers,URL,TextEncoder,AbortController,Date,setTimeout,clearTimeout,crypto:webcrypto,
     console:{error:()=>{}},
     fetch:async (...args)=>{network++; if(fetchImpl)return fetchImpl(...args); throw Error('Unexpected network call while paused')},
     createClient:()=>client,
@@ -18,9 +18,28 @@ function contextFor(name, state = {authorized:true,maintenance:true}, fetchImpl)
   });
   const shared=fs.readFileSync(path.join(root,'_shared/egress-20260930.ts'),'utf8').replace(/^export /gm,'');
   const body=name?fs.readFileSync(path.join(root,name,'index.ts'),'utf8').replace(/^import .*;\s*$/gm,''):'';
-  const js=stripTypeScriptTypes(shared+'\n'+body+'\nglobalThis.guard={checkedFetch,backgroundGate,rpcValue,batchUpsert,quotaError};',{mode:'strip'});
+  const install=name==='insight-notifications'?fs.readFileSync(path.join(root,name,'install.ts'),'utf8').replace(/^export /gm,''):'';
+  const js=stripTypeScriptTypes(shared+'\n'+install+'\n'+body+'\nglobalThis.guard={checkedFetch,backgroundGate,rpcValue,batchUpsert,quotaError};',{mode:'strip'});
   vm.runInContext(js,context);
   return {handler,guard:context.guard,counts:()=>({calls,network,tableCalls})};
+}
+{
+ const env=contextFor('insight-notifications');
+ const url='https://project.invalid/functions/v1/insight-notifications/install/note-insight-notification-v3.user.js';
+ const cases=[
+   [{'sec-fetch-mode':'navigate','sec-fetch-dest':'document'},204],
+   [{accept:'text/html,*/*'},204],
+   [{},204],
+   [{'sec-fetch-dest':'empty','sec-fetch-mode':'cors',accept:'*/*'},307],
+ ];
+ for(const [headers,expected] of cases){
+   const response=await env.handler(new Request(url,{headers}));
+   assert.equal(response.status,expected);assert.equal(await response.text(),'');
+   if(expected===307)assert.equal(response.headers.get('location'),'https://mumei-s.github.io/note-insight/note-insight-notification-v3.user.js');
+   assert.equal(response.headers.get('cache-control'),'no-store');tests++;
+ }
+ assert.equal((await env.handler(new Request(url,{method:'POST'}))).status,405);
+ assert.deepEqual(env.counts(),{calls:0,network:0,tableCalls:0});tests++;
 }
 for(const [name,action] of [
  ['insight-like-backfill',null],['insight-comment-refresh',null],['insight-avatar-refresh',null],
