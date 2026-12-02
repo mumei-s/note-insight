@@ -75,3 +75,13 @@ test('switching sessions aborts and discards the old gallery status request',asy
   await h.flush(()=>h.calls[1].resolve({}));
   assert.equal(h.status().following,'unknown');
 });
+
+test("an uncertain magazine write rechecks membership without extinguishing a confirmed like",async t=>{
+  const h=await fixture(t);
+  await h.render("owner-ok","");await h.view([keys[0]]);
+  await h.flush(()=>h.calls[0].resolve({states:[{key:keys[0],liked:true,added:true}]}));
+  await h.flush(()=>h.status().refreshArticle(keys[0],"added"));
+  assert.equal(h.status().articles[keys[0]].liked,true);
+  await h.flush(()=>h.calls[1].resolve({states:[{key:keys[0],added:false}]}));
+  assert.deepEqual({...h.status().articles[keys[0]]},{liked:true,added:false});
+});

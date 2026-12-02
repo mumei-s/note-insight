@@ -64,7 +64,8 @@ function galleryReader(token: string, creator: string, read: ReadStatus) {
       const value = { ...next.articles[key] };
       for (const field of fields) {
         if ((versions.get(key + "/" + field) || 0) <= start) {
-          value[field] = typeof row?.[field] === "boolean" ? row[field] : missing;
+          if (typeof row?.[field] === "boolean") value[field] = row[field];
+          else if (typeof value[field] !== "boolean") value[field] = missing;
         }
       }
       next.articles[key] = value;
@@ -102,10 +103,21 @@ function galleryReader(token: string, creator: string, read: ReadStatus) {
       askedCreator = false; followRevision = ++revision;
       publish({ ...snapshot, following: "unknown" }); schedule();
     },
-    refreshArticle(key: string) {
+    retryMissing() {
+      if (typeof snapshot.following !== "boolean") askedCreator = false;
+      for (const key of visible) {
+        if (fields.some(field => typeof snapshot.articles[key]?.[field] !== "boolean")) attempted.delete(key);
+      }
+      schedule();
+    },
+    refreshArticle(key: string, changed?: keyof ArticleStatus) {
       attempted.delete(key);
-      for (const field of fields) versions.set(key + "/" + field, ++revision);
-      publish({ ...snapshot, articles: { ...snapshot.articles, [key]: empty } }); schedule();
+      const next = { ...(snapshot.articles[key] || empty) };
+      for (const field of changed ? [changed] : fields) {
+        next[field] = "unknown";
+        versions.set(key + "/" + field, ++revision);
+      }
+      publish({ ...snapshot, articles: { ...snapshot.articles, [key]: next } }); schedule();
     },
   };
 }
@@ -118,7 +130,21 @@ export function useOwnerNoteStatus(token: string, creator: string, articleKeys: 
 
   useLayoutEffect(() => {
     reader.start();
-    return reader.stop;
+    let away = false;
+    const left = () => { away = true; };
+    const returned = () => {
+      if (away && !document.hidden) { away = false; reader.retryMissing(); }
+    };
+    const visibility = () => { if (document.hidden) left(); else returned(); };
+    window.addEventListener("blur",left);
+    window.addEventListener("focus",returned);
+    document.addEventListener("visibilitychange",visibility);
+    return () => {
+      window.removeEventListener("blur",left);
+      window.removeEventListener("focus",returned);
+      document.removeEventListener("visibilitychange",visibility);
+      reader.stop();
+    };
   }, [reader]);
 
   useLayoutEffect(() => {
