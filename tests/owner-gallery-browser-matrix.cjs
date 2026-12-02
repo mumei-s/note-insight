@@ -1,5 +1,5 @@
-// Browser UI coverage with a simulated sandbox transport; the separate native
-// manager test covers the real installed notification package.
+// Start a clean INSIGHT browser with no userscript, no note login, and no
+// access to note.com. The server fixture is shared across page reloads.
 const assert = require('node:assert/strict');
 const { build } = require('esbuild');
 const { chromium, firefox, webkit, devices } = require('playwright-core');
@@ -28,110 +28,183 @@ async function assets() {
   return {js:result.outputFiles.find(f=>f.path.endsWith('.js')).text,css:result.outputFiles.find(f=>f.path.endsWith('.css')).text};
 }
 
-function installTransport({ article, magazine, previous, alt, images }) {
-  // Only the read-only probe and the negotiated document wire respond; no
-  // cross-browser extension or ambient note account is being simulated.
-  const prefix = 'insight-owner-bundled';
-  const state = { liked:true, added:false, previous:true, following:true };
-  const writes = [];
-  window.fixtureState = state;
-  window.fixtureWrites = writes;
-  function fixture(request) {
-    const mutation = ['like','unlike','add','remove','follow','unfollow'].includes(request.action);
-    if (mutation) {
-      if (['like','unlike','add','remove'].includes(request.action) && request.article !== article) throw Error('Wrong article');
-      if (['add','remove'].includes(request.action) && ![magazine,previous].includes(request.magazine)) throw Error('Wrong magazine');
-      if (['follow','unfollow'].includes(request.action) && request.creator !== alt) throw Error('Wrong creator');
-      writes.push(request.action);
+// An already-synced owner's data, deliberately supplied in alternating ownership
+// order. The first batch can fail for exactly one destination.
+function cloudFixture() {
+  const fourth = 'm00000000000c', third = 'm00000000000b';
+  const catalog = [
+    {key:previous,title:'Already Included',relation:'member',added:true},
+    {key:magazine,title:'Owned Second by Name Z',relation:'owner',added:false},
+    {key:third,title:'Joined Third',relation:'member',added:false},
+    {key:fourth,title:'Owned Next by Name A',relation:'owner',added:false}
+  ];
+  const writes = [], jobs = new Map(), articleRow = {key:article,title:'Fixture article',author:'ss_yr',excerpt:'Previously saved article excerpt',url:'https://note.com/ss_yr/n/'+article,thumbnail:images+article+'.png'};
+  const state = {liked:true,following:true};
+  let rejectOne = true;
+  const waiting = new Map();
+  function read(req) {
+    if (req.action==='articles') return {articles:req.creator==='ss_yr'?[articleRow]:[],hasMore:false};
+    if (req.action==='catalog' || req.action==='magazines') {
+      if (req.action==='magazines') assert.equal(req.article, article);
+      const magazines = catalog.map(row=>({...row,owned:row.relation==='owner',editable:true,thumbnail:images+row.key+'.png'}));
+      return {magazines,added:magazines.some(row=>row.added)};
     }
-    switch (request.action) {
-      case 'probe': return {installed:true, version:'1.4.0'};
-      case 'status': return {states:(request.articles || []).map(key=>({key,liked:state.liked,added:state.previous||state.added})),following:state.following};
-      case 'magazines': return {magazines:[
-        {key:previous,title:'Already Included',thumbnail:images+previous+'.png',added:state.previous},
-        {key:magazine,title:'Fixture Magazine',thumbnail:images+magazine+'.png',added:state.added}
-      ]};
-      case 'like': case 'unlike': state.liked=request.action==='like'; break;
-      case 'add': case 'remove': state[request.magazine===magazine?'added':'previous']=request.action==='add'; break;
-      case 'follow': case 'unfollow': state.following=request.action==='follow'; break;
-      default: throw Error('Unexpected owner request '+request.action);
+    if (req.action==='status') {
+      return {states:(req.articles||[]).map(key=>({key,liked:state.liked,added:catalog.some(row=>row.added)})),
+        ...(req.creator?{following:state.following}:{})};
     }
-    return {already:false,verified:true};
+    throw Error('Unexpected cloud read '+req.action);
   }
-  document.addEventListener(prefix+'-request',event=>{
-    const request=JSON.parse(event.detail);
-    const result=fixture(request);
-    queueMicrotask(()=>document.dispatchEvent(new CustomEvent(prefix+'-response',{detail:JSON.stringify({
-      type:prefix+'-response',id:request.id,ok:true,result
-    })})));
-  });
+  function write(req) {
+    const {action} = req;
+    writes.push(req);
+    if (action==='magazine-batch') {
+      assert.equal(req.article,article);
+      const changes=req.changes.map(({magazine:key,added})=>{
+        if(key===fourth && rejectOne) { rejectOne=false; return {magazine:key,added,verified:false,error:'保存に失敗しました'}; }
+        const row=catalog.find(row=>row.key===key);
+        assert.ok(row);
+        row.added=added;
+        return {magazine:key,added,verified:true};
+      });
+      return {changes,added:catalog.some(row=>row.added)};
+    }
+    if (action==='unlike'||action==='like') {
+      assert.equal(req.article,article);
+      state.liked=action==='like';
+      return {verified:true,liked:state.liked};
+    }
+    if (action==='follow'||action==='unfollow') {
+      assert.equal(req.creator,alt);
+      assert.equal(req.confirmed,true);
+      state.following=action==='follow';
+      return {verified:true,following:state.following};
+    }
+    throw Error('Unexpected cloud write '+action);
+  }
+  function relay(body) {
+    if (body.op==='read') return {ok:true,result:read(body.request),updatedAt:new Date().toISOString()};
+    if (body.op==='job') {assert.ok(jobs.has(body.id)); return jobs.get(body.id);}
+    assert.equal(body.op,'enqueue');
+    assert.match(body.id,/^[a-f0-9-]{36}$/i);
+    if (!jobs.has(body.id)) {
+      if(body.request.action==='unlike') {
+        waiting.set(body.id,body.request);
+        jobs.set(body.id,{ok:true,id:body.id,status:'queued'});
+      } else {
+        const result=write(body.request);
+        jobs.set(body.id,{ok:true,id:body.id,status:'done',result});
+      }
+    }
+    return jobs.get(body.id);
+  }
+  function reconnect() {
+    assert.equal(waiting.size,1);
+    for (const [id,request] of waiting) jobs.set(id,{ok:true,id,status:'done',result:write(request)});
+    waiting.clear();
+  }
+  return {relay,reconnect,catalog,writes,state,articleRow,fourth,third};
 }
 
 async function exercise(browser, name, device, content) {
   const mobile=!!device;
   const context=await browser.newContext(mobile?{hasTouch:true,viewport:device.viewport,userAgent:device.userAgent}:{viewport:{width:1280,height:840}});
+  const fixture=cloudFixture(), forbidden=[], failures=[];
   try {
-    await context.addInitScript(installTransport,{article,magazine,previous,alt,images});
     await context.route('**/*',async route=>{
-      const req=route.request(), url=req.url();
-      if(url===base) return route.fulfill({contentType:'text/html',body:'<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="fixture.css"><div id="root"></div><script src="fixture.js"></script>'});
-      if(url===base+'fixture.js') return route.fulfill({contentType:'text/javascript',body:content.js});
-      if(url===base+'fixture.css') return route.fulfill({contentType:'text/css',body:content.css});
-      if([article,magazine,previous].some(id=>url===images+id+'.png')) return route.fulfill({contentType:'image/png',body:pixel});
-      const headers={'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'OPTIONS,POST'};
-      if(req.method()==='OPTIONS') return route.fulfill({status:204,headers});
-      if(url.endsWith('/insight-member-extras')) {
-        const own=req.postDataJSON().creatorKey==='ss_yr';
-        return route.fulfill({headers,json:{ok:true,hasNext:false,rows:own?[{key:article,url:'https://note.com/ss_yr/n/'+article,title:'Fixture article',thumbnail:images+article+'.png'}]:[]}});
+      const req=route.request(), url=new URL(req.url());
+      try {
+        if(url.hostname==='note.com'||url.hostname.endsWith('.note.com')) {
+          forbidden.push(req.method()+' '+req.url()); return route.abort();
+        }
+        if(url.href===base) return route.fulfill({contentType:'text/html',body:'<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="fixture.css"><div id="root"></div><script src="fixture.js"></script>'});
+        if(url.href===base+'fixture.js') return route.fulfill({contentType:'text/javascript',body:content.js});
+        if(url.href===base+'fixture.css') return route.fulfill({contentType:'text/css',body:content.css});
+        if(url.href.startsWith(images)) return route.fulfill({contentType:'image/png',body:pixel});
+        const headers={'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'OPTIONS,POST'};
+        if(req.method()==='OPTIONS') return route.fulfill({status:204,headers});
+        assert.equal(url.hostname,'xxhaerjvrgmnadxjqetz.supabase.co');
+        const data=req.postDataJSON();
+        if(url.pathname.endsWith('/insight-owner-actions')) {
+          assert.equal((await req.allHeaders())['x-insight-token'],'fixture');
+          return route.fulfill({headers,json:fixture.relay(data)});
+        }
+        if(url.pathname.endsWith('/insight-member-extras')) return route.fulfill({headers,json:{
+          ok:true,hasNext:false,rows:data.creatorKey==='ss_yr'?[fixture.articleRow]:[]
+        }});
+        if(url.pathname.endsWith('/insight-member-history'))return route.fulfill({headers,json:{ok:true,rows:[]}});
+        throw Error('Unexpected network request '+url.href);
+      } catch(error) {
+        failures.push(String(error));
+        await route.fulfill({status:500});
       }
-      if(url.endsWith('/insight-member-history'))return route.fulfill({headers,json:{ok:true,rows:[]}});
-      return route.abort();
     });
     const page=await context.newPage();
     const errors=[];page.on('pageerror',error=>errors.push(error.message));
-    page.setDefaultTimeout(10000);
+    page.setDefaultTimeout(12000);
     await page.goto(base);
     const button=label=>page.getByRole('button',{name:label,exact:true});
     const press=locator=>mobile?locator.tap():locator.click();
     const click=label=>press(button(label));
     const lamp=(label,state)=>button(label).locator('[data-state="'+state+'"]').waitFor();
     const own=()=>click('Ownerの記事と操作');
-    const radio=name=>page.getByRole('radio',{name});
-    const rowLamp=(name, state)=>page.locator('label').filter({has:radio(name)}).locator('[data-state="'+state+'"]').waitFor();
+    const box=name=>page.getByRole('checkbox',{name});
+    const rowLamp=(name, state)=>page.locator('label').filter({has:box(name)}).locator('[data-state="'+state+'"]').waitFor();
     const picture=async id=>page.waitForFunction(src=>[...document.images].some(img=>
       img.currentSrc===src && img.complete && img.naturalWidth>0),images+id+'.png');
-    const chooser=async()=>{
-      await click('マガジン追加済み');
-      await rowLamp(/Already Included/,'on'); await rowLamp(/Fixture Magazine/,'off');
-    };
+    const selector=()=>click('マガジン追加済み');
     await own();
     await lamp('スキ済み','on'); await lamp('マガジン追加済み','on'); await picture(article);
-    await chooser(); await picture(previous); await picture(magazine);
-    await press(radio(/Fixture Magazine/)); await rowLamp(/Fixture Magazine/,'off');
-    await click('マガジン追加済み'); assert.deepEqual(await page.evaluate(()=>window.fixtureWrites),[]);
-    await click('スキ済み'); await click('スキを取り消す'); await lamp('スキ','off');
+    const articleDetails=page.locator('article[data-owner-status-key="'+article+'"] details.insight-owner-article-details');
+    await press(articleDetails.locator('summary'));
+    assert.equal(await articleDetails.getAttribute('open'),'');
+    assert.equal(await articleDetails.getByRole('link').getAttribute('href'),fixture.articleRow.url);
+    assert.equal(context.pages().length,1);
+    assert.equal(page.url(),base);
+    await press(articleDetails.locator('summary'));
+    await selector(); await rowLamp(/Already Included/,'on'); await rowLamp(/Owned Second/,'off');
+    await rowLamp(/Owned Next/,'off'); await picture(magazine); await picture(previous);
+    const order=await page.locator('label').filter({has:page.getByRole('checkbox')}).allInnerTexts();
+    assert.deepEqual(order.map(text=>fixture.catalog.find(row=>text.includes(row.title))?.key),[magazine,fixture.fourth,previous,fixture.third]);
+    await press(box(/Owned Second/)); await press(box(/Owned Next/));
+    assert.deepEqual(fixture.writes,[]);
+    await click('2件のマガジンに追加'); await rowLamp(/Owned Second/,'on');
+    await rowLamp(/Owned Next/,'off'); assert.ok(await box(/Owned Next/).isChecked());
+    assert.equal(await box(/Owned Second/).isChecked(),false);
+    assert.ok(await page.getByText('保存に失敗しました',{exact:false}).first().isVisible());
+    await click('このマガジンに追加'); await rowLamp(/Owned Next/,'on');
+    await page.reload(); await own(); await selector();
+    await rowLamp(/Owned Second/,'on'); await rowLamp(/Owned Next/,'on');
+    await press(box(/Owned Second/)); await press(box(/Owned Next/));
+    await click('2件のマガジンから外す'); await click('外す');
+    await rowLamp(/Owned Second/,'off'); await rowLamp(/Owned Next/,'off'); await rowLamp(/Already Included/,'on');
+    await selector();
+    await click('スキ済み'); await click('スキを取り消す');
+    await page.getByText('スキの変更は反映待ちです。',{exact:true}).waitFor();
+    assert.equal(fixture.state.liked,true);
+    await page.reload(); await own(); await lamp('スキ済み','on');
+    assert.ok(await button('スキ済み').isDisabled(),'do not resubmit while waiting for the linked device');
+    fixture.reconnect(); await lamp('スキ','off');
     await click('スキ'); await lamp('スキ済み','on');
-    await chooser(); await press(radio(/Fixture Magazine/)); await click('このマガジンに追加');
-    await radio(/Fixture Magazine/).waitFor({state:'hidden'}); await lamp('マガジン追加済み','on');
-    await click('閉じる'); await own(); await lamp('スキ済み','on'); await lamp('マガジン追加済み','on');
-    await click('マガジン追加済み'); await rowLamp(/Fixture Magazine/,'on'); await press(radio(/Fixture Magazine/));
-    await click('このマガジンから外す'); await click('外す'); await radio(/Fixture Magazine/).waitFor({state:'hidden'});
-    await chooser(); await press(radio(/Already Included/)); await click('このマガジンから外す'); await click('外す');
-    await lamp('マガジン追加','off'); await click('マガジン追加'); await rowLamp(/Already Included/,'off');
-    await press(radio(/Already Included/)); await click('このマガジンに追加'); await lamp('マガジン追加済み','on');
     await click('閉じる'); await click('Altの記事と操作'); await lamp('フォロー中','on');
     const toggle=page.getByRole('switch',{name:'フォロー操作'});
     assert.equal(await toggle.getAttribute('aria-checked'),'false'); assert.ok(await button('フォロー中').isDisabled());
     await press(toggle); await click('フォロー中'); await click('フォローを解除'); await lamp('フォロー','off'); await click('フォロー');
     assert.ok(await page.getByText('本当にフォローしますか？',{exact:true}).isVisible());
-    await click('キャンセル'); assert.equal(await page.evaluate(()=>window.fixtureState.following),false);
+    await click('キャンセル'); assert.equal(fixture.state.following,false);
     await click('フォロー'); await click('フォローする'); await lamp('フォロー中','on');
     await click('閉じる'); await click('Altの記事と操作'); await lamp('フォロー中','on');
-    assert.equal(await toggle.getAttribute('aria-checked'),'false'); await press(toggle);
-    assert.deepEqual(await page.evaluate(()=>window.fixtureWrites),['unlike','like','add','remove','remove','add','unfollow','follow']);
-    assert.deepEqual(await page.evaluate(()=>window.fixtureState),{liked:true,added:false,previous:true,following:true});
-    assert.deepEqual(errors,[]);
-    console.log(name+' '+(mobile?'touch':'desktop')+': verified loaded covers, existing and per-magazine lamps, six target-specific operations and restoration.');
+    assert.equal(await toggle.getAttribute('aria-checked'),'false');
+    assert.deepEqual(fixture.writes.map(req=>req.action),['magazine-batch','magazine-batch','magazine-batch','unlike','like','unfollow','follow']);
+    const targets=fixture.writes.slice(0,3).map(req=>req.changes.map(change=>change.magazine).sort());
+    assert.deepEqual(targets,[[magazine,fixture.fourth].sort(),[fixture.fourth],[magazine,fixture.fourth].sort()]);
+    assert.deepEqual(fixture.catalog.map(row=>row.added),[true,false,false,false]);
+    assert.deepEqual(fixture.state,{liked:true,following:true}); assert.deepEqual(errors,[]);
+    assert.deepEqual(forbidden,[]); assert.deepEqual(failures,[]); assert.equal(context.pages().length,1);
+    console.log(name+' '+(mobile?'touch':'desktop')+': saved owner gallery, ordered covers, batch add/remove, partial retry, fresh page lamps, like and follow restoration, zero note.com requests.');
+  } catch(error) {
+    console.error('Failed requests:',failures,'forbidden:',forbidden,'writes:',fixture.writes.map(req=>req.action));
+    throw error;
   } finally {await context.close();}
 }
 

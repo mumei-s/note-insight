@@ -151,7 +151,7 @@
     const user = data?.user ?? data;
     if (String(user?.urlname || user?.url_name || user?.username || '').trim().replace(/^@/, '').toLowerCase() !== owner) {
       if (appPage) throw firstPartyRequired();
-      throw new Error('note に ss_yr でログインしてください。');
+      throw Object.assign(new Error('note に ss_yr でログインしてください。'),{code:'NOTE_ACCOUNT_CHANGED'});
     }
   }
 
@@ -196,16 +196,32 @@
     }
   }
 
-  function magazineEntry(row) {
+  function magazineEntry(row, ownedGroup = false) {
     if (!row || typeof row !== 'object') return null;
     const mag = row.magazine && typeof row.magazine === 'object' ? row.magazine : row;
     const key = mag.key || mag.magazine_key || mag.magazineKey || row.magazine_key || row.magazineKey;
     if (typeof key !== 'string' || !magazinePattern.test(key)) return null;
     const flags = [row, mag];
     const cover = thumbnail(mag, row);
+    const identity = [mag.owner,mag.user,mag.creator,row.owner,row.user,mag.owner_urlname,mag.ownerUrlname]
+      .map(value => typeof value === 'string' ? value : value?.urlname || value?.url_name)
+      .find(value => typeof value === 'string' && creatorPattern.test(value));
+    let canonicalOwner;
+    for (const candidate of [mag.url,mag.magazine_url,mag.magazineUrl]) {
+      if (typeof candidate !== 'string' || !candidate) continue;
+      try {
+        const u = new URL(candidate,'https://note.com');
+        const match = /^\/([a-z0-9_-]+)\/m\/(m[0-9a-f]{12})\/?$/i.exec(u.pathname);
+        if (u.origin === 'https://note.com' && match?.[2] === key) { canonicalOwner=match[1]; break; }
+      } catch { /* Other fields may identify the owner. */ }
+    }
+    const ownerId = identity || canonicalOwner;
+    const explicit = firstBoolean(mag.is_owner,mag.isOwner,mag.is_owned,mag.isOwned,row.is_owner,row.isOwner);
+    const owned = ownerId ? ownerId.toLowerCase() === owner : explicit ?? (ownedGroup ? true : undefined);
     return {
       key, title: String(mag.name || mag.title || row.name || row.title || ''),
       ...(cover ? {thumbnail:cover} : {}),
+      ...(typeof owned === 'boolean' ? {owned} : {}),
       denied: flags.some(value => [value.canEdit, value.can_edit, value.isEditable, value.is_editable].includes(false)),
       added: flags.flatMap(value => [value.is_added, value.isAdded, value.has_note, value.hasNote, value.included,
         value.is_included, value.isIncluded, value.contains_note, value.containsNote, value.is_note_added, value.isNoteAdded, value.selected])
@@ -216,24 +232,29 @@
   function magazinePage(json, page) {
     const data = json?.data ?? json;
     const containers = [data, json, data?.data].filter(Boolean);
-    const lists = [];
+    const lists = [], ownedRows = new Set();
     // A legacy envelope may contain an empty "magazines" alongside a separate
     // populated list for collaborative editors. Both come from /my/magazines.
     for (const value of containers) {
       if (Array.isArray(value)) { lists.push(value); continue; }
-      for (const field of ['magazines', 'editable_magazines', 'editableMagazines', 'owned_magazines', 'ownedMagazines', 'items', 'contents']) {
+      for (const field of ['owned_magazines', 'ownedMagazines', 'magazines', 'editable_magazines', 'editableMagazines', 'items', 'contents']) {
         const group = value[field];
-        if (Array.isArray(group)) lists.push(group);
+        const include = items => {
+          if (!Array.isArray(items)) return;
+          lists.push(items);
+          if (field === 'owned_magazines' || field === 'ownedMagazines') items.forEach(row=>ownedRows.add(row));
+        };
+        if (Array.isArray(group)) include(group);
         else if (group && typeof group === 'object') {
           for (const items of [group.items, group.contents, group.data, group.magazines]) {
-            if (Array.isArray(items)) lists.push(items);
+            include(items);
           }
         }
       }
     }
     if (!lists.length) throw new Error('編集できるマガジンの一覧形式を確認できませんでした。');
     const rows = [...new Set(lists)].flat();
-    const entries = rows.map(magazineEntry).filter(Boolean);
+    const entries = rows.map(row => magazineEntry(row,ownedRows.has(row))).filter(Boolean);
     if (rows.length && !entries.length) throw new Error('編集できるマガジンの識別情報を確認できませんでした。');
     // Only the authenticated fixed endpoint is paged. Ignore links supplied by the response.
     const meta = [data?.pagination, data?.magazines?.pagination, data?.magazines, data, json?.pagination, json]
@@ -293,6 +314,7 @@
       if (denied) excluded.add(item.key);
       if (!denied || included.has(item.key)) {
         entries.set(item.key, {key:item.key, title:item.title || item.key, added:included.has(item.key),
+          ...(typeof item.owned === 'boolean' ? {owned:item.owned} : {}),
           ...(item.thumbnail ? {thumbnail:item.thumbnail} : {})});
       }
     }
@@ -303,7 +325,7 @@
     return {entries:[...entries.values()], excluded, authoritative:true, added:included.size > 0};
   }
 
-  async function magazines(key) {
+  async function magazines(key, deviceRead = false) {
     try { return await currentMagazines(key); }
     catch (error) {
       if (![404, 410].includes(error.status)) {
@@ -312,9 +334,9 @@
         // This recovery is read-only; rate limits and write outcomes never enter it.
         const unavailable = error.code === 'NOTE_FIRST_PARTY_REQUIRED' || !error.status || error.status >= 500;
         if (!unavailable) throw error;
-        if (appPage || ordinaryNote) throw firstPartyRequired('noteで追加先マガジンを確認できます。');
-        // The explicit first-party picker can use the authenticated legacy
-        // catalog when note's article-specific list is temporarily unavailable.
+        if (appPage && !deviceRead) throw firstPartyRequired('noteで追加先マガジンを確認できます。');
+        // A linked device and first-party note tabs can consult the authenticated
+        // legacy catalog if this article's larger picker request is unavailable.
       }
     }
 
@@ -334,8 +356,10 @@
         const member = belonging.length ? belonging.some(keys => keys.includes(mag.key)) : undefined;
         const added = direct === true || member === true || previous?.added === true ? true : direct ?? member ?? previous?.added;
         const cover = mag.thumbnail || previous?.thumbnail;
+        const owned = mag.owned ?? previous?.owned;
         entries.set(mag.key, { key: mag.key, title: mag.title || previous?.title || mag.key,
           ...(cover ? {thumbnail:cover} : {}),
+          ...(typeof owned === 'boolean' ? {owned} : {}),
           ...(added === undefined ? {} : { added }) });
       }
     }
@@ -424,7 +448,11 @@
         article.createdAt || article.created_at;
       const publishedAt = Date.parse(date);
       const image = thumbnail(article, item);
-      found.set(key, { key, ...(image ? { thumbnail: image } : {}), title: String(article.name || article.title || key),
+      const excerpt = [article.description,article.excerpt,article.introduction].find(value=>typeof value === 'string' && value.trim());
+      const authorId = author || urlAuthor;
+      found.set(key, { key, author:authorId, url:'https://note.com/'+authorId+'/n/'+key,
+        ...(excerpt ? {excerpt:excerpt.replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim().slice(0,500)} : {}),
+        ...(image ? { thumbnail: image } : {}), title: String(article.name || article.title || key),
         ...(Number.isFinite(publishedAt) ? { publishedAt } : {}) });
     }
     const sorted = [...found.values()].sort((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0));
@@ -437,10 +465,11 @@
     if (sessionStorage.getItem(followKey) !== '1') throw new Error('フォロー操作をONにしてください。');
   }
 
-  async function readStatus(request, assertCurrent) {
+  async function readStatus(request, assertCurrent, reportCatalog) {
     const keys = request.articles || [];
     const states = keys.map(key => ({key}));
     const result = {states};
+    const catalogReads = [];
     let retryOnNote = false, limited = false;
     async function field(read) {
       if (limited) return;
@@ -474,13 +503,17 @@
             const liked = detail && likedFromDetail(detail);
             if (typeof liked === 'boolean') row.liked = liked;
           }
-          const list = await field(() => magazines(row.key));
+          const observedAt = new Date().toISOString();
+          const list = await field(() => magazines(row.key,!!reportCatalog));
+          if (list && reportCatalog) catalogReads.push([row.key,list,observedAt]);
           if (typeof list?.added === 'boolean') row.added = list.added;
         }));
       }
     }
     await checkNoteAccount();
     await assertCurrent();
+    if (reportCatalog) await Promise.allSettled(catalogReads.map(([key,list,at]) => reportCatalog({action:'magazines',article:key},
+      {magazines:list.entries,...(typeof list.added === 'boolean'?{added:list.added}:{})},at)));
     if (retryOnNote && !limited) throw Object.assign(firstPartyRequired(), {partialStatus:result});
     return result;
   }
@@ -494,7 +527,7 @@
   async function mutate(request, token, assertCurrent = () => checkSession(token), authorizeWrite = async () => {
     checkSession(token);
     if (isFollow(request.action)) checkFollow();
-  }) {
+  }, deviceRead = false) {
     const { action, creator, article, magazine } = request;
     const positive = action === 'like' || action === 'add' || action === 'follow';
     const method = positive ? 'POST' : 'DELETE';
@@ -504,7 +537,7 @@
       path = '/api/v3/notes/' + article + '/likes';
       readback = () => liked(article);
     } else if (isMagazine(action)) {
-      const result = await magazines(article);
+      const result = await magazines(article,deviceRead);
       const target = result.entries.find(m => m.key === magazine);
       if (!target || result.excluded.has(magazine)) {
         if (appPage && !result.authoritative && !result.excluded.has(magazine)) throw firstPartyRequired('選択したマガジンの編集権限をnoteで確認してください。');
@@ -513,7 +546,7 @@
       before = target.added;
       path = '/api/v3/magazines/' + magazine + '/notes' + (positive ? '' : '/' + article);
       if (positive) body = {note_key:article};
-      readback = async () => (await magazines(article)).entries.find(m => m.key === magazine)?.added;
+      readback = async () => (await magazines(article,deviceRead)).entries.find(m => m.key === magazine)?.added;
     } else {
       const profile = await relationship(creator);
       before = profile.following;
@@ -580,14 +613,15 @@
     return promise;
   }
 
-  async function act(request, token, assertCurrent = () => checkSession(token), authorizeWrite) {
+  async function act(request, token, assertCurrent = () => checkSession(token), authorizeWrite, deviceSession) {
     const { action } = request;
-    if (!writes.has(action) && !['ping', 'articles', 'magazines', 'status'].includes(action)) throw new Error('操作を確認できません。');
+    if (!writes.has(action) && !['ping', 'articles', 'magazines', 'status'].includes(action) && !(deviceSession && action === 'catalog')) throw new Error('操作を確認できません。');
     if (action === 'articles' || isFollow(action)) validate(request.creator, creatorPattern);
     if (['magazines', 'like', 'unlike', 'add', 'remove'].includes(action)) validate(request.article, articlePattern);
     if (isMagazine(action)) validate(request.magazine, magazinePattern);
     if (isFollow(action)) {
-      if (appPage) checkFollow();
+      if (appPage && !deviceSession) checkFollow();
+      if (deviceSession && request.confirmed !== true) throw new Error('フォロー操作の確認が必要です。');
       if (request.creator.toLowerCase() === owner) throw new Error('自分自身はフォローできません。');
     }
     if (action === 'articles' && request.page !== undefined &&
@@ -604,21 +638,37 @@
     if (action !== 'articles') await checkNoteAccount();
     await assertCurrent();
     if (action === 'ping') return { owner: true };
-    if (action === 'status') return readStatus(request, assertCurrent);
+    if (action === 'status') return readStatus(request, assertCurrent, deviceSession?.observe);
+    if (action === 'catalog') {
+      const rows = new Map();
+      for (const item of await baseMagazines()) {
+        if (item.denied) continue;
+        const row = rows.get(item.key) || {key:item.key,title:item.title || item.key};
+        if (item.thumbnail) row.thumbnail = item.thumbnail;
+        if (typeof item.owned === 'boolean') row.owned = item.owned;
+        rows.set(item.key,row);
+      }
+      await assertCurrent(); return {magazines:[...rows.values()]};
+    }
     if (action === 'articles' || action === 'magazines') {
       let result;
       if (action === 'articles') result = await articles(request.creator, request.page ?? 1);
       else {
-        const list = await magazines(request.article);
+        const list = await magazines(request.article,!!deviceSession);
         result = {magazines:list.entries, ...(typeof list.added === 'boolean' ? {added:list.added} : {})};
       }
       await assertCurrent();
       return result;
     }
     // Multiple cards for the same person/article share one in-flight mutation.
-    return oncePerTarget(pending, request, token, () => mutate(request, token, assertCurrent, authorizeWrite));
+    return oncePerTarget(pending, request, token, () => mutate(request, token, assertCurrent, authorizeWrite,!!deviceSession));
   }
 
+  let device;
+  if (appPage || ordinaryNote) device = globalThis.InsightOwnerDevice?.install?.({
+    appPage, localToken, checkInsightAccount, checkNoteAccount,
+    act:(request,current,authorize) => act(request,'owner-device',current,authorize,{observe:device?.observe})
+  });
   if (ordinaryNote) {
     globalThis.InsightOwnerSession?.listen(channel,{act});
     return;
@@ -683,10 +733,12 @@
     const envelope = { type:prefix + '-response', id:request.id };
     relayWork.set(request.id,new AbortController());
     try {
+      const observedAt = new Date().toISOString();
       const result = writes.has(request.action)
         ? await oncePerTarget(appWrites, request, localToken(), () => handle(request))
         : await handle(request);
       reply({ ...envelope, ok:true, result });
+      if (device && ['articles','magazines','status'].includes(request.action)) void device.observe(request,result,observedAt).catch(()=>{});
     } catch (error) {
       reply({ ...envelope, ok:false, ...(error.code === 'NOTE_FIRST_PARTY_REQUIRED' ? {code:error.code} : {}),
         error:error.message || '操作を完了できませんでした。' });

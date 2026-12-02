@@ -127,7 +127,7 @@ test('both userscript request grants resolve the current owner and creator artic
   for (const legacy of [false, true]) {
     const h = harness({legacy});
     assert.deepEqual((await h.run('ping')).result, {owner: true});
-    assert.deepEqual((await h.run('articles', {creator})).result.articles, [{key: article, title: 'みどりの記事'}]);
+    assert.deepEqual((await h.run('articles', {creator})).result.articles, [{key: article, author:creator, url:'https://note.com/'+creator+'/n/'+article, title: 'みどりの記事'}]);
     assert.deepEqual(h.writes(), []);
   }
 });
@@ -349,7 +349,7 @@ test('public creator picker orders by publication time and filters drafts, share
   }});
   assert.deepEqual((await h.run('articles', {creator})).result, {
     articles: [[newer, '最新', july], [recent, '1本前', june], [old, '固定済み', april]].map(
-      ([key, title, date]) => ({key, title, publishedAt: Date.parse(date)})), hasMore: false,
+      ([key, title, date]) => ({key, author:creator, url:'https://note.com/'+creator+'/n/'+key, title, publishedAt: Date.parse(date)})), hasMore: false,
   });
 });
 
@@ -367,7 +367,7 @@ test('an empty intermediate page does not hide later public articles', async () 
     assert.deepEqual((await h.run('articles', {creator, page})).result, {articles: [], hasMore: true});
   }
   assert.deepEqual((await h.run('articles', {creator, page: 3})).result, {
-    articles: [{key: article, title: 'みどりの記事'}], hasMore: false,
+    articles: [{key: article, author:creator, url:'https://note.com/'+creator+'/n/'+article, title: 'みどりの記事'}], hasMore: false,
   });
   assert.deepEqual(pages, [1, 2, 3]);
 });
@@ -670,4 +670,18 @@ test('a catalog rate limit does not switch transports or discard other visible i
     relay:{run(){assert.fail('must not retry a rate limit on another transport');}}});
   const picker = await h.run('magazines',{article}); assert.equal(picker.ok,false);assert.match(picker.error,/429/);
   assert.deepEqual((await h.run('status',{creator,articles:[article]})).result,{states:[{key:article,liked:true}],following:true});
+});
+
+test('owned magazine source order survives mixed editable groups and canonical magazine links',async()=>{
+  const first='m000000000001', second='m000000000002', shared='m000000000003';
+  const h=harness({envelope(url,data){
+    if(url.pathname!=='/api/v1/my/magazines')return {data};
+    return {data:{magazines:[
+      {key:shared,name:'共同',url:'https://note.com/another/m/'+shared},
+      {key:second,name:'所有2',url:'https://note.com/ss_yr/m/'+second},
+    ],ownedMagazines:[{key:first,name:'所有1'},{key:second,name:'所有2'}]}};
+  }});
+  const r=await h.run('magazines',{article});
+  assert.equal(r.ok,true);
+  assert.deepEqual(r.result.magazines.map(m=>[m.key,m.owned]),[[first,true],[second,true],[shared,false]]);
 });

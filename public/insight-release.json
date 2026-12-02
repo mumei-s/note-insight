@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.02.5",
-  "notificationVersion": "3.6.73",
+  "appVersion": "2026.12.02.6",
+  "notificationVersion": "3.6.74",
   "dashboardVersion": "1.7.9",
   "releasedAt": "2026-12-02",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "Edgeで本人通知の更新ボタンから既存ツールを直接更新できます。",
+  "note": "運営者の記事操作とマガジンの複数選択をINSIGHT内で使えます。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }

@@ -1,4 +1,4 @@
-INSIGHT 2026.12.02.5 / notification 3.6.73 / dashboard 1.7.9 / DM 1.4.20
+INSIGHT 2026.12.02.6 / notification 3.6.74 / dashboard 1.7.9 / DM 1.4.20
 Keep INSIGHT on the current screen at launch or resume; refresh saved data without opening the official note dashboard.
 Restore native bell context after article history navigation; preserve each tab's source entry and bounded scroll restoration.
 Suppress proven duplicate native notices and rearm a collapsed filtered page only on a downward gesture or explicit continuation.
@@ -44,3 +44,4 @@ Keep last confirmed positive relationships normal after a capped-window exit; do
 Confirm and reverse owner article likes, magazine memberships and creator follows from the gallery.
 Restore the Edge magazine picker, show article and magazine covers, and read existing memberships when the list opens.
 Restore direct Android Edge notification updates and verify the new running version.
+Share confirmed owner article actions and ordered magazine memberships between linked INSIGHT sessions.

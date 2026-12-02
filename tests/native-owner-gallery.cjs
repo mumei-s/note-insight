@@ -22,12 +22,77 @@ const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQ
 const app = 'https://' + pages + '/note-insight/';
 const notePage = 'https://' + note + '/ss_yr/n/' + key;
 
+// The real worker and a separate, extensionless cloud browser communicate only
+// through this disposable queue. Reads never peek at the fake note server.
+function ownerRelay(protocol) {
+  const jobs=new Map(), snapshots=new Map(), observations=new Set();
+  const deviceToken='w1_'+'a'.repeat(64);
+  function save(request,rawResult,observedAt) {
+    const {items,result}=protocol.observation(protocol.request(request),rawResult);
+    const time=Date.parse(observedAt)||Date.now();
+    for(const [key,value] of Object.entries(items)) {
+      if((snapshots.get(key)?.time||0)<=time) snapshots.set(key,{value,time});
+    }
+    return result;
+  }
+  function read(req) {
+    const value=key=>snapshots.get(key)?.value;
+    if(req.action==='articles') return value('articles/'+req.creator+'/'+(req.page||1));
+    if(req.action==='catalog') return value('catalog')?{magazines:value('catalog')}:null;
+    if(req.action==='magazines') {
+      const group=snapshots.get('magazines/'+req.article);
+      if(!group) return value('catalog')?{magazines:value('catalog'),catalogOnly:true}:null;
+      const magazines=group.value.map(row=>{
+        const current=snapshots.get('member/'+req.article+'/'+row.key);
+        return current && current.time>=group.time ? {...row,added:current.value} : row;
+      });
+      return {magazines,added:value('added/'+req.article)};
+    }
+    if(req.action==='status') {
+      const following=value('following/'+req.creator);
+      const states=(req.articles||[]).map(key=>({key,liked:value('liked/'+key),added:value('added/'+key)}));
+      return following!==undefined||states.some(row=>row.liked!==undefined||row.added!==undefined)?{following,states}:null;
+    }
+    throw Error('Unexpected read '+req.action);
+  }
+  function handle(body,headers) {
+    if(['read','archive','enqueue','job','pair'].includes(body.op)) {
+      assert.equal(headers['x-insight-token'],'inert-fixture');
+      if(body.op==='pair') return {ok:true,workerToken:deviceToken};
+      if(body.op==='read') return {ok:true,result:read(body.request)||null,updatedAt:new Date().toISOString()};
+      if(body.op==='archive') return {ok:true,result:{articles:[],hasMore:false}};
+      if(body.op==='enqueue' && !jobs.has(body.id)) jobs.set(body.id,{id:body.id,request:body.request,status:'queued'});
+      const job=jobs.get(body.id);assert.ok(job);
+      return {ok:true,id:job.id,status:job.status,result:job.result,error:job.error};
+    }
+    assert.equal(headers['x-owner-worker'],deviceToken);
+    if(body.op==='publish') {save(body.request,body.result,body.observedAt);observations.add(body.request.action);return {ok:true};}
+    if(body.op==='claim') {
+      const job=[...jobs.values()].find(j=>j.status==='queued');
+      if(!job)return {ok:true,job:null};
+      job.status='running';job.lease=crypto.randomUUID();
+      return {ok:true,job:{id:job.id,lease:job.lease,request:job.request}};
+    }
+    const job=jobs.get(body.id);
+    assert.ok(job);assert.equal(job.lease,body.lease);
+    if(body.op==='release'){job.status='queued';return {ok:true};}
+    if(body.op==='renew')return {ok:true};
+    assert.equal(body.op,'finish');
+    if(body.error) {job.error=body.error;job.status='failed';}
+    else {job.result=save(job.request,body.result,body.observedAt);job.status='done';}
+    return {ok:true};
+  }
+  return {handle,jobs,observations,read};
+}
+
 async function verify() {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'insight-native-gallery-'));
   const pub = path.resolve('public');
   const contents = await fs.readFile(path.join(pub, wrapper), 'utf8');
   const dependencies = new Set([...contents.matchAll(/^\/\/\s*@require\s+(\S+)/gm)].map(m => m[1]));
-  const fetched = new Set(), writes = [];
+  const protocolBundle=await build({entryPoints:['supabase/functions/insight-owner-actions/protocol.ts'],platform:'node',format:'esm',write:false});
+  const protocol=await import('data:text/javascript;base64,'+Buffer.from(protocolBundle.outputFiles[0].contents).toString('base64'));
+  const fetched = new Set(), writes = [], relay = ownerRelay(protocol);
   const state = { liked: true, added: false, following: true };
   const catalogReads = { direct:0, firstParty:0 };
   const bundle = await build({stdin:{resolveDir:process.cwd(), loader:'tsx', contents:`
@@ -64,6 +129,10 @@ async function verify() {
     if(url.hostname===pages && url.pathname==='/note-insight/') return html('<link rel="stylesheet" href="./bundle.css"><div id="root"></div><script src="./bundle.js"></script>');
     if(url.hostname==='www.tampermonkey.net') return html('<title>Local extension installation fixture</title>');
     if(url.hostname===api) {
+      if(url.pathname.endsWith('/insight-owner-actions')) {
+        let data='';for await(const chunk of req)data+=chunk;
+        return json(relay.handle(JSON.parse(data),req.headers));
+      }
       if(url.pathname.endsWith('/insight-access')) return json({ok:true,application:{status:'active',noteId:'ss_yr'}},req.headers['x-insight-token']==='inert-fixture'?200:401);
       if(url.pathname.endsWith('/insight-member-extras')) {
         let data='';for await(const chunk of req)data+=chunk;
@@ -76,6 +145,9 @@ async function verify() {
       if(url.pathname==='/ss_yr/n/'+key) return html('<title>Owner fixture</title>');
       if(req.method==='GET'){
         if(url.pathname==='/api/v2/current_user') return json({data:{user:{urlname:'ss_yr'}}});
+        if(url.pathname==='/api/v2/creators/ss_yr/contents') return json({data:{contents:[{key,name:'Owner fixture',user:{urlname:'ss_yr'},note_url:notePage,eyecatch:cover(key)}],isLastPage:true}});
+        if(url.pathname==='/api/v2/creators/'+creator+'/contents') return json({data:{contents:[],isLastPage:true}});
+        if(url.pathname==='/api/v1/my/magazines') return json({data:{magazines:[{key:mag,name:'Fixture Magazine',user:{urlname:'ss_yr'},cover_image_url:cover(mag)}]}});
         if(url.pathname==='/api/v3/notes/lookup') return json({data:[{key,is_liked:state.liked}]});
         if(url.pathname==='/api/v3/notes/'+key) return json({data:{key,id:17,user:{urlname:'ss_yr'},is_liked:state.liked}});
         if(url.pathname==='/api/v3/magazines/add_to_magazines') {
@@ -106,7 +178,7 @@ async function verify() {
     return json({},404);
   }
   const server=https.createServer({cert:crt,key:await fs.readFile(priv)},(req,res)=>respond(req,res).catch(err=>{console.error(err);res.destroy()}));
-  let browser, page;
+  let browser, cloudBrowser, page;
   const browserErrors=[];
   try {
     await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve)});
@@ -174,13 +246,32 @@ async function verify() {
     });
     console.log('Native owner bridge probes:',JSON.stringify(wires));
     assert.ok(wires.some(result=>result.ok),'the installed owner runtime answered a page probe');
+    // Keep the linked device running in its own profile. All clicks below are
+    // made in a second browser with no userscript and no note network access.
+    const until=Date.now()+75000;
+    const stored=()=>relay.read({action:'magazines',article:key})?.magazines?.some(m=>m.key===previous && m.added===true)
+      && relay.read({action:'status',articles:[key]})?.states[0]?.liked===true
+      && relay.read({action:'articles',creator:'ss_yr',page:1})?.articles?.some(a=>a.key===key && a.thumbnail===cover(key));
+    while (!stored() && Date.now()<until) await new Promise(done=>setTimeout(done,250));
+    assert.ok(stored(),'the linked device must prefetch article metadata, memberships, and likes before the cloud gallery opens');
+    const blocked=[];
+    cloudBrowser=await chromium.launch({
+      ...(process.env.OWNER_TEST_CHROMIUM?{executablePath:process.env.OWNER_TEST_CHROMIUM}:{channel:'chromium'}),
+      args:['--no-proxy-server','--host-resolver-rules='+resolver,'--ignore-certificate-errors-spki-list='+fingerprint]
+    });
+    const cloud=await cloudBrowser.newContext({viewport:{width:430,height:790},hasTouch:true});
+    await cloud.route(/^https?:\/\/([^/]+\.)?note\.com(?:\/|$)/i,route=>{blocked.push(route.request().url());return route.abort();});
+    page=await cloud.newPage();
+    await page.goto(app);
+    assert.equal(await page.locator('html').getAttribute('data-insight-owner-bridge'),null);
+    page.setDefaultTimeout(45000);
     const button=name=>page.getByRole('button',{name,exact:true});
-    const tap=async name=>button(name).tap({timeout:10000});
+    const tap=async name=>button(name).tap();
     const hasImage = async url => {
       await page.waitForFunction(src=>[...document.images].some(img=>
         img.currentSrc===src && img.complete && img.naturalWidth>0),url,{timeout:12000});
     };
-    const rowLamp = (name, state) => page.locator('label').filter({has:page.getByRole('radio',{name})})
+    const rowLamp = (name, state) => page.locator('label').filter({has:page.getByRole('checkbox',{name})})
       .locator('[data-state="'+state+'"]').waitFor();
     await tap('Fixture Ownerの記事と操作');
     await hasImage(cover(key));
@@ -188,22 +279,20 @@ async function verify() {
     await button('スキ済み').locator('[data-state="on"]').waitFor();
     await tap('マガジン追加済み');
     await rowLamp(/Already Included/,'on'); await rowLamp(/Fixture Magazine/,'off');
-    assert.ok(await page.getByRole('radio',{name:/Already Included/}).isDisabled(),
+    assert.ok(await page.getByRole('checkbox',{name:/Already Included/}).isDisabled(),
       'an existing membership remains visible when this magazine is read-only');
     await hasImage(cover(previous)); await hasImage(cover(mag));
-    await page.getByRole('radio',{name:/Fixture Magazine/}).check(); await rowLamp(/Fixture Magazine/,'off');
+    await page.getByRole('checkbox',{name:/Fixture Magazine/}).check(); await rowLamp(/Fixture Magazine/,'off');
     await tap('マガジン追加済み'); assert.deepEqual(writes,[]);
     await tap('スキ済み');await tap('スキを取り消す');await tap('スキ');
     await button('スキ済み').locator('[data-state="on"]').waitFor();
     await tap('マガジン追加済み');
-    await page.getByRole('radio',{name:/Fixture Magazine/}).check();
-    await tap('このマガジンに追加');await page.getByRole('radio',{name:/Fixture Magazine/}).waitFor({state:'hidden'});
-    await tap('マガジン追加済み');
+    await page.getByRole('checkbox',{name:/Fixture Magazine/}).check();
+    await tap('このマガジンに追加');
     await rowLamp(/Fixture Magazine/,'on');
-    await page.getByRole('radio',{name:/Fixture Magazine/}).check();await tap('このマガジンから外す');await tap('外す');
-    await page.getByRole('radio',{name:/Fixture Magazine/}).waitFor({state:'hidden'});
+    await page.getByRole('checkbox',{name:/Fixture Magazine/}).check();await tap('このマガジンから外す');await tap('外す');
     await button('マガジン追加済み').locator('[data-state="on"]').waitFor();
-    await tap('マガジン追加済み'); await rowLamp(/Fixture Magazine/,'off'); await rowLamp(/Already Included/,'on');
+    await rowLamp(/Fixture Magazine/,'off'); await rowLamp(/Already Included/,'on');
     await tap('閉じる');
     await tap('Fixture Altの記事と操作');const toggle=page.getByRole('switch',{name:'フォロー操作'});
     await button('フォロー中').locator('[data-state="on"]').waitFor();
@@ -217,12 +306,15 @@ async function verify() {
       'POST /api/v3/magazines/'+mag+'/notes','DELETE /api/v3/magazines/'+mag+'/notes/'+key,
       'DELETE /api/v3/users/23/following','POST /api/v3/users/23/following'
     ]);
-    console.log('Native owner gallery verified all six first-party fixture writes and restored its initial state, with all '+fetched.size+' real @require files.');
+    assert.deepEqual(blocked,[]);
+    assert.ok(relay.observations.size,'the linked device published its fetched data');
+    console.log('Verified a separate cloud browser, no note.com requests, all six confirmed note fixture mutations on the linked device, and restoration with '+fetched.size+' actual @require files.');
   } catch(error) {
-    console.error('Missing @requires:',[...dependencies].filter(path=>!fetched.has(path)), 'fixture writes:',writes, 'page errors:',browserErrors);
+    console.error('Missing @requires:',[...dependencies].filter(path=>!fetched.has(path)), 'fixture writes:',writes, 'page errors:',browserErrors,'relay:',[...relay.jobs.values()].map(j=>[j.request.action,j.status,j.error]),'published:',[...relay.observations]);
     if(page) console.error(await page.locator('body').innerText({timeout:1500}).catch(()=>''),await page.locator('html').getAttribute('data-mumei-notification-live-version').catch(()=>null));
     throw error;
   } finally {
+    if(cloudBrowser)await cloudBrowser.close();
     if(browser)await browser.close();
     server.closeAllConnections();await new Promise(done=>server.close(done));
     await fs.rm(temp,{recursive:true,force:true});

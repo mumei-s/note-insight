@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+
+const script=readFileSync(new URL('../public/insight-owner-device-v1.js',import.meta.url),'utf8');
+const article='n1234abcde567', magazines=['m000000000001','m000000000002','m000000000003'];
+function fixture(t,options={}) {
+  const timers=new Map(), posts=[], actions=[], queue=[...(options.jobs || [])]; let seq=0;
+  const window=new EventTarget(),document=new EventTarget();document.visibilityState='visible';
+  const realm=vm.createContext({window,document,Promise,Map,Set,Date,
+    setTimeout(fn,ms){timers.set(++seq,{fn,ms});return seq;},clearTimeout(id){timers.delete(id);},
+    setInterval(){return ++seq;},clearInterval(){}});
+  vm.runInContext(script,realm);
+  const api={async token(){return 'scoped-private-device';},async ready(){},
+    async rpc(key,b) {
+      assert.equal(key,'scoped-private-device'); posts.push(structuredClone(b));
+      if (b.op==='claim') return {ok:true,job:queue.shift() || null};
+      if (options.failRenew && b.op==='renew') throw Object.assign(Error('lease lost'),{status:409});
+      return {ok:true};
+    },
+    async act(r,current,authorize) {
+      actions.push(structuredClone(r));
+      await current();
+      if (['like','add','remove','follow'].includes(r.action)) { await authorize(); return options.write?.(r) || {already:false}; }
+      return options.read?.(r) || (r.action==='articles'?{articles:[],hasMore:false}:r.action==='status'?{states:[]}:{magazines:[]});
+    },...options.api};
+  const engine=realm.InsightOwnerDevice.start(api);
+  t.after(()=>engine.stop());
+  async function step() {
+    const first=timers.entries().next().value; assert.ok(first,'a timer to run');
+    timers.delete(first[0]);first[1].fn();
+    for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));
+  }
+  return {step,posts,actions,engine};
+}
+function job(request){return {id:'job',lease:'lease',request};}
+test('device commits each absolute magazine selection only with a live lease and returns partial verification',async t=>{
+  const changes=magazines.map((magazine,i)=>({magazine,added:i!==1}));
+  const h=fixture(t,{jobs:[job({action:'magazine-batch',article,changes})],
+    write(r){if(r.magazine===magazines[2]) throw Error('マガジンが削除されました。');}});
+  await h.step();
+  assert.deepEqual(h.actions.map(r=>[r.action,r.magazine]),[['add',magazines[0]],['remove',magazines[1]],['add',magazines[2]]]);
+  assert.equal(h.posts.filter(r=>r.op==='renew').length,3);
+  assert.deepEqual(h.posts.find(r=>r.op==='finish').result.changes,changes.map((row,i)=>({...row,verified:i!==2,...(i===2?{error:'マガジンが削除されました。'}:{})})));
+});
+test('worker rejects unconfirmed follow before calling note and never finishes an operation after losing its lease',async t=>{
+  const h=fixture(t,{jobs:[job({action:'follow',creator:'sub'}),job({action:'like',article})],failRenew:true});
+  await h.step();await h.step();
+  assert.equal(h.actions.some(r=>r.action==='follow'),false);
+  assert.equal(h.posts.filter(r=>r.op==='finish').length,1);
+  assert.match(h.posts.find(r=>r.op==='finish').error,/確認/);
+});
+test('prefetch preserves sparse pages, stops repeated empties, and silently hydrates all fields',async t=>{
+  const h=fixture(t,{read(r){return r.action==='articles'?{articles:r.page===2?[{key:article,title:'本人の記事'}]:[],hasMore:true}:r.action==='status'?{states:[]}:{magazines:[]};}});
+  for(let i=0;i<18;i++)await h.step();
+  assert.deepEqual(h.actions.filter(r=>r.action==='articles').map(r=>r.page),[1,2,3,4,5]);
+  assert.ok(h.actions.some(r=>r.action==='catalog'));
+  assert.ok(h.actions.some(r=>r.action==='status'&&r.articles?.includes(article)));
+  assert.ok(h.posts.some(r=>r.op==='publish'&&r.request.action==='magazines'&&r.request.article===article));
+});
+test('device does not claim, fetch or write when the owner session is missing',async t=>{
+  const h=fixture(t,{api:{async token(){return '';}}});
+  await h.step();assert.deepEqual(h.posts,[]);assert.deepEqual(h.actions,[]);
+});
+
+test('installing the extension in a cloud controller never probes note without private local pairing',async t=>{
+  const {webcrypto}=await import('node:crypto');
+  const key='mumei_insight_notification_sync_token_v2:ss_yr', heart='insight-owner-device-v1:note-active';
+  const fingerprint=Buffer.from(await webcrypto.subtle.digest('SHA-256',new TextEncoder().encode('owner-session'))).toString('hex');
+  const values=new Map([['insight-owner-device-v1',{session:fingerprint,workerToken:'scoped-device'}]]);
+  const timers=new Map(),posts=[]; let seq=0, noteProbes=0;
+  const window=new EventTarget(), document=new EventTarget();
+  document.documentElement={setAttribute(){}};document.visibilityState='visible';
+  const realm=vm.createContext({window,document,Map,Set,Promise,Date,crypto:{subtle:{async digest(){return Buffer.from(fingerprint,'hex');}}},TextEncoder,AbortController,
+    GM:{async getValue(k,other){return values.get(k)??other;},async setValue(k,v){values.set(k,v);}},
+    async fetch(url,init){assert.ok(String(url).endsWith('/functions/v1/insight-owner-actions'));posts.push(JSON.parse(init.body));return Response.json({ok:true,job:null});},
+    setTimeout(fn,ms){timers.set(++seq,{fn,ms});return seq;},clearTimeout(id){timers.delete(id);},
+    setInterval(){return ++seq;},clearInterval(){}});
+  vm.runInContext(script,realm);
+  const engine=realm.InsightOwnerDevice.install({appPage:true,localToken:()=> 'owner-session',checkInsightAccount(){},
+    async checkNoteAccount(){noteProbes++;},async act(r){return r.action==='articles'?{articles:[],hasMore:false}:{magazines:[]};}});
+  t.after(()=>engine.stop());
+  async function step(){
+    const [id,task]=timers.entries().next().value;timers.delete(id);task.fn();
+    for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));
+  }
+  for(let i=0;i<3;i++)await step();
+  assert.equal(noteProbes,0);
+  assert.equal(posts.length,0);
+  values.set(key,'private-owner-pair');
+  await step();
+  assert.equal(noteProbes,1);
+  assert.equal(posts.filter(b=>b.op==='claim').length,1);
+  values.set(heart,Date.now());await step();
+  assert.equal(posts.filter(b=>b.op==='claim').length,1,'yield immediately to an active first-party device even when ready is cached');
+});

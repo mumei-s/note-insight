@@ -111,11 +111,20 @@ test('a preexisting read-only magazine keeps its cover and both lamps through th
   assert.equal(status.result?.states[0].added,true,status.error);
   assert.deepEqual(b.writes,[]);
 });
-test('a suspended Edge note tab can offer a foreground catalog read; a rate limit never replays it',async t=>{
-  for (const [catalogFailure,expectedCode] of [['network','NOTE_FIRST_PARTY_REQUIRED'],['limited',undefined]]) {
+test('a transient article catalog failure recovers in the linked session; a rate limit never replays it',async t=>{
+  for (const catalogFailure of ['network','limited']) {
     const b=fixture(t,{catalogFailure}); b.openNote();
     const result=await b.click('magazines');
-    assert.equal(result.ok,false); assert.equal(result.code,expectedCode,result.error);
+    if (catalogFailure==='network') {
+      assert.equal(result.ok,true,result.error);
+      assert.equal(result.result.magazines[0].key,magazine);
+      assert.equal(result.result.magazines[0].added,false);
+      assert.ok(b.reads.some(read=>read.path==='/api/v1/my/magazines'));
+    } else {
+      assert.equal(result.ok,false);
+      assert.equal(result.code,undefined);
+      assert.ok(!b.reads.some(read=>read.path==='/api/v1/my/magazines'));
+    }
     assert.equal(b.reads.filter(read=>read.path==='/api/v3/magazines/add_to_magazines').length,1);
     assert.deepEqual(b.writes,[]);
   }

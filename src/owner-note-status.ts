@@ -1,5 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
+import { ownerSyncEvent, ownerSessionActive, type OwnerSyncDetail } from "./owner-note-remote";
+
 export type OwnerStatus = boolean | "unknown" | "loading" | "error";
 type ArticleStatus = { liked: OwnerStatus; added: OwnerStatus };
 type ArticlePatch = { liked?: boolean; added?: boolean };
@@ -20,6 +22,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus) {
   let visible = new Set<string>();
   const attempted = new Set<string>();
   const versions = new Map<string, number>();
+  const updatedAt = new Map<string, number>();
   const listeners = new Set<() => void>();
 
   function publish(next: Snapshot) {
@@ -86,6 +89,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus) {
     },
     show(keys: Set<string>) { visible = keys; schedule(); },
     setFollowing(value: boolean) {
+      updatedAt.set("following",Date.now());
       followRevision = ++revision; askedCreator = true;
       publish({ ...snapshot, following: value });
     },
@@ -93,11 +97,38 @@ function galleryReader(token: string, creator: string, read: ReadStatus) {
       const value = { ...(snapshot.articles[key] || empty) };
       for (const field of fields) {
         if (typeof patch[field] === "boolean") {
+          updatedAt.set(key + "/" + field,Date.now());
           versions.set(key + "/" + field, ++revision);
           value[field] = patch[field];
         }
       }
       publish({ ...snapshot, articles: { ...snapshot.articles, [key]: value } });
+    },
+    synchronized(detail: OwnerSyncDetail) {
+      if (!active || !detail.result) return;
+      const result=detail.result, requestTime=detail.requestedAt ?? Date.now();
+      const next = {...snapshot, articles:{...snapshot.articles}};
+      let changed=false;
+      const take=(key:string,field:keyof ArticleStatus,value?:boolean) => {
+        if (typeof value !== "boolean" || !(key in next.articles) || (updatedAt.get(key+"/"+field)||0)>requestTime) return;
+        next.articles[key]={...next.articles[key],[field]:value};
+        updatedAt.set(key+"/"+field,requestTime); versions.set(key+"/"+field,++revision); changed=true;
+      };
+      const follow=(value?:boolean) => {
+        if (detail.creator !== creator || typeof value!=="boolean" || (updatedAt.get("following")||0)>requestTime) return;
+        updatedAt.set("following",requestTime); followRevision=++revision; next.following=value; changed=true;
+      };
+      if (detail.action === "status") {
+        follow(result.following);
+        for (const row of result.states || []) { take(row.key,"liked",row.liked); take(row.key,"added",row.added); }
+      } else if (detail.action === "magazines" && detail.article) {
+        take(detail.article,"added",result.added);
+      } else if (result.verified === true && !result.pending) {
+        if (detail.action === "like" || detail.action === "unlike") take(detail.article || "","liked",detail.action==="like");
+        if (detail.action === "follow" || detail.action === "unfollow") follow(detail.action==="follow");
+      }
+      if (detail.action === "magazine-batch" && detail.article) take(detail.article,"added",result.added);
+      if (changed) publish(next);
     },
     refreshFollowing() {
       askedCreator = false; followRevision = ++revision;
@@ -136,16 +167,21 @@ export function useOwnerNoteStatus(token: string, creator: string, articleKeys: 
       if (away && !document.hidden) { away = false; reader.retryMissing(); }
     };
     const visibility = () => { if (document.hidden) left(); else returned(); };
+    function synchronized(event:Event) {
+      if (ownerSessionActive(token)) reader.synchronized((event as CustomEvent<OwnerSyncDetail>).detail);
+    }
+    window.addEventListener(ownerSyncEvent,synchronized);
     window.addEventListener("blur",left);
     window.addEventListener("focus",returned);
     document.addEventListener("visibilitychange",visibility);
     return () => {
+      window.removeEventListener(ownerSyncEvent,synchronized);
       window.removeEventListener("blur",left);
       window.removeEventListener("focus",returned);
       document.removeEventListener("visibilitychange",visibility);
       reader.stop();
     };
-  }, [reader]);
+  }, [reader,token]);
 
   useLayoutEffect(() => {
     const viewport = viewportRef.current;

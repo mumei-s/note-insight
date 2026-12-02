@@ -7,6 +7,7 @@ on:
       - '.github/workflows/notification-manager-smoke.yml'
       - 'tests/native-notification-confirmation.cjs'
       - 'tests/native-owner-gallery.cjs'
+      - 'supabase/functions/insight-owner-actions/protocol.ts'
       - 'public/insight-owner-*.js'
       - 'src/owner-note-*.ts*'
       - 'supabase/functions/insight-notifications/install.ts'
@@ -58,7 +59,7 @@ jobs:
         run: |
           NODE_PATH="$RUNNER_TEMP/native-notice/node_modules" \
             node tests/native-notification-confirmation.cjs "$RUNNER_TEMP/native-notice/tampermonkey" --published
-      - name: Exercise the installed owner gallery on isolated INSIGHT and note origins
+      - name: Connect a clean INSIGHT browser to an isolated, signed-in device
         run: |
           npm ci --no-audit --no-fund
           NODE_PATH="$RUNNER_TEMP/native-notice/node_modules" \
