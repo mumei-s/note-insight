@@ -9,13 +9,15 @@ const shared=readFileSync('public/insight-update-return.js','utf8');
 const release=JSON.parse(readFileSync('public/insight-release.json','utf8'));
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function settle(check,message){for(let i=0;i<80&&!check();i++)await wait(10);assert.ok(check(),message)}
-function fixture(t,{tool='dm',current='3.6.57',manifest=release,fail=false,returnTo='',extra={},page='notification-update-now.html',ua='Mozilla/5.0 (Linux; Android 15) Chrome/130.0.0.0 Mobile Safari/537.36 EdgA/130.0.0.0'}={}){
+function fixture(t,{tool='dm',current='3.6.57',manifest=release,fail=false,returnTo='',extra={},pendingRecord,prepareWindow,page='notification-update-now.html',ua='Mozilla/5.0 (Linux; Android 15) Chrome/130.0.0.0 Mobile Safari/537.36 EdgA/130.0.0.0'}={}){
  const params=new URLSearchParams({tool,account:'tester',...extra});if(returnTo)params.set('return',returnTo);
  const html=readFileSync('public/'+page,'utf8');
  const dom=new JSDOM(html,{url:BASE+page+'?'+params,runScripts:'outside-only',pretendToBeVisual:true});
  const w=dom.window,nav=[],fetches=[],errors=[];t.after(()=>w.close());
  Object.defineProperty(w.navigator,'userAgent',{configurable:true,value:ua});
  w.localStorage.setItem(ACTIVE,'tester');
+ if(pendingRecord)w.sessionStorage.setItem('mumei-insight-update-pending-v1:'+tool,JSON.stringify(pendingRecord));
+ if(prepareWindow)prepareWindow(w);
  if(current)w.document.documentElement.setAttribute('data-mumei-'+tool+'-live-version',current);
  w.addEventListener('error',e=>errors.push(e.error||e.message));
  w.fetch=async(url,options)=>{fetches.push({url:String(url),options});if(fail)throw Error('OFFLINE');assert.match(String(url),/insight-release\.json/);return{ok:true,json:async()=>manifest}};
@@ -28,7 +30,7 @@ function fixture(t,{tool='dm',current='3.6.57',manifest=release,fail=false,retur
  }else{
   // Real global script evaluation preserves the existing page's manifest binding.
   w.eval('(()=>{const location=window.__location;'+shared+'})()');
-  for(const match of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi))if(match[1].trim())w.eval(match[1]);
+  for(const match of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi))if(match[1].trim())w.eval(match[1].replace(/\blocation\.replace\(/g,'window.__location.replace('));
  }
  const click=id=>{const node=w.document.getElementById(id);node.addEventListener('click',e=>e.preventDefault(),{once:true});node.click()};
  return{w,nav,fetches,errors,click,el:id=>w.document.getElementById(id)};
@@ -113,6 +115,70 @@ test('Android Edge keeps the extension store optional on first install and track
  assert.equal(h.w.sessionStorage.getItem('mumei-insight-update-pending-v1:notification'),null);
  assert.equal(new URL(h.nav[0]).searchParams.get('notificationAccount'),'tester');
 });
+
+const notificationPending='mumei-insight-update-pending-v1:notification';
+const liveAttribute='data-mumei-notification-live-version';
+async function pendingFrame(t){
+ const h=fixture(t,{tool:'notification',current:'1.0.0',page:'notification-browser-install.html',
+  prepareWindow(w){
+   // Keep the ordering of real asynchronous checks, without adding the
+   // manager-confirmation waiting period to every test.
+   const setTimer=w.setTimeout.bind(w);
+   w.setTimeout=(handler,ms,...args)=>setTimer(handler,ms===1200?15:ms,...args);
+  }
+ });
+ await settle(()=>h.el('verifiedUpdateAction').textContent.includes(release.notificationVersion),'release loaded');
+ assert.equal(h.w.document.querySelector('iframe'),null,'no background probe before a requested update');
+ h.click('verifiedUpdateAction');
+ let frame;
+ await settle(()=>Boolean(frame=h.w.document.querySelector('iframe[src*="notification-runtime-check.html"]')),'pending update created its fresh runtime document');
+ const checkUrl=new URL(frame.src);
+ assert.equal(checkUrl.origin,new URL(BASE).origin);
+ assert.equal(checkUrl.pathname,'/note-insight/notification-runtime-check.html');
+ assert.doesNotMatch(frame.src,/account|tester|token|return=/i);
+ return {h,frame};
+}
+function frameLoaded(w, frame, version){
+ const doc=frame.contentDocument;
+ if(!doc.documentElement)doc.appendChild(doc.createElement('html'));
+ if(version)doc.documentElement.setAttribute(liveAttribute,version);
+ frame.dispatchEvent(new w.Event('load'));
+}
+
+test('a no-focus manager update reloads the installer only after a fresh document runs the new wrapper',async t=>{
+ const {h,frame}=await pendingFrame(t);
+ frameLoaded(h.w,frame,release.notificationVersion);
+ await settle(()=>h.nav.length>0,'verified child caused top-level installer refresh');
+ const next=new URL(h.nav[0]);
+ assert.equal(next.pathname,'/note-insight/notification-browser-install.html');
+ assert.ok(next.searchParams.get('verifyTs'));
+ assert.equal(h.w.document.documentElement.getAttribute(liveAttribute),'1.0.0','child evidence cannot overwrite the top runtime');
+ const record=JSON.parse(h.w.sessionStorage.getItem(notificationPending));
+ assert.ok(record,'top runtime still needs to confirm before returning to INSIGHT');
+ assert.equal(record.awayCycle,0,'no blur, focus or visibility transition was required');
+ const fresh=fixture(t,{tool:'notification',current:release.notificationVersion,page:'notification-browser-install.html',extra:{verifyTs:next.searchParams.get('verifyTs')},pendingRecord:record});
+ await settle(()=>fresh.nav.length===1,'the actually updated top-level runtime finishes the pending update');
+ assert.equal(fresh.nav[0],record.returnTo);
+ assert.equal(fresh.w.sessionStorage.getItem(notificationPending),null);
+});
+
+for(const condition of ['unloaded frame','no marker','old version','below pending target','expired request','cancelled request','replacement request','other account','hidden tab'])
+ test('runtime probe leaves the current installer alone for '+condition,async t=>{
+  const {h,frame}=await pendingFrame(t);
+  const w=h.w,store=w.sessionStorage,record=JSON.parse(store.getItem(notificationPending));
+  if(condition==='below pending target')store.setItem(notificationPending,JSON.stringify({...record,targetVersion:'99.0.0'}));
+  if(condition==='expired request')store.setItem(notificationPending,JSON.stringify({...record,at:0}));
+  if(condition==='cancelled request')store.removeItem(notificationPending);
+  if(condition==='replacement request')store.setItem(notificationPending,JSON.stringify({...record,id:'replacement'}));
+  if(condition==='other account')w.localStorage.setItem(ACTIVE,'other_creator');
+  if(condition==='hidden tab')Object.defineProperty(w.document,'visibilityState',{configurable:true,value:'hidden'});
+  const version=condition==='no marker'?'':condition==='old version'?'1.0.0':release.notificationVersion;
+  if(condition!=='unloaded frame')frameLoaded(w,frame,version);
+  await wait(40);
+  assert.deepEqual(h.nav,[]);
+  assert.equal(w.document.documentElement.getAttribute(liveAttribute),'1.0.0');
+  assert.doesNotMatch(h.el('easyStatus').textContent,/最新版.*の起動を確認しました/);
+ });
 
 test('legacy notification bookmarks go straight to the installer and preserve the account, return tab and manager',t=>{
  const back=BASE+'?insightMode=notifications&insightTab=notifications&loginToken=SECRET#owner-insight';

@@ -7,7 +7,7 @@
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
 <title>INSIGHT インストール / 更新</title>
-<script src="./insight-update-return.js?v=20261026-1"></script>
+<script src="./insight-update-return.js?v=20261202-6"></script>
 <script defer src="./insight-browser-guide.js?v=20261202-5"></script>
 <meta name="mumei-installer-boundary" content="LOCKED-INDEPENDENT-V1">
 <style>
@@ -456,6 +456,48 @@ copyScriptUrl.addEventListener('click',async()=>{
   }
   copyScriptUrl.textContent=copied?'URLをコピーしました':'下のURL欄を長押ししてコピーしてください';
 });
+// An extension update changes future documents, not the already-open installer.
+// Some Edge configurations keep the installer in focus throughout confirmation.
+let probeTimer=0, probeFrame=null;
+function stopRuntimeChecks(){
+ clearTimeout(probeTimer);
+ probeFrame?.remove();
+ probeFrame=null;
+}
+function checkFreshRuntime(){
+ stopRuntimeChecks();
+ const pending=update.activePending();
+ if(!pending||document.visibilityState==='hidden')return;
+ const delays=[1200,2500,5000,10000,20000,30000];
+ let attempt=0;
+ function probe(){
+  if(update.activePending()?.id!==pending.id||document.visibilityState==='hidden'){stopRuntimeChecks();return}
+  probeFrame?.remove();
+  const frame=document.createElement('iframe');
+  probeFrame=frame;
+  frame.hidden=true;frame.tabIndex=-1;frame.title='本人通知の起動版確認';
+  frame.setAttribute('aria-hidden','true');
+  frame.onload=()=>{
+   if(probeFrame!==frame)return;
+   const check=()=>{
+    if(probeFrame!==frame||!latest||update.activePending()?.id!==pending.id)return;
+    const running=updater.version(frame.contentDocument?.documentElement?.getAttribute('data-mumei-notification-live-version'));
+    if(!running||compareVersion(running,latest)<0||!update.reload(running))return;
+    stopRuntimeChecks();reloadInstaller();
+   };
+   frame.contentWindow?.addEventListener('mumei-insight-tool-ready',check);
+   check();
+  };
+  frame.src='./notification-runtime-check.html';
+  document.body.appendChild(frame);
+  probeTimer=attempt<delays.length?setTimeout(probe,delays[attempt++]):setTimeout(stopRuntimeChecks,3000);
+ }
+ probeTimer=setTimeout(probe,delays[attempt++]);
+}
+function reloadInstaller(){
+ result.className='result';result.textContent='本人通知の起動版を確認しています…';
+ const u=new URL(location.href);u.searchParams.set('verifyTs',String(Date.now()));location.replace(u.href);
+}
 function beginInstall(event){
  if(!canInstall()){
   event.preventDefault();
@@ -470,6 +512,7 @@ function beginInstall(event){
  const recorded=update.begin(latest);
  paintEasyStatus();
  if(!recorded)return;
+ checkFreshRuntime();
  result.className='result';result.textContent=platformInstruction();
 }
 install.addEventListener('click',beginInstall);
@@ -489,10 +532,11 @@ verifyNow.addEventListener('click',async()=>{
  }finally{verifyNow.disabled=false}
 });
 async function refresh(){check();await loadLatest();return update.finish(latest)}
-async function verifyAfterInstall(explicit=false){if(await refresh())return;if((explicit||update.pending()?.awayCycle>0)&&update.reload()){result.className='result';result.textContent='更新したツールをこの画面で起動して確認しています…';const u=new URL(location.href);u.searchParams.set('verifyTs',String(Date.now()));location.replace(u.href)}}
+async function verifyAfterInstall(explicit=false){if(await refresh())return;if((explicit||update.pending()?.awayCycle>0)&&update.reload()){reloadInstaller();return}if(update.pending())checkFreshRuntime()}
 addEventListener('pageshow',()=>setTimeout(verifyAfterInstall,100));addEventListener('focus',()=>setTimeout(verifyAfterInstall,120));
 addEventListener('mumei-notification-version-changed',()=>void refresh());addEventListener('mumei-insight-tool-ready',()=>void refresh());
 document.addEventListener('mumei-insight-browser-guide-change',()=>{setDetected();check()});
+addEventListener('pagehide',stopRuntimeChecks);
 setDetected();refresh();
 </script>
 </body>
