@@ -64,3 +64,10 @@ dialog.insight-owner-dialog {
 .insight-owner-follow-confirm p {margin:.15rem 0 .6rem;font-size:.9rem;overflow-wrap:anywhere}
 .insight-owner-follow-confirm > div {display:flex;align-items:center;flex-wrap:wrap;gap:.45rem}
 .insight-owner-follow-confirm button {min-height:44px}
+
+.insight-owner-lamp {display:inline-block;width:.55em;height:.55em;margin-inline-end:.43em;border:1px dashed currentColor;border-radius:50%;vertical-align:.07em;color:#b5bdc8}
+.insight-owner-lamp[data-state=on] {background:#71efae;border:1px solid #91fbc6;box-shadow:0 0 .38em #56ea9bab}
+.insight-owner-lamp[data-state=off] {background:#324452;border:1px solid #b4c6d1}
+.insight-owner-lamp[data-state=loading] {border:1px dotted #f6cf79}
+.insight-owner-card-actions > a,.insight-owner-follow-confirm a,.insight-owner-magazines > a,.insight-owner-inline-confirm a {display:inline-flex;align-items:center;min-height:36px;padding:.3rem .55rem;border:1px solid #487584;border-radius:.55rem;background:#112d39;color:#c5f2ed;font-size:.8rem;text-decoration:none}
+.insight-owner-inline-confirm {grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:.4rem}
