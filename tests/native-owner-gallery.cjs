@@ -15,6 +15,10 @@ const pages = 'mumei-s.github.io', note = 'note.com';
 const api = 'xxhaerjvrgmnadxjqetz.supabase.co', raw = 'raw.githubusercontent.com';
 const wrapper = 'note-insight-notification-v3.user.js';
 const key = 'n123456789abc', mag = 'm123456789abc', creator = 'fixture_alt';
+const previous = 'm00000000000a';
+const imageHost = 'assets.st-note.com';
+const cover = id => 'https://' + imageHost + '/fixture/' + id + '.png';
+const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAOatgScAAAAASUVORK5CYII=', 'base64');
 const app = 'https://' + pages + '/note-insight/';
 const notePage = 'https://' + note + '/ss_yr/n/' + key;
 
@@ -24,7 +28,8 @@ async function verify() {
   const contents = await fs.readFile(path.join(pub, wrapper), 'utf8');
   const dependencies = new Set([...contents.matchAll(/^\/\/\s*@require\s+(\S+)/gm)].map(m => m[1]));
   const fetched = new Set(), writes = [];
-  const state = { liked: false, added: false, following: false };
+  const state = { liked: true, added: false, following: true };
+  const catalogReads = { direct:0, firstParty:0 };
   const bundle = await build({stdin:{resolveDir:process.cwd(), loader:'tsx', contents:`
     import React from 'react'; import {createRoot} from 'react-dom/client';
     import {OwnerNoteActions,OwnerNoteActionProvider} from './src/owner-note-actions';
@@ -47,6 +52,8 @@ async function verify() {
       'access-control-allow-methods':'GET,POST,DELETE,OPTIONS'}).end(JSON.stringify(data));
     const html = text => res.writeHead(200,{'content-type':'text/html; charset=utf-8'}).end(text);
     if(req.method === 'OPTIONS') return json({});
+    if(url.hostname===imageHost && [key,mag,previous].some(id=>url.href===cover(id)))
+      return res.writeHead(200,{'content-type':'image/png'}).end(pixel);
     if (dependencies.has(url.href)) {
       fetched.add(url.href);
       return res.writeHead(200,{'content-type':'text/javascript'}).end(await fs.readFile(path.join(pub,path.basename(url.pathname))));
@@ -61,7 +68,7 @@ async function verify() {
       if(url.pathname.endsWith('/insight-member-extras')) {
         let data='';for await(const chunk of req)data+=chunk;
         const first=JSON.parse(data).creatorKey==='ss_yr';
-        return json({ok:true,hasNext:false,rows:first?[{key,url:notePage,title:'Owner fixture'}]:[]});
+        return json({ok:true,hasNext:false,rows:first?[{key,url:notePage,title:'Owner fixture',thumbnail:cover(key)}]:[]});
       }
       if(url.pathname.endsWith('/insight-member-history')) return json({ok:true,rows:[]});
     }
@@ -71,7 +78,20 @@ async function verify() {
         if(url.pathname==='/api/v2/current_user') return json({data:{user:{urlname:'ss_yr'}}});
         if(url.pathname==='/api/v3/notes/lookup') return json({data:[{key,is_liked:state.liked}]});
         if(url.pathname==='/api/v3/notes/'+key) return json({data:{key,id:17,user:{urlname:'ss_yr'},is_liked:state.liked}});
-        if(url.pathname==='/api/v3/magazines/add_to_magazines') return json({data:{magazines:[{key:mag,name:'Fixture Magazine'}],added_magazine_keys:state.added?[mag]:[],available_magazine_keys:[mag]}});
+        if(url.pathname==='/api/v3/magazines/add_to_magazines') {
+          assert.equal(url.searchParams.get('note_key'),key);
+          // Mirror an Edge profile where the extension can read ordinary note
+          // data, yet the cross-site catalog connection fails. Only requests
+          // made from the signed-in note tab can read the per-article catalog.
+          const local = req.headers['sec-fetch-site']==='same-origin' ||
+            String(req.headers.referer||'').startsWith('https://'+note+'/');
+          if(!local) { catalogReads.direct++; return req.socket.destroy(); }
+          catalogReads.firstParty++;
+          return json({data:{magazines:[
+            {key:previous,name:'Already Included',cover_image_url:cover(previous)},
+            {key:mag,name:'Fixture Magazine',cover_image_url:cover(mag)}
+          ],added_magazine_keys:state.added?[previous,mag]:[previous],available_magazine_keys:[mag]}});
+        }
         if(url.pathname==='/api/v2/creators/'+creator) return json({data:{urlname:creator,id:23,isFollowing:state.following}});
         if(url.pathname==='/api/v2/creators/ss_yr') return json({data:{urlname:'ss_yr',id:17,isFollowing:false}});
       } else if(['DELETE','POST'].includes(req.method) && req.headers['x-xsrf-token']==='fixture-xsrf') {
@@ -91,7 +111,7 @@ async function verify() {
   try {
     await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve)});
     const port=server.address().port;
-    const hosts=[pages,note,raw,api,'www.tampermonkey.net','tampermonkey.net'];
+    const hosts=[pages,note,raw,api,imageHost,'www.tampermonkey.net','tampermonkey.net'];
     const resolver=hosts.map(host=>'MAP '+host+':443 127.0.0.1:'+port).concat('EXCLUDE localhost','EXCLUDE 127.0.0.1','MAP * ~NOTFOUND').join(', ');
     const extension=path.resolve(process.argv[2]);
     browser=await chromium.launchPersistentContext(path.join(temp,'profile'),{
@@ -156,22 +176,46 @@ async function verify() {
     assert.ok(wires.some(result=>result.ok),'the installed owner runtime answered a page probe');
     const button=name=>page.getByRole('button',{name,exact:true});
     const tap=async name=>button(name).tap({timeout:10000});
+    const hasImage = async url => {
+      await page.waitForFunction(src=>[...document.images].some(img=>
+        img.currentSrc===src && img.complete && img.naturalWidth>0),url,{timeout:12000});
+    };
+    const rowLamp = (name, state) => page.locator('label').filter({has:page.getByRole('radio',{name})})
+      .locator('[data-state="'+state+'"]').waitFor();
     await tap('Fixture Ownerの記事と操作');
-    await tap('スキ');await tap('スキ済み');await tap('スキを取り消す');
-    await button('スキ').waitFor();
-    await tap('マガジン追加');await page.getByRole('radio',{name:/Fixture Magazine/}).check();
-    await tap('このマガジンに追加');await tap('マガジン追加済み');
+    await hasImage(cover(key));
+    await button('マガジン追加済み').locator('[data-state="on"]').waitFor();
+    await button('スキ済み').locator('[data-state="on"]').waitFor();
+    await tap('マガジン追加済み');
+    await rowLamp(/Already Included/,'on'); await rowLamp(/Fixture Magazine/,'off');
+    assert.ok(await page.getByRole('radio',{name:/Already Included/}).isDisabled(),
+      'an existing membership remains visible when this magazine is read-only');
+    await hasImage(cover(previous)); await hasImage(cover(mag));
+    await page.getByRole('radio',{name:/Fixture Magazine/}).check(); await rowLamp(/Fixture Magazine/,'off');
+    await tap('マガジン追加済み'); assert.deepEqual(writes,[]);
+    await tap('スキ済み');await tap('スキを取り消す');await tap('スキ');
+    await button('スキ済み').locator('[data-state="on"]').waitFor();
+    await tap('マガジン追加済み');
+    await page.getByRole('radio',{name:/Fixture Magazine/}).check();
+    await tap('このマガジンに追加');await page.getByRole('radio',{name:/Fixture Magazine/}).waitFor({state:'hidden'});
+    await tap('マガジン追加済み');
+    await rowLamp(/Fixture Magazine/,'on');
     await page.getByRole('radio',{name:/Fixture Magazine/}).check();await tap('このマガジンから外す');await tap('外す');
-    await button('マガジン追加').waitFor();await tap('閉じる');
+    await page.getByRole('radio',{name:/Fixture Magazine/}).waitFor({state:'hidden'});
+    await button('マガジン追加済み').locator('[data-state="on"]').waitFor();
+    await tap('マガジン追加済み'); await rowLamp(/Fixture Magazine/,'off'); await rowLamp(/Already Included/,'on');
+    await tap('閉じる');
     await tap('Fixture Altの記事と操作');const toggle=page.getByRole('switch',{name:'フォロー操作'});
+    await button('フォロー中').locator('[data-state="on"]').waitFor();
     assert.equal(await toggle.getAttribute('aria-checked'),'false');await toggle.tap();
-    await tap('フォロー');await tap('フォローする');await tap('フォロー中');await tap('フォローを解除');
-    await button('フォロー').waitFor();
-    assert.deepEqual(state,{liked:false,added:false,following:false});
+    await tap('フォロー中');await tap('フォローを解除');await tap('フォロー');await tap('フォローする');
+    await button('フォロー中').waitFor();
+    assert.deepEqual(state,{liked:true,added:false,following:true});
+    assert.ok(catalogReads.firstParty>0,'the real manager read the article catalog from the signed-in note tab');
     assert.deepEqual(writes,[
-      'POST /api/v3/notes/'+key+'/likes','DELETE /api/v3/notes/'+key+'/likes',
+      'DELETE /api/v3/notes/'+key+'/likes','POST /api/v3/notes/'+key+'/likes',
       'POST /api/v3/magazines/'+mag+'/notes','DELETE /api/v3/magazines/'+mag+'/notes/'+key,
-      'POST /api/v3/users/23/following','DELETE /api/v3/users/23/following'
+      'DELETE /api/v3/users/23/following','POST /api/v3/users/23/following'
     ]);
     console.log('Native owner gallery verified all six first-party fixture writes and restored its initial state, with all '+fetched.size+' real @require files.');
   } catch(error) {
