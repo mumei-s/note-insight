@@ -70,7 +70,7 @@ function intent(tool,browser,raw=location.href){
  const fallback=new URL(target);fallback.searchParams.set('browserLaunchFailed',browser);
  return'intent://'+target.host+target.pathname+target.search+'#Intent;scheme=https;package='+packages[browser]+';S.browser_fallback_url='+encodeURIComponent(fallback.href)+';end';
 }
-function instructions(browser,manager){
+function instructions(tool,browser,manager){
  if(safariBrowser(browser)&&manager==='userscripts')return[
   'Safariを先に開き、この更新画面のURLを貼り付けます。UserscriptsをSafariの拡張機能で有効にしてください。',
   '更新ボタンでスクリプトを開きます。文字列の画面は正常な途中手順です。その画面の拡張機能 → Userscripts → インストール／更新を押してください。',
@@ -79,6 +79,11 @@ function instructions(browser,manager){
  if(['ios-other','android-other'].includes(browser))return[
   browser==='ios-other'?'URLをコピーしてからSafariを先に開き、アドレス欄へ貼り付けてください。':'下のEdge・Firefoxのボタン、またはURLコピーから、拡張機能を入れたブラウザ単体で開いてください。',
   '移動先でスクリプトを更新し、元の更新画面へ戻って起動を確認してください。'
+ ];
+ if(tool==='notification'&&manager==='tampermonkey')return[
+  '導入済みの方は、Tampermonkeyのダッシュボードで「無名S note INSIGHT 本人通知 V3」を選び、設定から「更新を確認」を押します。',
+  '手動で更新する場合は、このページから本人通知のZIPを保存し、Tampermonkeyの「ユーティリティ」→「ファイルからインポート」でそのZIPを選んでください。確認画面で本人通知を選び、取り込みを確定します。',
+  'この画面に戻って再読み込みすると、起動中のバージョンを確認できます。'
  ];
  return[
   'Tampermonkeyを入れた普段のブラウザを先に開き、この更新画面を表示します。',
@@ -103,14 +108,14 @@ function mount(root,tool){
  function snapshot(){
   const liveVersion=live(tool),manager=explicitManager||detectedManager(tool)||(safariBrowser(selected)?'userscripts':'tampermonkey');
   const canInstall=Boolean(liveVersion||(!env.embedded&&!['ios-other','android-other'].includes(env.browser)));
-  return{browser:selected,actualBrowser:env.browser,manager,canInstall,liveVersion,instruction:instructions(selected,manager).join(' ')};
+  return{browser:selected,actualBrowser:env.browser,manager,canInstall,liveVersion,instruction:instructions(tool,selected,manager).join(' ')};
  }
  function render(){
   const state=snapshot();browserSelect.value=selected;managerSelect.value=state.manager;el('.ibg-manager-row').hidden=!safariBrowser(selected);
   el('.ibg-state').textContent=state.liveVersion?labels[tool]+' v'+state.liveVersion+' の起動をこの画面で確認しています。':'この画面では拡張機能の起動をまだ確認できていません。';
   el('.ibg-context').textContent='ChatGPTなどのアプリ内から開いた場合は、普段使うブラウザを先に起動して、このURLを開いてください。ブラウザ名の自動判定だけで更新済みにはしません。';
   el('.ibg-context').hidden=Boolean(state.liveVersion);
-  el('.ibg-steps').replaceChildren();for(const text of instructions(selected,state.manager)){const li=document.createElement('li');li.textContent=text;el('.ibg-steps').append(li)}
+  el('.ibg-steps').replaceChildren();for(const text of instructions(tool,selected,state.manager)){const li=document.createElement('li');li.textContent=text;el('.ibg-steps').append(li)}
   const page=new URL(safePage(tool));page.searchParams.set('browserRoute',selected);page.searchParams.set('scriptManager',state.manager);
   el('.ibg-url').value=page.href;el('.ibg-edge').href=intent(tool,'android-edge',page.href);el('.ibg-firefox').href=intent(tool,'android-firefox',page.href);
   el('.ibg-edge').hidden=!env.android;el('.ibg-firefox').hidden=!env.android;
@@ -130,7 +135,9 @@ function mount(root,tool){
  document.addEventListener('click',event=>{
   const link=event.target?.closest?.('a[href]');if(!link)return;
   let url;try{url=new URL(link.href)}catch{return}
-  if(![location.origin,'https://raw.githubusercontent.com'].includes(url.origin)||!url.pathname.endsWith('/'+wrappers[tool]))return;
+  const wrapper=[location.origin,'https://raw.githubusercontent.com'].includes(url.origin)&&url.pathname.endsWith('/'+wrappers[tool]);
+  const archive=tool==='notification'&&url.origin===location.origin&&url.pathname===ROOT+'insight-notification-update.zip';
+  if(!wrapper&&!archive)return;
   if(snapshot().canInstall)return;
   event.preventDefault();event.stopImmediatePropagation();root.hidden=false;el('.ibg-copy-status').textContent='この画面内では更新を確定できません。上の案内から普段のブラウザを先に開いてください。';
   browserSelect.focus();
