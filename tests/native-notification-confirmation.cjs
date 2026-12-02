@@ -97,24 +97,54 @@ async function verify() {
     });
     const old = await waitForConfirmation(browser, origin, name, previousVersion, 'Install');
     await Promise.all([old.tab.waitForEvent('close', { timeout: 5000 }).catch(() => {}), old.action.click()]);
-    if (process.argv.includes('--dashboard')) {
-      const dashboard = await browser.newPage();
-      await dashboard.goto('chrome-extension://' + origin + '/options.html');
-      await dashboard.getByText(name, { exact: true }).first().waitFor({ state: 'visible' });
-      await dashboard.getByText(name, { exact: true }).first().click();
-      await dashboard.locator('[id$="_script_setting_h"]:visible').first().click();
-      fixtureVersion = '0.0.2';
-      const check = dashboard.getByRole('button', { name: 'Check for userscript updates', exact: true });
-      await check.click();
-      let timer;
+    if (process.argv.includes('--popup')) {
+      const site = await browser.newPage();
+      await site.goto(local + 'notification-browser-install.html', { waitUntil: 'domcontentloaded' });
+      await site.bringToFront();
+      const tabId = await worker.evaluate(async url => {
+        const tabs = await chrome.tabs.query({});
+        return tabs.find(tab => tab.url === url)?.id;
+      }, site.url());
+      assert.ok(Number.isInteger(tabId), 'the real INSIGHT tab has a browser tab ID');
+      const popup = await browser.newPage();
+      const popupEvents = [];
+      popup.on('pageerror', error => popupEvents.push(error.message));
+      popup.on('console', message => {
+        if (message.type() === 'error') popupEvents.push(message.text());
+      });
+      await popup.goto('chrome-extension://' + origin + '/action.html#' + tabId, { waitUntil: 'domcontentloaded' });
+      const dumpManager = async () => {
+        const openPages = browser.pages().map(page => page.url());
+        const frames = popup.isClosed() ? [] : await Promise.all(popup.frames().map(async frame => ({
+          url: frame.url(),
+          body: await frame.locator('body').innerText({ timeout: 2000 }).then(value => value.slice(0, 1300)).catch(String),
+          controls: await frame.locator('.moremenu_toggle, .moremenu .clickable, [role="button"], button')
+            .evaluateAll(nodes => nodes.slice(0, 30).map(node => [node.id, node.textContent.trim().slice(0, 75)]))
+            .catch(String)
+        })));
+        return JSON.stringify({ openPages, frames, popupEvents });
+      };
       try {
-        await Promise.race([manualChecked, new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error('Manager did not fetch the configured update URL after the settings button was pressed')), 30000);
-        })]);
-      } finally {
-        clearTimeout(timer);
+        // The clickable div itself contains the localized label in Tampermonkey 5.5.1.
+        const utilitiesToggle = popup.locator('.moremenu_toggle .clickable').filter({ hasText: /^Utilities$/ });
+        await utilitiesToggle.first().waitFor({ state: 'visible', timeout: 15000 });
+        await utilitiesToggle.first().click();
+        const check = popup.getByText('Check for userscript updates', { exact: true });
+        await check.first().waitFor({ state: 'visible', timeout: 10000 });
+        fixtureVersion = '0.0.2';
+        await check.first().click().catch(error => { if (!popup.isClosed()) throw error; });
+        let timer;
+        try {
+          await Promise.race([manualChecked, new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('The manager did not fetch the old fixture’s configured update URL')), 30000);
+          })]);
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch (error) {
+        throw new Error(error.message + '\nTampermonkey 5.5.1 popup diagnostics: ' + await dumpManager(), { cause: error });
       }
-      console.log('The existing userscript Settings update button fetched the newer inert fixture directly.');
+      console.log('Tampermonkey Utilities > Check for userscript updates fetched the newer inert fixture.');
       return;
     }
     const page = await browser.newPage();

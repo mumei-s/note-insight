@@ -41,7 +41,7 @@ jobs:
         run: |
           NODE_PATH="$RUNNER_TEMP/native-notice/node_modules" \
             node tests/native-notification-confirmation.cjs "$RUNNER_TEMP/native-notice/tampermonkey"
-      - name: Check the installed-script settings update button
+      - name: Check for updates from the manager’s Utilities menu
         run: |
           NODE_PATH="$RUNNER_TEMP/native-notice/node_modules" \
-            node tests/native-notification-confirmation.cjs "$RUNNER_TEMP/native-notice/tampermonkey" --dashboard
+            node tests/native-notification-confirmation.cjs "$RUNNER_TEMP/native-notice/tampermonkey" --popup
