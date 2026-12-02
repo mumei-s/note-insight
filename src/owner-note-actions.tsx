@@ -1,8 +1,8 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { readSavedInsightView } from "./insight-saved-view";
 import { fetchInsightResource } from "./insight-view-lifecycle";
-import { notificationInstallerHref } from "./insight-update-return";
-import { openOwnerNoteHandoff, ownerNoteTransport } from "./owner-note-handoff";
+import { openOwnerNoteHandoff, ownerNoteTransport, listenOwnerReply, sendOwnerEnvelope, type OwnerNoteWire, type OwnerNoteRequest } from "./owner-note-handoff";
+import { useOwnerNoteStatus } from "./owner-note-status";
 import { createPortal } from "react-dom";
 import { ACTIVE_ACCOUNT_KEY, EXPLICIT_LOGOUT_KEY_PREFIX, INSIGHT_TOKEN_KEY } from "./insight-account-store";
 import "./owner-note-actions.css";
@@ -55,30 +55,33 @@ function sameLogin(token: string) {
     (!active || active.toLowerCase() === "ss_yr") && localStorage.getItem(EXPLICIT_LOGOUT_KEY_PREFIX + "ss_yr") !== "1";
 }
 
-type Reply = { installed?: boolean; version?: string; verified?: boolean; pending?: boolean; magazineTitle?: string;  articles?: Choice[]; magazines?: Choice[]; hasMore?: boolean; already?: boolean };
-class BridgeProblem extends Error { constructor(message: string, readonly code: string) { super(message); } }
-function request(action: string, args: object, signal: AbortSignal, transport: ReturnType<typeof ownerNoteTransport>): Promise<Reply> {
+type Transport = ReturnType<typeof ownerNoteTransport>;
+type Reply = { following?: boolean; states?: {key:string; liked?:boolean; added?:boolean}[]; magazine?:string; installed?: boolean; version?: string; verified?: boolean; pending?: boolean; magazineTitle?: string;  articles?: Choice[]; magazines?: Choice[]; hasMore?: boolean; already?: boolean };
+class BridgeProblem extends Error { constructor(message: string, readonly code: string, readonly transport?: Transport, readonly wire?:OwnerNoteWire) { super(message); } }
+function request(action: string, args: object, signal: AbortSignal, transport: Transport, wire:OwnerNoteWire): Promise<Reply> {
   const prefix = transport === "notification" ? "insight-owner-bundled" : "insight-owner";
   return new Promise((resolve, reject) => {
     if (signal.aborted) { reject(new Error("操作を閉じました")); return; }
-    const id = window.crypto.randomUUID(), origin = window.location.origin;
-    function clean() { window.clearTimeout(timer); window.removeEventListener("message", receive); signal.removeEventListener("abort", abort); }
-    function abort() { clean(); window.postMessage({type:prefix + "-cancel", id}, origin); reject(new Error("操作を閉じました")); }
-    function receive(event: MessageEvent) {
-      const data = event.data;
-      if (event.origin !== origin || event.source !== window || data?.type !== prefix + "-response" || data.id !== id) return;
+    const id = window.crypto.randomUUID();
+    function clean() { window.clearTimeout(timer); stopListening(); signal.removeEventListener("abort", abort); }
+    function abort() { clean(); sendOwnerEnvelope(prefix + "-cancel", {id},wire); reject(new Error("操作を閉じました")); }
+    function receive(data:Record<string,any>) {
+      if (data.id !== id) return;
       clean();
       if (data.ok === true) resolve(data.result || {});
-      else reject(new BridgeProblem(String(data.error || "noteで確認できませんでした"), String(data.code || "")));
+      else reject(new BridgeProblem(String(data.error || "noteで確認できませんでした"), String(data.code || ""), transport, wire));
     }
     const timer = window.setTimeout(() => {
       clean();
+      if (["like","unlike","add","remove","follow","unfollow"].includes(action)) {
+        resolve({pending:true}); return;
+      }
       reject(action === "probe" ? new BridgeProblem("このブラウザで本人通知ツールを更新して、INSIGHTを開き直してください。", "INSTALL") :
         new Error("noteから結果が届きませんでした。操作状況をnoteで確認してください。"));
     }, action === "probe" ? 1800 : 120000);
     signal.addEventListener("abort", abort, { once: true });
-    window.addEventListener("message", receive);
-    window.postMessage({ type: prefix + "-request", id, action, ...args }, origin);
+    const stopListening=listenOwnerReply(prefix + "-response",wire,receive);
+    sendOwnerEnvelope(prefix + "-request",{id,action,...args},wire);
   });
 }
 
@@ -156,19 +159,45 @@ export function OwnerNoteActionProvider({ token, pendingOwnerToken = "", recheck
   </OwnerContext.Provider>;
 }
 
-async function callInstalledTool(action: string, args: object, token: string, signal: AbortSignal) {
-  const transport = ownerNoteTransport();
-  const probe = await request("probe", {}, signal, transport);
-  if (!sameLogin(token) || signal.aborted) throw new Error("ログインを確認してください。");
-  // Older builds use an incompatible magazine lookup and cannot open the note handoff.
-  if (action !== "articles" && probe.installed) {
-    const [major, minor] = (probe.version || "0.0").split(".").map(Number);
-    if (!(major > 1 || major === 1 && minor >= 2))
-      throw new BridgeProblem("本人通知ツールを更新して、INSIGHTを開き直してください。", "UPDATE");
-  }
-  return request(action, args, signal, transport);
+// Probe both installed packages, then send the operation to exactly one of them.
+// A notification marker can outlive the package that originally set it.
+type Connection = { transport: Transport; wire:OwnerNoteWire; minor: number };
+const channels = new Map<string, {doc:Document; until:number; probe:Promise<Connection>}>();
+function probeChannel(transport:Transport, wire:OwnerNoteWire): Promise<Connection> {
+  const key = transport + ":" + wire;
+  const cached = channels.get(key);
+  if (cached && cached.doc === document && cached.until > Date.now()) return cached.probe;
+  const probe = request("probe",{},new AbortController().signal,transport,wire).then((reply):Connection=>{
+    if (reply.installed !== true) throw new Error("連携を確認できません。");
+    const [major, minor] = String(reply.version || "").split(".").map(Number);
+    return {transport,wire,minor:major > 1 ? Infinity : major === 1 && minor >= 0 ? minor : 0};
+  });
+  channels.set(key,{doc:document,until:Date.now()+6000,probe});
+  return probe;
 }
-
+async function findBridge(minimum:number):Promise<Connection> {
+  const preferred = ownerNoteTransport();
+  const transports:Transport[] = [preferred,preferred === "notification" ? "standalone" : "notification"];
+  const probes = transports.flatMap(transport => (["dom","message"] as const).map(wire=>probeChannel(transport,wire)));
+  const compatible = (minimumMinor:number) => Promise.any(probes.map(async probe=>{
+    const connection = await probe;
+    if (connection.minor < minimumMinor) throw new Error("この連携は未対応です。");
+    return connection;
+  }));
+  try { return await compatible(Math.max(3,minimum)); } catch {
+    if (minimum < 3) { try {return await compatible(minimum);} catch { /* Native target below. */ } }
+    throw new BridgeProblem("noteで操作できます。","NATIVE");
+  }
+}
+async function callInstalledTool(action: string, args: object, token: string, signal: AbortSignal) {
+  const minimum = ["status","unlike","remove","unfollow"].includes(action) ? 3 : action === "articles" ? 0 : 2;
+  const {transport,wire} = await findBridge(minimum);
+  if (!sameLogin(token) || signal.aborted) throw new Error("ログインを確認してください。");
+  return request(action, args, signal, transport,wire);
+}
+function readStatus(args: {creator?:string; articles?:string[]}, token: string, signal: AbortSignal) {
+  return callInstalledTool("status", args, token, signal);
+}
 function useOperation(token: string) {
   const controller = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false), [problem, setProblem] = useState<BridgeProblem | null>(null);
@@ -187,49 +216,70 @@ function useOperation(token: string) {
   return { busy, problem, run, clearProblem: () => setProblem(null) };
 }
 
-function OperationMessage({ problem, handoff }: { problem: BridgeProblem | null; handoff?: () => void }) {
+type StatusView = ReturnType<typeof useOwnerNoteStatus>;
+type StatusValue = StatusView["following"] | undefined;
+function stateHint(value: StatusValue) {
+  return value === true ? "確認済み・ON" : value === false ? "確認済み・OFF" : value === "loading" ? "状態を確認中" : "状態未確認";
+}
+function Lamp({ value }: {value:StatusValue}) {
+  return <i aria-hidden="true" className="insight-owner-lamp" data-state={typeof value === "boolean" ? value ? "on" : "off" : value === "loading" ? "loading" : "unknown"} />;
+}
+function unverified(reply:Reply) {
+  return reply.pending === true || reply.verified === false || (reply.verified !== true && typeof reply.already !== "boolean");
+}
+function OperationMessage({ problem, handoff, href }: { problem: BridgeProblem | null; handoff?: () => void; href?:string }) {
   if (!problem) return null;
-  return <div className="insight-owner-message" role="status">{problem.message}
-    {problem.code === "NOTE_FIRST_PARTY_REQUIRED" && handoff && <button type="button" onClick={handoff}>noteで続ける</button>}
-    {(problem.code === "UPDATE" || problem.code === "INSTALL") && <a href={notificationInstallerHref({ account: "ss_yr" })}>本人通知ツールを設定・更新</a>}
+  if (problem.code === "NATIVE" && href) return <a className="insight-owner-native" href={href} target="_blank" rel="noopener noreferrer">noteで操作 ↗</a>;
+  return <div className="insight-owner-message" role="status">
+    {problem.code === "NOTE_FIRST_PARTY_REQUIRED" && handoff ? <button type="button" onClick={handoff}>noteで続ける</button> : problem.message}
+    {href && <a href={href} target="_blank" rel="noopener noreferrer">noteで確認 ↗</a>}
   </div>;
 }
 
-function FollowControl({ creator, name, token }: { creator: string; name: string; token: string }) {
-  const [enabled, setEnabled] = useState(false), [confirm, setConfirm] = useState(false);
-  const [finished, setFinished] = useState(false), [message, setMessage] = useState("");
+function FollowControl({ creator, name, token, status, native }: { creator: string; name: string; token: string; status:StatusView; native:boolean }) {
+  const [enabled, setEnabled] = useState(false), [confirm,setConfirm] = useState<"follow"|"unfollow"|null>(null);
+  const [uncertain,setUncertain] = useState(false);
   const op = useOperation(token);
   const followButton = useRef<HTMLButtonElement>(null), cancelButton = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (confirm) cancelButton.current?.focus({preventScroll:true}); }, [confirm]);
   function cancel() {
-    setConfirm(false);
+    setConfirm(null); op.clearProblem();
     followButton.current?.focus({preventScroll:true});
   }
   useEffect(() => { sessionStorage.removeItem(followFlag); return () => sessionStorage.removeItem(followFlag); }, []);
+  const following = status.following;
+  const blocked = uncertain && typeof following !== "boolean";
+  const href = "https://note.com/"+creator;
   function submit(handoff = false) {
     if (!enabled || !confirm || sessionStorage.getItem(followFlag) !== "1") return;
-    op.run<Reply>(signal => handoff ? openOwnerNoteHandoff({action:"follow", creator}, token, signal) : callInstalledTool("follow", {creator}, token, signal), result => {
-      setMessage(result.pending || result.verified === false ? "noteでフォロー状態を確認してください。" : result.already ? "フォロー済みです" : "フォローしました");
-      setFinished(true); setConfirm(false);
+    const action = confirm;
+    op.run<Reply>(signal => handoff ? openOwnerNoteHandoff({action,creator},token,signal,op.problem?.transport,op.problem?.wire) :
+      callInstalledTool(action,{creator},token,signal), result => {
+      if (unverified(result)) {setUncertain(true);status.refreshFollowing();}
+      else {setUncertain(false);status.setFollowing(action === "follow");}
+      setConfirm(null);
     });
   }
   return <div className="insight-owner-follow"><div>
     <button type="button" role="switch" aria-label="フォロー操作" aria-checked={enabled} disabled={op.busy} onClick={() => {
       if (!sameLogin(token)) return;
       if (enabled) sessionStorage.removeItem(followFlag); else sessionStorage.setItem(followFlag, "1");
-      setEnabled(!enabled); setConfirm(false);
+      setEnabled(!enabled); setConfirm(null); op.clearProblem();
     }}>フォロー操作 <b>{enabled ? "ON" : "OFF"}</b></button>
-    <button ref={followButton} type="button" disabled={!enabled || op.busy || finished} aria-expanded={confirm}
-      onClick={() => { if (enabled && !confirm) setConfirm(true); }}>フォロー</button>
+    <button ref={followButton} type="button" disabled={!enabled || op.busy || blocked} aria-expanded={!!confirm}
+      aria-description={stateHint(following)} title={following===true?"フォローを解除":stateHint(following)}
+      onClick={() => { if (enabled && !confirm) setConfirm(following === true ? "unfollow" : "follow"); }}>
+      <Lamp value={following}/>{following === true ? "フォロー中" : "フォロー"}</button>
   </div>
   {confirm && <fieldset className="insight-owner-follow-confirm">
-    <legend>本当にフォローしますか？</legend>
+    <legend>{confirm==="follow" ? "本当にフォローしますか？" : "本当にフォローを解除しますか？"}</legend>
     <p>{name && name !== creator && name !== "@" + creator ? <strong>{name} </strong> : null}@{creator}</p>
     <div><button ref={cancelButton} type="button" disabled={op.busy} onClick={cancel}>キャンセル</button>
-      <button type="button" disabled={op.busy} onClick={() => submit()}>フォローする</button></div>
-    <OperationMessage problem={op.problem} handoff={enabled ? () => submit(true) : undefined} />
+      {native || op.problem?.code==="NATIVE" ? <a href={href} target="_blank" rel="noopener noreferrer">noteで{confirm==="follow"?"フォロー":"解除"} ↗</a> :
+        <button type="button" disabled={op.busy} onClick={() => submit()}>{confirm==="follow"?"フォローする":"フォローを解除"}</button>}</div>
+    {op.problem?.code!=="NATIVE" && <OperationMessage problem={op.problem} href={href} handoff={enabled ? () => submit(true) : undefined} />}
   </fieldset>}
-  <span role="status">{op.busy ? "確認中…" : message}</span></div>;
+  {blocked && <a href={href} target="_blank" rel="noopener noreferrer">noteで状態を確認 ↗</a>}</div>;
 }
 
 type SavedMagazine = { key?: string; magazineKey?: string; magazine_key?: string; url?: string; title?: string; relation?: string; meNoteId?: string; owner?: {urlname?: string}; members?: {urlname?: string}[] };
@@ -259,41 +309,56 @@ async function readOwnerMagazines(token: string, signal: AbortSignal): Promise<C
   return magazineChoices(data.rows);
 }
 
-function ArticleCard({ row, token }: {row: Choice; token: string}) {
-  const op = useOperation(token), [liked, setLiked] = useState(false);
+function ArticleCard({ row, token, status, native }: {row: Choice; token: string; status:StatusView; native:boolean}) {
+  const op = useOperation(token), listOp = useOperation(token);
   const [choices, setChoices] = useState<Choice[] | null>(null), [selected, setSelected] = useState("");
-  const [mode, setMode] = useState<"like" | "magazines">("like");
   const [catalog, setCatalog] = useState<Choice[]>([]), [listOpen, setListOpen] = useState(false), [catalogBusy, setCatalogBusy] = useState(false);
-  const listOp = useOperation(token);
+  const [confirm,setConfirm] = useState<"unlike"|"remove"|null>(null), [imgFailed,setImgFailed] = useState("");
+  const [action,setAction] = useState<Exclude<OwnerNoteRequest["action"],"follow"|"unfollow">>("like");
+  const [uncertainLike,setUncertainLike] = useState(false), [uncertainMag,setUncertainMag] = useState("");
   const catalogRequest = useRef<AbortController | null>(null);
   useEffect(() => () => catalogRequest.current?.abort(), [token]);
-  const visibleChoices = choices?.length ? choices : catalog;
-  const openPicker = listOpen && mode === "magazines";
-  const [message, setMessage] = useState(""), [imgFailed, setImgFailed] = useState("");
-  const [uncertain, setUncertain] = useState(""), [uncertainLike, setUncertainLike] = useState(false);
+  const visibleChoices = choices ?? catalog;
+  const choice = visibleChoices.find(m=>m.key===selected);
+  const state = status.articles[row.key], liked = state?.liked, added = state?.added;
+  const nativeAction = native || op.problem?.code==="NATIVE";
+  const uncertain = uncertainLike && typeof liked !== "boolean";
   const url = "https://note.com/n/" + row.key, cover = imageUrl(row.thumbnail);
-  function finish(action: "like" | "magazines", result: Reply) {
-    if (result.pending || result.verified === false) {
-      setMessage("送信後の反映を確認できませんでした。記事を開いて確認してください。");
-      if (action === "like") setUncertainLike(true); else setUncertain(selected || "*");
-      return;
+  function finish(kind:OwnerNoteRequest["action"], result:Reply) {
+    setConfirm(null);
+    const isLike = kind === "like" || kind === "unlike";
+    const magazine = result.magazine || selected;
+    if (unverified(result)) {
+      if (isLike) setUncertainLike(true);
+      else {setUncertainMag(magazine||"*"); setChoices(null);}
+      status.refreshArticle(row.key); return;
     }
-    if (action === "like") { setLiked(true); setMessage(result.already ? "スキ済みです" : "スキしました"); }
-    else {
-      const name = result.magazineTitle || visibleChoices.find(m => m.key === selected)?.title || "マガジン";
-      setMessage(name + (result.already ? "に追加済みです" : "に追加しました"));
-      setSelected(""); setChoices(null); setListOpen(false);
+    if (isLike) {
+      setUncertainLike(false); status.setArticle(row.key,{liked:kind==="like"}); return;
     }
+    const present = kind!=="remove";
+    setUncertainMag("");
+    if (magazine) {
+      const updated=visibleChoices.map(m=>m.key===magazine?{...m,added:present}:m);
+      setChoices(updated);
+      if (present || updated.some(m=>m.added===true)) status.setArticle(row.key,{added:true});
+      else status.refreshArticle(row.key);
+    } else {setChoices(null);status.refreshArticle(row.key);}
+    setSelected("");setListOpen(false);
   }
-  function like() {
-    if (liked || uncertainLike) return;
-    setMode("like"); setMessage("");
-    op.run(signal => callInstalledTool("like", {article:row.key}, token, signal), result => finish("like", result));
+  function write(kind:"like"|"unlike"|"magazines"|"remove", handoff=false) {
+    const isMagazine=kind==="magazines"||kind==="remove";
+    if (isMagazine && !handoff && (!choice || uncertainMag==="*" || uncertainMag===selected)) return;
+    setAction(kind);
+    op.run(signal => handoff ? openOwnerNoteHandoff({action:kind, article:row.key, articleTitle:row.title,
+      ...(isMagazine && selected ? {magazine:selected} : {})}, token, signal,(op.problem||listOp.problem)?.transport,(op.problem||listOp.problem)?.wire) :
+      callInstalledTool(kind==="magazines"?"add":kind,{article:row.key,...(isMagazine?{magazine:selected}:{})},token,signal),
+      result=>finish(kind,result));
   }
   function magazines() {
-    setMode("magazines"); setMessage(""); op.clearProblem();
-    if (openPicker) { setListOpen(false); setSelected(""); return; }
-    setListOpen(true);
+    op.clearProblem(); setConfirm(null);
+    if (listOpen) {setListOpen(false);setSelected("");return;}
+    setListOpen(true);setAction("magazines");
     if (choices || listOp.busy) return;
     const copy = readSavedInsightView<{rows?: SavedMagazine[]}>("magazines-last",{account:"ss_yr",token});
     const cached = magazineChoices(copy?.value?.rows);
@@ -303,40 +368,49 @@ function ArticleCard({ row, token }: {row: Choice; token: string}) {
     void readOwnerMagazines(token, read.signal).then(rows => {
       if (!read.signal.aborted && sameLogin(token)) setCatalog(rows);
     }).catch(() => {}).finally(() => { if (!read.signal.aborted) setCatalogBusy(false); });
+    if (native) return;
     listOp.run(signal => callInstalledTool("magazines", {article:row.key}, token, signal), data => {
       const live = data.magazines || [];
-      setChoices(live);
-      if (live.length) setSelected(key => live.some(m => m.key === key && !m.added) ? key : "");
+      setChoices(live); setSelected(key => live.some(m => m.key === key) ? key : "");
+      if (live.some(m=>m.added===true)) status.setArticle(row.key,{added:true});
+      else if (live.length && live.every(m=>m.added===false)) status.setArticle(row.key,{added:false});
+      if (uncertainMag && live.some(m=>m.key===uncertainMag && typeof m.added==="boolean")) setUncertainMag("");
     });
   }
-  function add() {
-    if (uncertain === "*" || selected === uncertain || !visibleChoices.some(m => m.key === selected && !m.added)) return;
-    setMode("magazines");
-    op.run(signal => callInstalledTool("add", {article:row.key, magazine:selected}, token, signal), result => finish("magazines", result));
-  }
-  function handoff() {
-    op.run(signal => openOwnerNoteHandoff({action:mode, article:row.key, articleTitle:row.title, ...(mode === "magazines" && selected ? {magazine:selected} : {})}, token, signal), result => finish(mode, result));
-  }
-  return <article className="insight-owner-article">
+  return <article className="insight-owner-article" data-owner-status-key={row.key}>
     <div className="insight-owner-cover" aria-hidden="true">{cover && imgFailed !== cover
       ? <img src={cover} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setImgFailed(cover)} /> : <span>note</span>}</div>
     <div className="insight-owner-article-body">
       {row.publishedAt && <time dateTime={new Date(row.publishedAt).toISOString()}>{new Date(row.publishedAt).toLocaleDateString("ja-JP",{timeZone:"Asia/Tokyo"})}</time>}
       <a className="insight-owner-article-title" href={url} target="_blank" rel="noreferrer">{row.title}</a>
       <div className="insight-owner-card-actions">
-        <button type="button" aria-pressed={liked} disabled={op.busy || liked || uncertainLike} onClick={like}>{liked ? "スキ済み" : "スキ"}</button>
-        <button type="button" aria-expanded={openPicker} disabled={op.busy} onClick={magazines}>マガジン追加</button>
+        {nativeAction && liked!==true ? <a href={url} target="_blank" rel="noopener noreferrer" aria-label="noteでスキ"><Lamp value={liked}/>スキ ↗</a> :
+          <button type="button" aria-pressed={typeof liked==="boolean"?liked:"mixed"} aria-description={stateHint(liked)}
+            title={liked===true?"スキを取り消す":stateHint(liked)} disabled={op.busy || uncertain}
+            onClick={()=>{op.clearProblem();setListOpen(false); if(liked===true)setConfirm("unlike");else write("like");}}>
+            <Lamp value={liked}/>{liked===true?"スキ済み":"スキ"}</button>}
+        <button type="button" aria-expanded={listOpen} disabled={op.busy} aria-description={stateHint(added)} onClick={magazines}>
+          <Lamp value={added}/>{added===true?"マガジン追加済み":"マガジン追加"}</button>
       </div>
     </div>
-    {openPicker && <fieldset className="insight-owner-magazines"><legend>追加先マガジン</legend>
+    {listOpen && <fieldset className="insight-owner-magazines"><legend>追加先マガジン</legend>
       {visibleChoices.length ? <><div>{visibleChoices.map(m => <label key={m.key}><input type="radio" name={"owner-mag-" + row.key}
-        checked={selected === m.key} disabled={m.added || op.busy || uncertain === m.key || uncertain === "*"} onChange={() => setSelected(m.key)} value={m.key} />
-        <span>{m.title}{m.added ? "（追加済み）" : ""}</span></label>)}</div>
-        <button type="button" disabled={!selected || op.busy || !visibleChoices.some(m => m.key === selected && !m.added) || selected === uncertain || uncertain === "*"} onClick={add}>このマガジンに追加</button></> : listOp.busy || catalogBusy ? <span role="status">追加先を読み込み中…</span> : !listOp.problem ? <span>追加できるマガジンは見つかりませんでした。</span> : null}
+        checked={selected === m.key} disabled={op.busy || uncertainMag===m.key || uncertainMag==="*"} onChange={() => {setSelected(m.key);setConfirm(null);op.clearProblem();}} value={m.key} />
+        <span><Lamp value={m.added}/>{m.title}{m.added===true?"（追加済み）":""}</span></label>)}</div>
+        {!nativeAction && listOp.problem?.code!=="NATIVE" && <button type="button" disabled={!choice||op.busy||uncertainMag==="*"||uncertainMag===selected} onClick={()=>{
+            if(choice?.added===true)setConfirm("remove");else write("magazines");}}>{choice?.added===true?"このマガジンから外す":"このマガジンに追加"}</button>}</> :
+        listOp.busy || catalogBusy ? <span role="status">追加先を読み込み中…</span> : !listOp.problem && !nativeAction ? <span>追加できるマガジンは見つかりませんでした。</span> : null}
+      {(nativeAction || listOp.problem?.code==="NATIVE") && <a href={url} target="_blank" rel="noopener noreferrer">noteでマガジンを編集 ↗</a>}
     </fieldset>}
-    {openPicker && !op.problem && <OperationMessage problem={listOp.problem} handoff={handoff} />}
-    <OperationMessage problem={op.problem} handoff={handoff} />
-    {(op.busy || message) && <div className="insight-owner-message" role="status">{op.busy ? "確認中…" : message}</div>}
+    {confirm && <div className="insight-owner-inline-confirm" role="group" aria-label="取り消しの確認">
+      <span>{confirm==="unlike"?"スキを取り消しますか？":choice?.title+"から外しますか？"}</span>
+      <button type="button" disabled={op.busy} onClick={()=>{setConfirm(null);op.clearProblem();}}>キャンセル</button>
+      {nativeAction ? <a href={url} target="_blank" rel="noopener noreferrer">noteで取り消す ↗</a> :
+        <button type="button" disabled={op.busy} onClick={()=>write(confirm)}>{confirm==="unlike"?"スキを取り消す":"外す"}</button>}
+    </div>}
+    {listOpen && !op.problem && listOp.problem?.code!=="NATIVE" && <OperationMessage problem={listOp.problem} href={url} handoff={()=>write("magazines",true)} />}
+    {op.problem?.code!=="NATIVE" && <OperationMessage problem={op.problem} href={url} handoff={()=>write(action,true)} />}
+    {(uncertain || uncertainMag) && <a href={url} target="_blank" rel="noopener noreferrer">noteで状態を確認 ↗</a>}
   </article>;
 }
 
@@ -408,15 +482,23 @@ function Gallery({ item, token }: { item: Target; token: string }) {
     return () => controller.abort();
   }, [rows, item, token]);
   const history: Choice = {key:item.key,title:item.title || item.key,thumbnail:item.thumbnail || covers[item.key]};
-  return <div className="insight-owner-gallery-scroll">
-      {item.creator && item.creator !== "ss_yr" && <FollowControl creator={item.creator} name={item.name} token={token} />}
+  const status = useOwnerNoteStatus(token,item.creator === "ss_yr" ? "" : item.creator,[...rows.map(r=>r.key),item.key].filter(Boolean),readStatus);
+  const [native,setNative] = useState(false);
+  useEffect(() => {
+    let active=true;
+    const check = () => { void findBridge(2).then(()=>{if(active)setNative(false);},()=>{if(active)setNative(true);}); };
+    check();window.addEventListener("focus",check);
+    return () => {active=false;window.removeEventListener("focus",check);};
+  },[token]);
+  return <div className="insight-owner-gallery-scroll" ref={status.viewportRef}>
+      {item.creator && item.creator !== "ss_yr" && <FollowControl status={status} native={native} creator={item.creator} name={item.name} token={token} />}
       <div className="insight-owner-article-list">{(item.hasActor ? rows : item.key ? [history] : []).map(r =>
-        <ArticleCard key={r.key} row={{...r, thumbnail:r.thumbnail || covers[r.key]}} token={token} />)}</div>
+        <ArticleCard status={status} native={native} key={r.key} row={{...r, thumbnail:r.thumbnail || covers[r.key]}} token={token} />)}</div>
       {(op.busy || item.hasActor && !page && !op.problem) && <p role="status">記事一覧を読み込み中…</p>}
       {op.problem && <><OperationMessage problem={op.problem} /><button type="button" onClick={() => load(page + 1)}>再確認</button></>}
       {item.hasActor && page > 0 && !rows.length && !more && <p>公開記事は見つかりませんでした。</p>}
       {more && !op.problem && <button className="insight-owner-more" type="button" disabled={op.busy} onClick={() => load(page+1)}>次の記事を読み込む</button>}
       {item.hasActor && (page > 0 || op.problem) && item.key && !rows.some(r => r.key === item.key) && <details className="insight-owner-history-choice">
-        <summary>履歴に表示された記事</summary><ArticleCard row={history} token={token} /></details>}
+        <summary>履歴に表示された記事</summary><ArticleCard status={status} native={native} row={history} token={token} /></details>}
   </div>;
 }
