@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.02.3",
-  "notificationVersion": "3.6.72",
+  "appVersion": "2026.12.02.4",
+  "notificationVersion": "3.6.73",
   "dashboardVersion": "1.7.9",
   "releasedAt": "2026-12-02",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "運営者の記事一覧で、スキ・マガジン追加・フォローの操作と解除に対応しました。",
+  "note": "記事とマガジンの一覧に表紙を表示します。マガジン選択時に追加済みの状態を確認できます。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }
