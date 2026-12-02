@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.02.2",
-  "notificationVersion": "3.6.71",
+  "appVersion": "2026.12.02.3",
+  "notificationVersion": "3.6.72",
   "dashboardVersion": "1.7.9",
   "releasedAt": "2026-12-02",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "Edgeでは「本人通知を更新」からTampermonkeyの確認画面に進みます。",
+  "note": "運営者の記事一覧で、スキ・マガジン追加・フォローの操作と解除に対応しました。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }
