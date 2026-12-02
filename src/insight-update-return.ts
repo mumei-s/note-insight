@@ -16,6 +16,12 @@ const safeDefault = () => window.location.origin + "/note-insight/#dashboard";
 export function captureInsightReturn(options: InsightReturnContext = {}): string {
   return window.MumeiInsightUpdateReturn?.capture(options) || safeDefault();
 }
+export function notificationInstallerHref(options: InsightReturnContext): string {
+  const url = new URL("./notification-browser-install.html", window.location.href);
+  if (options.account) url.searchParams.set("notificationAccount", options.account);
+  url.searchParams.set("return", captureInsightReturn(options));
+  return url.href;
+}
 export function resolveInsightReturn(raw: unknown, options: InsightReturnFallback = {}): string {
   return window.MumeiInsightUpdateReturn?.resolve(raw, options) || safeDefault();
 }
