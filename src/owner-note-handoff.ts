@@ -1,7 +1,32 @@
 import { ACTIVE_ACCOUNT_KEY, EXPLICIT_LOGOUT_KEY_PREFIX, INSIGHT_TOKEN_KEY } from "./insight-account-store";
 
-type Request = { action: "magazines" | "like" | "follow"; article?: string; creator?: string; magazine?: string; articleTitle?: string };
-type Completion = { already?: boolean; pending?: boolean; magazineTitle?: string };
+export type OwnerNoteRequest = { action: "magazines" | "like" | "unlike" | "remove" | "follow" | "unfollow"; article?: string; creator?: string; magazine?: string; articleTitle?: string };
+type Completion = { already?: boolean; pending?: boolean; magazineTitle?: string; magazine?: string };
+
+export type OwnerNoteWire = "message" | "dom";
+export function sendOwnerEnvelope(type:string, payload:object, wire:OwnerNoteWire) {
+  const value={type,...payload};
+  if (wire==="dom") document.dispatchEvent(new window.CustomEvent(type,{detail:JSON.stringify(value)}));
+  else window.postMessage(value,window.location.origin);
+}
+export function listenOwnerReply(type:string, wire:OwnerNoteWire, receive:(data:Record<string,any>)=>void) {
+  if (wire==="dom") {
+    const listener=(event:Event) => {
+      const value=(event as CustomEvent).detail;
+      if (event.target!==document || typeof value!=="string" || value.length>1000000) return;
+      let data;
+      try { data=JSON.parse(value); } catch { return; }
+      if (data?.type===type) receive(data);
+    };
+    document.addEventListener(type,listener);
+    return () => document.removeEventListener(type,listener);
+  }
+  const listener=(event:MessageEvent) => {
+    if (event.origin===window.location.origin && event.source===window && event.data?.type===type) receive(event.data);
+  };
+  window.addEventListener("message",listener);
+  return () => window.removeEventListener("message",listener);
+}
 
 // The marker is published by the running notification userscript in this
 // document. Manager storage is isolated per installed package, so a handoff
@@ -12,7 +37,7 @@ export function ownerNoteTransport() {
 
 // Call directly in the fallback button's click handler. Mobile browsers require
 // the tab to open while the original user gesture is still active.
-export function openOwnerNoteHandoff(request: Request, token: string, signal: AbortSignal): Promise<Completion> {
+export function openOwnerNoteHandoff(request: OwnerNoteRequest, token: string, signal: AbortSignal, transport = ownerNoteTransport(), wire:OwnerNoteWire="message"): Promise<Completion> {
   const origin = window.location.origin;
   const current = () => {
     const account = localStorage.getItem(ACTIVE_ACCOUNT_KEY);
@@ -21,7 +46,7 @@ export function openOwnerNoteHandoff(request: Request, token: string, signal: Ab
   };
   if (origin !== "https://mumei-s.github.io" || signal.aborted || !current())
     return Promise.reject(new Error("ss_yr でINSIGHTを開き直してください。"));
-  const bundled = ownerNoteTransport() === "notification";
+  const bundled = transport === "notification";
   const prefix = bundled ? "insight-owner-bundled-handoff" : "insight-owner-handoff";
   const id = window.crypto.randomUUID();
   const tab = window.open("about:blank", "_blank");
@@ -39,17 +64,16 @@ export function openOwnerNoteHandoff(request: Request, token: string, signal: Ab
     function finish(error?: Error, result?: Completion) {
       window.clearTimeout(timer);
       signal.removeEventListener("abort", cancel);
-      window.removeEventListener("message", receive);
+      stopListening();
       if (!acknowledged && error) { try { tab?.close(); } catch { /* A separated tab may be closed already. */ } }
       if (error) reject(error); else resolve(result || {});
     }
     function cancel() {
-      window.postMessage({ type: prefix + "-cancel", id }, origin);
+      sendOwnerEnvelope(prefix + "-cancel", {id}, wire);
       finish(new Error("noteとの接続を閉じました。"));
     }
-    function receive(event: MessageEvent) {
-      const data = event.data;
-      if (event.origin !== origin || event.source !== window || data?.type !== prefix + "-result" || data.id !== id) return;
+    function receive(data:Record<string,any>) {
+      if (data.id !== id) return;
       if (!current() || signal.aborted) { cancel(); return; }
       if (data.phase === "ready") {
         if (acknowledged) return;
@@ -57,12 +81,13 @@ export function openOwnerNoteHandoff(request: Request, token: string, signal: Ab
         window.clearTimeout(timer);
         timer = window.setTimeout(() => cancel(), 4 * 60_000);
       } else if (data.ok === true) {
-        finish(undefined, { already: data.result?.already === true, pending: data.result?.pending === true,
+        finish(undefined, { already: data.result?.already === true, pending: data.result?.pending === true || typeof data.result?.already !== "boolean",
+          ...(typeof data.result?.magazine === "string" && /^m[0-9a-f]{12}$/.test(data.result.magazine) ? {magazine:data.result.magazine} : {}),
           magazineTitle: typeof data.result?.magazineTitle === "string" ? data.result.magazineTitle : undefined });
       } else if (data.ok === false) finish(new Error(data.error || "noteでの操作を確認できませんでした。"));
     }
-    window.addEventListener("message", receive);
+    const stopListening=listenOwnerReply(prefix + "-result", wire, receive);
     signal.addEventListener("abort", cancel, { once: true });
-    window.postMessage({type:prefix + "-start", id, request}, origin);
+    sendOwnerEnvelope(prefix + "-start", {id,request}, wire);
   });
 }
