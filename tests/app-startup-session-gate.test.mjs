@@ -48,3 +48,13 @@ for(const [hash,intent,expected]of [['#',undefined,'HubHome'],['#owner',undefine
     const h=await fixture(t,{hash,intent});await h.render(h.App);assert.equal(h.calls.length,0);assert.equal(h.w.document.querySelector('.app-session-check'),null);assert.match(h.w.document.body.textContent,new RegExp(expected));
   });
 }
+
+test('an old note return keeps the running notification version and clears its transient URL',async t=>{
+  const h=await fixture(t,{hash:'?account=fixture&notificationInstalled=1.2.3&notificationCheckedAt=1&notificationUpdateResult=legacy#dashboard'});
+  h.w.localStorage.setItem('mumei-notification-tool-version','3.6.73');
+  h.w.document.documentElement.setAttribute('data-mumei-notification-live-version','3.6.73');
+  await h.render(h.App);
+  assert.equal(h.w.localStorage.getItem('mumei-notification-tool-version'),'3.6.73');
+  assert.equal(h.w.location.search,'?account=fixture');
+  assert.equal(h.w.location.hash,'#dashboard');
+});

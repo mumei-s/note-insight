@@ -33,7 +33,6 @@ const OWNER_KEY = "mumei-unified-owner-token";
 const MEMBER_KEY = INSIGHT_TOKEN_KEY;
 const OWNER_VIEW_KEY = "mumei-owner-insight-view";
 const NOTIFICATION_TOOL_VERSION = "3.6.1";
-const NOTIFICATION_TOOL_VERSION_KEY = "mumei-notification-tool-version";
 const NOTIFICATION_AUTO_ONCE_KEY = "mumei-notification-auto-once-v2924";
 const NOTIFICATION_AUTO_RESULT_KEY = "mumei-notification-auto-result-v2924";
 const ADMIN_ROUTES = new Set(["owner", "manage", "owner-insight"]);
@@ -261,8 +260,6 @@ export function App() {
 
   useEffect(() => {
     const url = new URL(window.location.href);
-    const installed = url.searchParams.get("notificationInstalled");
-    if (installed) localStorage.setItem(NOTIFICATION_TOOL_VERSION_KEY, installed);
     const synced = url.searchParams.get("notificationAutoSynced");
     if (synced !== null) {
       const result = {
@@ -275,7 +272,10 @@ export function App() {
       };
       localStorage.setItem(NOTIFICATION_AUTO_RESULT_KEY, JSON.stringify(result));
       sessionStorage.setItem(NOTIFICATION_AUTO_ONCE_KEY, "1");
-      for (const key of ["notificationAutoSynced", "notificationNoteId", "notificationAutoError", "notificationAutoAt", "notificationAutoSavedAt", "notificationBoundaryLabel", "notificationInstalled", "notificationCheckedAt"]) url.searchParams.delete(key);
+    }
+    // A return from an older note tab is not evidence of this document’s runtime.
+    if (synced !== null || url.searchParams.has("notificationInstalled") || url.searchParams.has("notificationCheckedAt") || url.searchParams.has("notificationUpdateResult")) {
+      for (const key of ["notificationAutoSynced", "notificationNoteId", "notificationAutoError", "notificationAutoAt", "notificationAutoSavedAt", "notificationBoundaryLabel", "notificationInstalled", "notificationCheckedAt", "notificationUpdateResult"]) url.searchParams.delete(key);
       window.history.replaceState(window.history.state, "", url.toString());
     }
   }, []);
