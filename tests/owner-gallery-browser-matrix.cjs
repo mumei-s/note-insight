@@ -9,7 +9,7 @@ const article = 'n123456789abc';
 const magazine = 'm123456789abc';
 const previous = 'm00000000000a';
 const images = 'https://assets.st-note.com/fixture/';
-const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAOatgScAAAAASUVORK5CYII=','base64');
+const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOw2r8OAALeAaheofO/AAAAAElFTkSuQmCC','base64');
 const alt = 'fixture_alt';
 
 async function assets() {

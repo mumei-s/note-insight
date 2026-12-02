@@ -18,7 +18,7 @@ const key = 'n123456789abc', mag = 'm123456789abc', creator = 'fixture_alt';
 const previous = 'm00000000000a';
 const imageHost = 'assets.st-note.com';
 const cover = id => 'https://' + imageHost + '/fixture/' + id + '.png';
-const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAOatgScAAAAASUVORK5CYII=', 'base64');
+const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOw2r8OAALeAaheofO/AAAAAElFTkSuQmCC', 'base64');
 const app = 'https://' + pages + '/note-insight/';
 const notePage = 'https://' + note + '/ss_yr/n/' + key;
 
