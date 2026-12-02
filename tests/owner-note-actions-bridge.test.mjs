@@ -81,6 +81,7 @@ function harness(options = {}) {
     let data;
     let status = 200;
     if (method === 'GET') {
+      if (options.networkError?.(url)) return Promise.reject(new Error('Connection failed'));
       assert.ok(paths[url.pathname], method + ' ' + url.pathname);
       status = options.readStatus?.(url) ?? (url.pathname === '/api/v3/magazines/add_to_magazines' && !options.catalog ? 404 : 200);
       data = paths[url.pathname]();
@@ -104,7 +105,7 @@ function harness(options = {}) {
   }
   const grant = options.legacy ? {GM_xmlhttpRequest: note} : {GM: {xmlHttpRequest: note}};
   vm.runInNewContext(script + (options.both ? '\nInsightOwnerActions.install("notification");' : ''), {
-    window, self: window, top: window, location: page, localStorage, sessionStorage, InsightOwnerHandoff: options.handoff,
+    window, self: window, top: window, location: page, localStorage, sessionStorage, InsightOwnerHandoff: options.handoff, InsightOwnerSession: options.relay,
     URL, URLSearchParams, Headers, CustomEvent, AbortController, AbortSignal, fetch, console, crypto: globalThis.crypto, document:options.document,
     setTimeout: (fn, delay) => setTimeout(fn, delay < 5000 ? 0 : delay), clearTimeout, ...grant,
   });
@@ -275,7 +276,7 @@ test('messages from other origins or windows cannot initiate requests', async ()
 
 test('installation detection has no session or article side effects', async () => {
   const h = harness({state: {member: '', noteUser: ''}});
-  assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.3.0'});
+  assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.4.0'});
   assert.equal(h.sessionChecks(), 0);
   assert.deepEqual(h.calls, []);
 });
@@ -322,7 +323,7 @@ test('creator and article actions accept the alternative note response envelopes
 test('query and hash member routes load the bridge, unrelated Pages documents do not', async () => {
   for (const path of ['', '?tab=insight', '#member', 'index.html?tab=insight#member']) {
     const h = harness({path});
-    assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.3.0'});
+    assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.4.0'});
   }
   for (const path of ['boost-app/', 'notification-connection.html', '/another-project/']) {
     assert.equal(harness({path}).listeners.length, 0);
@@ -608,7 +609,7 @@ test('document JSON wire handles sandbox message isolation and enforces the same
     doc.dispatchEvent(new CustomEvent(prefix+'-request',{detail}));
   }
   assert.equal(h.calls.length,0);
-  assert.equal((await request('probe')).result.version,'1.3.0');
+  assert.equal((await request('probe')).result.version,'1.4.0');
   assert.equal(h.sessionChecks(),0);
   assert.deepEqual((await request('like',{article})).result,{already:false});
   assert.equal(h.writes().length,1);
@@ -616,4 +617,57 @@ test('document JSON wire handles sandbox message isolation and enforces the same
   assert.equal((await request('unlike',{article})).ok,false);
   assert.equal(h.writes().length,1);
   assert.ok(events.every(data=>!data.includes('test-member-token')));
+});
+
+test('native catalog preserves cover and existing membership even when the target is read-only', async () => {
+  const fixed = 'm000000000111', absent = 'm000000000222', other = 'm000000000333';
+  const cover = 'https://assets.st-note.com/production/uploads/images/mag-cover.jpg';
+  const h = harness({catalog:() => ({magazines:[
+    {key:magazine, name:'書き込み可', cover_image_url:'javascript:bad'},
+    {key:fixed, name:'追加済み', coverImageUrl:cover},
+    {key:other, name:'対象外'},
+  ], available_magazine_keys:[magazine], added_magazine_keys:[fixed,absent]})});
+  assert.deepEqual((await h.run('magazines',{article})).result, {added:true, magazines:[
+    {key:magazine,title:'書き込み可',added:false},
+    {key:fixed,title:'追加済み',added:true,editable:false,thumbnail:cover},
+  ]});
+  assert.equal((await h.run('status',{articles:[article]})).result.states[0].added,true);
+  for (const op of ['add','remove']) assert.equal((await h.run(op,{article,magazine:fixed})).ok,false);
+  assert.deepEqual(h.writes(),[]);
+  const hidden = harness({catalog:() => ({magazines:[],available_magazine_keys:[],added_magazine_keys:[absent]})});
+  assert.equal((await hidden.run('status',{articles:[article]})).result.states[0].added,true);
+});
+
+test('an Edge catalog transport failure reads the signed-in note tab without writing',async () => {
+  const actions=[];
+  const noteCatalog = {magazines:[{key:magazine,title:'本人のマガジン',added:true}],added:true};
+  const h=harness({state:{liked:true},networkError:url=>url.pathname.endsWith('/add_to_magazines'),
+    relay:{async run(channel,request) {
+      actions.push(request.action);
+      if (request.action==='magazines') return noteCatalog;
+      if (request.action==='status') return {states:[{key:article,added:true}]};
+      assert.fail('unexpected relay operation');
+    }}});
+  assert.deepEqual((await h.run('magazines',{article})).result,noteCatalog);
+  assert.deepEqual((await h.run('status',{creator,articles:[article]})).result,{states:[{key:article,liked:true,added:true}],following:false});
+  assert.deepEqual(actions,['magazines','status']);
+  assert.deepEqual(h.writes(),[]);
+});
+
+test('when no note tab is available a failed field leaves other verified lamps intact',async () => {
+  const h=harness({state:{liked:true,following:true},networkError:url=>url.pathname.endsWith('/add_to_magazines'),
+    relay:{async run(){throw Object.assign(Error('利用できるnoteタブがありません。'),{code:'NOTE_FIRST_PARTY_REQUIRED'});}}});
+  assert.deepEqual((await h.run('status',{creator,articles:[article]})).result,{states:[{key:article,liked:true}],following:true});
+  assert.equal((await h.run('magazines',{article})).code,'NOTE_FIRST_PARTY_REQUIRED');
+  const noLike = harness({networkError:url=>url.pathname.endsWith('/lookup') || url.pathname==='/api/v2/creators/'+creator,
+    catalog:()=>({magazines:[],available_magazine_keys:[],added_magazine_keys:[magazine]})});
+  assert.deepEqual((await noLike.run('status',{creator,articles:[article]})).result,{states:[{key:article,added:true}]});
+  assert.deepEqual(h.writes(),[]);assert.deepEqual(noLike.writes(),[]);
+});
+
+test('a catalog rate limit does not switch transports or discard other visible indicators',async()=>{
+  const h=harness({state:{liked:true,following:true}, readStatus:url=>url.pathname.endsWith('/add_to_magazines')?429:undefined,
+    relay:{run(){assert.fail('must not retry a rate limit on another transport');}}});
+  const picker = await h.run('magazines',{article}); assert.equal(picker.ok,false);assert.match(picker.error,/429/);
+  assert.deepEqual((await h.run('status',{creator,articles:[article]})).result,{states:[{key:article,liked:true}],following:true});
 });
