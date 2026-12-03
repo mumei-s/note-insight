@@ -56,11 +56,15 @@ function ownerRelay(protocol) {
     throw Error('Unexpected read '+req.action);
   }
   function handle(body,headers) {
-    if(['read','archive','enqueue','job','pair'].includes(body.op)) {
+    if(['read','archive','enqueue','job','jobs','pair'].includes(body.op)) {
       assert.equal(headers['x-insight-token'],'inert-fixture');
       if(body.op==='pair') return {ok:true,workerToken:deviceToken};
       if(body.op==='read') return {ok:true,result:read(body.request)||null,updatedAt:new Date().toISOString()};
       if(body.op==='archive') return {ok:true,result:{articles:[],hasMore:false}};
+      if(body.op==='jobs') {
+        assert.ok(Array.isArray(body.ids) && body.ids.length>0 && body.ids.length<=40);
+        return {ok:true,jobs:body.ids.map(id=>jobs.get(id)).filter(Boolean).map(({id,status,result,error})=>({id,status,result,error}))};
+      }
       if(body.op==='enqueue' && !jobs.has(body.id)) jobs.set(body.id,{id:body.id,request:body.request,status:'queued'});
       const job=jobs.get(body.id);assert.ok(job);
       return {ok:true,id:job.id,status:job.status,result:job.result,error:job.error};
