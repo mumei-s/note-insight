@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.86
+// @version      2.9.87
 // @description  極薄・中型サムネイル単独版。#・記事のスキ・マガジンを複合指定。名前・プロフィール・無料本文の抜粋、手直し対応・画面点灯維持・連続貼付・通知カードに対応。
 // @match        https://editor.note.com/*
 // @noframes
@@ -55,8 +55,8 @@ function syncThumbnailPanelAccess(){
  }
  return active;
 }
-if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.86')return;
-owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.86';
+if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.87')return;
+owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.87';
 function parseLiker(item,mediaUrl){
  const u=item?.user||{},urlname=String(u.urlname||'').trim(),id=String(u.key??u.id??urlname).trim();
  if(!id||!urlname)return null;
@@ -894,7 +894,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.86';
+const VERSION='2.9.87';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -3488,8 +3488,13 @@ async function importPreparedArchive(file,anchor){
   const batch=await readPreparedArchive(file),previous=readRun();
   if(stopRequested||view!==findView()||articleKey!==editorArticleKey()||!view.state.doc.eq(anchor.doc))throw new Error('本文が変わりました。貼る位置を選び直してください');
   if(previous?.articleKey&&previous.articleKey!==articleKey)throw new Error('下書きが一致しません');
-  if(previous?.preparedArchive!==batch.id){
-   if(!canBeginTagBatch(previous)||previous?.pendingImage||previous?.pendingCard||previous?.clearSavePending||previous?.appendCardDeleteSavePending)throw new Error('前回の貼り付けが途中です。先に再開してください');
+  // Old versions kept the fetched plan after a confirmed full deletion.
+  const clearedPlan=previous?.stage==='prepared'&&previous.awaitingInsertion===true
+   &&!previous.items?.length&&!previous.cardKeys?.length&&!previous.pendingImage&&!previous.pendingCard
+   &&!previous.pendingCoreDivider&&!previous.clearSavePending;
+  if(clearedPlan||previous?.preparedArchive!==batch.id){
+   if(!clearedPlan&&(!canBeginTagBatch(previous)||previous?.clearSavePending||previous?.appendCardDeleteSavePending))
+    throw new Error('前回の記録があります。手動で削除・保存済みなら「＋ 全削除」→「貼り付け記録だけ初期化」を押してください。');
    const existing=new Set(imageNodes(view).map(hit=>norm(hit.node.attrs?.link)));
    if(batch.rows.some(row=>existing.has(row.url)))throw new Error('同じ記事の画像が本文にあります');
    leaveContestMode();
@@ -5106,7 +5111,7 @@ function preparedAfterDeletion(run,view){
   imageAnchorPos:null,cardAnchorPos:null,imageBaselineRecords:[],cardBaselineKeys:[],cardBaselineNodes:[],contentBaselineNodes:null,
   pendingImage:null,pendingCard:null,pendingCoreDivider:null,coreDividerRecords:[],coreExternalDividerRecords:[],
   presentationTexts:{},presentationPositions:{},presentationLayouts:{},galleryProfileTexts:{},
-  stage:'prepared',awaitingInsertion:true,refreshTagScan:Boolean(run.coreImageRun&&run.sourceSelection?.mixed&&!run.sourceSelection.mixed.byTag),clearSavePending:false,paused:false,pauseStage:null,
+  qualityHold:null,appendCardDeleteSavePending:false,stage:'prepared',awaitingInsertion:true,refreshTagScan:Boolean(run.coreImageRun&&run.sourceSelection?.mixed&&!run.sourceSelection.mixed.byTag),clearSavePending:false,paused:false,pauseStage:null,
   draftSaveState:null,draftSavedAt:null,draftSaveError:null,imagesCompletedAt:null,summaryRebuiltAt:null
  };
 }
@@ -6094,7 +6099,8 @@ async function resetRecordsOnly(){
   // This button is intentionally metadata-only. Do not inspect or manipulate
   // stale ProseMirror positions, which change after hand deletion.
   if(!page.confirm('本文を一切操作せず、この記事の極薄サム作成途中記録だけを初期化します。手動で削除したことを確認してください。実行しますか？'))return;
-  // Never discard an already fetched/validated people list here.
+  leaveContestMode();
+  preparedFiles.clear();
   writeRun(null);
   await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
   // Keep pre-fetched likes and hashtag scans; only reset editor paste state.
@@ -6334,7 +6340,7 @@ function mount(){
    <div class="special-actions"><button data-a="like300-images" style="background:#176b54;border-color:#5bd7a7">① スキ履歴から紹介</button></div>
   </details>
   <div class="tools"><button type="button" data-a="stop">停止</button></div>
-  <details data-maintenance><summary>＋ 全削除</summary><div class="tools"><button data-a="reset" style="grid-column:1/-1">今回分を全削除</button></div></details>
+  <details data-maintenance><summary>＋ 全削除</summary><div class="tools"><button data-a="reset" style="grid-column:1/-1">今回分を全削除</button><button type="button" data-a="reset-records" style="grid-column:1/-1">貼り付け記録だけ初期化</button></div></details>
   <div id="${STATUS}">①画像一覧は自動。②は本文で置く場所をタップしてから押す。</div>
  </div>`;
  document.getElementById(PANEL+'-mini')?.remove();
@@ -6430,6 +6436,7 @@ function mount(){
  p.querySelector('[data-a="paste-saved"]')?.addEventListener('click',e=>{e.preventDefault();void pasteSavedSpecial()});
  p.querySelector('[data-a="clear-excluded"]')?.addEventListener('click',e=>{e.preventDefault();clearSpecialExcluded()});
  p.querySelector('[data-a="delete"]').addEventListener('click',e=>{e.preventDefault();void bulkDelete()});
+ p.querySelector('[data-a="reset-records"]').addEventListener('click',e=>{e.preventDefault();void resetRecordsOnly()});
  p.querySelector('[data-a="reset"]').addEventListener('click',e=>{e.preventDefault();void resetAll()});
  const stopBtn=p.querySelector('[data-a="stop"]');
  stopBtn.addEventListener('touchstart',e=>{e.preventDefault();e.stopPropagation();stop()},{capture:true,passive:false});
@@ -6710,7 +6717,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.86';
+const VERSION='2.9.87';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
