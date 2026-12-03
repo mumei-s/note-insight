@@ -120,7 +120,7 @@ function canonical(value:unknown):string {
   return JSON.stringify(value);
 }
 Deno.serve(async req=>{
-  if(req.method==='OPTIONS')return new Response(null,{status:204,headers});
+  if(req.method==='OPTIONS')return new Response(null,{status:204,headers:{...headers,'Access-Control-Max-Age':'600'}});
   if(req.method!=='POST')return out({ok:false,error:'METHOD_NOT_ALLOWED'},405);
   try {
     const b=await bodyOf(req);
@@ -138,16 +138,17 @@ Deno.serve(async req=>{
         return out({ok:true});
       }
       check(uuid.test(b.id)&&uuid.test(b.lease));
-      let result:Row|null=null,items:Row={},error:string|null=null;
+      let result:Row|null=null,items:Row={},error:string|null=null,finishedWrite=false;
       if(b.op==='finish'){
         const current=data(await db.from(jobTable).select('request').eq('id',b.id).eq('lease',b.lease).eq('lease_owner',who).maybeSingle());
         if(!current)throw new Fault(409,'LEASE_LOST');
+        finishedWrite=!reads.has(current.request.action);
         if(typeof b.error==='string'&&b.error)error=b.error.slice(0,350);
         else ({result,items}=observation(current.request,b.result));
       }
       const ok=data(await db.rpc('insight_owner_action_ack',{p_op:b.op,p_worker:who,p_id:b.id,p_lease:b.lease,p_result:result,p_error:error,p_items:items,p_at:observed(b.observedAt)}));
       if(!ok)throw new Fault(409,'LEASE_LOST');
-      if (b.op==='finish') announce(wake.config().then(channel=>wake.broadcast('settled',channel)));
+      if (finishedWrite) announce(wake.config().then(channel=>wake.broadcast('settled',channel)));
       return out({ok:true});
     }
     const session=await owner(req);
@@ -158,6 +159,15 @@ Deno.serve(async req=>{
     }
     if(b.op==='archive')return out({ok:true,...await archive(request(b.request))});
     if(b.op==='read'){const q=request(b.request);check(reads.has(q.action));return out({ok:true,...await readSnapshot(q)});}
+    if(b.op==='jobs'){
+      const ids=b.ids;
+      check(Array.isArray(ids) && ids.length>0 && ids.length<=40 &&
+        ids.every(id=>typeof id==='string' && uuid.test(id)) && new Set(ids).size===ids.length);
+      const rows=data(await db.from(jobTable).select('id,status,result,error,expires_at').eq('session_id',session.id).in('id',ids));
+      const jobs=rows!.map(view);
+      const channel=jobs.some(job=>job.status==='queued'||job.status==='running') ? await wake.config() : null;
+      return out({ok:true,jobs,...(channel?{wake:channel}:{})});
+    }
     if(b.op==='job'||b.op==='enqueue'){
       check(typeof b.id==='string'&&uuid.test(b.id));
       const q=b.op==='enqueue'?request(b.request):null;

@@ -152,7 +152,8 @@
           }
           result = {changes:applied};
         } else {
-          result = await api.act(request,current,authorize);
+          result = await api.act(request,current,authorize,
+            request.action==='magazine-batch' && Array.isArray(job.ownedMagazines) ? job.ownedMagazines : undefined);
         }
         await current();
         try { await api.rpc(token,{op:'finish',...claim,result,observedAt:seenAt}); }
@@ -249,6 +250,8 @@
           void work(token,job).catch(()=>{}).finally(()=>{
             if (activeJobs.get(job.id)===job.lease) { activeJobs.delete(job.id); wake(); }
           });
+          // Drain an available second slot directly when background timers may be suspended.
+          if (document.visibilityState==='hidden' && activeJobs.size<2) wakeAgain=true;
           delay=120;
         }
         else {
@@ -262,11 +265,20 @@
         lastReady = 0; delay = 15000;
       } finally {
         busy = false;
-        if (wakeAgain) { wakeAgain = false; delay = 50; }
-        later(delay);
+        if (wakeAgain) { wakeAgain = false; wake(); }
+        else later(delay);
       }
     }
-    function wake() { if(stopped)return; idle=0; if (busy) wakeAgain = true; else later(Math.max(20,retryAt-Date.now())); }
+    function wake() {
+      if (stopped) return;
+      idle=0;
+      if (retryAt>Date.now()) { later(retryAt-Date.now()); return; }
+      if (busy) { wakeAgain=true; return; }
+      clearTimeout(timer);
+      // A delivered push or job completion can start I/O even if a background
+      // tab's timer queue is throttled. Locks and busy still serialize claims.
+      tick();
+    }
     function suspend() { disconnect(); unlock?.(); clearTimeout(timer); }
     function stop() {
       stopped = true; suspend();
@@ -374,9 +386,9 @@
     const engine = start({token,rpc,admit,ready,batchMagazines:api.batchMagazines,completed(id) {
       if (api.appPage) announce(id);
       emit('done',id);
-    },released(id) { emit('ready',id); },async act(request,current,authorize) {
+    },released(id) { emit('ready',id); },async act(request,current,authorize,ownedMagazines) {
       await admit();
-      return api.act(request,current,async()=>{await admit();await authorize();});
+      return api.act(request,current,async()=>{await admit();await authorize();},ownedMagazines);
     },statusPublishesMagazines:true,
       loadCheckpoint:()=>get(slot+':progress',null),saveCheckpoint:value=>set(slot+':progress',value),async onUnauthorized() {
       if ((await get(slot,null))?.workerToken === previous) await set(slot,null);

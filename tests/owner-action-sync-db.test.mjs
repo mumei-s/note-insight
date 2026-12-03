@@ -69,6 +69,7 @@ test('PostgreSQL priority, lease fencing, atomic independent observations, priva
     await db.exec(await readFile(new URL('supabase/migrations/20261202133327_insight_owner_action_interactive_queue.sql',base),'utf8'));
     await db.exec(await readFile(new URL('supabase/migrations/20261202135244_insight_owner_action_write_slot.sql',base),'utf8'));
     await db.exec(await readFile(new URL('supabase/migrations/20261202212206_insight_owner_action_confirmed_membership.sql',base),'utf8'));
+    await db.exec(await readFile(new URL('supabase/migrations/20261203004701_insight_owner_action_interactive_claim.sql',base),'utf8'));
     async function one(sql,params=[]){return (await db.query(sql,params)).rows[0];}
     async function value(k){return (await one('select value from insight_owner_action_snapshots where key=$1',[k]))?.value;}
     assert.deepEqual((await value('catalog')).map(r=>r.key),[m2,m]);
@@ -219,6 +220,35 @@ test('PostgreSQL priority, lease fencing, atomic independent observations, priva
     assert.equal((await claim('device')).id,anotherPicker);
     assert.equal(await value('member/'+a+'/'+m),false);
     assert.equal(await value('liked/'+a),false);
+
+    const freshArticle='n000000000006', olderArticle='n000000000007', newerArticle='n000000000008';
+    const addBatch=(article,keys)=>({action:'magazine-batch',article,changes:keys.map(magazine=>({magazine,added:true}))});
+    async function claimedBatch(article,changes) {
+      const id=await submit({action:'magazine-batch',article,changes});
+      const job=await claimWrite('device');
+      assert.equal(job.id,id);
+      await ack('finish','device',id,job.lease);
+      return job;
+    }
+    const owned=addBatch(freshArticle,[m,m2]);
+    assert.equal(request({...owned,ownedMagazines:[m]}).ownedMagazines,undefined);
+    assert.deepEqual((await claimedBatch(freshArticle,owned.changes)).ownedMagazines,[m2],'only requested and owned catalog entries qualify');
+    const prohibited=await claimedBatch(a,owned.changes);
+    assert.equal(prohibited.ownedMagazines,undefined,'omitted target in article-specific picker retains the full preflight');
+    assert.equal((await claimedBatch(freshArticle,[{magazine:m2,added:false}])).ownedMagazines,undefined);
+    await db.exec("update insight_owner_action_snapshots set observed_at=now()-interval '25 hours' where key='catalog'");
+    assert.equal((await claimedBatch(freshArticle,owned.changes)).ownedMagazines,undefined,'stale catalog must not enable the shortcut');
+
+    const activeMagazine=await submit(addBatch(freshArticle,[m]));
+    const active=await claimWrite('device');
+    assert.equal(active.id,activeMagazine);
+    const olderBatch=await submit(addBatch(olderArticle,[m]));
+    const recentBatch=await submit(addBatch(newerArticle,[m]));
+    const like=await submit({action:'like',article:newerArticle});
+    await db.query("update insight_owner_action_jobs set created_at=created_at-interval '1 minute' where id=$1",[olderBatch]);
+    assert.equal((await claimWrite('device')).id,olderBatch,'an older magazine never starves behind likes');
+    assert.equal((await claimWrite('device')).id,like,'a recent independent like gets a turn while magazines are running');
+    assert.equal((await claimWrite('device')).id,recentBatch);
 
     await db.exec('set role anon');
     await assert.rejects(db.query('select value from insight_owner_action_snapshots'),/permission denied/);

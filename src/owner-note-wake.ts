@@ -11,7 +11,7 @@ export function loadOwnerWake(): Promise<Wake> {
   if (!loading) {
     loading = new Promise<Wake>((resolve,reject) => {
       const script = document.createElement("script");
-      script.src = new URL("/note-insight/insight-owner-wake-v1.js",location.origin).href;
+      script.src = new URL("/note-insight/insight-owner-wake-v1.js?v=101",location.origin).href;
       const fail = () => { script.remove(); reject(new Error("操作通知を読み込めませんでした。")); };
       script.onerror = fail;
       script.onload = () => host.InsightOwnerWake ? resolve(host.InsightOwnerWake) : fail();

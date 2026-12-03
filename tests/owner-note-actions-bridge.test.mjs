@@ -276,7 +276,7 @@ test('messages from other origins or windows cannot initiate requests', async ()
 
 test('installation detection has no session or article side effects', async () => {
   const h = harness({state: {member: '', noteUser: ''}});
-  assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.5.3'});
+  assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.5.4'});
   assert.equal(h.sessionChecks(), 0);
   assert.deepEqual(h.calls, []);
 });
@@ -323,7 +323,7 @@ test('creator and article actions accept the alternative note response envelopes
 test('query and hash member routes load the bridge, unrelated Pages documents do not', async () => {
   for (const path of ['', '?tab=insight', '#member', 'index.html?tab=insight#member']) {
     const h = harness({path});
-    assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.5.3'});
+    assert.deepEqual((await h.run('probe')).result, {installed: true, version: '1.5.4'});
   }
   for (const path of ['boost-app/', 'notification-connection.html', '/another-project/']) {
     assert.equal(harness({path}).listeners.length, 0);
@@ -609,7 +609,7 @@ test('document JSON wire handles sandbox message isolation and enforces the same
     doc.dispatchEvent(new CustomEvent(prefix+'-request',{detail}));
   }
   assert.equal(h.calls.length,0);
-  assert.equal((await request('probe')).result.version,'1.5.3');
+  assert.equal((await request('probe')).result.version,'1.5.4');
   assert.equal(h.sessionChecks(),0);
   assert.deepEqual((await request('like',{article})).result,{already:false});
   assert.equal(h.writes().length,1);

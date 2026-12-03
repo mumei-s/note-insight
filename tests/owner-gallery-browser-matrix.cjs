@@ -90,6 +90,7 @@ function cloudFixture() {
   function relay(body) {
     if (body.op==='read') return {ok:true,result:read(body.request),updatedAt:new Date().toISOString()};
     if (body.op==='job') {assert.ok(jobs.has(body.id)); return jobs.get(body.id);}
+    if (body.op==='jobs') return {ok:true,jobs:body.ids.map(id=>jobs.get(id)).filter(Boolean)};
     assert.equal(body.op,'enqueue');
     assert.match(body.id,/^[a-f0-9-]{36}$/i);
     if (!jobs.has(body.id)) {
@@ -118,10 +119,10 @@ async function pushedWrites(page, fixture, controls) {
   const workerPage=await page.context().newPage();
   const wake={topic:'insight-owner-'+'b'.repeat(64),apiKey:'sb_publishable_fixture'};
   const topic='realtime:'+wake.topic;
-  const queue=await openOwnerQueue(), readId=randomUUID(), writeIds=[], checked=new Set();
+  const queue=await openOwnerQueue(), readId=randomUUID(), writeIds=[];
   const sockets=new Set(), results=[];
   const previousRelay=fixture.relay;
-  let releaseRead, readStarted=false, readLease, releaseWrite, activeWrite, recordJoin, recordRejection;
+  let releaseRead, readStarted=false, readLease, writeGate, releaseWrite, recordJoin, recordRejection;
   const firstJoin=new Promise(resolve=>{recordJoin=resolve;});
   const heldRead = new Promise(resolve=>{releaseRead=resolve;});
   const staleFinish = new Promise(resolve=>{recordRejection=resolve;});
@@ -163,7 +164,6 @@ async function pushedWrites(page, fixture, controls) {
         if(job?.id===readId && !readLease) readLease=job.lease;
         if(job && writeIds.includes(job.id)) {
           assert.equal(body.writesOnly,true,'the second worker slot only claims writes');
-          activeWrite=job.id;
         }
         return {ok:true,job,wake};
       }
@@ -179,9 +179,8 @@ async function pushedWrites(page, fixture, controls) {
     });
     await workerPage.exposeFunction('fixtureAct',async req=>{
       if(req.action==='status'){readStarted=true;await heldRead;return {states:[{key:article,liked:false,added:false}]};}
-      // Release the note response only after the gallery has received the
-      // initial queued result and made its first authenticated receipt check.
-      if (!checked.has(activeWrite)) await new Promise(resolve=>{releaseWrite=resolve;});
+      // Keep the write in flight until the user can see its pending state.
+      await writeGate;
       return fixture.write(req);
     });
     fixture.relay=async body=>{
@@ -192,10 +191,9 @@ async function pushedWrites(page, fixture, controls) {
       }
       if(body.op==='job' && writeIds.includes(body.id)) {
         const job=await queue.job(body.id);
-        checked.add(body.id);
-        if(activeWrite===body.id) {releaseWrite?.();releaseWrite=undefined;}
         return {ok:true,id:body.id,status:job.status,result:job.result,wake};
       }
+      if(body.op==='jobs') return {ok:true,jobs:await Promise.all(body.ids.map(id=>queue.job(id))),wake};
       return previousRelay(body);
     };
     await workerPage.evaluate(parkTimers,1800);
@@ -211,6 +209,10 @@ async function pushedWrites(page, fixture, controls) {
     });
     assert.ok(await Promise.race([firstJoin.then(()=>true),delay(12000,false,{ref:false})]),'worker subscribed to queued-job wakes');
     await workerPage.waitForFunction(()=>window.parkedTimers>0);
+    // Background tabs can defer even a 20 ms timer. Socket hints and worker
+    // dispatch must work while short timers are also parked on the device.
+    await workerPage.evaluate(()=>window.restoreTimers());
+    await workerPage.evaluate(parkTimers,0);
     await page.bringToFront();
     assert.ok(readStarted); assert.equal(sockets.size,1);
     assert.equal((await queue.job(readId)).status,'running');
@@ -218,7 +220,10 @@ async function pushedWrites(page, fixture, controls) {
     await page.reload(); await click('Ownerの記事と操作'); await lamp('スキ済み','on');
     await page.evaluate(parkTimers,550);
     const run=async(action,submit,confirm)=>{
-      const start=performance.now(); await submit(); await confirm();
+      writeGate=new Promise(resolve=>{releaseWrite=resolve;});
+      const start=performance.now(); await submit();
+      await page.getByText(/反映待ち/).first().waitFor();
+      releaseWrite(); await confirm();
       results.push([action,Math.round(performance.now()-start)]);
       const superseded=await queue.job(readId);
       assert.equal(superseded.status,'queued');

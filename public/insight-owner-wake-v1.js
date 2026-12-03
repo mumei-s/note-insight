@@ -29,12 +29,20 @@
       if (!stopped && config) retry = setTimeout(connect,Math.min(30000,1000 * 2 ** Math.min(failures++,5)));
     }
     function hint() {
-      if (deferred !== undefined) return;
-      const delay = Math.max(0,lastHint + 100 - Date.now());
-      deferred = setTimeout(() => {
-        deferred = undefined; lastHint = Date.now();
+      // The worker coalesces overlapping claims itself. Even a trailing push
+      // must wake it without timers when several clicks arrive in one burst.
+      if (event==='queued') { callback(); return; }
+      const delay = lastHint + 100 - Date.now();
+      if (delay <= 0) {
+        clearTimeout(deferred); deferred = undefined;
+        lastHint = Date.now();
         callback();
-      },delay);
+      } else if (deferred === undefined) {
+        deferred = setTimeout(() => {
+          deferred = undefined; lastHint = Date.now();
+          callback();
+        },delay);
+      }
     }
     function connect() {
       if (stopped || !config || typeof WebSocket !== 'function') return;

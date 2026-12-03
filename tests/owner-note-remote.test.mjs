@@ -82,13 +82,13 @@ test("a local wake sends only the accepted id and completion verifies just that 
 });
 
 test("a cloud completion hint during an in-flight check retrieves the terminal result without resubmitting",async t=>{
-  let hint,stops=0,polls=0,release;
+  let hint,subscriptions=0,stops=0,polls=0,release;
   const config={topic:"owner-test",apiKey:"example"};
   const h=await fixture(t,body=>{
     if(body.op==="enqueue")return ok({id:body.id,status:"queued",wake:config});
     if (!polls++) return new Promise(resolve=>{release=()=>resolve(ok({id:body.id,status:"running",wake:config}))});
     return ok({id:body.id,status:"done",result:{changes:[{magazine,added:true,verified:true}]}});
-  },{"./owner-note-wake":{listenForOwnerReceipts(cb){hint=cb;return {
+  },{"./owner-note-wake":{listenForOwnerReceipts(cb){subscriptions++;hint=cb;return {
     update(value){assert.equal(value.topic,config.topic)},stop(){stops++}
   }}}});
   const stop=h.observeOwnerQueue(token);t.after(stop);
@@ -97,8 +97,13 @@ test("a cloud completion hint during an in-flight check retrieves the terminal r
   hint();assert.equal(polls,1);hint();assert.equal(polls,1);
   release();const result=await verified;
   assert.equal(result.jobId,queued.jobId);assert.equal(result.result.changes[0].verified,true);
-  assert.equal(polls,2);assert.equal(stops,1);
+  assert.equal(polls,2);assert.equal(stops,0);
   assert.equal(h.calls.filter(row=>row.op==="enqueue").length,1);
+  const next=await h.callOwnerRelay("like",{article},token,h.signal);
+  assert.equal(subscriptions,1,"the next article reuses the joined receipt subscription");
+  const finished=new Promise(resolve=>h.w.addEventListener(h.ownerSyncEvent,e=>resolve(e.detail),{once:true}));
+  hint();assert.equal((await finished).jobId,next.jobId);
+  stop();assert.equal(stops,1);
 });
 
 test("reopening INSIGHT restores a pending write after session storage is gone",async t=>{
@@ -124,4 +129,101 @@ test("stale positive lamps stay visible while a single refresh is queued on an o
     assert.equal(result.following,true); assert.equal(result.pending,undefined);
   }
   assert.equal(h.calls.filter(row=>row.op==="enqueue").length,1);
+});
+
+
+test("a write receipt is confirmed while a previous gallery read still has no response or realtime",async t=>{
+  let started,release,timeout;
+  const reading=new Promise(resolve=>{started=resolve});
+  const h=await fixture(t,request=>{
+    if (request.op==="enqueue") return ok({id:request.id,status:"queued"});
+    if (request.id===read.jobId) {
+      started();
+      return new Promise(resolve=>{release=()=>resolve(ok({id:request.id,status:"done",result:{states:[]}}))});
+    }
+    return ok({id:request.id,status:"done",result:{changes:[{magazine,added:true,verified:true}]}});
+  });
+  const read=await h.requestOwnerRefresh("status",{articles:[article]},token,h.signal);
+  const stop=h.observeOwnerQueue(token);
+  t.after(()=>{clearTimeout(timeout);stop();release?.()});
+  h.w.dispatchEvent(new h.w.Event("pageshow"));await reading;
+  const confirmed=new Promise(resolve=>h.w.addEventListener(h.ownerSyncEvent,e=>resolve(e.detail),{once:true}));
+  const write=await h.callOwnerRelay("magazine-batch",{article,changes:[{magazine,added:true}]},token,h.signal);
+  const result=await Promise.race([confirmed,new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error("write blocked by gallery read")),3000)})]);
+  assert.equal(result.jobId,write.jobId);
+  assert.equal(result.result.changes[0].verified,true);
+  assert.equal(h.pendingOwnerRequests(token)[0].jobId,read.jobId);
+});
+
+test("repeated realtime hints batch 30 pending writes and retrieve each terminal result once",async t=>{
+  let hint,release,checks=0;
+  const queued=[];
+  const config={topic:"owner-test",apiKey:"example"};
+  const h=await fixture(t,body=>{
+    if (body.op==="enqueue") return ok({id:body.id,status:"queued",wake:config});
+    assert.equal(body.op,"jobs");
+    assert.deepEqual(new Set(body.ids),new Set(queued));
+    if (++checks===1) return new Promise(resolve=>{release=()=>resolve(ok({jobs:body.ids.map(id=>({id,status:"running"}))}))});
+    return ok({jobs:body.ids.filter(id=>id!==queued[0]).map(id=>id===queued[1] ?
+      {id,status:"failed",error:"保存失敗"} : {id,status:"done",result:{verified:true}})});
+  },{"./owner-note-wake":{listenForOwnerReceipts(cb){hint=cb;return {update(){},stop(){}}}}});
+  for(let i=0;i<30;i++) {
+    const receipt=await h.callOwnerRelay("like",{article:"n"+i.toString(16).padStart(12,"0")},token,h.signal);
+    queued.push(receipt.jobId);
+  }
+  const stop=h.observeOwnerQueue(token);t.after(stop);
+  const events=new Map();
+  const done=new Promise(resolve=>h.w.addEventListener(h.ownerSyncEvent,e=>{
+    const detail=e.detail;
+    assert.ok(!events.has(detail.jobId));events.set(detail.jobId,detail);if(events.size===29)resolve();
+  }));
+  hint();hint();hint();assert.equal(checks,1);
+  release();await done;
+  assert.equal(checks,2);
+  assert.equal(h.calls.filter(({op})=>op==="job").length,0);
+  assert.equal(events.get(queued[1]).error,"保存失敗");
+  assert.equal(h.pendingOwnerRequests(token)[0].jobId,queued[0],"a newly missing receipt remains recoverable");
+});
+
+test("an older endpoint falls back to individual receipt checks without replaying the writes",async t=>{
+  let active=0,peak=0,probes=0;
+  const h=await fixture(t,async body=>{
+    if(body.op==="enqueue")return ok({id:body.id,status:"queued"});
+    if(body.op==="jobs"){
+      probes++;
+      return Response.json({ok:false,error:"UNKNOWN_OPERATION"},{status:400});
+    }
+    assert.equal(body.op,"job");
+    active++;peak=Math.max(active,peak);await new Promise(r=>setImmediate(r));active--;
+    return ok({id:body.id,status:"done",result:{verified:true}});
+  });
+  const ids=[];
+  for(let i=0;i<5;i++)ids.push((await h.callOwnerRelay("like",{article:"n"+i.toString(16).padStart(12,"0")},token,h.signal)).jobId);
+  const stop=h.observeOwnerQueue(token);t.after(stop);
+  let terminal=0;
+  const done=new Promise(resolve=>h.w.addEventListener(h.ownerSyncEvent,()=>{
+    if(++terminal===ids.length)resolve();
+  }));
+  h.w.dispatchEvent(new h.w.Event("pageshow"));await done;
+  assert.equal(probes,1);assert.equal(peak,1);
+  assert.deepEqual(h.calls.filter(row=>row.op==="job").map(row=>row.id),ids);
+  assert.equal(h.calls.filter(row=>row.op==="enqueue").length,ids.length);
+});
+
+test("staggered submissions share a fallback status request when realtime is unavailable",async t=>{
+  const h=await fixture(t,body=>{
+    if (body.op==="enqueue") return ok({id:body.id,status:"queued"});
+    assert.equal(body.op,"jobs");
+    return ok({jobs:body.ids.map(id=>({id,status:"done",result:{verified:true}}))});
+  });
+  const stop=h.observeOwnerQueue(token);t.after(stop);
+  const first=await h.callOwnerRelay("like",{article},token,h.signal);
+  await new Promise(resolve=>setTimeout(resolve,200));
+  const second=await h.callOwnerRelay("magazine-batch",{article,changes:[{magazine,added:true}]},token,h.signal);
+  const confirmed=[];
+  await new Promise(resolve=>h.w.addEventListener(h.ownerSyncEvent,e=>{
+    confirmed.push(e.detail.jobId);if(confirmed.length===2)resolve();
+  }));
+  assert.deepEqual(confirmed,[first.jobId,second.jobId]);
+  assert.deepEqual(h.calls.filter(row=>row.op!=="enqueue"),[{op:"jobs",ids:confirmed}]);
 });

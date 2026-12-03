@@ -24,7 +24,7 @@ function loadEngine(): Promise<Engine> {
   if (!loading) {
     loading = new Promise<Engine>((resolve, reject) => {
       const script = document.createElement("script");
-      script.src = new URL("./insight-owner-device-v1.js?v=103", document.baseURI).href;
+      script.src = new URL("./insight-owner-device-v1.js?v=104", document.baseURI).href;
       script.onload = () => host.InsightOwnerDevice ? resolve(host.InsightOwnerDevice) : reject(new Error("端末連携を読み込めませんでした。"));
       script.onerror = () => { script.remove(); reject(new Error("端末連携を読み込めませんでした。")); };
       document.head.append(script);

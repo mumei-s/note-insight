@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.03.1",
-  "notificationVersion": "3.6.77",
+  "appVersion": "2026.12.03.2",
+  "notificationVersion": "3.6.78",
   "dashboardVersion": "1.7.9",
   "releasedAt": "2026-12-03",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "記事の読み込み中もマガジン一覧を開けます。スキやマガジンの追加・解除が反映されるまでの待ち時間を短くしました。",
+  "note": "記事の読み込みが続いていても、スキとマガジン追加の完了を先に確認します。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }

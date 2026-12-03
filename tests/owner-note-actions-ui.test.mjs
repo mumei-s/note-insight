@@ -25,10 +25,12 @@ async function fixture(t, props, reply = () => ({}), options = {}) {
     assert.equal(new URL(url).origin,"https://xxhaerjvrgmnadxjqetz.supabase.co");
     assert.equal(init.method,"POST");
     assert.equal(init.headers["X-Insight-Token"],verifiedToken);
-    const {op,request,id} = JSON.parse(init.body);
-    if (op === "job") {
-      const job=options.job?.(jobs.get(id)) ?? jobs.get(id);
-      return job instanceof Response ? job : Response.json({ok:true,...job});
+    const {op,request,id,ids} = JSON.parse(init.body);
+    if (op === "job" || op === "jobs") {
+      const values=(op === "job" ? [id] : ids).map(key=>options.job?.(jobs.get(key)) ?? jobs.get(key));
+      const error=values.find(value=>value instanceof Response);
+      if (error) return error;
+      return Response.json(op === "job" ? {ok:true,...values[0]} : {ok:true,jobs:values.filter(Boolean)});
     }
     if (op === "archive") return Response.json({ok:true,result:await options.archive?.(request) ?? null});
     assert.ok(op === "read" || op === "enqueue");

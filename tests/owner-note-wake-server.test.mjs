@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 
 const file = path => readFile(new URL('../' + path, import.meta.url), 'utf8');
@@ -8,6 +9,51 @@ const source = await file('supabase/functions/insight-owner-actions/wake.ts');
 const { outputText } = ts.transpileModule(source, { compilerOptions: { module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022 } });
 const { ownerWake } = await import('data:text/javascript;base64,' + Buffer.from(outputText).toString('base64'));
 const key = () => crypto.subtle.generateKey({ name:'HMAC', hash:'SHA-256' }, false, ['sign']);
+
+test('one authenticated query reads a bounded group of receipts from this owner session',async()=>{
+  const base='supabase/functions/insight-owner-actions/';
+  const asModule=async name=>ts.transpileModule(await file(base+name),{compilerOptions:{
+    module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022
+  }}).outputText;
+  const [entry,protocol]=await Promise.all([asModule('index.ts'),asModule('protocol.ts')]);
+  const exports={}; runInNewContext(protocol,{exports});
+  const pending=crypto.randomUUID(),complete=crypto.randomUUID(),missing=crypto.randomUUID();
+  let handler,reads=0;
+  const db={from(table){
+    const query={select(){return query;},is(){return query;},gt(){return query;},not(){return query;},
+      eq(field,value){
+        if(table==='insight_owner_action_jobs'){assert.equal(field,'session_id');assert.equal(value,'this-session');}
+        return query;
+      },
+      maybeSingle(){return {data:{id:'this-session',application_id:'active-owner'}};},
+      in(field,ids){
+        reads++;assert.equal(table,'insight_owner_action_jobs');assert.equal(field,'id');
+        assert.deepEqual([...ids],[pending,complete,missing]);
+        return {data:[{id:complete,status:'done',result:{liked:true}},
+          {id:pending,status:'queued',result:null,expires_at:new Date(Date.now()+60000).toISOString()}]};
+      }};
+    return query;
+  }};
+  runInNewContext(entry,{exports:{},require(name){
+    if(name==='./protocol.ts')return exports;
+    if(name==='./wake.ts')return {ownerWake};
+    assert.match(name,/^npm:@supabase\/supabase-js@/);return {createClient:()=>db};
+  },Deno:{env:{get:()=> 'sb_publishable_fixture'},serve:fn=>{handler=fn;}},crypto,TextEncoder,TextDecoder,Response,atob});
+  const call=(ids,signed=true)=>handler(new Request('https://example.test',{method:'POST',
+    headers:signed?{'X-Insight-Token':'fixture'}:{},body:JSON.stringify({op:'jobs',ids})}));
+  assert.equal((await call([pending],false)).status,401);
+  for(const invalid of [[],[pending,pending],['invalid'],Array.from({length:41},()=>crypto.randomUUID())]){
+    assert.equal((await call(invalid)).status,400);
+  }
+  assert.equal(reads,0);
+  const reply=await call([pending,complete,missing]);
+  assert.equal(reply.status,200);assert.equal(reply.headers.get('Cache-Control'),'no-store');
+  const result=await reply.json();
+  assert.deepEqual(result.jobs,[{id:complete,status:'done',result:{liked:true}},{id:pending,status:'queued'}]);
+  assert.equal(reads,1);assert.ok(result.wake.topic);
+  const preflight=await handler(new Request('https://example.test',{method:'OPTIONS'}));
+  assert.equal(preflight.headers.get('Access-Control-Max-Age'),'600');
+});
 
 test('wake hints carry no job data and rotate without granting access to the queue', async t => {
   const k = key(), helper = ownerWake('https://example.test','sb_publishable_test',k);

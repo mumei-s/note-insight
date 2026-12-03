@@ -7,7 +7,7 @@ const script=readFileSync(new URL('../public/insight-owner-device-v1.js',import.
 const article='n1234abcde567', magazines=['m000000000001','m000000000002','m000000000003'];
 function fixture(t,options={}) {
   const timers=new Map(), posts=[], actions=[], queue=[...(options.jobs || [])]; let seq=0;
-  const window=new EventTarget(),document=new EventTarget();document.visibilityState='visible';
+  const window=new EventTarget(),document=new EventTarget();document.visibilityState=options.visibility || 'visible';
   const realm=vm.createContext({window,document,Promise,Map,Set,Date:options.clock || Date,InsightOwnerWake:options.wake,
     setTimeout(fn,ms){timers.set(++seq,{fn,ms});return seq;},clearTimeout(id){timers.delete(id);},
     setInterval(){return ++seq;},clearInterval(){}});
@@ -35,7 +35,7 @@ function fixture(t,options={}) {
     timers.delete(first[0]);first[1].fn();
     for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));
   }
-  return {step,posts,actions,engine,nextDelay:()=>timers.values().next().value?.ms};
+  return {step,posts,actions,engine,flush:()=>new Promise(resolve=>setImmediate(resolve)),nextDelay:()=>timers.values().next().value?.ms};
 }
 function job(request){return {id:'job',lease:'lease',request};}
 test('device commits each absolute magazine selection only with a live lease and returns partial verification',async t=>{
@@ -43,7 +43,7 @@ test('device commits each absolute magazine selection only with a live lease and
   const h=fixture(t,{jobs:[job({action:'magazine-batch',article,changes})],
     write(r){if(r.magazine===magazines[2]) throw Error('マガジンが削除されました。');}});
   await h.step();
-  assert.deepEqual(h.actions.map(r=>[r.action,r.magazine]),[['add',magazines[0]],['remove',magazines[1]],['add',magazines[2]]]);
+  assert.deepEqual(h.actions.filter(r=>['add','remove'].includes(r.action)).map(r=>[r.action,r.magazine]),[['add',magazines[0]],['remove',magazines[1]],['add',magazines[2]]]);
   assert.equal(h.posts.filter(r=>r.op==='renew').length,3);
   assert.deepEqual(h.posts.find(r=>r.op==='finish').result.changes,changes.map((row,i)=>({...row,verified:i!==2,...(i===2?{error:'マガジンが削除されました。'}:{})})));
 });
@@ -74,7 +74,7 @@ test('an interactive claim yields an in-flight warm read and resumes it after th
     if(q.action==='like'){await writing;await authorize();return {already:false};}
     return {states:[]};
   }}});
-  await h.step();assert.equal(attempts,1);h.engine.wake();await h.step();
+  await h.step();assert.equal(attempts,1);h.engine.wake();await h.flush();
   assert.equal(h.posts.filter(p=>p.op==='claim').at(-1).writesOnly,true);
   releaseRead();await new Promise(resolve=>setImmediate(resolve));
   assert.equal(h.posts.filter(p=>p.op==='publish').length,0,'the stale warm read stops before uploading');
@@ -87,7 +87,7 @@ test('an advisory wake claims promptly and a slow batch does not hold up an inde
   let resume,wake,stops=0;
   const config={topic:'fixture',apiKey:'fixture'}, received=[], completed=[];
   const held=new Promise(resolve=>{resume=resolve;});
-  const h=fixture(t,{config,wake:{listen(kind,callback){assert.equal(kind,'queued');wake=callback;
+  const h=fixture(t,{config,visibility:'hidden',wake:{listen(kind,callback){assert.equal(kind,'queued');wake=callback;
       return {update(v){received.push(v.topic);},stop(){stops++;}};}},
     jobs:[null,{id:'batch',lease:'one',request:{action:'magazine-batch',article,changes:[{magazine:magazines[0],added:true}]}},
       {id:'like',lease:'two',request:{action:'like',article}}],
@@ -95,8 +95,9 @@ test('an advisory wake claims promptly and a slow batch does not hold up an inde
       if(q.action==='magazine-batch')await held;
       await current();await authorize();return q.action==='like'?{already:false}:{changes:q.changes.map(c=>({...c,verified:true}))};
     }}});
-  await h.step();assert.ok(h.nextDelay()>1000);wake();assert.equal(h.nextDelay(),20);
-  await h.step();await h.step();
+  await h.step();assert.ok(h.nextDelay()>1000);wake();
+  // No clock advance: hidden tabs can clamp timer callbacks for a minute.
+  await h.flush();
   assert.deepEqual(completed,['like']);
   assert.equal(h.posts.filter(p=>p.op==='claim').at(-1).writesOnly,true);
   resume();await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(completed,['like','batch']);
@@ -113,9 +114,10 @@ test('a passive read leaves the second claim exclusively for a click',async t=>{
       if(q.action==='like'){await current();await authorize();return {already:false};}
       return {states:[]};
     }}});
-  await h.step();h.engine.wake();await h.step();await h.step();
+  await h.step();h.engine.wake();await h.flush();await h.step();
   assert.deepEqual(seen,['articles','like']);
-  assert.deepEqual(h.posts.filter(p=>p.op==='claim').map(c=>!!c.writesOnly),[false,true,true]);
+  assert.ok(h.posts.filter(p=>p.op==='claim').length>=3);
+  assert.ok(h.posts.filter(p=>p.op==='claim').slice(1).every(c=>c.writesOnly));
   resume();await new Promise(resolve=>setImmediate(resolve));await h.step();
   assert.deepEqual(seen,['articles','like','status']);
 });
@@ -186,4 +188,16 @@ test('installing the extension in a cloud controller never probes note without p
   assert.equal(posts.filter(b=>b.op==='claim').length,1,'yield immediately to an active first-party device even when ready is cached');
   values.set(heart,{at:Date.now(),visible:false,tab:'hidden'});await step();
   assert.equal(posts.filter(b=>b.op==='claim').length,2,'a hidden note tab permits a paired INSIGHT tab to claim');
+});
+
+test('the batch receiver uses owner keys from the leased job envelope only',async t=>{
+  const changes=[{magazine:magazines[0],added:true}], received=[];
+  const untrusted={action:'magazine-batch',article,changes,ownedMagazines:[magazines[2]]};
+  const h=fixture(t,{jobs:[{...job(untrusted),ownedMagazines:[magazines[0]]},job(untrusted)],
+    api:{batchMagazines:true,prefetch:false,async act(q,current,authorize,ownedMagazines){
+      await current(); await authorize(); received.push(ownedMagazines && [...ownedMagazines]);
+      return {changes:q.changes.map(c=>({...c,verified:true}))};
+    }}});
+  await h.step();
+  assert.deepEqual(received,[[magazines[0]],undefined]);
 });

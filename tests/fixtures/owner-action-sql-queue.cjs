@@ -19,7 +19,8 @@ async function openOwnerQueue() {
       '20261202120000_insight_owner_action_sync.sql',
       '20261202133327_insight_owner_action_interactive_queue.sql',
       '20261202135244_insight_owner_action_write_slot.sql',
-      '20261202212206_insight_owner_action_confirmed_membership.sql'
+      '20261202212206_insight_owner_action_confirmed_membership.sql',
+      '20261203004701_insight_owner_action_interactive_claim.sql'
     ]) await db.exec(await readFile('supabase/migrations/'+file, 'utf8'));
     const bundle = await build({entryPoints:['supabase/functions/insight-owner-actions/protocol.ts'],platform:'node',format:'esm',write:false});
     const protocol = await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));

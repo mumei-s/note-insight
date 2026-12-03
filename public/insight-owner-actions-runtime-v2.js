@@ -536,7 +536,7 @@
           if (!addedRequested) return;
           const observedAt = new Date().toISOString();
           const list = await field(() => magazines(row.key,!!reportCatalog));
-          if (list && reportCatalog) catalogReads.set(row.key,{observedAt,
+          if (list && reportCatalog) catalogReads.set(row.key,{list,observedAt,
             result:{magazines:list.entries,...(typeof list.added === 'boolean'?{added:list.added}:{})}});
           if (typeof list?.added === 'boolean') row.added = list.added;
         }));
@@ -548,8 +548,9 @@
       const missing = await Promise.all(keys.map(async article => {
         const snapshot = catalogReads.get(article);
         if (!snapshot) return {article};
+        rememberPickerGrants(article,snapshot.list);
         try { await reportCatalog({action:'magazines',article},snapshot.result,snapshot.observedAt); }
-        catch { return {article,...snapshot}; }
+        catch { return {article,result:snapshot.result,observedAt:snapshot.observedAt}; }
       }));
       const retries = missing.filter(Boolean);
       if (retries.length) { await assertCurrent(); deviceSession.deferMagazines?.(retries); }
@@ -648,8 +649,8 @@
     return { already:false, verified:false };
   }
 
-  // Only a recent article-specific note picker can grant this fast path. Previous
-  // membership never enters this cache; it cannot acknowledge a write or a no-op.
+  // Cache only edit permissions. Membership must come from a fresh read of the
+  // selected article or a matching write receipt, even on a repeated selection.
   const pickerGrants = new Map();
   function rememberPickerGrants(article,list) {
     if (!list.authoritative) return;
@@ -677,11 +678,17 @@
     }
     return present ? keys : null;
   }
-  async function initialBatchPicker(article,changes) {
-    const grant=pickerGrants.get(article);
+  async function initialBatchPicker(article,changes,ownedMagazines) {
+    const session=appPage ? localToken() : owner;
+    const exact=pickerGrants.get(article);
+    const recent=exact && exact.session===session && Date.now()-exact.at<60000;
+    // A scoped picker takes precedence over any catalog. For a new article,
+    // only additions to the verified owner's own magazines may reuse ownership.
+    // The claim carries selected keys from the server's authenticated catalog.
+    const allowed=recent ? changes.every(c=>exact.keys.has(c.magazine)) :
+      Array.isArray(ownedMagazines) && changes.every(c=>c.added && ownedMagazines.includes(c.magazine));
     let timedOut=false;
-    if (grant && Date.now()-grant.at<60000 && grant.session===(appPage ? localToken() : owner) &&
-        changes.every(c=>grant.keys.has(c.magazine))) {
+    if (allowed) {
       let members;
       try { members=await positiveMemberships(article); }
       catch(error) { if (abortMagazineRead(error)) throw error; timedOut=error.code==='MEMBERSHIP_PROBE_TIMEOUT'; }
@@ -703,13 +710,13 @@
     }
   }
 
-  async function batchMagazines(request,token,current,authorize) {
+  async function batchMagazines(request,token,current,authorize,ownedMagazines) {
     const article = validate(request.article,articlePattern), changes = request.changes;
     if (!Array.isArray(changes) || !changes.length || changes.some(c=>!magazinePattern.test(c?.magazine) ||
         typeof c.added !== 'boolean') || new Set(changes.map(c=>c.magazine)).size !== changes.length)
       throw new Error('選択したマガジンを確認できません。');
     const started=Date.now();
-    const [initial] = await Promise.all([initialBatchPicker(article,changes),checkNoteAccount()]);
+    const [initial] = await Promise.all([initialBatchPicker(article,changes,ownedMagazines),checkNoteAccount()]);
     await current();
     rememberPickerGrants(article,initial);
     const prepared=Date.now(), applied=[];
@@ -740,6 +747,20 @@
         await current();
         const [members]=await Promise.all([positiveMemberships(article),checkNoteAccount()]);
         if (members) for (const c of outstanding()) if (members.has(c.magazine)) { c.verified=true; added=true; }
+      } catch(error) { if (abortMagazineRead(error)) halt=true; }
+    }
+    // If article detail omits the new membership, a fresh first page of the
+    // selected owner magazine can still positively identify this exact article.
+    // Missing rows never confirm removal or a failed addition.
+    const unresolved=outstanding();
+    if (!halt && unresolved.length===1 && unresolved[0].added && ownedMagazines?.includes(unresolved[0].magazine)) {
+      await current();
+      try {
+        const path='/api/v1/magazines/'+unresolved[0].magazine+'/notes?page=1&limit=10';
+        const [page]=await Promise.all([note(path,'GET',undefined,false,650),checkNoteAccount()]);
+        if (Array.isArray(page?.data?.notes) && page.data.notes.some(row=>(row?.key ?? row?.note?.key)===article)) {
+          unresolved[0].verified=true; added=true;
+        }
       } catch(error) { if (abortMagazineRead(error)) halt=true; }
     }
     if (!halt && outstanding().length) {
@@ -773,7 +794,7 @@
     return promise;
   }
 
-  async function act(request, token, assertCurrent = () => checkSession(token), authorizeWrite, deviceSession) {
+  async function act(request, token, assertCurrent = () => checkSession(token), authorizeWrite, deviceSession, ownedMagazines) {
     const { action } = request;
     if (!writes.has(action) && !['ping', 'articles', 'magazines', 'status'].includes(action) && !(deviceSession && ['catalog','magazine-batch'].includes(action))) throw new Error('操作を確認できません。');
     if (action === 'articles' || isFollow(action)) validate(request.creator, creatorPattern);
@@ -800,7 +821,7 @@
     if (!['articles','like','unlike','magazine-batch'].includes(action)) await checkNoteAccount();
     await assertCurrent();
     if (action === 'ping') return { owner: true };
-    if (action === 'magazine-batch') return batchMagazines(request,token,assertCurrent,authorizeWrite);
+    if (action === 'magazine-batch') return batchMagazines(request,token,assertCurrent,authorizeWrite,ownedMagazines);
     if (action === 'status') return readStatus(request, assertCurrent, deviceSession);
     if (action === 'catalog') {
       const rows = new Map();
@@ -831,7 +852,7 @@
   let device;
   if (appPage || ordinaryNote) device = globalThis.InsightOwnerDevice?.install?.({
     appPage, localToken, checkInsightAccount, checkNoteAccount, batchMagazines:true,
-    act:(request,current,authorize) => act(request,'owner-device',current,authorize,device)
+    act:(request,current,authorize,ownedMagazines) => act(request,'owner-device',current,authorize,device,ownedMagazines)
   });
   if (ordinaryNote) {
     globalThis.InsightOwnerSession?.listen(channel,{act});
@@ -845,7 +866,7 @@
   if (!appPage) return;
 
   async function handle(request) {
-    if (request.action === 'probe') return { installed: true, version: '1.5.3' };
+    if (request.action === 'probe') return { installed: true, version: '1.5.4' };
     const token = localToken();
     const controller = relayWork.get(request.id);
     const current = () => {

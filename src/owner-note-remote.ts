@@ -20,7 +20,7 @@ type Job = { id: string; status: "queued"|"running"|"done"|"failed"; result?: Ow
 export type OwnerSyncDetail = OwnerRelayRequest & {jobId:string; requestedAt?:number; result?:OwnerRelayReply; error?:string};
 type Receipt = { id: string; request: OwnerRelayRequest; createdAt: number; acknowledged?:boolean; authRequired?:boolean };
 export class OwnerRelayProblem extends Error {
-  constructor(message: string, readonly code = "") { super(message); }
+  constructor(message: string, readonly code = "", readonly reason = "") { super(message); }
 }
 export function ownerSessionActive(token: string) {
   const account = localStorage.getItem(ACTIVE_ACCOUNT_KEY);
@@ -39,7 +39,8 @@ async function send<T>(token: string, body: object, signal: AbortSignal): Promis
   if (res.status === 401 || res.status === 403) throw new OwnerRelayProblem("ss_yr でINSIGHTにログインし直してください。","AUTH");
   const value = await res.json().catch(() => null);
   if (!res.ok || value?.ok !== true) throw new OwnerRelayProblem(
-    res.status === 404 ? "操作の受付状況を確認できませんでした。" : "INSIGHTの同期に接続できませんでした。", String(res.status));
+    res.status === 404 ? "操作の受付状況を確認できませんでした。" : "INSIGHTの同期に接続できませんでした。",
+    String(res.status), typeof value?.error === "string" ? value.error : "");
   return value as T;
 }
 function scopeKey(token: string) { return savedInsightViewKey("owner-relay-receipts",{account:"ss_yr",token}); }
@@ -189,86 +190,134 @@ export async function callOwnerRelay(action:string,args:object,token:string,sign
 export function observeOwnerQueue(token:string) {
   const controller = new AbortController();
   const pending = receipts(token), scope = scopeKey(token);
-  const inFlight = new Set<string>(), repeat = new Set<string>();
+  const urgent = new Set<string>();
+  const lanes = [{read:false,max:40,busy:false,nextFallback:0},{read:true,max:4,busy:false,nextFallback:0}];
+  let batchSupported=true;
+  const nextChecks = new WeakMap<Receipt,{at:number; delay:number}>();
   let subscription:ReturnType<typeof listenForOwnerReceipts> | undefined;
-  let timer:ReturnType<typeof setTimeout> | undefined, due=0, polling=false, interval=600;
+  let subscriptionIdle:ReturnType<typeof setTimeout> | undefined;
+  let timer:ReturnType<typeof setTimeout> | undefined;
 
   function visible() { return !document.hidden && !controller.signal.aborted && ownerSessionActive(token); }
   function writes() { return [...pending.values()].filter(entry => !entry.authRequired && !reads.has(entry.request.action)); }
+  function disconnect() {
+    clearTimeout(subscriptionIdle); subscriptionIdle=undefined;
+    subscription?.stop(); subscription=undefined;
+    if (!writes().length) wakeConfigs.delete(scope);
+  }
   function syncSubscription() {
-    if (!visible() || !writes().length) {
-      subscription?.stop(); subscription=undefined;
-      if (!writes().length) wakeConfigs.delete(scope);
+    if (!visible()) { disconnect(); return; }
+    if (!writes().length) {
+      // Reuse the joined socket as the owner moves from article to article.
+      if (subscription && !subscriptionIdle) subscriptionIdle=setTimeout(disconnect,30000);
       return;
     }
+    clearTimeout(subscriptionIdle); subscriptionIdle=undefined;
     const config=wakeConfigs.get(scope);
     if (config) {
       subscription ??= listenForOwnerReceipts(() => {
-        if (visible()) for (const item of writes()) void verify(item,true);
+        const items=writes();
+        checkNow(batchSupported ? items : items.slice(0,1));
       });
       subscription.update(config);
     }
   }
-  function schedule(delay:number) {
-    if (!visible() || ![...pending.values()].some(entry=>!entry.authRequired)) return;
-    const next=Date.now()+delay;
-    if (timer && due<=next) return;
-    clearTimeout(timer);
-    due=next;
-    timer=setTimeout(()=>{ timer=undefined; void check(); },delay);
-  }
-  async function verify(receipt:Receipt,hinted=false) {
-    if (!visible() || !pending.has(receipt.id)) return;
-    if (inFlight.has(receipt.id)) {
-      if (hinted) repeat.add(receipt.id);
-      return;
+  function nextCheck(receipt:Receipt) {
+    let next=nextChecks.get(receipt);
+    if (!next) {
+      next={at:Date.now()+600,delay:600};
+      nextChecks.set(receipt,next);
     }
-    inFlight.add(receipt.id);
+    return next;
+  }
+  function checkNow(entries:Receipt[]) {
+    if (!visible()) return;
+    for (const receipt of entries) urgent.add(receipt.id);
+    poll();
+  }
+  // Each lane makes at most one authenticated request at a time. An outstanding
+  // gallery read cannot block writes, and a completion hint collects all due
+  // write receipts into one request instead of issuing one POST per article.
+  function poll() {
+    clearTimeout(timer); timer=undefined;
+    if (!visible()) return;
+    const now=Date.now();
+    let earliest=Infinity;
+    for (const lane of lanes) {
+      if (lane.busy) continue;
+      const entries=[...pending.values()].filter(receipt=>reads.has(receipt.request.action)===lane.read &&
+        (!receipt.authRequired || urgent.has(receipt.id)));
+      const due=(r:Receipt)=>urgent.has(r.id)?0:nextCheck(r).at;
+      entries.sort((a,b)=>due(a)-due(b) || nextCheck(a).at-nextCheck(b).at);
+      if (!entries.length) continue;
+      const hinted=urgent.has(entries[0].id);
+      const at=hinted ? now : Math.max(lane.nextFallback,due(entries[0]));
+      if (at>now) { earliest=Math.min(earliest,at); continue; }
+      // Share one fallback check across staggered timers. An explicit hint
+      // bypasses the gap so a confirmed action can be shown immediately.
+      const group=entries.slice(0,batchSupported?lane.max:1).filter(receipt=>due(receipt)<=now+(hinted?0:600));
+      lane.busy=true;
+      lane.nextFallback=now+600;
+      for (const receipt of group) urgent.delete(receipt.id);
+      void verify(group,lane);
+    }
+    if (earliest<Infinity) timer=setTimeout(poll,Math.max(0,earliest-now));
+  }
+  function reportProblem(receipt:Receipt,error:unknown) {
+    const current=pending.get(receipt.id);
+    if (error instanceof OwnerRelayProblem && error.code==="AUTH" && current) {
+      if (!current.authRequired) { current.authRequired=true; persist(token,current); }
+    } else if (error instanceof OwnerRelayProblem && error.code==="404" && Date.now()-receipt.createdAt>60000 && pending.delete(receipt.id)) {
+      persist(token,receipt);
+      notify(receipt,{id:receipt.id,status:"failed",error:"受付を確認できませんでした。もう一度お試しください。"});
+    }
+  }
+  async function verify(group:Receipt[],lane:typeof lanes[number]) {
     try {
-      const job=await send<Job>(token,{op:"job",id:receipt.id},controller.signal);
-      if (job.wake && !reads.has(receipt.request.action)) wakeConfigs.set(scope,job.wake);
-      settle(receipt,job,token,true);
+      let jobs:Job[], wake:unknown;
+      if (group.length===1) {
+        const job=await send<Job>(token,{op:"job",id:group[0].id},controller.signal);
+        jobs=[job];wake=job.wake;
+      } else {
+        const reply=await send<{jobs:Job[];wake?:unknown}>(token,{op:"jobs",ids:group.map(r=>r.id)},controller.signal);
+        if (!Array.isArray(reply.jobs)) throw new Error("受付一覧を確認できませんでした。");
+        jobs=reply.jobs;wake=reply.wake;
+      }
+      if (wake && !lane.read) wakeConfigs.set(scope,wake);
+      const byId=new Map(jobs.map(job=>[job.id,job]));
+      for (const receipt of group) {
+        const job=byId.get(receipt.id);
+        if (job) {
+          try { settle(receipt,job,token,true); } catch { /* Terminal failures were reported by settle. */ }
+        } else if (group.length>1) reportProblem(receipt,new OwnerRelayProblem("","404"));
+      }
     } catch(error) {
-      const current=pending.get(receipt.id);
-      if (error instanceof OwnerRelayProblem && error.code==="AUTH" && current) {
-        if (!current.authRequired) {current.authRequired=true;persist(token,current);}
-      } else if (error instanceof OwnerRelayProblem && error.code==="404" && Date.now()-receipt.createdAt>60000 && pending.delete(receipt.id)) {
-        persist(token,receipt);
-        notify(receipt,{id:receipt.id,status:"failed",error:"受付を確認できませんでした。もう一度お試しください。"});
+      if (group.length>1 && error instanceof OwnerRelayProblem && error.code==="400" && error.reason==="UNKNOWN_OPERATION") {
+        batchSupported=false;
+        for (const receipt of group) urgent.add(receipt.id);
+      } else {
+        for (const receipt of group) reportProblem(receipt,error);
       }
     } finally {
-      inFlight.delete(receipt.id);
+      lane.busy=false;
       if (!controller.signal.aborted) {
-        syncSubscription();
-        if (!polling && pending.has(receipt.id)) schedule(interval);
+        for (const receipt of group) {
+          if (!pending.has(receipt.id)) { urgent.delete(receipt.id); continue; }
+          const recentWrite=!lane.read && Date.now()-receipt.createdAt<30000;
+          const delay=Math.min(recentWrite?1500:10000,nextCheck(receipt).delay*1.5);
+          nextChecks.set(receipt,{at:Date.now()+delay,delay});
+        }
+        syncSubscription(); poll();
       }
-      if (repeat.delete(receipt.id) && pending.has(receipt.id)) void verify(receipt);
     }
   }
-  async function check() {
-    if (polling || !visible()) return;
-    polling=true;
-    const existing=[...pending.values()].filter(entry=>!entry.authRequired).sort((a,b)=>Number(reads.has(a.request.action))-Number(reads.has(b.request.action)));
-    try {
-      for (let i=0; i<existing.length && visible(); i+=4) {
-        await Promise.all(existing.slice(i,i+4).map(receipt=>verify(receipt)));
-      }
-    } finally {
-      polling=false;
-      interval=Math.min(10000,interval*1.5);
-      schedule(interval);
-    }
-  }
-  function wake() {
-    syncSubscription();
-    interval=600; schedule(interval);
-  }
+  function wake() { syncSubscription(); poll(); }
   function completed(event:Event) {
     const detail=(event as CustomEvent).detail;
     if (!visible() || typeof detail !== "string" || detail.length>80) return;
     try {
       const receipt=pending.get(JSON.parse(detail)?.id);
-      if (receipt) void verify(receipt,true);
+      if (receipt) checkNow([receipt]);
     } catch { /* Only an id for a receipt in this session can trigger a check. */ }
   }
   function otherTab(event:StorageEvent) {
@@ -276,7 +325,7 @@ export function observeOwnerQueue(token:string) {
     const id=event.key.slice(scope.length+1);
     if (!event.newValue) {
       const receipt=pending.get(id);
-      if (receipt) void verify(receipt,true);
+      if (receipt) checkNow([receipt]);
       return;
     }
     try {
@@ -288,10 +337,7 @@ export function observeOwnerQueue(token:string) {
   }
   function resume() {
     syncSubscription();
-    if (visible()) {
-      for (const entry of pending.values()) if (entry.authRequired) void verify(entry);
-      schedule(0);
-    }
+    if (visible()) checkNow([...pending.values()]);
   }
   window.addEventListener(wakeEvent,wake);
   window.addEventListener("storage",otherTab);
@@ -301,7 +347,7 @@ export function observeOwnerQueue(token:string) {
   window.addEventListener("online",resume);
   wake();
   return ()=>{
-    controller.abort(); clearTimeout(timer); subscription?.stop(); wakeConfigs.delete(scope);
+    controller.abort(); clearTimeout(timer); disconnect(); wakeConfigs.delete(scope);
     window.removeEventListener(wakeEvent,wake);
     window.removeEventListener("storage",otherTab);
     document.removeEventListener("insight-owner-job-updated",completed);

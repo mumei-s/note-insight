@@ -59,11 +59,22 @@ test('only the joined opaque topic can hint; payloads never become application o
   ws.frame({...frame,topic:'realtime:'+other.topic});ws.frame({...frame,payload:{event:'settled'}});
   ws.frame({...frame,event:'postgres_changes'});h.tick(0);
   assert.deepEqual(calls,[[]]);
-  ws.frame(frame);ws.frame(frame);h.tick(0);
-  assert.deepEqual(calls,[[],[]]);
-  ws.frame(frame);ws.frame(frame);h.tick(99);assert.equal(calls.length,2);
-  h.tick(1);assert.equal(calls.length,3);
+  ws.frame(frame);
+  assert.deepEqual(calls,[[],[]],'an isolated push dispatches without a background timer');
+  ws.frame(frame);ws.frame(frame);ws.frame(frame);
+  assert.equal(calls.length,5,'subsequent queued pushes also reach the worker with all timers parked');
   sub.stop();sub.update(other);assert.equal(ws.closed,true);assert.equal(h.timers.size,0);
+});
+
+test('receipt hints coalesce until the next confirmation read',()=>{
+  const h=fixture();let calls=0;
+  const sub=h.listen('settled',()=>calls++);
+  sub.update(config);
+  const ws=h.sockets[0], join=ws.join(), frame={topic:join.topic,event:'broadcast',payload:{event:'settled'}};
+  ws.frame(frame);ws.frame(frame);ws.frame(frame);
+  assert.equal(calls,2);
+  h.tick(99);assert.equal(calls,2);
+  h.tick(1);assert.equal(calls,3);sub.stop();
 });
 
 test('heartbeat, missing replies and topic changes retire the old subscription',()=>{
@@ -112,7 +123,7 @@ test('receipt listener loads once for an active owner and ignores stale loads or
   owner.update(config);owner.update(other);
   const script=doc.querySelector('script');
   assert.equal(doc.querySelectorAll('script').length,1);
-  assert.equal(script.src,'https://mumei-s.github.io/note-insight/insight-owner-wake-v1.js');
+  assert.equal(script.src,'https://mumei-s.github.io/note-insight/insight-owner-wake-v1.js?v=101');
   const closed=listenForOwnerReceipts(()=>{});closed.update(config);closed.stop();
   h.w.InsightOwnerWake={listen(event,callback){assert.equal(event,'settled');listeners.push(callback);
     return {update:value=>updates.push(value),stop(){stops++;}};}};
