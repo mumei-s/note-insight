@@ -2,7 +2,7 @@
 'use strict';
 if(location.hostname!=='note.com')return;
 if(window.__mumeiNotificationFilterV4Loaded)return;window.__mumeiNotificationFilterV4Loaded=true;
-const VERSION='4.2.19';
+const VERSION='4.2.20';
 const featureOn=()=>window.__mumeiNotificationFeatureV1?.isEnabled?.()!==false;
 const EVT='mumei-insight-filter-refresh-v2939';
 const LEGACY='mumei-muted-v2933';
@@ -285,10 +285,18 @@ function duplicateKey(el,text){
  const articles=urls.filter(url=>/^\/[^/]+\/n\/n[a-f0-9]{12}\/?$/i.test(url.pathname));
  const commentId=url=>url.searchParams.get('c')||url.searchParams.get('comment_id')||url.hash.match(/^#comment[-_\/=:]?([a-z0-9_-]+)$/i)?.[1]||'';
  const article=articles.find(url=>commentId(url))||articles[0];
- const needsAvatars=articleComment||replyComment||/さん\s*他\s*\d[\d,]*\s*名\s*が/u.test(text);
+ const magazineAdd=magazineNoise(magazineActionText(el));
+ const needsAvatars=magazineAdd||articleComment||replyComment||/さん\s*他\s*\d[\d,]*\s*名\s*が/u.test(text);
  const avatars=needsAvatars?[...el.querySelectorAll('img[src]')].map(img=>img.getAttribute('src')):[];
  if((articleComment||replyComment)&&article&&commentId(article)&&avatars.length&&leadName(text))return JSON.stringify(['comment-target-id',article.pathname,commentId(article),articleComment?'article':'reply',leadName(text),avatars[0]]);
  if(nativeId||urlNoticeId)return 'notice:'+(nativeId||urlNoticeId);
+ if(magazineAdd&&avatars.length&&leadName(text)){
+  const magazine=urls.find(url=>/^\/[^/]+\/m\/m[a-f0-9]{12}\/?$/i.test(url.pathname));
+  const exact=el.querySelector('time[datetime],[datetime]')?.getAttribute('datetime')||'';
+  const stamp=/(?:Z|[+-]\d{2}:?\d{2})$/.test(exact)?Date.parse(exact):NaN;
+  // A relative label alone cannot distinguish two adds to the same magazine.
+  if(magazine&&Number.isFinite(stamp))return JSON.stringify(['exact-magazine-add',magazine.pathname.replace(/\/$/,''),text.replace(/\s*(?:たった今|昨日|\d+\s*(?:秒|分|時間|日|週|か月|ヶ月|月|年)前)$/u,''),avatars,stamp]);
+ }
  if(articleComment&&article&&avatars.length&&leadName(text)){
   const date=el.querySelector('time[datetime],[datetime]')?.getAttribute('datetime')||clean(el.querySelector('time')?.textContent)||text.match(/(?:たった今|昨日|\d+\s*(?:秒|分|時間|日|週|か月|ヶ月|月|年)前|\d{1,2}月\d{1,2}日)$/u)?.[0];
   if(date)return JSON.stringify(['exact-article-comment',article.href,text,avatars,date]);

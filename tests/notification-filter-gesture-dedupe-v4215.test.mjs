@@ -98,3 +98,12 @@ test('IDのない単独コメントは本文・記事・人物画像・時刻・
  f.w.document.querySelector('#echo time').textContent='7分前';await until(()=>!f.hidden('echo'));
  f.w.document.querySelector('#echo time').textContent='5分前';await until(()=>f.hidden('echo'));
 });
+
+test('duplicate ID-less magazine addition requires same exact time, actor and magazine',async t=>{
+ const fixtureRow=(id,{key='m123456789abc',stamp='2026-12-04T12:00:00+09:00',image='a',label='1分前'}={})=>
+  `<li class="m-navbarNoticeItem" id="${id}"><a href="/writer/m/${key}"><img src="https://images.example/${image}.jpg"><span>山田さんが共同マガジンに新しい記事を1本追加しました</span><time ${stamp?'datetime="'+stamp+'"':''}>${label}</time></a></li>`;
+ const f=fixture(t,{initial:[fixtureRow('base'),fixtureRow('echo',{label:'2分前'}),fixtureRow('later',{stamp:'2026-12-04T12:00:01+09:00'}),fixtureRow('different',{key:'mabcdef123456'}),fixtureRow('different-avatar',{image:'b'}),fixtureRow('unknown',{stamp:''}),fixtureRow('unknown2',{stamp:''})].join(''),append:false});
+ await f.ready();assert.equal(f.hidden('echo'),true);
+ for(const id of ['base','later','different','different-avatar','unknown','unknown2'])assert.equal(f.hidden(id),false,id);
+ assert.equal(f.measure.requests,1);
+});
