@@ -56,7 +56,7 @@ export function InsightTagDiscovery({showOwnerTools}:{showOwnerTools:boolean}) {
     for(const r of list){if(!r||seen.has(r.key))continue;seen.add(r.key);next.push(metas.current.get(r.url)||{...r,title:r.creator+" / "+r.key,author:"@"+r.creator});}
     setRows(next);setLabel("指定した記事");setUpdated("");
   }
-  return <section className="miu-panel" aria-labelledby="insight-tag-title">
+  return <section className="insight-tag-panel" aria-labelledby="insight-tag-title" style={{padding:"14px",margin:"0 0 14px",border:"1px solid #43645a",borderRadius:14}}>
     <h2 id="insight-tag-title">#タグから記事を探す</h2>
     <form className="miu-tools" onSubmit={search}>
       <label>タグ <input value={tag} onChange={e=>setTag(e.target.value)} placeholder="#タイミー" required /></label>
@@ -72,7 +72,7 @@ export function InsightTagDiscovery({showOwnerTools}:{showOwnerTools:boolean}) {
     </details>
     {error&&<p role="alert">{error}</p>}
     {label&&<p role="status">{label}　{rows.length}件{updated&&(" ・取得 "+updated)}{!rows.length&&" ・記事が見つかりませんでした"}</p>}
-    <div className="miu-self-article-grid">{rows.map(row=><article key={row.key} className="miu-self-article" style={{minWidth:0,overflowWrap:"anywhere"}}>
+    <div className="insight-tag-grid" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,240px),1fr))",gap:10}}> {rows.map(row=><article key={row.key} className="insight-tag-card" style={{minWidth:0,overflowWrap:"anywhere",padding:10,border:"1px solid #43645a",borderRadius:10}}>
       <a href={row.url} target="_blank" rel="noopener noreferrer">
         {row.thumbnail&&<img src={row.thumbnail} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" style={{width:"100%",aspectRatio:"128/67",objectFit:"contain"}}/>}
         <div><b>{row.title}</b><div>{row.author}{row.publishedAt&&(" ・"+format(row.publishedAt))}</div></div>
