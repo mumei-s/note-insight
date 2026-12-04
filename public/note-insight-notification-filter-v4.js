@@ -274,7 +274,7 @@ function classificationState(st){return JSON.stringify([revision,st.enabled,[...
 // If the native record has no identity, suppress only an exact visual echo
 // (same article link, full text, one or more avatar URLs and time label).
 // Unidentifiable replies stay separate; distinct comment targets always survive.
-function duplicateKey(el,text){
+function duplicateKey(el,text,knownMagazine){
  const idNode=el.matches('[data-notification-id],[data-notice-id]')?el:el.querySelector('[data-notification-id],[data-notice-id]');
  const nativeId=idNode?.getAttribute('data-notification-id')||idNode?.getAttribute('data-notice-id')||'';
  const links=[...(el.matches('a[href]')?[el]:[]),...el.querySelectorAll('a[href]')],urls=[];
@@ -285,17 +285,19 @@ function duplicateKey(el,text){
  const articles=urls.filter(url=>/^\/[^/]+\/n\/n[a-f0-9]{12}\/?$/i.test(url.pathname));
  const commentId=url=>url.searchParams.get('c')||url.searchParams.get('comment_id')||url.hash.match(/^#comment[-_\/=:]?([a-z0-9_-]+)$/i)?.[1]||'';
  const article=articles.find(url=>commentId(url))||articles[0];
- const magazineAdd=magazineNoise(magazineActionText(el));
- const needsAvatars=magazineAdd||articleComment||replyComment||/さん\s*他\s*\d[\d,]*\s*名\s*が/u.test(text);
+ const needsAvatars=articleComment||replyComment||/さん\s*他\s*\d[\d,]*\s*名\s*が/u.test(text);
  const avatars=needsAvatars?[...el.querySelectorAll('img[src]')].map(img=>img.getAttribute('src')):[];
  if((articleComment||replyComment)&&article&&commentId(article)&&avatars.length&&leadName(text))return JSON.stringify(['comment-target-id',article.pathname,commentId(article),articleComment?'article':'reply',leadName(text),avatars[0]]);
  if(nativeId||urlNoticeId)return 'notice:'+(nativeId||urlNoticeId);
- if(magazineAdd&&avatars.length&&leadName(text)){
+ if(knownMagazine!==false&&/追加しました/u.test(text)&&leadName(text)){
   const magazine=urls.find(url=>/^\/[^/]+\/m\/m[a-f0-9]{12}\/?$/i.test(url.pathname));
   const exact=el.querySelector('time[datetime],[datetime]')?.getAttribute('datetime')||'';
   const stamp=/(?:Z|[+-]\d{2}:?\d{2})$/.test(exact)?Date.parse(exact):NaN;
   // A relative label alone cannot distinguish two adds to the same magazine.
-  if(magazine&&Number.isFinite(stamp))return JSON.stringify(['exact-magazine-add',magazine.pathname.replace(/\/$/,''),text.replace(/\s*(?:たった今|昨日|\d+\s*(?:秒|分|時間|日|週|か月|ヶ月|月|年)前)$/u,''),avatars,stamp]);
+  if(magazine&&Number.isFinite(stamp)&&(knownMagazine??magazineNoise(magazineActionText(el)))){
+   const magazineAvatars=[...el.querySelectorAll('img[src]')].map(img=>img.getAttribute('src'));
+   if(magazineAvatars.length)return JSON.stringify(['exact-magazine-add',magazine.pathname.replace(/\/$/,''),text.replace(/\s*(?:たった今|昨日|\d+\s*(?:秒|分|時間|日|週|か月|ヶ月|月|年)前)$/u,''),magazineAvatars,stamp]);
+  }
  }
  if(articleComment&&article&&avatars.length&&leadName(text)){
   const date=el.querySelector('time[datetime],[datetime]')?.getAttribute('datetime')||clean(el.querySelector('time')?.textContent)||text.match(/(?:たった今|昨日|\d+\s*(?:秒|分|時間|日|週|か月|ヶ月|月|年)前|\d{1,2}月\d{1,2}日)$/u)?.[0];
@@ -316,7 +318,7 @@ function classifyRow(el,st,fingerprint){
  const lead=leadName(text);let hide=false,needsProfile=false,isMagazine=false;
  if(st.enabled&&st.ids.size&&lead){isMagazine=magazineNoise(magazineActionText(el));if(isMagazine){const id=leadId(el,lead,st);hide=Boolean(id&&st.ids.has(id));needsProfile=!id}}
  const profileCandidates=needsProfile?[...new Set(creatorLinks(el).filter(link=>!link.txt&&link.node.querySelector('img')&&startsText(el,link.node)&&st.ids.has(link.id)).map(link=>link.id))]:[];
- classificationCache.set(el,{text,markup,href,nativeId,fingerprint,hide,needsProfile,isMagazine,profileCandidates,duplicateKey:st.enabled&&!hide?duplicateKey(el,text):''});return hide;
+ classificationCache.set(el,{text,markup,href,nativeId,fingerprint,hide,needsProfile,isMagazine,profileCandidates,duplicateKey:st.enabled&&!hide?duplicateKey(el,text,st.ids.size&&lead?isMagazine:undefined):''});return hide;
 }
 function viewportAnchor(surface,list,includeUnclassified=false){
  if(!surface?.isConnected||continuationAttempt)return null;
