@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.87
-// @description  極薄・中型サムネイル単独版。#・記事のスキ・マガジンを複合指定。名前・プロフィール・無料本文の抜粋、手直し対応・画面点灯維持・連続貼付・通知カードに対応。
+// @version      2.9.88
+// @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
 // @run-at       document-idle
@@ -55,8 +55,8 @@ function syncThumbnailPanelAccess(){
  }
  return active;
 }
-if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.87')return;
-owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.87';
+if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.88')return;
+owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.88';
 function parseLiker(item,mediaUrl){
  const u=item?.user||{},urlname=String(u.urlname||'').trim(),id=String(u.key??u.id??urlname).trim();
  if(!id||!urlname)return null;
@@ -894,7 +894,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.87';
+const VERSION='2.9.88';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -3504,7 +3504,7 @@ async function importPreparedArchive(file,anchor){
     imageBaselineRecords:imageNodes(view).map(hit=>({id:String(hit.node.attrs?.id||''),src:String(hit.node.attrs?.src||''),link:String(hit.node.attrs?.link||'')}))});
    await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
   }else if(!previous.awaitingInsertion&&['complete','cards_building','images_ready'].includes(previous.stage)){
-   setStatus('画像は貼付済みです。カードを置く位置をタップして②通知カードを押してください');return;
+   setStatus('同じZIPの画像は貼付済みです。再送しません。カードを置く位置をタップして②通知カードを押してください');return;
   }
   preparedFiles=batch.files;
  }catch(error){setStatus(error.message,true);return}
@@ -4011,6 +4011,7 @@ function clearContinuousAssets(){
  continuousAssets.clear();
 }
 function warmContinuousAssets(row){
+ if(row?.preparedSha256)return; // Prepared PNG is authoritative; never prefetch replacement artwork.
  const run=row.contestNumber?contestStore()?.read():readRun();if(!run?.rows?.length||run.gallery126||stopRequested)return;
  const position=run.rows.findIndex(person=>norm(person.url)===norm(row.url));
  clearContinuousAssets();
@@ -6287,6 +6288,8 @@ function mount(){
  if(!thumbnailEditorAvailable())return;
  if(!document.body||document.getElementById(PANEL))return;
  const g=getPrefs(),p=document.createElement('div');p.id=PANEL;
+ let showLegacy=false;try{showLegacy=localStorage.getItem("mumei-thumbnail-legacy-panel")==="1"}catch{}
+ p.classList.toggle("zip-first",!showLegacy);
  p.innerHTML=`
  <style>
  #${PANEL}{position:fixed;right:4px;top:76px;z-index:2147483647;width:min(132px,calc(100vw - 8px));padding:3px;border:1px solid #365b70;border-radius:8px;background:#07131d;color:#edf8ff;box-shadow:0 6px 16px #0008;font:7.2px/1.18 system-ui;max-height:34vh}
@@ -6300,6 +6303,11 @@ function mount(){
  #${PANEL} .dragbar{position:absolute;left:0;right:0;top:-15px;height:15px;border:1px solid #365b70;border-bottom:0;border-radius:7px 7px 0 0;background:#0a2938;color:#c9f4ff;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:6.4px;letter-spacing:.05em;touch-action:none;user-select:none;cursor:grab;z-index:2}\n #${PANEL} .head{display:grid;grid-template-columns:1fr 20px 20px;gap:1px;align-items:center;touch-action:none;user-select:none}
  #${PANEL} .title{font-weight:950;font-size:7.6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:grab}
  #${PANEL} .body{max-height:calc(34vh - 23px);overflow:auto;padding-right:1px}
+ #${PANEL}.zip-first [data-legacy-label],#${PANEL}.zip-first [data-sources],#${PANEL}.zip-first .amount,#${PANEL}.zip-first .choices,#${PANEL}.zip-first [data-article-selection],#${PANEL}.zip-first [data-amount-hint],#${PANEL}.zip-first [data-presentation-hint],#${PANEL}.zip-first [data-a="images"],#${PANEL}.zip-first [data-a="magazine-articles"],#${PANEL}.zip-first [data-a="magazine-cards-only"],#${PANEL}.zip-first details[data-like300]{display:none!important}
+ #${PANEL}.zip-first .image-phase{grid-template-columns:1fr}
+ #${PANEL}.zip-first [data-a="prepared-zip"]{width:100%;min-height:30px;font-size:10px;background:#0b6176;border-color:#64d8ef}
+ #${PANEL}.zip-first [data-a="cards"],#${PANEL}.zip-first [data-a="delete"],#${PANEL}.zip-first [data-a="resume"],#${PANEL}.zip-first [data-a="pause"],#${PANEL}.zip-first [data-a="stop"]{min-height:26px;font-size:8px}
+ #${PANEL} [data-ui="legacy"]{width:100%;margin-top:2px}
  #${PANEL} label{display:block;margin-top:2px;font-size:6.4px;color:#b9d8e8}
  #${PANEL} textarea{width:100%;height:34px;resize:vertical;margin-top:1px;padding:2px;border:1px solid #35576b;border-radius:5px;background:#0b1d28;color:#fff;font:6.7px/1.15 system-ui}
  #${PANEL} input,#${PANEL} select{width:100%;height:22px;padding:1px 2px;border:1px solid #35576b;border-radius:5px;background:#0b1d28;color:#fff;font-size:7px}
@@ -6322,15 +6330,17 @@ function mount(){
  </style>
  <div class="head"><div class="title">極薄サム v${VERSION}</div><button data-ui="collapse">－</button><button data-ui="tiny">×</button></div>
  <div class="body">
-  <label>#・記事のスキ・マガジン（複合可／上から優先）</label>
+  <input type="file" data-prepared-file accept=".zip,application/zip" hidden><button type="button" data-a="prepared-zip">ZIPを貼る／続き</button>
+  <div class="hint" data-zip-guide>本文の位置を選択 → ZIPを選択。中断後は同じZIPを選択。</div>
+  <button type="button" data-ui="legacy" aria-expanded="${showLegacy}">${showLegacy?'従来の抽出・生成を閉じる':'＋ 従来の抽出・生成'}</button>
+  <label data-legacy-label>#・記事のスキ・マガジン（複合可／上から優先）</label>
   <textarea data-sources placeholder="記事URL&#10;マガジンURL&#10;#タグ">${escAttr(g.sources||'')}</textarea>
   <div class="amount"><select data-mode><option value="number">件数</option><option value="all">全数</option></select><input data-count type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" value="${Number(g.count??200)}"></div>
   <div class="choices"><button data-choice="oldest">最古の記事</button><button data-choice="fixed">固定→最新</button><button data-choice="latest">最新</button><button data-choice="pinned">固定のみ</button></div>
   <button type="button" data-article-selection="listed" aria-pressed="false" hidden>掲載記事そのまま</button>
   <div class="hint" data-amount-hint>指定件数＋最後に「実績の算数」1件（件数外）</div>
 
-  <input type="file" data-prepared-file accept=".zip,application/zip" hidden><button type="button" data-a="prepared-zip">作成済みZIPを貼る</button>
-  <div class="phase"><button data-a="images">① 画像を貼る</button><button data-a="cards">② 通知カード</button></div><button data-a="magazine-articles" hidden>マガジンの掲載記事を貼る</button><div class="tools"><button type="button" data-a="delete" style="grid-column:1/-1">通知カードだけ削除（画像は残す）</button></div>
+  <div class="phase image-phase"><button data-a="images">① 画像を貼る</button><button data-a="cards">② 通知カード</button></div><button data-a="magazine-articles" hidden>マガジンの掲載記事を貼る</button><div class="tools"><button type="button" data-a="delete" style="grid-column:1/-1">通知カードだけ削除（画像は残す）</button></div>
   <button type="button" data-a="magazine-cards-only" hidden>カードだけ貼る（極薄なし・1人1件）</button>
   <div class="phase"><button data-a="resume">再開</button><button type="button" data-a="pause">一時停止</button></div>
 
@@ -6341,7 +6351,7 @@ function mount(){
   </details>
   <div class="tools"><button type="button" data-a="stop">停止</button></div>
   <details data-maintenance><summary>＋ 全削除</summary><div class="tools"><button data-a="reset" style="grid-column:1/-1">今回分を全削除</button><button type="button" data-a="reset-records" style="grid-column:1/-1">貼り付け記録だけ初期化</button></div></details>
-  <div id="${STATUS}">①画像一覧は自動。②は本文で置く場所をタップしてから押す。</div>
+  <div id="${STATUS}">本文の位置を選択し、ZIPを貼る。通知カード・削除は別操作。</div>
  </div>`;
  document.getElementById(PANEL+'-mini')?.remove();
  const mini=document.createElement('button');mini.id=PANEL+'-mini';mini.type='button';mini.textContent='極薄';mini.title='極薄サムを開く（再開）';mini.setAttribute('aria-label',mini.title);
@@ -6349,6 +6359,13 @@ function mount(){
  document.body.append(p,mini);
  bindPanelInputEvents(p);
  contentApi?.mount?.(p);
+ const legacyToggle=p.querySelector('[data-ui="legacy"]');
+ legacyToggle.addEventListener("click",event=>{
+  event.preventDefault();showLegacy=!showLegacy;p.classList.toggle("zip-first",!showLegacy);
+  legacyToggle.setAttribute("aria-expanded",String(showLegacy));
+  legacyToggle.textContent=showLegacy?"従来の抽出・生成を閉じる":"＋ 従来の抽出・生成";
+  try{localStorage.setItem("mumei-thumbnail-legacy-panel",showLegacy?"1":"0")}catch{}
+ });
 
  const choice=['oldest','fixed','latest','pinned'].includes(g.choice)?g.choice:'latest';
  p.querySelector('[data-choice="'+choice+'"]').classList.add('on');
@@ -6717,7 +6734,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.87';
+const VERSION='2.9.88';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
@@ -7394,6 +7411,7 @@ function clearContinuousAssets(){
  continuousAssets.clear();
 }
 function warmContinuousAssets(row){
+ if(row?.preparedSha256)return;
  const run=readRun();if(!run?.rows?.length||run.gallery126||stopRequested)return;
  const position=run.rows.findIndex(person=>norm(person.url)===norm(row.url));
  clearContinuousAssets();
