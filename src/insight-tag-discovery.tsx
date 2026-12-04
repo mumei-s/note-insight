@@ -12,7 +12,7 @@ const fmt = new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",month:"numeri
 const format = (value?: string) => value && Number.isFinite(Date.parse(value)) ? fmt.format(new Date(value)) : "";
 
 export function InsightTagDiscovery({showOwnerTools}:{showOwnerTools:boolean}) {
-  const [tag,setTag] = useState("#タイミー"), [count,setCount] = useState("50"), [busy,setBusy] = useState(false);
+  const [tag,setTag] = useState(""), [count,setCount] = useState("50"), [busy,setBusy] = useState(false);
   const [rows,setRows] = useState<Row[]>([]), [label,setLabel] = useState(""), [updated,setUpdated] = useState(""), [error,setError] = useState("");
   const [urls,setUrls] = useState("");
   const searchRef = useRef<AbortController|null>(null);
@@ -59,7 +59,7 @@ export function InsightTagDiscovery({showOwnerTools}:{showOwnerTools:boolean}) {
   return <section className="insight-tag-panel" aria-labelledby="insight-tag-title" style={{padding:"14px",margin:"0 0 14px",border:"1px solid #43645a",borderRadius:14}}>
     <h2 id="insight-tag-title">#タグから記事を探す</h2>
     <form className="miu-tools" onSubmit={search}>
-      <label>タグ <input value={tag} onChange={e=>setTag(e.target.value)} placeholder="#タイミー" required /></label>
+      <label>タグ <input value={tag} onChange={e=>setTag(e.target.value)} placeholder="タグを入力" required /></label>
       <label>件数 <input type="number" min={1} max={limit} value={count} onChange={e=>setCount(e.target.value)} style={{width:"5.5em"}} required /></label>
       <button type="submit" disabled={busy}>{busy?"取得中…":"新着を検索"}</button>
     </form>
