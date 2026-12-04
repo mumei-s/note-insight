@@ -37,7 +37,7 @@ async function fixture(t,{tab='likes',respond}={}){
   }});
   h.w.localStorage.setItem('token','a');h.w.history.replaceState({insightTab:tab},'',h.w.location.href);
   const exports={};vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
-    exports,require:name=>name==='react'?React:name==='react-dom'?{flushSync}:name==='react/jsx-runtime'?jsx:name.endsWith('.css')?{}:dependencies[name]||h.load('src/'+name.replace(/^\.\//,'')+'.ts'),
+    exports,require:name=>name==='react'?React:name==='react-dom'?{flushSync}:name==='react/jsx-runtime'?jsx:name.endsWith('.css')?{}:dependencies[name]||h.load('src/'+name.replace(/^\.\//,'')+(name==='./insight-tag-discovery'?'.tsx':'.ts')),
     window:h.w,document:h.w.document,localStorage:h.w.localStorage,location:h.w.location,fetch:()=>{throw new Error('Use the bounded request helper')},AbortController,URL,URLSearchParams,Date:Clock,setTimeout,clearTimeout,requestAnimationFrame:()=>{},console,
   });
   const C=exports.MemberInsightUnifiedV4;
