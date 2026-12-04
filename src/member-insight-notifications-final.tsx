@@ -519,6 +519,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     <header className="minf-head"><div><small>PRIVATE NOTIFICATION HISTORY</small><h2>本人通知</h2><p>保存済み通知を即表示。分類・日付・精度確認は1パネルにまとめています。</p></div><div className="minf-actions"><button ref={historyToggle} type="button" className="minf-history-toggle" aria-expanded={historyOpen} onClick={() => historyOpen ? closeHistory() : setHistoryOpen(true)}>{historyOpen ? "履歴を閉じる" : "履歴を開く"}</button><a className="minf-note" href="https://note.com/">🔔 note通知</a></div></header>
     <MemberInsightOutgoingComments noteId={selfId} revision={revision}/>
     {historyOpen && <>
+    {selfId==="ss_yr"?<OwnerMagazineArchive key={sessionToken} account={selfId} token={sessionToken}/>:null}
     <div className={`minf-quick ${readerClass}`} role="status">
       <div className="minf-quick-save"><span>最終保存</span><strong>{latest?date(latest):"確認中…"}</strong><i>{readerLabel}</i></div>
       <div className="minf-quick-progress"><b>読込 {readerStatus?Number(readerStatus.lastRunReadCount||0):0}</b><b>保存 {readerStatus?Number(readerStatus.lastRunSavedCount||0):0}</b></div>
@@ -580,4 +581,43 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     <button className="minf-history-toggle minf-history-end" type="button" onClick={closeHistory}>履歴を閉じる</button>
     </>}
   </section>
+}
+
+function OwnerMagazineArchive({account,token}:{account:string;token:string}){
+ const[open,setOpen]=useState(false),[months,setMonths]=useState<{month:string;total:number}[]>([]),[month,setMonth]=useState(""),[page,setPage]=useState(1),[rows,setRows]=useState<Row[]>([]),[total,setTotal]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState(""),[retry,setRetry]=useState(0);
+ useEffect(()=>{if(!open||account!=="ss_yr"||!token)return;
+  const c=new AbortController();setBusy(true);setError("");setRows([]);
+  const body=month?{action:"archive_page",month,page}:{action:"archive_months"};
+  const stillCurrent=()=>!c.signal.aborted&&localStorage.getItem(INSIGHT_TOKEN_KEY)===token;
+  void post(body,c.signal).then(x=>{
+   if(!stillCurrent())return;
+   if(x.noteId!=="ss_yr")throw Error("アーカイブのアカウントが一致しません。");
+   if(!month){setMonths(Array.isArray(x.months)?x.months:[]);return}
+   if(x.month!==month||x.page!==page||!Array.isArray(x.rows))throw Error("アーカイブのページを確認できません。");
+   setRows(repairActorRows(x.rows));setTotal(Number(x.total)||0);
+  }).catch(e=>{if(stillCurrent())setError(e instanceof Error?e.message:"圧縮履歴を取得できませんでした。")}).finally(()=>{if(stillCurrent())setBusy(false)});
+  return()=>c.abort();
+ },[account,token,open,month,page,retry]);
+ if(account!=="ss_yr"||!token)return null;
+ const max=Math.max(1,Math.ceil(total/PAGE));
+ const onSaved=(r:Row)=>setRows(old=>old.map(x=>String(x.id)===String(r.id)?{...x,...r}:x));
+ const paging=()=>month&&total>0?<nav className="minf-pager" aria-label="圧縮履歴のページ送り"><button type="button" disabled={busy||page<=1} onClick={()=>setPage(page-1)}>← 前</button><span>{page} / {max}ページ</span><button type="button" disabled={busy||page>=max} onClick={()=>setPage(page+1)}>次 →</button></nav>:null;
+ return <details className="minf-detail" onToggle={e=>setOpen(e.currentTarget.open)}>
+   <summary>月別の圧縮履歴 <span>マガジン記事追加のみ</span></summary>
+   {open&&<div className="minf-detail-body" aria-busy={busy}>
+    <label><span>開く月</span> <select aria-label="開く月" value={month} onChange={e=>{setMonth(e.target.value);setPage(1);setTotal(0);setRows([])}}><option value="">月を選択</option>{months.map((x)=><option key={x.month} value={x.month}>{x.month.replace("-","年")}月（{Number(x.total).toLocaleString("ja-JP")}件）</option>)}</select></label>
+    {busy?<p role="status">圧縮履歴を読み込み中…</p>:null}
+    {error?<p role="alert">{error} <button type="button" onClick={()=>setRetry(v=>v+1)}>再試行</button></p>:null}
+    {month&&!busy&&!error?<p role="status">{total.toLocaleString("ja-JP")}件の保存分</p>:null}
+    {paging()}
+    <div className="minf-list">{rows.map(r=>{const h=href(r),p=presentation(r),actorTop=creatorTop(r.actor_url,account);return <article key={String(r.id)} className="type-magazine_article_added">
+     <div className="minf-meta"><span>マガジン記事追加</span><time>{date(r.occurred_at||r.captured_at)}</time></div>
+     <div className="minf-who"><Avatar row={r} selfId={account}/><div>{actorTop?<a className="minf-actor" href={actorTop} target="_blank" rel="noreferrer">{actorName(r)}</a>:<span className="minf-actor static">{actorName(r)}</span>}</div></div>
+     <div className="minf-row-actions"><NotificationFavorite row={r} onSaved={onSaved} onError={setError}/><NotificationCompletion row={r} onSaved={onSaved} onError={setError}/></div>
+     {h?<a className="minf-main" href={h} target="_blank" rel="noreferrer"><strong>{p.title}</strong>{p.subject?<span>{p.subject}</span>:null}{p.detail?<small>{p.detail}</small>:null}</a>:<div className="minf-main static"><strong>{p.title}</strong>{p.subject?<span>{p.subject}</span>:null}{p.detail?<small>{p.detail}</small>:null}</div>}
+     {h&&targetLabel(r)?<a className="minf-target" href={h} target="_blank" rel="noreferrer">{targetLabel(r)}</a>:null}
+    </article>})}</div>
+    {paging()}
+   </div>}
+ </details>;
 }
