@@ -14,6 +14,7 @@ const support = (p) =>
   p === 'public/note-insight-notification-v3.user.js';
 
 const rules = [
+  ['tag-discovery', (p) => p === 'src/insight-tag-discovery.tsx' || /^supabase\/functions\/insight-tag-feed\//.test(p) || (p === 'src/member-insight-unified-v4.tsx' && files.includes('src/insight-tag-discovery.tsx'))],
   ['owner-note-actions', (p) => /^src\/owner-note-[a-z-]+\.(?:tsx?|css)$/.test(p) || /^public\/insight-owner-(?:(?:wake|device)-v1\.js|actions(?:-runtime-v2\.js|\.user\.js))$/.test(p) || /^supabase\/functions\/insight-owner-actions\//.test(p)],
   ['profile-card-paster', (p) => p === 'public/insight-likes-export.html' || /^public\/note-profile-card-(?:paster|likes300-fix)/.test(p) || /^supabase\/functions\/insight-likes-export\//.test(p)],
   ['data-lifecycle', (p) => p === 'src/insight-view-lifecycle.ts' || p === 'src/insight-member-db-fallback.ts'],

@@ -1,3 +1,4 @@
+import { InsightTagDiscovery } from "./insight-tag-discovery";
 import { OwnerNoteActions } from "./owner-note-actions";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -464,7 +465,7 @@ export function MemberInsightUnifiedV4({revision=0,onTabChange,active=true}:{rev
         {visited.has("commentRanking")?<div hidden={tab!=="commentRanking"}><CommentRanking key={sessionKey} revision={sceneRevision} active={active&&tab==="commentRanking"}/></div>:null}
         {visited.has("magazines")?<div hidden={tab!=="magazines"}><Magazines key={sessionKey} revision={sceneRevision} active={active&&tab==="magazines"}/></div>:null}
         {visited.has("dm")?<div hidden={tab!=="dm"}><MemberInsightDm revision={revision} active={active&&tab==="dm"}/></div>:null}
-        {visited.has("articles")?<div hidden={tab!=="articles"}><Articles key={sessionKey} data={data} dashboardData={dashboardData} active={active&&tab==="articles"} revision={sceneRevision}/></div>:null}
+        {visited.has("articles")?<div hidden={tab!=="articles"}><InsightTagDiscovery key={sessionKey+"-tag"} showOwnerTools={data.member.noteId.toLowerCase()==="ss_yr"}/><Articles key={sessionKey} data={data} dashboardData={dashboardData} active={active&&tab==="articles"} revision={sceneRevision}/></div>:null}
         {active&&tab==="comments"?<Comments revision={revision}/>:null}
         {active&&tab==="favorites"?<Favorites revision={revision}/>:null}
         {active&&tab==="social"?<Social revision={revision}/>:null}
