@@ -60,7 +60,22 @@ function filterDisplay(rows:any[],kind:string,noteId:string){const decorated=row
 const completionKey=(r:any)=>/^notice:\d+$/.test(String(r.meta?.event_identity||""))?String(r.meta.event_identity):`row:${r.id}`;
 const scopedIds=(m:any)=>m.scope===m.id?[m.id]:[m.scope,m.id];
 async function notificationRow(m:any,id:unknown){if(!/^\d+$/.test(String(id)))throw new Error("INVALID_NOTIFICATION");const{data,error}=await db.from("insight_notifications").select("*").in("member_id",scopedIds(m)).eq("id",String(id)).maybeSingle();if(error)throw error;if(!data)throw new Error("NOTIFICATION_NOT_FOUND");return data}
-async function notificationCompletion(m:any,b:any){const row=await notificationRow(m,b.id);if(typeof b.completed!=="boolean")throw new Error("INVALID_COMPLETION");const key={member_id:m.scope,creator_urlname:m.noteId,item_type:"notification",item_key:completionKey(row)};const result=b.completed?await db.from("insight_manual_completions").upsert({...key,completed_at:new Date().toISOString()},{onConflict:"member_id,creator_urlname,item_type,item_key"}):await db.from("insight_manual_completions").delete().match(key);if(result.error)throw result.error;return{ok:true,completed:b.completed}}
+const isArchiveOwner=(m:any)=>m.noteId==="ss_yr"&&m.scope==="owner";
+function validArchiveMonth(month:unknown):month is string{return typeof month==="string"&&/^\d{4}-(0[1-9]|1[0-2])$/.test(month)}
+function validArchivedRow(r:any){return r?.member_id==="owner"&&r.notification_type==="magazine_article_added"}
+async function notificationActionRow(m:any,b:any){
+ if(b.archive===undefined)return notificationRow(m,b.id);
+ if(!isArchiveOwner(m))throw new Error("ARCHIVE_FORBIDDEN");
+ const {month,page}=b.archive??{};
+ if(!validArchiveMonth(month)||!Number.isSafeInteger(page)||page<1||page>1000000||!/^\d+$/.test(String(b.id)))throw new Error("ARCHIVE_PAGE_INVALID");
+ const result=await db.rpc("insight_magazine_archive_page",{p_month:month+"-01",p_page:page});
+ if(result.error)throw result.error;
+ if(!Array.isArray(result.data)||result.data.length>100||result.data.some((r:any)=>!validArchivedRow(r)))throw new Error("ARCHIVE_PAGE_INVALID");
+ const matches=result.data.filter((r:any)=>String(r.id)===String(b.id));
+ if(matches.length!==1)throw new Error("NOTIFICATION_NOT_FOUND");
+ return matches[0];
+}
+async function notificationCompletion(m:any,b:any){const row=await notificationActionRow(m,b);if(typeof b.completed!=="boolean")throw new Error("INVALID_COMPLETION");const key={member_id:m.scope,creator_urlname:m.noteId,item_type:"notification",item_key:completionKey(row)};const result=b.completed?await db.from("insight_manual_completions").upsert({...key,completed_at:new Date().toISOString()},{onConflict:"member_id,creator_urlname,item_type,item_key"}):await db.from("insight_manual_completions").delete().match(key);if(result.error)throw result.error;return{ok:true,completed:b.completed}}
 async function completionKeys(m:any,rows:any[]){
  const requested=[...new Set(rows.map(completionKey))],keys=new Set<string>();
  // Recent contains at most 300 rows. Never page through unrelated completion history.
@@ -99,7 +114,7 @@ async function recentFavoriteRows(m:any,rows:any[]){
 }
 function decorateHandling(rows:any[],m:any,completed:Set<string>,favorites:any[]){const byId=new Map<string,string>();for(const f of favorites){const c=favoriteCreator(f);byId.set(c?.id||String(f.creator_key).toLowerCase(),String(f.creator_key))}return rows.map(r=>{const row=decorate(r,m.noteId),creator=favoriteCreator(row);return{...row,confirmed:completed.has(completionKey(r)),favorite:!!creator&&byId.has(creator.id),favorite_creator_key:creator?(byId.get(creator.id)||creator.id):null}})}
 async function notificationFavorite(m:any,b:any){
- const row=decorate(await notificationRow(m,b.id),m.noteId),creator=favoriteCreator(row);if(!creator)throw new Error("CREATOR_NOT_FOUND");if(typeof b.favorite!=="boolean")throw new Error("INVALID_FAVORITE");
+ const row=decorate(await notificationActionRow(m,b),m.noteId),creator=favoriteCreator(row);if(!creator)throw new Error("CREATOR_NOT_FOUND");if(typeof b.favorite!=="boolean")throw new Error("INVALID_FAVORITE");
  const existing=await favoriteRows(m),matched=existing.filter((r:any)=>favoriteCreator(r)?.id===creator.id||String(r.creator_key).toLowerCase()===creator.id),creatorKey=String(matched[0]?.creator_key||creator.id);
  if(b.favorite){const{error}=await db.from("insight_favorite_creators").upsert({member_id:m.scope,creator_key:creatorKey,actor_name:row.actor_name||creator.id,actor_url:creator.url,actor_image_url:row.actor_image_url||null},{onConflict:"member_id,creator_key"});if(error)throw error}
  else{const{error}=await db.from("insight_favorite_creators").delete().eq("member_id",m.scope).in("creator_key",matched.length?matched.map((r:any)=>r.creator_key):[creatorKey]);if(error)throw error}
@@ -180,18 +195,18 @@ async function notificationComment(m:any,b:any){
 }
 
 async function ownerMagazineArchive(m:any,b:any){
- if(m.noteId!=="ss_yr"||m.scope!=="owner")return out({ok:false,error:"ARCHIVE_FORBIDDEN"},403);
+ if(!isArchiveOwner(m))return out({ok:false,error:"ARCHIVE_FORBIDDEN"},403);
  const {data:months,error}=await db.rpc("insight_magazine_archive_months");
  if(error)throw error;
  if(b.action==="archive_months")return out({ok:true,noteId:m.noteId,months:months||[]});
- const month=typeof b.month==="string"&&/^\d{4}-(0[1-9]|1[0-2])$/.test(b.month)?b.month:"";
+ const month=validArchiveMonth(b.month)?b.month:"";
  const metadata=(months||[]).find((x:any)=>x.month===month);
  if(!metadata)return out({ok:false,error:"ARCHIVE_MONTH_NOT_FOUND"},404);
  const size=100,total=Number(metadata.total),page=Number(b.page??1);
  if(!Number.isSafeInteger(page)||page<1||page>Math.ceil(total/size))return out({ok:false,error:"ARCHIVE_PAGE_INVALID"},400);
  const result=await db.rpc("insight_magazine_archive_page",{p_month:month+"-01",p_page:page});
  if(result.error)throw result.error;
- if(!Array.isArray(result.data)||result.data.length!==Math.min(size,total-(page-1)*size)||result.data.some((r:any)=>r.member_id!=="owner"||r.notification_type!=="magazine_article_added"))throw new Error("ARCHIVE_PAGE_INVALID");
+ if(!Array.isArray(result.data)||result.data.length!==Math.min(size,total-(page-1)*size)||result.data.some((r:any)=>!validArchivedRow(r)))throw new Error("ARCHIVE_PAGE_INVALID");
  const [completed,favorites]=await Promise.all([completionKeys(m,result.data),recentFavoriteRows(m,result.data)]);
  return out({ok:true,noteId:m.noteId,month,page,total,rows:decorateHandling(result.data,m,completed,favorites).map(notificationListRow)});
 }
@@ -212,4 +227,4 @@ Deno.serve(async req=>{if(req.method==="OPTIONS")return new Response("ok",{heade
  if(b.action==="archive_months"||b.action==="archive_page")return await ownerMagazineArchive(m,b);
  if(b.action==="recent")return out(await recentRows(m,b));
  return out(await feedPage(m,b));
- }catch(e){const msg=e instanceof Error?e.message:String(e);console.error(msg);return out({ok:false,error:msg},/LOGIN|SESSION|INACTIVE/.test(msg)?401:500)}});
+ }catch(e){const msg=e instanceof Error?e.message:String(e);console.error(msg);return out({ok:false,error:msg},/LOGIN|SESSION|INACTIVE/.test(msg)?401:msg==="ARCHIVE_FORBIDDEN"?403:msg==="ARCHIVE_PAGE_INVALID"?400:msg==="NOTIFICATION_NOT_FOUND"?404:500)}});
