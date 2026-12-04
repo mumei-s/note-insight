@@ -100,7 +100,15 @@
       }
     }
     function refreshAfter(request,result) {
-      if (['add','remove','magazine-batch'].includes(request.action)) enqueue({action:'magazines',article:request.article},true);
+      if (['add','remove','magazine-batch'].includes(request.action)) {
+        const proved = request.action === 'magazine-batch'
+          ? request.changes.length > 0 && request.changes.every(want => result?.changes?.some(row =>
+              row.magazine === want.magazine && row.added === want.added && row.verified === true))
+          : result?.verified === true && !result.pending && result.added === (request.action === 'add');
+        // finish has committed the verified selection and its article snapshot.
+        // Only an uncertain change needs the expensive full membership reread.
+        if (!proved) enqueue({action:'magazines',article:request.article},true);
+      }
       else if (result?.pending || result?.verified === false || typeof result?.already !== 'boolean' && result?.verified !== true) {
         if (request.article) enqueue({action:'status',articles:[request.article],fields:['liked']},true);
         else if (request.creator) enqueue({action:'status',creator:request.creator},true);

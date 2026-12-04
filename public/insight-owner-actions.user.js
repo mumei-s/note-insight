@@ -11,7 +11,7 @@
 // @require      https://mumei-s.github.io/note-insight/insight-owner-handoff-v1.js?v=140
 // @require      https://mumei-s.github.io/note-insight/insight-owner-session-v1.js?v=120
 // @require      https://mumei-s.github.io/note-insight/insight-owner-wake-v1.js?v=101
-// @require      https://mumei-s.github.io/note-insight/insight-owner-device-v1.js?v=104
+// @require      https://mumei-s.github.io/note-insight/insight-owner-device-v1.js?v=105
 // @require      https://mumei-s.github.io/note-insight/insight-owner-actions-runtime-v2.js?v=154
 // @noframes
 // @connect      note.com
