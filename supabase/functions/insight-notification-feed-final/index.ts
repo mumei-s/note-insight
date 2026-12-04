@@ -1,7 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.112.4";
 const U=Deno.env.get("SUPABASE_URL")!,K=Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const db=createClient(U,K,{auth:{persistSession:false}}),ORIGIN="https://mumei-s.github.io";
-const H={"Access-Control-Allow-Origin":ORIGIN,"Access-Control-Allow-Headers":"content-type,x-insight-token","Access-Control-Allow-Methods":"POST,OPTIONS","Content-Type":"application/json; charset=utf-8","Vary":"Origin"};
+const H={"Access-Control-Allow-Origin":ORIGIN,"Access-Control-Allow-Headers":"content-type,x-insight-token","Access-Control-Allow-Methods":"POST,OPTIONS","Content-Type":"application/json; charset=utf-8","Vary":"Origin","Cache-Control":"no-store"};
 const out=(x:unknown,s=200)=>new Response(JSON.stringify(x),{status:s,headers:H});
 async function sha(v:string){const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(v));return[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("")}
 async function auth(req:Request){const raw=req.headers.get("X-Insight-Token")||"";if(!raw)throw new Error("INSIGHT_LOGIN_REQUIRED");const{data:s,error:sessionError}=await db.from("insight_member_sessions").select("id,application_id,expires_at,revoked_at").eq("token_hash",await sha(raw)).maybeSingle();if(sessionError)throw new Error("AUTH_CHECK_UNAVAILABLE");if(!s||s.revoked_at||Date.parse(s.expires_at)<=Date.now())throw new Error("INSIGHT_SESSION_INVALID");const{data:a,error:accountError}=await db.from("insight_access_applications").select("id,note_id,status").eq("id",s.application_id).maybeSingle();if(accountError)throw new Error("AUTH_CHECK_UNAVAILABLE");if(!a||a.status!=="active")throw new Error("INSIGHT_MEMBER_INACTIVE");const noteId=String(a.note_id||"").toLowerCase();return{id:String(a.id),scope:noteId==="ss_yr"?"owner":String(a.id),noteId}}
@@ -179,6 +179,22 @@ async function notificationComment(m:any,b:any){
  throw new Error("COMMENT_SAVE_CONFLICT");
 }
 
+async function ownerMagazineArchive(m:any,b:any){
+ if(m.noteId!=="ss_yr"||m.scope!=="owner")return out({ok:false,error:"ARCHIVE_FORBIDDEN"},403);
+ const {data:months,error}=await db.rpc("insight_magazine_archive_months");
+ if(error)throw error;
+ if(b.action==="archive_months")return out({ok:true,noteId:m.noteId,months:months||[]});
+ const month=typeof b.month==="string"&&/^\d{4}-(0[1-9]|1[0-2])$/.test(b.month)?b.month:"";
+ const metadata=(months||[]).find((x:any)=>x.month===month);
+ if(!metadata)return out({ok:false,error:"ARCHIVE_MONTH_NOT_FOUND"},404);
+ const size=100,total=Number(metadata.total),page=Number(b.page??1);
+ if(!Number.isSafeInteger(page)||page<1||page>Math.ceil(total/size))return out({ok:false,error:"ARCHIVE_PAGE_INVALID"},400);
+ const result=await db.rpc("insight_magazine_archive_page",{p_month:month+"-01",p_page:page});
+ if(result.error)throw result.error;
+ if(!Array.isArray(result.data)||result.data.length!==Math.min(size,total-(page-1)*size)||result.data.some((r:any)=>r.member_id!=="owner"||r.notification_type!=="magazine_article_added"))throw new Error("ARCHIVE_PAGE_INVALID");
+ const [completed,favorites]=await Promise.all([completionKeys(m,result.data),recentFavoriteRows(m,result.data)]);
+ return out({ok:true,noteId:m.noteId,month,page,total,rows:decorateHandling(result.data,m,completed,favorites).map(notificationListRow)});
+}
 async function recentRows(m:any,b:any){
  const ids=m.scope===m.id?[m.id]:[m.scope,m.id],since=typeof b.since==="string"&&Number.isFinite(Date.parse(b.since))?new Date(b.since).toISOString():"";
  const{data,error}=await db.rpc("insight_notification_recent_rows",{p_member_ids:ids,p_since:since});if(error)throw error;
@@ -193,6 +209,7 @@ Deno.serve(async req=>{if(req.method==="OPTIONS")return new Response("ok",{heade
  if(b.action==="completion")return out(await notificationCompletion(m,b));
  if(b.action==="favorite_toggle")return out(await notificationFavorite(m,b));
  if(b.action==="comment_detail")return out(await notificationComment(m,b));
+ if(b.action==="archive_months"||b.action==="archive_page")return await ownerMagazineArchive(m,b);
  if(b.action==="recent")return out(await recentRows(m,b));
  return out(await feedPage(m,b));
  }catch(e){const msg=e instanceof Error?e.message:String(e);console.error(msg);return out({ok:false,error:msg},/LOGIN|SESSION|INACTIVE/.test(msg)?401:500)}});
