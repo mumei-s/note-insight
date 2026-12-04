@@ -62,7 +62,7 @@ function sectionForCategory(id:string):typeof CATEGORY_SECTIONS[number]{
 }
 const ICON_FALLBACK:Record<string,string>={like:"♥",comment_like:"♡",comment:"💬",reply_self:"↩",reply_other:"↩",reply:"↩",follow:"＋",creator_article_posted:"📝",store_started:"🛍",magazine_follow:"📚",my_article_magazine_added:"📚",magazine_article_added:"📚",magazine_join:"📚",membership_board:"📌",membership_board_reply:"↩",membership_reaction_self:"♥",membership_reaction_joined:"♥",membership_reaction:"♥",membership_started:"🚀",membership_plan:"＋",membership_join:"👤",question_box_started:"？",purchase:"🛒",tip:"🎁",buzz:"🔥",rating:"🏆",points:"P",quote:"↗",image_used:"🖼",other:"🔔"};
 
-async function post(body:Record<string,unknown>,signal?:AbortSignal){const token=localStorage.getItem(INSIGHT_TOKEN_KEY)||"";if(!token)throw new Error("INSIGHT_LOGIN_REQUIRED");const c=new AbortController(),timer=window.setTimeout(()=>c.abort(),45000);const abort=()=>c.abort();signal?.addEventListener("abort",abort,{once:true});try{const r=await fetchInsightResource(FEED,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify(body),cache:"no-store",signal:c.signal},45_000);const p=await r.json().catch(()=>{throw Object.assign(new Error("通知の応答内容を確認できませんでした"),{status:r.status})});if(localStorage.getItem(INSIGHT_TOKEN_KEY)!==token)throw new Error("INSIGHT_ACCOUNT_CHANGED");if(r.status===402)throw new Error("INSIGHT保存先がSupabaseの利用制限中です（HTTP 402）");if(!r.ok||p?.ok!==true)throw Object.assign(new Error(p?.error||"INSIGHT_API_ERROR"),{status:r.status});if((!body.action||body.action==="recent")&&(!Array.isArray(p.rows)||!p.noteId||(!body.action&&(!Number.isFinite(Number(p.total))||Number(p.total)<0))))throw new Error("通知一覧の応答が不完全です");return p}finally{window.clearTimeout(timer);signal?.removeEventListener("abort",abort)}}
+async function post(body:Record<string,unknown>,signal?:AbortSignal,expectedToken?:string){const token=localStorage.getItem(INSIGHT_TOKEN_KEY)||"";if(!token)throw new Error("INSIGHT_LOGIN_REQUIRED");if(expectedToken!==undefined&&token!==expectedToken)throw new Error("INSIGHT_ACCOUNT_CHANGED");const c=new AbortController(),timer=window.setTimeout(()=>c.abort(),45000);const abort=()=>c.abort();signal?.addEventListener("abort",abort,{once:true});try{const r=await fetchInsightResource(FEED,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify(body),cache:"no-store",signal:c.signal},45_000);const p=await r.json().catch(()=>{throw Object.assign(new Error("通知の応答内容を確認できませんでした"),{status:r.status})});if(localStorage.getItem(INSIGHT_TOKEN_KEY)!==token)throw new Error("INSIGHT_ACCOUNT_CHANGED");if(r.status===402)throw new Error("INSIGHT保存先がSupabaseの利用制限中です（HTTP 402）");if(!r.ok||p?.ok!==true)throw Object.assign(new Error(p?.error||"INSIGHT_API_ERROR"),{status:r.status});if((!body.action||body.action==="recent")&&(!Array.isArray(p.rows)||!p.noteId||(!body.action&&(!Number.isFinite(Number(p.total))||Number(p.total)<0))))throw new Error("通知一覧の応答が不完全です");return p}finally{window.clearTimeout(timer);signal?.removeEventListener("abort",abort)}}
 const notificationDateFormat=new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",year:"numeric",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
 const date=(v:any)=>{if(!v)return"—";const d=new Date(String(v));return Number.isNaN(d.getTime())?"—":notificationDateFormat.format(d)};
 const dayLabel=(v:string)=>{if(!/^\d{4}-\d{2}-\d{2}$/.test(v))return"全期間";const[y,m,d]=v.split("-").map(Number);return`${y}/${m}/${d}`};
@@ -162,20 +162,22 @@ export function NotificationFormatAlerts({ownerSession=false}:{ownerSession?:boo
 }
 
 
+type ArchiveActionPage={month:string;page:number};
+type ArchiveActionContext={pageRef:ArchiveActionPage;token:string};
 type SavePhase="pending"|"saved"|"rollback";
-function NotificationCompletion({row,onSaved,onError=()=>{}}:{row:Row;onSaved:(row:Row,phase?:SavePhase)=>void;onError?:(message:string)=>void}){
+function NotificationCompletion({row,archive,onSaved,onError=()=>{}}:{row:Row;archive?:ArchiveActionContext;onSaved:(row:Row,phase?:SavePhase)=>void;onError?:(message:string)=>void}){
  const[busy,setBusy]=useState(false),[failure,setFailure]=useState("");
  function toggle(){const token=localStorage.getItem(INSIGHT_TOKEN_KEY),key=`${token}|notification|${row.id}`,before=Boolean(pendingCompletion(key)??row.confirmed),completed=!before;flushSync(()=>{setBusy(true);setFailure("");onSaved({id:row.id,confirmed:completed},"pending")});queueCompletion(key,Boolean(row.confirmed),completed,
-  value=>post({action:"completion",id:row.id,completed:value}),
+  value=>post({action:"completion",id:row.id,completed:value,...(archive?{archive:archive.pageRef}:{})},undefined,archive?.token),
   ()=>localStorage.getItem(INSIGHT_TOKEN_KEY)===token,
   (value,failed)=>{onSaved({id:row.id,confirmed:value},"saved");setBusy(false);if(failed){const message="保存できなかったため、未保存の変更を元に戻しました。";setFailure(message);onError(message)}});}
 
  return <div className="minf-completion"><button className={busy?"is-saving is-flashing":""} aria-pressed={Boolean(row.confirmed)} aria-busy={busy} aria-label={row.confirmed?"未対応に戻す":"対応済みにする"} title={row.confirmed?"未対応に戻す":"対応済みにする"} onClick={()=>toggle()}>{row.confirmed?"✓ 対応済み":"対応済み"}</button>{failure?<small role="alert">{failure}</small>:null}</div>
 }
-function NotificationFavorite({row,onSaved,onError}:{row:Row;onSaved:(row:Row,phase?:SavePhase)=>void;onError:(message:string)=>void}){
+function NotificationFavorite({row,archive,onSaved,onError}:{row:Row;archive?:ArchiveActionContext;onSaved:(row:Row,phase?:SavePhase)=>void;onError:(message:string)=>void}){
  const[busy,setBusy]=useState(false);
  if(!noteId(row.actor_url))return null;
- async function toggle(){if(busy||row.favorite_pending)return;const token=localStorage.getItem(INSIGHT_TOKEN_KEY),before=Boolean(row.favorite),favorite=!before;setBusy(true);onSaved({id:row.id,favorite},"pending");try{const x=await post({action:"favorite_toggle",id:row.id,favorite});if(localStorage.getItem(INSIGHT_TOKEN_KEY)===token){onSaved({id:row.id,favorite:x.favorite,favorite_creator_key:x.creatorKey},"saved");window.dispatchEvent(new Event("mumei-insight-favorites-changed"))}}catch{if(localStorage.getItem(INSIGHT_TOKEN_KEY)===token){onSaved({id:row.id,favorite:before},"rollback");onError("お気に入りを保存できなかったため元に戻しました。")}}finally{setBusy(false)}}
+ async function toggle(){if(busy||row.favorite_pending)return;const token=localStorage.getItem(INSIGHT_TOKEN_KEY),before=Boolean(row.favorite),favorite=!before;setBusy(true);onSaved({id:row.id,favorite},"pending");try{const x=await post({action:"favorite_toggle",id:row.id,favorite,...(archive?{archive:archive.pageRef}:{})},undefined,archive?.token);if(localStorage.getItem(INSIGHT_TOKEN_KEY)===token){onSaved({id:row.id,favorite:x.favorite,favorite_creator_key:x.creatorKey},"saved");window.dispatchEvent(new Event("mumei-insight-favorites-changed"))}}catch{if(localStorage.getItem(INSIGHT_TOKEN_KEY)===token){onSaved({id:row.id,favorite:before},"rollback");onError("お気に入りを保存できなかったため元に戻しました。")}}finally{setBusy(false)}}
  return <button className={`minf-star ${row.favorite?"active":""} ${busy?"is-flashing":""}`} aria-pressed={Boolean(row.favorite)} aria-label={row.favorite?"お気に入り解除":"お気に入り登録"} aria-busy={busy||Boolean(row.favorite_pending)} disabled={busy||Boolean(row.favorite_pending)} onClick={()=>void toggle()}>{row.favorite?"★":"☆"}</button>
 }
 function commentConversation(value:any,articleKey:string,commentKey:string){
@@ -584,23 +586,31 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
 }
 
 function OwnerMagazineArchive({account,token}:{account:string;token:string}){
- const[open,setOpen]=useState(false),[months,setMonths]=useState<{month:string;total:number}[]>([]),[month,setMonth]=useState(""),[page,setPage]=useState(1),[rows,setRows]=useState<Row[]>([]),[total,setTotal]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState(""),[retry,setRetry]=useState(0);
+ const[open,setOpen]=useState(false),[months,setMonths]=useState<{month:string;total:number}[]>([]),[month,setMonth]=useState(""),[page,setPage]=useState(1),[rows,setRows]=useState<Row[]>([]),[total,setTotal]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState(""),[retry,setRetry]=useState(0),[actionError,setActionError]=useState(""),[loaded,setLoaded]=useState<ArchiveActionPage|null>(null);
  useEffect(()=>{if(!open||account!=="ss_yr"||!token)return;
-  const c=new AbortController();setBusy(true);setError("");setRows([]);
+  const c=new AbortController();setBusy(true);setError("");setActionError("");setRows([]);
   const body=month?{action:"archive_page",month,page}:{action:"archive_months"};
   const stillCurrent=()=>!c.signal.aborted&&localStorage.getItem(INSIGHT_TOKEN_KEY)===token;
-  void post(body,c.signal).then(x=>{
+  void post(body,c.signal,token).then(x=>{
    if(!stillCurrent())return;
    if(x.noteId!=="ss_yr")throw Error("アーカイブのアカウントが一致しません。");
    if(!month){setMonths(Array.isArray(x.months)?x.months:[]);return}
    if(x.month!==month||x.page!==page||!Array.isArray(x.rows))throw Error("アーカイブのページを確認できません。");
-   setRows(repairActorRows(x.rows));setTotal(Number(x.total)||0);
+   setLoaded({month,page});setRows(repairActorRows(x.rows));setTotal(Number(x.total)||0);
   }).catch(e=>{if(stillCurrent())setError(e instanceof Error?e.message:"圧縮履歴を取得できませんでした。")}).finally(()=>{if(stillCurrent())setBusy(false)});
   return()=>c.abort();
  },[account,token,open,month,page,retry]);
  if(account!=="ss_yr"||!token)return null;
  const max=Math.max(1,Math.ceil(total/PAGE));
- const onSaved=(r:Row)=>setRows(old=>old.map(x=>String(x.id)===String(r.id)?{...x,...r}:x));
+ const onSaved=(r:Row,phase?:SavePhase)=>{
+  setRows(old=>{
+   const source=old.find(x=>String(x.id)===String(r.id));
+   const creator=source&&"favorite" in r?noteId(source.actor_url):"";
+   return old.map(x=>x===source?{...x,...r}:creator&&noteId(x.actor_url)===creator
+    ?{...x,favorite:r.favorite,...("favorite_creator_key" in r?{favorite_creator_key:r.favorite_creator_key}:{})}:x);
+  });
+  if(phase==="pending")setActionError("");
+ };
  const paging=()=>month&&total>0?<nav className="minf-pager" aria-label="圧縮履歴のページ送り"><button type="button" disabled={busy||page<=1} onClick={()=>setPage(page-1)}>← 前</button><span>{page} / {max}ページ</span><button type="button" disabled={busy||page>=max} onClick={()=>setPage(page+1)}>次 →</button></nav>:null;
  return <details className="minf-detail" onToggle={e=>setOpen(e.currentTarget.open)}>
    <summary>月別の圧縮履歴 <span>マガジン記事追加のみ</span></summary>
@@ -608,15 +618,16 @@ function OwnerMagazineArchive({account,token}:{account:string;token:string}){
     <label><span>開く月</span> <select aria-label="開く月" value={month} onChange={e=>{setMonth(e.target.value);setPage(1);setTotal(0);setRows([])}}><option value="">月を選択</option>{months.map((x)=><option key={x.month} value={x.month}>{x.month.replace("-","年")}月（{Number(x.total).toLocaleString("ja-JP")}件）</option>)}</select></label>
     {busy?<p role="status">圧縮履歴を読み込み中…</p>:null}
     {error?<p role="alert">{error} <button type="button" onClick={()=>setRetry(v=>v+1)}>再試行</button></p>:null}
+    {actionError?<p role="alert">{actionError}</p>:null}
     {month&&!busy&&!error?<p role="status">{total.toLocaleString("ja-JP")}件の保存分</p>:null}
     {paging()}
-    <div className="minf-list">{rows.map(r=>{const h=href(r),p=presentation(r),actorTop=creatorTop(r.actor_url,account);return <article key={String(r.id)} className="type-magazine_article_added">
+    <div className="minf-list">{loaded?.month===month&&loaded.page===page?rows.map(r=>{const h=href(r),p=presentation(r),actorTop=creatorTop(r.actor_url,account);return <article key={String(r.id)} className="type-magazine_article_added">
      <div className="minf-meta"><span>マガジン記事追加</span><time>{date(r.occurred_at||r.captured_at)}</time></div>
      <div className="minf-who"><Avatar row={r} selfId={account}/><div>{actorTop?<a className="minf-actor" href={actorTop} target="_blank" rel="noreferrer">{actorName(r)}</a>:<span className="minf-actor static">{actorName(r)}</span>}</div></div>
-     <div className="minf-row-actions"><NotificationFavorite row={r} onSaved={onSaved} onError={setError}/><NotificationCompletion row={r} onSaved={onSaved} onError={setError}/></div>
+     <div className="minf-row-actions"><NotificationFavorite row={r} archive={{pageRef:loaded,token}} onSaved={onSaved} onError={setActionError}/><NotificationCompletion row={r} archive={{pageRef:loaded,token}} onSaved={onSaved} onError={setActionError}/></div>
      {h?<a className="minf-main" href={h} target="_blank" rel="noreferrer"><strong>{p.title}</strong>{p.subject?<span>{p.subject}</span>:null}{p.detail?<small>{p.detail}</small>:null}</a>:<div className="minf-main static"><strong>{p.title}</strong>{p.subject?<span>{p.subject}</span>:null}{p.detail?<small>{p.detail}</small>:null}</div>}
      {h&&targetLabel(r)?<a className="minf-target" href={h} target="_blank" rel="noreferrer">{targetLabel(r)}</a>:null}
-    </article>})}</div>
+    </article>}):null}</div>
     {paging()}
    </div>}
  </details>;
