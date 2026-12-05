@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.96
+// @version      2.9.97
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -3781,25 +3781,49 @@ function needsPreparedFiles(run){
 }
 function preparedImageProgress(view,run){
  const items=run.items||[],rows=run.rows;
- const positions=new Map(rows.map((row,i)=>[row.url,i]));
- if(items.some((item,i)=>item.url!==rows[i]?.url))throw Error('ZIPと画像の途中記録の順序が一致しません');
+ const positions=new Map(rows.map((row,i)=>[norm(row.url),i]));
+ const captionOf=value=>String(value??'').normalize('NFC').trim();
+ const assetKey=value=>{try{const u=new URL(value);return u.protocol==='https:'?u.origin+u.pathname:''}catch{return ''}};
+ const sameAsset=(x,y)=>Boolean(x&&y&&(x===y||assetKey(x)&&assetKey(x)===assetKey(y)));
+ const baseline=run.imageBaselineRecords||[],rebound=[];
+ if(items.some((item,i)=>!rows[i]||norm(item.url)!==norm(rows[i].url)))throw Error('ZIPと画像の途中記録の順序が一致しません');
  const ids=new Set(items.map(item=>item.id).filter(Boolean)),sources=new Set(items.map(item=>item.src).filter(Boolean));
- const images=imageNodes(view);
- let done=0;
+ const images=imageNodes(view),counts=new Map();
+ for(const {node} of images){const index=positions.get(norm(node.attrs?.link));if(index!==undefined)counts.set(index,(counts.get(index)||0)+1)}
+ let done=0,changed=false;
  for(const {node} of images){
-  const {id,src,link}=node.attrs,index=positions.get(link);
+  const {id,src,link}=node.attrs,index=positions.get(norm(link));
   if(!ids.has(id)&&!sources.has(src)&&!(index<items.length))continue;
-  const item=items[done];
-  if(index!==done||!item||!(item.id&&item.id===id||item.src&&item.src===src)||node.textContent!==rows[done].preparedCaption)
-   throw Error('本文と画像の途中記録の順序・リンク・名前が一致しません。元のタブを確認してください');
-  done++;
+  const item=items[done],row=rows[done];
+  const fail=reason=>{throw Error((done+1)+'番 '+(row?.creator||'')+'｜'+reason+'。本文は保持しました')};
+  if(index!==done||!item)fail('記事リンクまたは画像の順序が不一致');
+  if(counts.get(index)!==1)fail('同一記事の画像が複数存在');
+  if(captionOf(node.textContent)!==captionOf(row.preparedCaption))fail('名前不一致：期待 '+row.preparedCaption+'／実際 '+String(node.textContent||'').slice(0,80));
+  if(!remoteImage(node)||!id&&!src)fail('画像のアップロードが未確認');
+  const priorIdentity=Boolean(item.id&&item.id===id||sameAsset(item.src,src));
+  if(!priorIdentity){
+   // A reopened note can assign new image IDs and asset URLs. Only recover
+   // already-recorded rows with a unique exact article link and caption,
+   // not baseline content or an unrelated receipt. Never change the body.
+   let noteAsset=false;try{const u=new URL(src);noteAsset=u.protocol==='https:'&&u.hostname==='assets.st-note.com'}catch{}
+   if(!noteAsset||baseline.some(rec=>rec.id&&rec.id===id||sameAsset(rec.src,src)||rec.link&&norm(rec.link)===norm(row.url))||
+      items.some((rec,i)=>i!==done&&(rec.id&&rec.id===id||sameAsset(rec.src,src))))fail('保存済み画像の識別情報を確認できません');
+  }
+  const next={...item,id:String(id||''),src:String(src||''),url:norm(row.url)};
+  changed=changed||next.id!==item.id||next.src!==item.src||next.url!==item.url;
+  rebound.push(next);done++;
  }
- if(done===items.length)return null;
+ const remap=records=>(records||[]).map(record=>{
+  const item=rebound.find(entry=>norm(entry.url)===norm(record.image?.url));
+  return item?{...record,image:{...record.image,id:item.id,src:item.src,url:item.url}}:record;
+ });
+ const recovered={items:rebound,coreDividerRecords:remap(run.coreDividerRecords),coreExternalDividerRecords:remap(run.coreExternalDividerRecords)};
+ if(done===items.length)return changed?recovered:null;
  // Restore only a missing suffix. A surviving partial upload or a later row
  // could otherwise be pasted twice. Never change the editor to match a receipt.
- const missing=new Set(rows.slice(done).map(row=>row.url));
+ const missing=new Set(rows.slice(done).map(row=>norm(row.url)));
  if(run.pendingImage||run.pendingCoreDivider||run.pendingCard||run.cardKeys?.length||
-    images.some(({node})=>missing.has(node.attrs.link)||!node.attrs.link&&!(run.imageBaselineRecords||[]).some(item=>item.id&&node.attrs.id===item.id||item.src&&node.attrs.src===item.src)))
+    images.some(({node})=>missing.has(norm(node.attrs.link))||!node.attrs.link&&!(run.imageBaselineRecords||[]).some(item=>item.id&&node.attrs.id===item.id||item.src&&node.attrs.src===item.src)))
   throw Error('本文に途中の画像またはカードがあります。元のタブを確認してください');
  let uploading=false;view.state.doc.descendants(node=>{if(node.type.name==='imageUploading')uploading=true});
  if(uploading)throw Error('本文にアップロード中の画像があります。完了後に「再開」を押してください');
@@ -3828,10 +3852,10 @@ function preparedImageProgress(view,run){
  const records=run.coreDividerRecords||[];
  if(records.some(record=>missing.has(record.image?.url)&&dividerIds.has(coreDividerStableId(record.node)?.value)))
   throw Error('本文に画像のない区切り線が残っています。元のタブを確認してください');
- return {items:items.slice(0,done),stage:'images_building',imagesCompletedAt:null,preparedSavedImages:Math.min(run.preparedSavedImages||0,done),
+ return {...recovered,stage:'images_building',imagesCompletedAt:null,preparedSavedImages:Math.min(run.preparedSavedImages||0,done),
   presentationTexts:texts,presentationPositions:positionsByUrl,presentationLayouts:layouts,
   activityTexts:(run.activityTexts||[]).filter(value=>!removedTexts.has(value)||keptTexts.has(value)),
-  dividerUrls:(run.dividerUrls||[]).filter(url=>!missing.has(url)),coreDividerRecords:records.filter(record=>!missing.has(record.image?.url))};
+  dividerUrls:(run.dividerUrls||[]).filter(url=>!missing.has(url)),coreDividerRecords:remap(records.filter(record=>!missing.has(norm(record.image?.url))))};
 }
 function preparedCardProgress(view,run){
  const cards=run.cardKeys||[],rows=run.rows;
@@ -6148,7 +6172,7 @@ async function pasteSavedSpecial(){
   run=readRun()||run;
   if(run.preparedArchive){
    const hits=resolveOwnedImageHits(view).sort((a,b)=>a.pos-b.pos);
-   if(hits.length!==rows.length||hits.some((hit,i)=>hit.node.attrs?.link!==rows[i].url||hit.node.textContent!==rows[i].preparedCaption))throw new Error('ZIP貼付後の画像順・リンク・キャプションが一致しません');
+   if(hits.length!==rows.length||hits.some((hit,i)=>norm(hit.node.attrs?.link)!==norm(rows[i].url)||preparedDisplayText(hit.node.textContent)!==preparedDisplayText(rows[i].preparedCaption)))throw new Error('ZIP貼付後の画像順・リンク・キャプションが一致しません');
   }
   if(run.preparedArchive&&!rows.length)throw Error('貼付可能な記事が0件です。除外一覧を確認してください');
   const actualCount=rows.filter(row=>!row.finalMarker).length;
@@ -6436,7 +6460,7 @@ async function createCardsAtTap({resume=false,magazineSource=null,clickedAnchor=
   let run=readRun(),rows=Array.isArray(run?.rows)?run.rows.filter(row=>!row.profileOnly):[];
   if(run?.preparedArchive){
    const hits=resolveOwnedImageHits(view).sort((a,b)=>a.pos-b.pos);
-   if(hits.length!==rows.length||hits.some((hit,i)=>hit.node.attrs.link!==rows[i].url||hit.node.textContent!==rows[i].preparedCaption))
+   if(hits.length!==rows.length||hits.some((hit,i)=>norm(hit.node.attrs.link)!==norm(rows[i].url)||preparedDisplayText(hit.node.textContent)!==preparedDisplayText(rows[i].preparedCaption)))
     throw new Error('ZIPと本文の画像順・リンク・名前が一致しません。先に画像を確認してください');
    run=await reconcilePreparedProgress(view,'cards');
   }
