@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.90
+// @version      2.9.91
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -909,7 +909,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.90';
+const VERSION='2.9.91';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -3452,6 +3452,139 @@ function preparedArchiveDimensions(item,manifest,size,w,h){
  return w===860&&Number.isInteger(h)&&h>=(size==='medium'?360:220)&&h<=1200&&
  (declaredWidth==null||declaredWidth===w)&&(declaredHeight==null||declaredHeight===h);
 }
+function parseExactZipUrls(text){
+ const seen=new Set(),keys=new Set(),rows=[];let tag='';
+ for(const raw of text.split(/\r?\n/)){
+  const line=raw.replace(/^\uFEFF/,'').trim();if(!line)continue;
+  const header=line.match(/^#([^\s（(]+)(?:[（(].*)?$/);if(header){tag=header[1];continue}
+  const m=line.match(/^https:\/\/note\.com\/([a-z0-9_-]+)\/n\/(n[a-f0-9]{12})$/i);
+  if(!m)throw Error('不正なURL：'+line);
+  if(seen.has(m[1].toLowerCase())||keys.has(m[2]))throw Error('作者または記事の重複：'+line);
+  seen.add(m[1].toLowerCase());keys.add(m[2]);rows.push({url:line,urlname:m[1],key:m[2],tag,index:rows.length+1});
+ }
+ if(!rows.length||rows.length>500)throw Error('URLは1～500件で指定してください');
+ return rows;
+}
+function preparedCrc32(bytes){
+ let c=0xffffffff;for(const b of bytes){c^=b;for(let j=0;j<8;j++)c=(c>>>1)^((c&1)?0xedb88320:0)}
+ return (c^0xffffffff)>>>0;
+}
+function preparedStoredZip(entries){
+ const enc=new TextEncoder(),chunks=[],central=[];let offset=0,centralSize=0;
+ for(const [name,bytes] of entries){
+  const n=enc.encode(name),crc=preparedCrc32(bytes),h=new Uint8Array(30+n.length),d=new DataView(h.buffer);
+  d.setUint32(0,0x04034b50,true);d.setUint16(4,20,true);d.setUint16(6,0x800,true);d.setUint32(14,crc,true);d.setUint32(18,bytes.length,true);d.setUint32(22,bytes.length,true);d.setUint16(26,n.length,true);h.set(n,30);
+  const c=new Uint8Array(46+n.length),v=new DataView(c.buffer);
+  v.setUint32(0,0x02014b50,true);v.setUint16(4,20,true);v.setUint16(6,20,true);v.setUint16(8,0x800,true);v.setUint32(16,crc,true);v.setUint32(20,bytes.length,true);v.setUint32(24,bytes.length,true);v.setUint16(28,n.length,true);v.setUint32(42,offset,true);c.set(n,46);
+  chunks.push(h,bytes);central.push(c);offset+=h.length+bytes.length;centralSize+=c.length;
+ }
+ const e=new Uint8Array(22),v=new DataView(e.buffer);v.setUint32(0,0x06054b50,true);v.setUint16(8,entries.length,true);v.setUint16(10,entries.length,true);v.setUint32(12,centralSize,true);v.setUint32(16,offset,true);
+ if(offset+centralSize+22>64*1024*1024)throw Error('ZIPが64MBを超えました。URL一覧を分割してください');
+ return new Blob([...chunks,...central,e],{type:'application/zip'});
+}
+function preparedPngMetadata(bytes,fields){
+ const enc=new TextEncoder(),chunks=[];
+ for(const [key,value] of Object.entries(fields)){
+  const data=enc.encode(key+'\0\0\0\0\0'+value),chunk=new Uint8Array(data.length+12),v=new DataView(chunk.buffer);
+  v.setUint32(0,data.length);chunk.set(enc.encode('iTXt'),4);chunk.set(data,8);v.setUint32(chunk.length-4,preparedCrc32(chunk.subarray(4,chunk.length-4)));chunks.push(chunk);
+ }
+ const out=new Uint8Array(bytes.length+chunks.reduce((n,c)=>n+c.length,0));out.set(bytes.subarray(0,33));let pos=33;for(const chunk of chunks){out.set(chunk,pos);pos+=chunk.length}out.set(bytes.subarray(33),pos);return out;
+}
+
+async function createExactPreparedZip(file){
+ if(actionBlocked())return;
+ busy=true;stopRequested=false;update();
+ try{
+  await keepAwake();
+  const input=parseExactZipUrls(await file.text()),items=[],entries=[],rejected=[];
+  const enc=new TextEncoder();
+  const escapeHtml=v=>String(v).replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));
+  for(let i=0;i<input.length;i++){
+   if(stopRequested)throw Error('停止しました。未完成ZIPは出力しません');
+   while(imagePauseRequested&&!stopRequested)await sleep(200);
+   if(stopRequested)throw Error('停止しました');
+   const source=input[i];setStatus('ZIP作成・検閲 '+(i+1)+'/'+input.length+'｜'+source.urlname);
+   let avatar=null,thumb=null;
+   try{
+    const response=await xhrJSON('https://note.com/api/v3/notes/'+encodeURIComponent(source.key)),note=response?.data;
+    const row=articleFromRaw(note);
+    if(!row||row.url!==source.url||row.urlname!==source.urlname||row.key!==source.key)throw Error('記事・作者・URLの照合不一致');
+    row.index=items.length+1;assertPreparedNote(row,note);assertCreatorAllowed(row);
+    const safety=articleSafetyCheck(row,note);if(!safety.ok)throw Error(safety.reason);
+    const rawBody=[note.body,note.body_html,note.bodyText,note.body_text,note.content,note.free_body,note.freeBody].filter(v=>typeof v==='string').join(' ');
+    const body=new DOMParser().parseFromString(rawBody,'text/html').body.textContent||'';
+    if(!body.trim())throw Error('公開本文を確認できない');
+    const full=[row.title,body,note.description,note.lead,note.excerpt].filter(v=>typeof v==='string').join(' ');
+    if(/無断.{0,12}(転載|転用|引用|使用|複製|利用).{0,12}(禁止|不可|お断り)|(?:転載|転用|引用|複製|二次利用|画像使用).{0,8}(禁止|不可|お断り)|all rights reserved/i.test(full))throw Error('転載・引用等の制限表記');
+    const tags=assignedTags(note)?.names||[];
+    if(source.tag&&!tags.includes(source.tag))throw Error('指定タグを確認できない');
+    if(!/(看護|医療|医師|病院|診療|患者|医事|理学療法|リハビリ|栄養|介護|臨床|医薬|薬剤|治療|病棟|クリニック|保健|ヘルスケア)/.test(full))throw Error('医療関連性を確認できない');
+    const profile=await creatorProfile(row.urlname).catch(()=>null);
+    if(profile?.presentationAccount===row.urlname.toLowerCase()&&/無断.{0,12}(転載|転用|引用|使用|複製|利用).{0,12}(禁止|不可|お断り)|(?:転載|転用|引用|複製|二次利用|画像使用).{0,8}(禁止|不可|お断り)/.test(profile.profileText||''))throw Error('プロフィールの転載等制限');
+    if(!row.actorImageUrl&&profile?.presentationAccount===row.urlname.toLowerCase())row.actorImageUrl=profile.avatar||'';
+    if(!row.thumbUrl&&typeof note.eyecatch==='string')row.thumbUrl=mediaUrl(note.eyecatch);
+    [avatar,thumb]=await Promise.all([bitmapFromUrl(row.actorImageUrl),bitmapFromUrl(row.thumbUrl)]);
+    if(row.actorImageUrl&&!avatar)throw Error('アイコン取得失敗');
+    if(row.thumbUrl&&!thumb)throw Error('元サムネイル取得失敗');
+    if(!avatar)throw Error('アイコン未確認');
+    const t=randomThinTheme(row),canvas=document.createElement('canvas');canvas.width=860;canvas.height=220;
+    const ctx=canvas.getContext('2d'),font='700 38px system-ui, sans-serif';
+    ctx.font=font;let lines=[],line='';
+    const title=row.title;
+    for(const ch of Array.from(title)){if(ch==='\n'){lines.push(line);line='';continue}if(line&&ctx.measureText(line+ch).width>402){lines.push(line);line=''}line+=ch}
+    if(line)lines.push(line);
+    canvas.height=Math.max(220,36+lines.length*48);
+    if(canvas.height>1200)throw Error('タイトルが長すぎるため表示確認が必要');
+    const h=canvas.height;ctx.fillStyle=t.bg;ctx.fillRect(0,0,860,h);
+    ctx.save();ctx.strokeStyle=t.accent;ctx.globalAlpha=.35;ctx.lineWidth=3;
+    const variant=(row.index-1)%50,kind=variant%10,step=18+Math.floor(variant/10)*8;
+    for(let j=0;j<8;j++){
+     const x=10+j*step,y=10+j*step/3;
+     ctx.beginPath();
+     if(kind===0)ctx.moveTo(x,4),ctx.lineTo(x+70,55);
+     else if(kind===1)ctx.arc(x,y,9+j*3,0,Math.PI*2);
+     else if(kind===2)ctx.rect(x,y,12+j*2,12+j*2);
+     else if(kind===3)ctx.moveTo(x,y),ctx.lineTo(x+15,y-8),ctx.lineTo(x+30,y);
+     else if(kind===4)ctx.ellipse(x,y,18+j*2,7,0,0,Math.PI*2);
+     else if(kind===5)ctx.moveTo(x,4),ctx.lineTo(x,h-4);
+     else if(kind===6)ctx.moveTo(x,y),ctx.lineTo(x+20,y),ctx.lineTo(x+20,y+20);
+     else if(kind===7)ctx.moveTo(x,y),ctx.lineTo(x+20,y+10),ctx.lineTo(x,y+20),ctx.closePath();
+     else if(kind===8)ctx.moveTo(x,y),ctx.quadraticCurveTo(x+10,y+20,x+35,y);
+     else ctx.arc(x,y,12+j*2,0,Math.PI);
+     ctx.stroke();
+    }ctx.restore();
+    const contain=(img,x,y,w,h)=>{const ratio=Math.min(w/img.width,h/img.height),iw=img.width*ratio,ih=img.height*ratio;ctx.drawImage(img,x+(w-iw)/2,y+(h-ih)/2,iw,ih)};
+    ctx.fillStyle=t.panel;ctx.fillRect(10,10,108,h-20);contain(avatar,12,(h-104)/2,104,104);
+    ctx.fillStyle=t.panel;ctx.fillRect(128,10,414,h-20);ctx.fillStyle=t.ink;ctx.font=font;ctx.textBaseline='top';
+    lines.forEach((v,j)=>ctx.fillText(v,134,(h-lines.length*48)/2+j*48));
+    ctx.fillStyle=t.panel;ctx.fillRect(552,10,298,h-20);
+    if(thumb)contain(thumb,552,10,298,h-20);
+    else{ctx.fillStyle=t.muted;ctx.font='700 25px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('記事画像なし',701,h/2)}
+    ctx.strokeStyle='#777777';ctx.lineWidth=4;ctx.strokeRect(2,2,856,h-4);
+    ctx.strokeStyle=t.accent;ctx.lineWidth=2;ctx.strokeRect(6,6,848,h-12);
+    const caption=row.creator.endsWith('さん')?row.creator:row.creator+'さん',design_id='D'+String(variant+1).padStart(2,'0');
+    const blob=await new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(Error('PNG生成失敗')),'image/png'));
+    const bytes=preparedPngMetadata(new Uint8Array(await blob.arrayBuffer()),{ArticleID:row.key,ArticleURL:row.url,Caption:caption,Title:row.title,DesignID:design_id});
+    const sha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
+    const image='cards/'+String(row.index).padStart(3,'0')+'_'+row.key+'.png';
+    entries.push([image,bytes]);items.push({no:row.index,article_id:row.key,author_id:row.urlname,url:row.url,display_name:row.creator,caption,title:row.title,design_id,image,sha256,size:'thin',width:860,height:h,tag:source.tag});
+   }catch(error){rejected.push({input_no:i+1,url:source.url,tag:source.tag,reason:String(error?.message||error)})}
+   finally{avatar?.close?.();thumb?.close?.()}
+  }
+  if(stopRequested)throw Error('停止しました');
+  if(!items.length)throw Error('採用0件。先頭の除外理由：'+(rejected[0]?.reason||'不明'));
+  const manifest={count:items.length,size:'thin',width:860,items};
+  entries.push(['manifest.json',enc.encode(JSON.stringify(manifest,null,2))],['review.json',enc.encode(JSON.stringify({input:input.length,accepted:items.length,rejected},null,2))]);
+  const html='<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:8px;font:16px system-ui;background:#fff;color:#222}img{width:100%;max-width:860px;display:block}figure{margin:0 0 14px}figcaption{padding:3px}</style><h1>貼付前確認 '+items.length+'/'+input.length+'</h1>'+items.map(x=>'<figure><a href="'+escapeHtml(x.url)+'"><img src="'+escapeHtml(x.image)+'"></a><figcaption>'+escapeHtml(x.caption)+'</figcaption></figure>').join('')+'<h2>除外・未確認 '+rejected.length+'</h2>'+rejected.map(x=>'<p>'+escapeHtml(x.url)+' '+escapeHtml(x.reason)+'</p>').join('');
+  entries.push(['preview.html',enc.encode(html)]);
+  const archive=preparedStoredZip(entries),checked=await readPreparedArchive(archive);
+  if(checked.rows.length!==items.length)throw Error('作成後のZIP照合不一致');
+  const url=URL.createObjectURL(archive),a=document.createElement('a');a.href=url;a.download='note-極薄-'+items.length+'件.zip';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
+  setStatus('ZIP作成・照合完了 '+items.length+'/'+input.length+'件｜除外・未確認 '+rejected.length+'件｜保存されたZIPを選択してください');
+ }catch(error){setStatus('ZIP作成停止：'+String(error?.message||error),true)}
+ finally{busy=false;imagePauseRequested=false;await releaseAwake();update()}
+}
+
 let preparedFiles=new Map();
 async function readPreparedArchive(file){
  const invalid=message=>{throw new Error('ZIP検閲：'+message)};
@@ -6427,7 +6560,7 @@ function mount(){
  <div class="head"><div class="title">極薄サム v${VERSION}</div><button data-ui="collapse">－</button><button data-ui="tiny">×</button></div>
  <div class="body">
   <label>紹介文（ZIP用）</label><select data-zip-content aria-label="ZIPの紹介文"><option value="name">名前のみ</option><option value="profile">プロフィール（コード）</option><option value="summary">本文要約（コード）</option><option value="medium">中薄（画像内要約）</option></select><input type="file" data-prepared-file accept=".zip,application/zip" hidden><button type="button" data-a="prepared-zip">ZIPを貼る／続き</button>
-  <div class="hint" data-zip-guide>本文の位置を選択 → ZIPを選択。中断後は同じZIPを選択。</div>
+  <div class="hint" data-zip-guide>本文の位置を選択 → ZIPを選択。中断後は同じZIPを選択。</div><input type="file" data-exact-url-file accept=".txt,text/plain" hidden><button type="button" data-a="exact-zip" style="width:100%;min-height:30px;font-size:10px">URL一覧TXTから極薄ZIPを作成</button>
   <button type="button" data-ui="legacy" aria-expanded="${showLegacy}">${showLegacy?'従来の抽出・生成を閉じる':'＋ 従来の抽出・生成'}</button>
   <label data-legacy-label>#・記事のスキ・マガジン（複合可／上から優先）</label>
   <textarea data-sources placeholder="記事URL&#10;マガジンURL&#10;#タグ">${escAttr(g.sources||'')}</textarea>
@@ -6519,6 +6652,7 @@ function mount(){
    void createImageList({clickedAnchor:anchor,useListedArticles:button.dataset.a==='magazine-articles'});
   });
  }
+ const exactFile=p.querySelector('[data-exact-url-file]');p.querySelector('[data-a="exact-zip"]').addEventListener('click',()=>{exactFile.value='';exactFile.click()});exactFile.addEventListener('change',()=>{if(exactFile.files[0])void createExactPreparedZip(exactFile.files[0])});
  const zip=p.querySelector('[data-prepared-file]'),pick=p.querySelector('[data-a="prepared-zip"]');
  const zipContent=p.querySelector('[data-zip-content]');
  try{zipContent.value=localStorage.getItem('mumei-thumbnail-zip-content')||'name'}catch{}
@@ -6834,7 +6968,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.90';
+const VERSION='2.9.91';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
