@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.93
+// @version      2.9.94
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -909,7 +909,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.93';
+const VERSION='2.9.94';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -5000,18 +5000,65 @@ function draftSaveNotices(){
  }
  return notices;
 }
+function preparedCheckpointDue(done,total,last,interval=25){return Number.isInteger(done)&&done>0&&done<total&&done-Math.max(0,Number(last)||0)>=interval}
+function draftLoadStats(view){
+ const bytes=new TextEncoder().encode(JSON.stringify(view.state.doc.toJSON())).length;
+ let images=0,cards=0,dividers=0,inlineImages=0;
+ view.state.doc.descendants(node=>{
+  if(node.type.name==='image'){images++;if(/^(data:|blob:)/i.test(String(node.attrs?.src||'')))inlineImages++}
+  if(node.type.name==='embed'||node.attrs?.embeddedContentKey)cards++;
+  if(/horizontal.?rule|divider/i.test(node.type.name))dividers++;
+ });
+ return {images,cards,dividers,inlineImages,documentBytes:bytes,at:Date.now()};
+}
+let nativeDraftInFlight=null;
+async function savePreparedBoundary(done,total,phase){
+ const run=readRun();if(!run?.preparedArchive)return false;
+ const key=phase==='images'?'preparedSavedImages':'preparedSavedCards';
+ if(!preparedCheckpointDue(done,total,run[key]))return false;
+ const view=findView();if(!view||run.articleKey!==editorArticleKey())throw Error('保存先を確認できません');
+ writeRun({...run,preparedSaveBarrier:{phase,done},updatedAt:Date.now()});
+ await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
+ const result=await saveOnce('途中保存 '+done+'/'+total+'件｜保存完了確認中…');
+ if(result!==true&&result?.confirmed!==true){
+  const current=readRun();writeRun({...current,paused:true,pauseStage:phase==='images'?'core-images':'cards',updatedAt:Date.now()});
+  await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
+  setStatus('途中保存が未確認｜'+done+'件保持。「保存だけ実行」で確認後に再開してください',true);return true;
+ }
+ if(stopRequested)throw Error('手動停止');
+ setStatus('途中保存確認済み '+done+'/'+total+'件｜貼付続行');return false;
+}
+async function saveOnlyCurrentDraft(){
+ if(actionBlocked())return;
+ busy=true;stopRequested=false;update();
+ try{
+  await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.hydrate?.();
+  const view=findView();if(!view||!editorArticleKey())throw Error('note編集画面を確認できません');
+  const stats=draftLoadStats(view);
+  if(stats.inlineImages)throw Error('アップロード未完了の画像 '+stats.inlineImages+'件があります。完了を確認してください');
+  const result=await saveOnce('保存のみ実行｜画像 '+stats.images+'・カード '+stats.cards+'件');
+  const confirmed=result===true||result?.confirmed===true;
+  setStatus(confirmed?'下書き保存確認済み｜画像 '+stats.images+'件・カード '+stats.cards+'件。公開はnoteのボタンから':'保存未確認｜本文を閉じずnoteの保存状態を確認してください',!confirmed);
+ }catch(error){setStatus('保存未確認：'+String(error?.message||error)+'｜本文は保持',true)}
+ finally{busy=false;update()}
+}
+
 async function saveOnce(label='貼り付け完了｜下書き保存を1回だけ実行中…'){
- const articleKey=editorArticleKey(),run=readRun();
+ const articleKey=editorArticleKey(),run=readRun(),view=findView(),doc=view?.state.doc;
+ const stats=view?draftLoadStats(view):null;
  const checkpoint=async(state,error=null)=>{
   const current=readRun();
   if(!run||!current||editorArticleKey()!==articleKey||current.articleKey!==articleKey)return;
-  writeRun({...current,draftSaveState:state,draftSaveError:error,draftSaveRequestedAt:state==='pending'?Date.now():current.draftSaveRequestedAt,...(state==='confirmed'?{draftSavedAt:Date.now()}:{}),updatedAt:Date.now()});
+  const barrier=current.preparedSaveBarrier,progress=state==='confirmed'&&barrier?{preparedSaveBarrier:null,[barrier.phase==='images'?'preparedSavedImages':'preparedSavedCards']:barrier.done}:{};
+  writeRun({...current,draftSaveState:state,draftSaveError:error,draftLoadStats:stats,draftSaveRequestedAt:state==='pending'?Date.now():current.draftSaveRequestedAt,...(state==='confirmed'?{draftSavedAt:Date.now()}:{}),...progress,updatedAt:Date.now()});
   await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
  };
  await checkpoint('pending');
  try{
-  const result=await saveNativeDraftOnce(label);
+  let result=await saveNativeDraftOnce(label);
+  if(doc&&(!findView()||!findView().state.doc.eq(doc)))result={requested:true,confirmed:false};
   if(result===true||result?.confirmed===true)await checkpoint('confirmed');
+  else await checkpoint('pending','保存完了未確認');
   qualityCall('saved',[result]);
   return result;
  }catch(error){
@@ -5025,7 +5072,8 @@ async function saveNativeDraftOnce(label){
  setStatus(label);
  const articleKey=editorArticleKey();
  if(!articleKey)throw new Error('下書きの保存先を確認できません。本文は保持しています');
- const beforeNotices=draftSaveNotices(),deadline=Date.now()+15000;
+ if(nativeDraftInFlight)throw Error('前回のnote保存要求がまだ処理中です。再送せず本文を保持します');
+ const beforeNotices=draftSaveNotices(),deadline=Date.now()+90000;
  let confirmed=false,failure=null;
  const observe=result=>{
   if(result===false||result?.result===false)failure=new Error('noteの下書き保存に失敗しました。本文は保持しています');
@@ -5033,8 +5081,10 @@ async function saveNativeDraftOnce(label){
  };
  if(typeof page.noteEditor?.registerNoteDraft==='function'){
   const result=page.noteEditor.registerNoteDraft('manual');
-  if(result&&typeof result.then==='function')Promise.resolve(result).then(observe,error=>{failure=error||new Error('noteの下書き保存に失敗しました')});
-  else observe(result);
+  if(result&&typeof result.then==='function'){
+   const request=Promise.resolve(result);nativeDraftInFlight=request;
+   request.then(observe,error=>{failure=error||new Error('noteの下書き保存に失敗しました')}).finally(()=>{if(nativeDraftInFlight===request)nativeDraftInFlight=null});
+  }else observe(result);
  }else{
   const button=nativeDraftSaveButton();
   if(!button)throw new Error('noteの下書き保存ボタンを一意に確認できません。本文は保持しています');
@@ -5688,6 +5738,7 @@ async function createImageList({special=false,workmom=false,parenting=false,fres
    imageInsertPos=made.nextPos;
    await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
    observeCoreDivider(view,row,made.hit);
+   if(await savePreparedBoundary(i+1,rows.length,'images'))return;
    if(await pauseCoreImagesAtBoundary(i+1,rows.length))return;
    if(i+1<rows.length&&(IMAGE_PASTE_GAP>0||!magazineArticles))await sleep(IMAGE_PASTE_GAP)
   }
@@ -5723,6 +5774,7 @@ async function pasteSavedSpecial(){
  await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.hydrate?.();
  if(actionBlocked())return;
  let prepared=readRun();
+ if(prepared?.preparedSaveBarrier){setStatus('途中保存が未確認です。「保存だけ実行」で保存を確認してから再開してください',true);return}
  if(prepared?.preparedArchive&&!prepared.clearSavePending&&(!prepared.rows?.length||prepared.rows.some(row=>!row.preparedDesignId||!preparedFiles.has(row.preparedSha256)))){
   setStatus('元の作成済みZIPを再選択してください。本文・保存済みの画像は変更しません',true);return;
  }
@@ -5891,6 +5943,7 @@ async function pasteSavedSpecial(){
    imageInsertPos=made.nextPos;
    await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
    observeCoreDivider(view,row,made.hit);
+   if(await savePreparedBoundary(i+1,rows.length,'images'))return;
    if(await pauseCoreImagesAtBoundary(i+1,rows.length))return;
    if(i+1<rows.length&&(IMAGE_PASTE_GAP>0||run.choice!=='magazine-articles'))await sleep(IMAGE_PASTE_GAP)
   }
@@ -6184,6 +6237,7 @@ async function createCardsAtTap({resume=false,magazineSource=null,clickedAnchor=
   const tappedAnchor=anchors.tappedAnchor;
   if(stopRequested)throw new Error('手動停止');
   let run=readRun(),rows=Array.isArray(run?.rows)?run.rows.filter(row=>!row.profileOnly):[];
+  if(run?.preparedSaveBarrier)throw Error('途中保存が未確認です。「保存だけ実行」で確認してください');
   if(run?.preparedArchive){
    const hits=resolveOwnedImageHits(view).sort((a,b)=>a.pos-b.pos);
    if(hits.length!==rows.length||hits.some((hit,i)=>hit.node.attrs.link!==rows[i].url||hit.node.textContent!==rows[i].preparedCaption))
@@ -6246,6 +6300,7 @@ async function createCardsAtTap({resume=false,magazineSource=null,clickedAnchor=
    made=await createNativeCard(view,row,insertPos);
    insertPos=made.nextPos;
    await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
+   if(await savePreparedBoundary(i+1,rows.length,'cards'))return;
    if(await pauseCardsAtBoundary(i+1,rows.length))return;
    if(i+1<rows.length){
     const remainingGapMs=Math.max(0,cardGapMs-(Date.now()-cardStartedAt));
@@ -6628,6 +6683,7 @@ function mount(){
   </details>
   <div class="tools"><button type="button" data-a="stop">停止</button></div>
   <details data-maintenance><summary>＋ 全削除（2回確認）</summary><div class="tools"><button data-a="reset" style="grid-column:1/-1">今回分を全削除</button><button type="button" data-a="reset-records" style="grid-column:1/-1">貼り付け記録だけ初期化</button></div></details>
+  <button type="button" data-a="save-only" style="width:100%;min-height:28px;background:#176b54;border-color:#5bd7a7">保存だけ実行</button><button type="button" data-a="draft-load" style="width:100%;min-height:24px">本文負荷を確認</button>
   <button type="button" data-a="prepared-report" style="width:100%;min-height:24px">ZIP除外・未確認一覧</button>
   <div id="${STATUS}">本文の位置を選択し、ZIPを貼る。通知カード・削除は別操作。</div>
  </div>`;
@@ -6701,6 +6757,11 @@ function mount(){
    void createImageList({clickedAnchor:anchor,useListedArticles:button.dataset.a==='magazine-articles'});
   });
  }
+ p.querySelector('[data-a="save-only"]').addEventListener('click',()=>{void saveOnlyCurrentDraft()});
+ p.querySelector('[data-a="draft-load"]').addEventListener('click',()=>{
+  try{const view=findView();if(!view)throw Error('本文を確認できません');const x=draftLoadStats(view);setStatus('画像 '+x.images+'｜カード '+x.cards+'｜区切り '+x.dividers+'｜本文JSON '+Math.round(x.documentBytes/1024)+'KB｜未完了画像 '+x.inlineImages+'｜noteの送信サイズとは異なります')}
+  catch(error){setStatus(String(error?.message||error),true)}
+ });
  p.querySelector('[data-a="prepared-report"]').addEventListener('click',()=>{
   const run=readRun(),list=run?.preparedRejected||[];
   if(!list.length){setStatus('今回のZIP除外記録はありません');return}
@@ -7025,7 +7086,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.93';
+const VERSION='2.9.94';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
