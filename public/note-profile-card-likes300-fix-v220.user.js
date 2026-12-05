@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.101
+// @version      2.9.102
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -716,6 +716,10 @@ function responsiveWrap(value,budget){
  for(const original of String(value??'').replace(/\r\n?/g,'\n').split('\n'))segment(original);
  return{lines,wordSplitCandidate,kinsokuCandidate};
 }
+function applyProfileFormulaColor(formula,color){
+ if(!/^#[0-9a-f]{6}$/i.test(color||''))return formula;
+ return formula.replace('\\tiny\\boxed',()=> '\\tiny\\color{'+color+'}\\boxed');
+}
 function aboveLayout(row,widthPx=288,fontBasePx=20){
  const value=row?.presentation;
  const bodyWidthPx=Number.isFinite(Number(widthPx))&&Number(widthPx)>0?Math.max(96,Math.min(1600,Number(widthPx))):288;
@@ -735,9 +739,7 @@ function aboveLayout(row,widthPx=288,fontBasePx=20){
  if(body.lines.length>maxLines||body.lines.some(line=>cells(line)>cellBudget)||body.wordSplitCandidate||body.kinsokuCandidate)throw Object.assign(new Error('紹介文の幅・高さ・改行を安全に配置できません。本文を変更せず停止します'),{code:'PRESENTATION_UNRECOVERABLE'});
  const segments=body.lines.map(line=>'\\text{'+tex(line)+'}');
  const formula='$$'+'{\\tiny\\boxed{\\begin{array}{l}'+segments.join('\\\\')+'\\end{array}}}$$';
- // fcolorbox parses its third argument in text mode, where array is invalid.
- // Use math-mode boxed with color; no nested dollars to confuse note's delimiter parser.
- const colored=row.profileColor&&/^#[0-9a-f]{6}$/i.test(row.profileColor)?'$$'+'{\\tiny\\color{'+row.profileColor+'}\\boxed{\\begin{array}{l}'+segments.join('\\\\')+'\\end{array}}}$$':formula;
+ const colored=applyProfileFormulaColor(formula,row.profileColor);
  if(!/^\$\$\{[\s\S]+\}\$\$/.test(colored)||colored.includes('\\fcolorbox'))throw Object.assign(Error('数式の開始・終了記号または枠構文が不正です'),{code:'PRESENTATION_UNRECOVERABLE'});
  return{...contract,text:colored,lines:body.lines,lineCount:body.lines.length,wordSplitCandidate:body.wordSplitCandidate,kinsokuCandidate:body.kinsokuCandidate,truncated:Boolean(value.truncated)};
 }
@@ -913,7 +915,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.101';
+const VERSION='2.9.102';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -3928,6 +3930,8 @@ async function importPreparedArchive(file,anchor){
      assertPreparedNote(row,note);
      const safety=articleSafetyCheck(row,note);if(!safety.ok)throw Error(safety.reason);
      if(requested==='name')return;
+     const colors=['#4E9BCA','#C06C92','#699D70','#AB83CE','#C28A42','#498F92','#A17C5D','#818AC5'];
+     row.profileColor=anchor.colorMode==='random'?colors[Math.floor(Math.random()*colors.length)]:undefined;
      const profile=requested==='profile'?await creatorProfile(row.urlname):{};
      if(requested==='profile'&&profile?.presentationAccount!==row.urlname.toLowerCase())throw new Error(row.index+'番 プロフィールの作者を確認できません');
      const value=contentApi?.compose?.(row,note,profile,{size:requested==='medium'?'medium':'thin',content:requested==='medium'?'summary':requested});
@@ -3938,7 +3942,7 @@ async function importPreparedArchive(file,anchor){
      }
      if(requested==='profile')row.profileText=profile.profileText;
      row.presentation=value;
-     if(requested==='profile'){const ctx=contentApi?.presentationContext?.(view);if(!contentApi?.aboveLayout?.(row,ctx?.bodyWidthPx,ctx?.fontBasePx)?.text)throw Error('プロフィール枠を作成できません')}
+     if(['profile','summary'].includes(requested)){const ctx=contentApi?.presentationContext?.(view);if(!contentApi?.aboveLayout?.(row,ctx?.bodyWidthPx,ctx?.fontBasePx)?.text)throw Error('プロフィール枠を作成できません')}
     }));
     for(let j=0;j<results.length;j++){
      const row=batch.rows[offset+j],result=results[j];
@@ -6927,7 +6931,7 @@ function mount(){
  </style>
  <div class="head"><div class="title">極薄サム v${VERSION}</div><button data-ui="collapse">－</button><button data-ui="tiny">×</button></div>
  <div class="body">
-  <label>紹介文（ZIP用）</label><select data-zip-content aria-label="ZIPの紹介文"><option value="profile" selected>プロフィール（コード）</option><option value="name">名前のみ</option><option value="summary">本文要約（コード）</option><option value="medium">中薄（画像内要約）</option></select><input type="file" data-prepared-file accept=".zip,application/zip" hidden><button type="button" data-a="prepared-zip">ZIPを貼る／続き</button>
+  <label>紹介文（ZIP用）</label><select data-zip-content aria-label="ZIPの紹介文"><option value="profile" selected>プロフィール（コード）</option><option value="name">名前のみ</option><option value="summary">本文要約（コード）</option><option value="medium">中薄（画像内要約）</option></select><label>コードの色</label><select data-zip-color aria-label="紹介コードの色"><option value="normal">ノーマル</option><option value="random">色付きランダム</option></select><input type="file" data-prepared-file accept=".zip,application/zip" hidden><button type="button" data-a="prepared-zip">ZIPを貼る／続き</button>
   <div class="hint" data-zip-guide>本文の位置を選択 → ZIPを選択。中断後は同じZIPを選択。</div><input type="file" data-exact-url-file accept=".txt,text/plain" hidden><button type="button" data-a="exact-zip" style="width:100%;min-height:30px;font-size:10px">URL一覧TXTから極薄ZIPを作成</button>
   <button type="button" data-ui="legacy" aria-expanded="${showLegacy}">${showLegacy?'従来の抽出・生成を閉じる':'＋ 従来の抽出・生成'}</button>
   <label data-legacy-label>#・記事のスキ・マガジン（複合可／上から優先）</label>
@@ -7040,12 +7044,17 @@ function mount(){
  const exactFile=p.querySelector('[data-exact-url-file]');p.querySelector('[data-a="exact-zip"]').addEventListener('click',()=>{exactFile.value='';exactFile.click()});exactFile.addEventListener('change',()=>{if(exactFile.files[0])void createExactPreparedZip(exactFile.files[0])});
  const zip=p.querySelector('[data-prepared-file]'),pick=p.querySelector('[data-a="prepared-zip"]');
  const zipContent=p.querySelector('[data-zip-content]');
+ const zipColor=p.querySelector('[data-zip-color]');
+ try{zipColor.value=localStorage.getItem('mumei-thumbnail-zip-color')||'normal'}catch{}
+ if(!['normal','random'].includes(zipColor.value))zipColor.value='normal';
+ zipColor.addEventListener('change',()=>{try{localStorage.setItem('mumei-thumbnail-zip-color',zipColor.value)}catch{}});
+
  try{zipContent.value=localStorage.getItem('mumei-thumbnail-zip-content')||'name'}catch{}
  if(!['name','profile','summary','medium'].includes(zipContent.value))zipContent.value='name';
  zipContent.addEventListener('change',()=>{try{localStorage.setItem('mumei-thumbnail-zip-content',zipContent.value)}catch{}});
  let zipAnchor=null;
  const rememberZipAnchor=()=>{
-  const view=findView();zipAnchor=view?{view,doc:view.state.doc,pos:cardAnchorFromSelection(view,true),content:zipContent.value}:null;
+  const view=findView();zipAnchor=view?{view,doc:view.state.doc,pos:cardAnchorFromSelection(view,true),content:zipContent.value,colorMode:zipColor.value}:null;
  };
  // Android requires the file dialog to open directly within the resume tap.
  page.__MUMEI_PROFILE_CARD_PICK_RESUME_ZIP__=run=>{
@@ -7362,7 +7371,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.101';
+const VERSION='2.9.102';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
