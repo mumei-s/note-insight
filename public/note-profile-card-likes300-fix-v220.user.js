@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.97
+// @version      2.9.98
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -735,7 +735,10 @@ function aboveLayout(row,widthPx=288,fontBasePx=20){
  if(body.lines.length>maxLines||body.lines.some(line=>cells(line)>cellBudget)||body.wordSplitCandidate||body.kinsokuCandidate)throw Object.assign(new Error('紹介文の幅・高さ・改行を安全に配置できません。本文を変更せず停止します'),{code:'PRESENTATION_UNRECOVERABLE'});
  const segments=body.lines.map(line=>'\\text{'+tex(line)+'}');
  const formula='$$'+'{\\tiny\\boxed{\\begin{array}{l}'+segments.join('\\\\')+'\\end{array}}}$$';
- const colored=row.profileColor&&/^#[0-9a-f]{6}$/i.test(row.profileColor)?'$$'+'{\\tiny\\fcolorbox{'+row.profileColor+'}{transparent}{'+ '\\begin{array}{l}'+segments.join('\\\\')+'\\end{array}}}$$':formula;
+ // fcolorbox parses its third argument in text mode, where array is invalid.
+ // Use math-mode boxed with color; no nested dollars to confuse note's delimiter parser.
+ const colored=row.profileColor&&/^#[0-9a-f]{6}$/i.test(row.profileColor)?'$'+'{\\tiny\\color{'+row.profileColor+'}\\boxed{\\begin{array}{l}'+segments.join('\\\\')+'\\end{array}}}$':formula;
+ if(!/^\$\$\{[\s\S]+\}\$\$/.test(colored)||colored.includes('\\fcolorbox'))throw Object.assign(Error('数式の開始・終了記号または枠構文が不正です'),{code:'PRESENTATION_UNRECOVERABLE'});
  return{...contract,text:colored,lines:body.lines,lineCount:body.lines.length,wordSplitCandidate:body.wordSplitCandidate,kinsokuCandidate:body.kinsokuCandidate,truncated:Boolean(value.truncated)};
 }
 function aboveText(row,widthPx,fontBasePx){return aboveLayout(row,widthPx,fontBasePx).text}
@@ -910,7 +913,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.96';
+const VERSION='2.9.98';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -4062,8 +4065,7 @@ async function repairTrackedRawFormulas(view){
  if(!unique.length)return 0;
  let transaction=view.state.tr;
  for(const target of unique.slice().sort((a,b)=>b.hit.pos-a.hit.pos)){
-  const small=view.state.schema.marks?.small;
-  const replacement=target.hit.node.type.create(target.hit.node.attrs,view.state.schema.text(target.text,small?[small.create()]:target.hit.node.marks),target.hit.node.marks);
+  const replacement=target.hit.node.type.create(target.hit.node.attrs,view.state.schema.text(target.text),target.hit.node.marks);
   transaction=transaction.replaceWith(target.hit.pos,target.hit.pos+target.hit.node.nodeSize,replacement);
  }
  const map=value=>value!=null&&value!==''&&Number.isFinite(Number(value))?transaction.mapping.map(Number(value),1):value;
@@ -4147,8 +4149,7 @@ function insertPresentationAt(view,row,pos){
  const context=contentApi?.presentationContext?.(view),layout=contentApi?.aboveLayout?.(row,context?.bodyWidthPx,context?.fontBasePx),value=layout?.text||'';
  if(!value)return{nextPos:at};
  const type=view.state.schema.nodes.paragraph;if(!type)throw new Error('紹介文の段落型がありません');
- const small=view.state.schema.marks?.small;
- const node=type.create(null,view.state.schema.text(value,small?[small.create()]:[]));
+ const node=type.create(null,view.state.schema.text(value));
  let transaction;try{const placement=fitCoreParagraph(view,at,node,splitParagraph?cursor:null);transaction=placement.transaction;at=placement.pos}
  catch{const e=new Error('紹介文の挿入位置を確認できません');e.code='PRESENTATION_UNRECOVERABLE';throw e}
  const planned=transaction.doc.nodeAt(at);
@@ -7317,7 +7318,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.96';
+const VERSION='2.9.98';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
@@ -9286,8 +9287,7 @@ async function repairTrackedRawFormulas(view){
  if(!unique.length)return 0;
  let transaction=view.state.tr;
  for(const target of unique.slice().sort((a,b)=>b.hit.pos-a.hit.pos)){
-  const small=view.state.schema.marks?.small;
-  const replacement=target.hit.node.type.create(target.hit.node.attrs,view.state.schema.text(target.text,small?[small.create()]:target.hit.node.marks),target.hit.node.marks);
+  const replacement=target.hit.node.type.create(target.hit.node.attrs,view.state.schema.text(target.text),target.hit.node.marks);
   transaction=transaction.replaceWith(target.hit.pos,target.hit.pos+target.hit.node.nodeSize,replacement);
  }
  const map=value=>value!=null&&value!==''&&Number.isFinite(Number(value))?transaction.mapping.map(Number(value),1):value;
@@ -9337,8 +9337,7 @@ function insertPresentationAt(view,row,pos){
  const context=contentApi?.presentationContext?.(view),layout=contentApi?.aboveLayout?.(row,context?.bodyWidthPx,context?.fontBasePx),value=layout?.text||'';
  if(!value)return{nextPos:at};
  const type=view.state.schema.nodes.paragraph;if(!type)throw new Error('紹介文の段落型がありません');
- const small=view.state.schema.marks?.small;
- const node=type.create(null,view.state.schema.text(value,small?[small.create()]:[]));
+ const node=type.create(null,view.state.schema.text(value));
  let transaction;try{transaction=view.state.tr.insert(at,node)}catch{const e=new Error('紹介文の安全な挿入位置を取得できず対象をスキップします');e.code='PRESENTATION_UNRECOVERABLE';throw e}
  const planned=transaction.doc.nodeAt(at);
  if(planned?.type?.name!=='paragraph'||planned.textContent!==value){
