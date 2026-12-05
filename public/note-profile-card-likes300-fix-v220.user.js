@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.94
+// @version      2.9.95
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -735,7 +735,8 @@ function aboveLayout(row,widthPx=288,fontBasePx=20){
  if(body.lines.length>maxLines||body.lines.some(line=>cells(line)>cellBudget)||body.wordSplitCandidate||body.kinsokuCandidate)throw Object.assign(new Error('紹介文の幅・高さ・改行を安全に配置できません。本文を変更せず停止します'),{code:'PRESENTATION_UNRECOVERABLE'});
  const segments=body.lines.map(line=>'\\text{'+tex(line)+'}');
  const formula='$$'+'{\\tiny\\boxed{\\begin{array}{l}'+segments.join('\\\\')+'\\end{array}}}$$';
- return{...contract,text:formula,lines:body.lines,lineCount:body.lines.length,wordSplitCandidate:body.wordSplitCandidate,kinsokuCandidate:body.kinsokuCandidate,truncated:Boolean(value.truncated)};
+ const colored=row.profileColor&&/^#[0-9a-f]{6}$/i.test(row.profileColor)?'$$'+'{\\tiny\\fcolorbox{'+row.profileColor+'}{transparent}{'+ '\\begin{array}{l}'+segments.join('\\\\')+'\\end{array}}}$$':formula;
+ return{...contract,text:colored,lines:body.lines,lineCount:body.lines.length,wordSplitCandidate:body.wordSplitCandidate,kinsokuCandidate:body.kinsokuCandidate,truncated:Boolean(value.truncated)};
 }
 function aboveText(row,widthPx,fontBasePx){return aboveLayout(row,widthPx,fontBasePx).text}
 function layoutContract(layout){
@@ -909,7 +910,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.94';
+const VERSION='2.9.95';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -3491,12 +3492,105 @@ function preparedPngMetadata(bytes,fields){
  const out=new Uint8Array(bytes.length+chunks.reduce((n,c)=>n+c.length,0));out.set(bytes.subarray(0,33));let pos=33;for(const chunk of chunks){out.set(chunk,pos);pos+=chunk.length}out.set(bytes.subarray(33),pos);return out;
 }
 
-async function createExactPreparedZip(file){
+function sameDayPick(rows,day){const start=Date.parse(day+'T00:00:00+09:00'),end=start+86400000;const valid=rows.filter(x=>Number.isFinite(Date.parse(x.publishAt||''))).sort((a,b)=>Date.parse(b.publishAt)-Date.parse(a.publishAt)||a.key.localeCompare(b.key));return valid.find(x=>Date.parse(x.publishAt)>=start&&Date.parse(x.publishAt)<end)||valid[0]||null}
+const SAME_DAY_SOURCE='https://note.com/ss_yr/n/n5b97463ecf03';
+function sameDayInsight(key){
+ const request='same-day-'+Date.now()+'-'+Math.random().toString(36).slice(2),url=new URL('https://mumei-s.github.io/note-insight/note-profile-card-paster-history-export.html');
+ for(const [k,v] of Object.entries({request,count:'1500',unique:'1',scope:'filtered-likes',articleKey:key,fromDate:'',toDate:''}))url.searchParams.set(k,v);
+ const popup=window.open(url.href,'_blank');
+ if(!popup)return Promise.resolve({rows:[],warning:'INSIGHTポップアップ不可'});
+ return new Promise(resolve=>{
+  let timer;const finish=value=>{clearTimeout(timer);window.removeEventListener('message',listener);try{popup.close()}catch{}resolve(value)};
+  const listener=event=>{
+   const p=event.data;if(event.origin!=='https://mumei-s.github.io'||event.source!==popup||p?.requestId!==request||p.type!=='MUMEI_INSIGHT_LIKES_V1')return;
+   if(p.ok!==true)return finish({rows:[],warning:'INSIGHT：'+String(p.error||'取得不可')});
+   if(p.apiVersion!==2||p.scope!=='filtered-likes'||p.filter?.articleKey!==key||p.filter.fromDate||p.filter.toDate||p.filter.timezone!=='Asia/Tokyo'||String(p.member?.noteId||'').toLowerCase()!=='ss_yr'||!Array.isArray(p.rows)||p.rows.some(row=>String(row.likedArticleKey||'').toLowerCase()!==key))return finish({rows:[],warning:'INSIGHT対象記事・アカウント未確認'});
+   finish({rows:p.rows,warning:''});
+  };
+  window.addEventListener('message',listener);timer=setTimeout(()=>finish({rows:[],warning:'INSIGHT取得時間切れ'}),120000);
+ });
+}
+async function sameDayDirect(key){
+ const people=[],pages=new Set();
+ for(let n=1;n<=200;n++){
+  if(stopRequested)throw Error('停止しました');
+  const p=await xhrJSON('https://note.com/api/v3/notes/'+key+'/likes?page='+n+'&per=50'),d=p?.data,likes=d?.likes;
+  if(!Array.isArray(likes))throw Error('公開スキ一覧未確認');
+  const sig=JSON.stringify(likes.map(x=>[x?.user?.key??x?.user?.id??x?.user?.urlname,x?.created_at??x?.createdAt]));
+  if(likes.length&&pages.has(sig))throw Error('公開スキ一覧の次ページ未確認');
+  pages.add(sig);for(const item of likes){const person=parseLiker(item,mediaUrl);if(person)people.push(person)}
+  if(!likes.length||p.is_last_page===true||p.isLastPage===true||d.is_last_page===true||d.isLastPage===true)return people;
+ }
+ throw Error('公開スキ一覧の最終ページ未確認');
+}
+function sameDayPeople(list){
+ const people=[],ids=new Set(),keys=new Set();
+ for(const p of list){
+  let id=String(p?.urlname||'').trim().toLowerCase();
+  if(!id){try{const u=new URL(p.actorUrl);if(u.hostname==='note.com')id=u.pathname.split('/')[1].toLowerCase()}catch{}}
+  const key=String(p?.likerKey??p?.liker_key??'');
+  if(!/^[a-z0-9_-]+$/.test(id)||id==='ss_yr'||ids.has(id)||key&&keys.has(key))continue;
+  ids.add(id);if(key)keys.add(key);people.push({...p,urlname:id});
+ }
+ return people;
+}
+async function sameDayArticle(person,day){
+ const start=Date.parse(day+'T00:00:00+09:00'),seen=new Set(),rows=[];
+ let priorTime=Infinity;
+ for(let n=1;n<=200;n++){
+  if(stopRequested)throw Error('停止しました');
+  const p=await creatorContents(person.urlname,n,true),d=p?.data;
+  if(!d||!Array.isArray(d.contents)&&!Array.isArray(d.notes))throw Error('公開記事一覧未確認');
+  const list=contentList(p);
+  if(!list.length)return sameDayPick(rows,day);
+  for(const raw of list){
+   const a=raw?.note||raw,u=a?.user||a?.author||{},row=articleFromRaw(a),date=String(a?.publishAt||a?.publish_at||a?.published_at||''),t=Date.parse(date);
+   if(!row||row.urlname.toLowerCase()!==person.urlname||row.url!=='https://note.com/'+row.urlname+'/n/'+row.key||!Number.isFinite(t)||t>Date.now()+5000||a.is_draft===true||a.isDraft===true||a.is_published===false||a.isPublished===false||a.is_public===false||a.isPublic===false||['draft','scheduled','private'].includes(String(a.status||'').toLowerCase()))throw Error('公開記事の作者・日時未確認');
+   if(seen.has(row.key)||t>priorTime)throw Error('公開記事一覧の順序・ページ重複未確認');
+   seen.add(row.key);priorTime=t;rows.push({...row,publishAt:date});
+  }
+  if(priorTime<start||d.isLastPage===true||d.is_last_page===true||p.isLastPage===true||p.is_last_page===true)return sameDayPick(rows,day);
+ }
+ throw Error('対象日までの記事一覧未確認');
+}
+async function startSameDayZip(source){
  if(actionBlocked())return;
+ if(!/^https:\/\/note\.com\/ss_yr\/n\/n[a-f0-9]{12}$/.test(source)){setStatus('ss_yrの記事URLを入力してください',true);return}
+ const insight=sameDayInsight(noteKey(source));
+ busy=true;stopRequested=false;update();
+ try{
+  await keepAwake();const key=noteKey(source),p=await xhrJSON('https://note.com/api/v3/notes/'+key),note=p?.data;
+  const date=Date.parse(note?.publishAt||note?.publish_at||note?.published_at||'');
+  if(note?.key!==key||(note.user||note.author)?.urlname!=='ss_yr'||!Number.isFinite(date))throw Error('対象記事の公開日を確認できません');
+  const day=new Date(date+9*3600000).toISOString().slice(0,10);
+  setStatus(day+'｜公開スキ・INSIGHT照合中');
+  const [saved,direct]=await Promise.all([insight,sameDayDirect(key).then(rows=>({rows,warning:''}),e=>({rows:[],warning:String(e.message||e)}))]);
+  const warnings=[saved.warning,direct.warning].filter(Boolean);
+  const people=sameDayPeople([...direct.rows,...saved.rows]),input=[],rejected=[];
+  if(!people.length)throw Error('スキ対象0人または未確認｜'+warnings.join('｜'));
+  for(let i=0;i<people.length;i+=4){
+   if(stopRequested)throw Error('停止しました');
+   setStatus(day+'｜投稿確認 '+i+'/'+people.length+'人');
+   const batch=people.slice(i,i+4),results=await Promise.allSettled(batch.map(person=>sameDayArticle(person,day)));
+   results.forEach((result,j)=>{
+    const person=batch[j],row=result.status==='fulfilled'?result.value:null;
+    if(!row){rejected.push({url:'https://note.com/'+person.urlname,reason:result.status==='rejected'?String(result.reason?.message||result.reason):'公開記事なし'});return}
+    input.push({url:row.url,urlname:row.urlname,key:row.key,tag:'',publishAt:row.publishAt,selection:new Date(Date.parse(row.publishAt)+9*3600000).toISOString().slice(0,10)===day?'same-day':'latest'});
+   });
+  }
+  if(stopRequested)throw Error('停止しました');
+  if(!input.length)throw Error('採用記事なし');
+  await createExactPreparedZip(null,{input,requiredContent:'profile',source,day,rejected,warnings,peopleCount:people.length});
+ }catch(error){setStatus('同日記事ZIP停止：'+String(error?.message||error),true)}
+ finally{busy=false;await releaseAwake();update()}
+}
+
+async function createExactPreparedZip(file,plan=null){
+ if(!plan&&actionBlocked())return;
  busy=true;stopRequested=false;update();
  try{
   await keepAwake();
-  const input=parseExactZipUrls(await file.text()),items=[],entries=[],rejected=[];
+  const input=plan?.input||parseExactZipUrls(await file.text()),items=[],entries=[],rejected=[...(plan?.rejected||[])];
   const enc=new TextEncoder();
   const escapeHtml=v=>String(v).replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));
   for(let i=0;i<input.length;i++){
@@ -3518,8 +3612,10 @@ async function createExactPreparedZip(file){
     if(/無断.{0,12}(転載|転用|引用|使用|複製|利用).{0,12}(禁止|不可|お断り)|(?:転載|転用|引用|複製|二次利用|画像使用).{0,8}(禁止|不可|お断り)|all rights reserved/i.test(full))throw Error('転載・引用等の制限表記');
     const tags=assignedTags(note)?.names||[];
     if(source.tag&&!tags.includes(source.tag))throw Error('指定タグを確認できない');
-    if(!/(看護|医療|医師|病院|診療|患者|医事|理学療法|リハビリ|栄養|介護|臨床|医薬|薬剤|治療|病棟|クリニック|保健|ヘルスケア)/.test(full))throw Error('医療関連性を確認できない');
+    if(!plan&& !/(看護|医療|医師|病院|診療|患者|医事|理学療法|リハビリ|栄養|介護|臨床|医薬|薬剤|治療|病棟|クリニック|保健|ヘルスケア)/.test(full))throw Error('医療関連性を確認できない');
     const profile=await creatorProfile(row.urlname).catch(()=>null);
+    if(plan?.requiredContent==='profile'&&(profile?.presentationAccount!==row.urlname.toLowerCase()||!profile.profileText))throw Error('プロフィールなし・未確認');
+    if(plan&&Date.parse(note.publishAt||note.publish_at||note.published_at)!==Date.parse(source.publishAt))throw Error('公開日時が変化・不一致');
     if(profile?.presentationAccount===row.urlname.toLowerCase()&&/無断.{0,12}(転載|転用|引用|使用|複製|利用).{0,12}(禁止|不可|お断り)|(?:転載|転用|引用|複製|二次利用|画像使用).{0,8}(禁止|不可|お断り)/.test(profile.profileText||''))throw Error('プロフィールの転載等制限');
     if(!row.actorImageUrl&&profile?.presentationAccount===row.urlname.toLowerCase())row.actorImageUrl=profile.avatar||'';
     if(!row.thumbUrl&&typeof note.eyecatch==='string')row.thumbUrl=mediaUrl(note.eyecatch);
@@ -3567,20 +3663,20 @@ async function createExactPreparedZip(file){
     const bytes=preparedPngMetadata(new Uint8Array(await blob.arrayBuffer()),{ArticleID:row.key,ArticleURL:row.url,Caption:caption,Title:row.title,DesignID:design_id});
     const sha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
     const image='cards/'+String(row.index).padStart(3,'0')+'_'+row.key+'.png';
-    entries.push([image,bytes]);items.push({no:row.index,article_id:row.key,author_id:row.urlname,url:row.url,display_name:row.creator,caption,title:row.title,design_id,image,sha256,size:'thin',width:860,height:h,tag:source.tag});
+    entries.push([image,bytes]);items.push({no:row.index,article_id:row.key,author_id:row.urlname,url:row.url,display_name:row.creator,caption,title:row.title,design_id,image,sha256,size:'thin',width:860,height:h,tag:source.tag,...(plan?{selection:source.selection,publishAt:source.publishAt,profile_color:['#4E9BCA','#C06C92','#699D70','#AB83CE','#C28A42','#498F92','#A17C5D','#818AC5'][Math.floor(Math.random()*8)]}:{} )});
    }catch(error){rejected.push({input_no:i+1,url:source.url,tag:source.tag,reason:String(error?.message||error)})}
    finally{avatar?.close?.();thumb?.close?.()}
   }
   if(stopRequested)throw Error('停止しました');
   if(!items.length)throw Error('採用0件。先頭の除外理由：'+(rejected[0]?.reason||'不明'));
-  const manifest={count:items.length,size:'thin',width:860,items};
-  entries.push(['manifest.json',enc.encode(JSON.stringify(manifest,null,2))],['review.json',enc.encode(JSON.stringify({input:input.length,accepted:items.length,rejected},null,2))]);
+  const manifest={count:items.length,size:'thin',width:860,items,...(plan?{requiredContent:'profile',source:plan.source,day:plan.day}:{} )};
+  entries.push(['manifest.json',enc.encode(JSON.stringify(manifest,null,2))],['review.json',enc.encode(JSON.stringify({input:plan?.peopleCount??input.length,accepted:items.length,rejected,warnings:plan?.warnings||[],sameDay:items.filter(x=>x.selection==='same-day').length,latest:items.filter(x=>x.selection==='latest').length},null,2))]);
   const html='<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:8px;font:16px system-ui;background:#fff;color:#222}img{width:100%;max-width:860px;display:block}figure{margin:0 0 14px}figcaption{padding:3px}</style><h1>貼付前確認 '+items.length+'/'+input.length+'</h1>'+items.map(x=>'<figure><a href="'+escapeHtml(x.url)+'"><img src="'+escapeHtml(x.image)+'"></a><figcaption>'+escapeHtml(x.caption)+'</figcaption></figure>').join('')+'<h2>除外・未確認 '+rejected.length+'</h2>'+rejected.map(x=>'<p>'+escapeHtml(x.url)+' '+escapeHtml(x.reason)+'</p>').join('');
   entries.push(['preview.html',enc.encode(html)]);
   const archive=preparedStoredZip(entries),checked=await readPreparedArchive(archive);
   if(checked.rows.length!==items.length)throw Error('作成後のZIP照合不一致');
   const url=URL.createObjectURL(archive),a=document.createElement('a');a.href=url;a.download='note-極薄-'+items.length+'件.zip';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
-  setStatus('ZIP作成・照合完了 '+items.length+'/'+input.length+'件｜除外・未確認 '+rejected.length+'件｜保存されたZIPを選択してください');
+  setStatus('ZIP作成・照合完了 '+items.length+'件｜除外・未確認 '+rejected.length+'件'+(plan?'｜同日 '+items.filter(x=>x.selection==='same-day').length+'・最新 '+items.filter(x=>x.selection==='latest').length+'｜プロフィール必須'+(plan.warnings.length?'｜取得元警告あり（review.json）':''):'')+'｜保存されたZIPを選択してください');
  }catch(error){setStatus('ZIP作成停止：'+String(error?.message||error),true)}
  finally{busy=false;imagePauseRequested=false;await releaseAwake();update()}
 }
@@ -3651,11 +3747,11 @@ async function readPreparedArchive(file){
   check(metadata.get('ArticleID')===key&&metadata.get('ArticleURL')===url&&metadata.get('Caption')===caption&&metadata.get('Title')===title,'画像内の記事ID・リンク・名前・タイトル');
   if(metadata.has('DesignID'))check(metadata.get('DesignID').trim().toLowerCase()===shape.design,'画像内デザインID');
   if(shape.size==='medium')check(metadata.get('Summary')===item.summary,'画像内要約');
-  const row={index:index+1,key,urlname:author,url,title,creator,preparedCaption:caption,preparedSha256:sha256,preparedDesignId:shape.design,preparedSummary:shape.size==='medium'?item.summary:undefined,presentation:{size:shape.size,content:'name'}};
+  const row={index:index+1,key,urlname:author,url,title,creator,preparedCaption:caption,preparedSha256:sha256,preparedDesignId:shape.design,preparedSummary:shape.size==='medium'?item.summary:undefined,profileColor:manifest.requiredContent==='profile'&&/^#[0-9a-f]{6}$/i.test(item.profile_color||'')?item.profile_color:undefined,presentation:{size:shape.size,content:'name'}};
   assertCreatorAllowed(row);
   rows.push(row);files.set(sha256,new File([png],image.slice(6),{type:'image/png'}));
  }
- return{rows,files,id:await digest(manifestBytes)};
+ return{rows,files,id:await digest(manifestBytes),requiredContent:manifest.requiredContent==='profile'?'profile':null};
 }
 function preparedRejection(row,error){
  return {index:row.preparedOriginalIndex??row.index,url:row.url,sha256:row.preparedSha256,creator:row.creator,reason:String(error?.message||error)};
@@ -3686,7 +3782,7 @@ async function importPreparedArchive(file,anchor){
   setStatus('作成済みZIPの画像・名前・URLを全件照合中…');
   await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.hydrate?.();
   const batch=await readPreparedArchive(file),previous=readRun();
-  const requested=['profile','summary','medium'].includes(anchor.content)?anchor.content:'name';
+  const requested=batch.requiredContent||(['profile','summary','medium'].includes(anchor.content)?anchor.content:'name');
   if(batch.rows.some(row=>row.presentation.size!==(requested==='medium'?'medium':'thin')))throw new Error('ZIP画像形式と紹介形式が一致しません');
   if(stopRequested||view!==findView()||articleKey!==editorArticleKey()||!view.state.doc.eq(anchor.doc))throw new Error('本文が変わりました。貼る位置を選び直してください');
   if(previous?.articleKey&&previous.articleKey!==articleKey)throw new Error('下書きが一致しません');
@@ -3718,6 +3814,7 @@ async function importPreparedArchive(file,anchor){
      }
      if(requested==='profile')row.profileText=profile.profileText;
      row.presentation=value;
+     if(requested==='profile'){const ctx=contentApi?.presentationContext?.(view);if(!contentApi?.aboveLayout?.(row,ctx?.bodyWidthPx,ctx?.fontBasePx)?.text)throw Error('プロフィール枠を作成できません')}
     }));
     for(let j=0;j<results.length;j++){
      const row=batch.rows[offset+j],result=results[j];
@@ -6683,6 +6780,7 @@ function mount(){
   </details>
   <div class="tools"><button type="button" data-a="stop">停止</button></div>
   <details data-maintenance><summary>＋ 全削除（2回確認）</summary><div class="tools"><button data-a="reset" style="grid-column:1/-1">今回分を全削除</button><button type="button" data-a="reset-records" style="grid-column:1/-1">貼り付け記録だけ初期化</button></div></details>
+  <input data-same-day-source type="text" value="https://note.com/ss_yr/n/n5b97463ecf03" aria-label="同日優先の対象記事URL"><button type="button" data-a="same-day-zip" style="width:100%;min-height:28px">スキした人｜同日優先・プロフィールZIP</button>
   <button type="button" data-a="save-only" style="width:100%;min-height:28px;background:#176b54;border-color:#5bd7a7">保存だけ実行</button><button type="button" data-a="draft-load" style="width:100%;min-height:24px">本文負荷を確認</button>
   <button type="button" data-a="prepared-report" style="width:100%;min-height:24px">ZIP除外・未確認一覧</button>
   <div id="${STATUS}">本文の位置を選択し、ZIPを貼る。通知カード・削除は別操作。</div>
@@ -6757,6 +6855,7 @@ function mount(){
    void createImageList({clickedAnchor:anchor,useListedArticles:button.dataset.a==='magazine-articles'});
   });
  }
+ p.querySelector('[data-a="same-day-zip"]').addEventListener('click',()=>{void startSameDayZip(p.querySelector('[data-same-day-source]').value.trim())});
  p.querySelector('[data-a="save-only"]').addEventListener('click',()=>{void saveOnlyCurrentDraft()});
  p.querySelector('[data-a="draft-load"]').addEventListener('click',()=>{
   try{const view=findView();if(!view)throw Error('本文を確認できません');const x=draftLoadStats(view);setStatus('画像 '+x.images+'｜カード '+x.cards+'｜区切り '+x.dividers+'｜本文JSON '+Math.round(x.documentBytes/1024)+'KB｜未完了画像 '+x.inlineImages+'｜noteの送信サイズとは異なります')}
@@ -7086,7 +7185,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.94';
+const VERSION='2.9.95';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
