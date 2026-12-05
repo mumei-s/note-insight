@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.100
+// @version      2.9.101
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -913,7 +913,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.100';
+const VERSION='2.9.101';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -5612,17 +5612,16 @@ function deleteVerifiedGeneratedHits(view,hits){
    throw new Error('削除対象の段落位置を確認できません。本文は変更せず、記録を保持しました。手動削除済みの場合は「記録だけ初期化」を選んでください');
   verified.push({pos,node});
  }
+ const removedPositions=new Set(verified.map(hit=>hit.pos)),kept=[];
+ before.forEach((node,pos)=>{if(!removedPositions.has(pos))kept.push(node)});
  let tr=view.state.tr;
  try{
-  for(const {pos,node} of verified){
-   const live=tr.doc.nodeAt(pos);
-   if(!live||!live.eq(node)||pos+node.nodeSize>tr.doc.content.size)
-    throw new Error('削除中に位置が変わりました');
-   tr=tr.delete(pos,pos+node.nodeSize);
-  }
+  const replacement=kept.length?before.type.createChecked(before.attrs,kept,before.marks):before.type.createAndFill(before.attrs);
+  if(!replacement)throw new Error('空の本文を作成できません');
+  tr=tr.replaceWith(0,before.content.size,replacement.content);
+  if(!tr.doc.eq(replacement))throw new Error('残す本文が一致しません');
  }catch(error){
-  // An invalid ProseMirror replace never dispatches a partial transaction.
-  throw new Error('安全に一括削除できない位置を検出しました。本文は変更していません。「手動削除済み・記録だけ初期化」を使ってください：'+String(error?.message||error).slice(0,140));
+  throw new Error('一括削除の本文検証に失敗：'+String(error?.message||error).slice(0,140));
  }
  const expected=tr.doc;
  if(view.state.doc!==before&&!view.state.doc.eq(before))throw new Error('削除前に本文が変更されました。本文を保持しました');
@@ -5680,7 +5679,7 @@ async function deleteAllGenerated({save=true}={}){
  await contestStore()?.hydrate();
  if(contestModeActive())throw new Error('秋の陣の通知カードは「今回のカードだけ一括削除」で削除できます');
  let run=readRun();const empty={removedCards:0,removedImages:0,removedHeadings:0,removedActivities:0,removedDividers:0};
- if(!run||run.pendingTagAppend)return empty;
+ if(!run||run.pendingTagAppend)throw new Error('今回分の貼付記録が見つかりません。本文は変更していません');
  if(!run.articleKey||run.articleKey!==editorArticleKey())throw new Error('この記事の作成記録を確認できないため全削除を停止しました。本文と途中記録は保持しています');
  const view=findView();if(!view)throw new Error('note本文編集欄を取得できません');
  if(run.magazineCardsOnly){
@@ -5708,7 +5707,7 @@ async function deleteAllGenerated({save=true}={}){
   for(const image of images){
    const expected=run.presentationTexts?.[norm(image.node.attrs?.link)];
    const index=blocks.findIndex(block=>block.pos===image.pos),prev=blocks[index-1];
-   if(expected&&prev?.node.type?.name==='paragraph'&&!baseline.has(prev.pos)&&preparedDeletionFormulaMatch(prev.node.textContent,expected))rawFormulaHits.push(prev);
+   if(expected&&prev&&!baseline.has(prev.pos)&&(/paragraph|math|formula|equation/i.test(prev.node.type?.name||''))&&preparedDeletionFormulaMatch(prev.node.textContent||prev.node.attrs?.latex||prev.node.attrs?.tex||prev.node.attrs?.formula||prev.node.attrs?.text,expected))rawFormulaHits.push(prev);
   }
  }
 
@@ -5747,10 +5746,13 @@ async function deleteAllGenerated({save=true}={}){
  const dividers=resolveOwnedDividerHits(view,images).filter(hit=>!baseline.has(hit.pos));
  const result={removedCards:cards.length,removedImages:images.length,removedHeadings:headings.length,removedActivities:activities.length,removedDividers:dividers.length,uncertain:unknownImages.length+uncertainTexts};
  const removed=deleteVerifiedGeneratedHits(view,[...cards,...images,...headings,...activities,...dividers]);
- if(run.preparedArchive&&result.uncertain){await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();return {...result,prepared:false};}
+ if(!removed&&result.uncertain)throw new Error('削除対象を特定できません：未確認 '+result.uncertain+'件。貼付記録を保持しました');
+ if(removed)setStatus('本文から削除済み：画像 '+images.length+'・紹介文 '+activities.length+'・カード '+cards.length+'・区切り線 '+dividers.length+'件');
+ if(run.preparedArchive&&result.uncertain){writeRun({...run,clearSavePending:true});await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();return {...result,prepared:false};}
  if(save&&(removed||records.length||run.cardKeys?.length||headingCounts.size||activityCounts.size||run.clearSavePending)){
   writeRun({...run,clearSavePending:true});
-  const saved=await saveOnce('今回分を全削除｜下書き保存中…');
+  await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
+  let saved;try{saved=await saveOnce('本文削除済み｜下書き保存中…')}catch(error){return {...result,savePending:true,saveError:String(error?.message||error)};}
   if(saved!==true&&saved?.confirmed!==true)return{...result,savePending:true};
  }
  const prepared=preparedAfterDeletion(run,view);
@@ -6672,7 +6674,7 @@ async function resetAll(){
  busy=true;stopRequested=true;update();
  try{
   const result=await deleteAllGenerated();
-  if(result.savePending)setStatus('削除を本文に反映しました｜noteの下書き保存を確認してください',true);
+  if(result.savePending)setStatus('本文から削除済み｜画像 '+result.removedImages+'・紹介文 '+result.removedActivities+'・カード '+result.removedCards+'件｜noteの一時保存を確認してください'+(result.saveError?'｜'+result.saveError:''),true);
   else if(result.magazineCardsOnly)setStatus('今回のURLカード '+result.removedCards+'件を整理｜元のカード・本文・画像は保持');
   else{
    const detail='画像 '+result.removedImages+'・通知 '+result.removedCards+'・紹介文 '+result.removedActivities+'・見出し '+result.removedHeadings+'・区切り線 '+result.removedDividers;
@@ -7360,7 +7362,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.100';
+const VERSION='2.9.101';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
