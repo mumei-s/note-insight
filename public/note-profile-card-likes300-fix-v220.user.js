@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.89
+// @version      2.9.90
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -909,7 +909,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.89';
+const VERSION='2.9.90';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -3428,6 +3428,25 @@ function drawThinDecor(ctx,t){
 }
 // Prepared archives contain a manifest and the original PNG bytes. Only the
 // small row plan is checkpointed. Re-selecting the archive restores the Files.
+function preparedArchiveShape(item,manifest,index,previousDesign){
+ const key=item.article_id;
+ const image=item.image;
+ const design=typeof item.design_id==='string'?item.design_id.trim().toLowerCase():'';
+ const size=item.size??manifest.size??'thin';
+ const legacy='cards/'+String(index+1).padStart(3,'0')+'_'+key+'.png';
+ if(item.no!==index+1||![`cards/${key}.png`,legacy].includes(image))throw Error('番号・ファイル名');
+ if(!design||design===previousDesign)throw Error('デザインID未設定・連続重複');
+ if(!['thin','medium'].includes(size))throw Error('画像形式');
+ if(typeof item.title!=='string'||!item.title.trim())throw Error('記事タイトル');
+ if(typeof item.sha256!=='string'||!/^[a-f0-9]{64}$/.test(item.sha256))throw Error('SHA-256形式');
+ if(size==='medium'&&(typeof item.summary!=='string'||!item.summary.trim()))throw Error('中薄の本文要約');
+ return {design,size};
+}
+function preparedArchiveDimensions(item,manifest,size,w,h){
+ const declaredWidth=item.width??manifest.width,declaredHeight=item.height??manifest.height;
+ return w===860&&Number.isInteger(h)&&h>=(size==='medium'?360:220)&&h<=1200&&
+ (declaredWidth==null||declaredWidth===w)&&(declaredHeight==null||declaredHeight===h);
+}
 let preparedFiles=new Map();
 async function readPreparedArchive(file){
  const invalid=message=>{throw new Error('ZIP検閲：'+message)};
@@ -3468,17 +3487,18 @@ async function readPreparedArchive(file){
  for(const [index,item] of items.entries()){
   const {image,url,article_id:key,author_id:author,display_name:creator,caption,title,sha256}=item;
   const check=(ok,field)=>{if(!ok)invalid((index+1)+'番 '+field+' が一致しません')};
-  check(item.no===index+1&&image==='cards/'+String(index+1).padStart(3,'0')+'_'+key+'.png','番号・ファイル名');
+  let shape;try{shape=preparedArchiveShape(item,manifest,index,previousDesign)}catch(error){invalid((index+1)+'番 '+error.message)}
+  previousDesign=shape.design;
   check(/^[a-z0-9_-]+$/i.test(author)&&/^n[a-f0-9]{12}$/.test(key)&&url==='https://note.com/'+author+'/n/'+key,'記事URL');
   check(typeof creator==='string'&&creator.trim()&&caption===(creator.endsWith('さん')?creator:creator+'さん'),'名前');
   const canonicalAuthor=author.toLowerCase();
   check(!authors.has(canonicalAuthor)&&!keys.has(key),'作者・記事の重複');authors.add(canonicalAuthor);keys.add(key);
   check(!hashes.has(sha256),'画像の重複');hashes.add(sha256);
-  const design=typeof item.design_id==='string'?item.design_id.trim():'';
-  if(design&&previousDesign)check(design!==previousDesign,'連続するデザイン');previousDesign=design;
   const png=await unpack(image),dv=new DataView(png.buffer,png.byteOffset,png.byteLength);
   check(await digest(png)===sha256,'SHA-256');
-  check(png.length>=33&&dv.getUint32(0)===0x89504e47&&dv.getUint32(4)===0x0d0a1a0a&&dv.getUint32(12)===0x49484452&&dv.getUint32(16)===860&&dv.getUint32(20)===220,'PNG寸法');
+  check(png.length>=33&&dv.getUint32(0)===0x89504e47&&dv.getUint32(4)===0x0d0a1a0a&&dv.getUint32(12)===0x49484452&&preparedArchiveDimensions(item,manifest,shape.size,dv.getUint32(16),dv.getUint32(20)),'PNG寸法');
+  const bitmap=await createImageBitmap(new Blob([png],{type:'image/png'}));
+  try{check(bitmap.width===dv.getUint32(16)&&bitmap.height===dv.getUint32(20),'PNGデコード寸法')}finally{bitmap.close()}
   const metadata=new Map();
   for(let at=8;at+12<=png.length;){
    const length=dv.getUint32(at),end=at+8+length;
@@ -3491,7 +3511,9 @@ async function readPreparedArchive(file){
    at=end+4;
   }
   check(metadata.get('ArticleID')===key&&metadata.get('ArticleURL')===url&&metadata.get('Caption')===caption&&metadata.get('Title')===title,'画像内の記事ID・リンク・名前・タイトル');
-  const row={index:index+1,key,urlname:author,url,title,creator,preparedCaption:caption,preparedSha256:sha256,presentation:{size:'thin',content:'name'}};
+  if(metadata.has('DesignID'))check(metadata.get('DesignID').trim().toLowerCase()===shape.design,'画像内デザインID');
+  if(shape.size==='medium')check(metadata.get('Summary')===item.summary,'画像内要約');
+  const row={index:index+1,key,urlname:author,url,title,creator,preparedCaption:caption,preparedSha256:sha256,preparedDesignId:shape.design,preparedSummary:shape.size==='medium'?item.summary:undefined,presentation:{size:shape.size,content:'name'}};
   assertCreatorAllowed(row);
   rows.push(row);files.set(sha256,new File([png],image.slice(6),{type:'image/png'}));
  }
@@ -3506,7 +3528,8 @@ async function importPreparedArchive(file,anchor){
   setStatus('作成済みZIPの画像・名前・URLを全件照合中…');
   await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.hydrate?.();
   const batch=await readPreparedArchive(file),previous=readRun();
-  const requested=['profile','summary'].includes(anchor.content)?anchor.content:'name';
+  const requested=['profile','summary','medium'].includes(anchor.content)?anchor.content:'name';
+  if(batch.rows.some(row=>row.presentation.size!==(requested==='medium'?'medium':'thin')))throw new Error('ZIP画像形式と紹介形式が一致しません');
   if(stopRequested||view!==findView()||articleKey!==editorArticleKey()||!view.state.doc.eq(anchor.doc))throw new Error('本文が変わりました。貼る位置を選び直してください');
   if(previous?.articleKey&&previous.articleKey!==articleKey)throw new Error('下書きが一致しません');
   // Old versions kept the fetched plan after a confirmed full deletion.
@@ -3518,18 +3541,25 @@ async function importPreparedArchive(file,anchor){
     throw new Error('前回の記録があります。手動で削除・保存済みなら「＋ 全削除」→「貼り付け記録だけ初期化」を押してください。');
    const existing=new Set(imageNodes(view).map(hit=>norm(hit.node.attrs?.link)));
    if(batch.rows.some(row=>existing.has(row.url)))throw new Error('同じ記事の画像が本文にあります');
-   if(requested!=='name'){
-    for(const row of batch.rows){
-     if(stopRequested)throw new Error('手動停止');
-     setStatus('紹介文を照合中 '+row.index+'/'+batch.rows.length+'｜'+row.creator);
+   for(let offset=0;offset<batch.rows.length;offset+=4){
+    if(stopRequested)throw new Error('手動停止');
+    setStatus('貼付前の全件照合 '+offset+'/'+batch.rows.length);
+    const results=await Promise.allSettled(batch.rows.slice(offset,offset+4).map(async row=>{
      const response=await xhrJSON('https://note.com/api/v3/notes/'+encodeURIComponent(row.key)),note=response?.data;
-     if(note?.key!==row.key||note.user?.urlname!==row.urlname||note.name!==row.title)throw new Error(row.index+'番 記事の照合不一致');
+     assertPreparedNote(row,note);
+     if(requested==='name')return;
      const profile=requested==='profile'?await creatorProfile(row.urlname):{};
      if(requested==='profile'&&profile?.presentationAccount!==row.urlname.toLowerCase())throw new Error(row.index+'番 プロフィールの作者を確認できません');
-     const value=contentApi?.compose?.(row,note,profile,{size:'thin',content:requested});
-     if(value?.status!=='available'||!value.text||value.source?.account!==row.urlname.toLowerCase()||(requested==='summary'&&(value.source?.key!==row.key||value.source?.kind!=='note-free')))throw new Error(row.index+'番 紹介文の取得元を確認できません。名前のみを選ぶか対象を確認してください');
+     const value=contentApi?.compose?.(row,note,profile,{size:requested==='medium'?'medium':'thin',content:requested==='medium'?'summary':requested});
+     if(value?.status!=='available'||!value.text||value.source?.account!==row.urlname.toLowerCase()||(['summary','medium'].includes(requested)&&(value.source?.key!==row.key||value.source?.kind!=='note-free')))throw new Error(row.index+'番 紹介文の取得元を確認できません');
+     if(requested==='medium'){
+      // A prepared image cannot be inspected semantically by the editor. Require the manifest text to match the tool's verified summary.
+      if(row.preparedSummary!==value.text)throw new Error(row.index+'番 中薄の要約が取得本文からの要約と一致しません');
+     }
+     if(requested==='profile')row.profileText=profile.profileText;
      row.presentation=value;
-    }
+    }));
+    const failure=results.find(result=>result.status==='rejected');if(failure)throw failure.reason;
    }
    if(stopRequested||view!==findView()||articleKey!==editorArticleKey()||!view.state.doc.eq(anchor.doc))throw new Error('紹介文取得中に本文が変わりました');
    leaveContestMode();
@@ -3549,16 +3579,21 @@ async function importPreparedArchive(file,anchor){
  return pasteSavedSpecial();
 }
 
+function assertPreparedNote(row,note){
+ if(!note||note.key!==row.key||note.user?.urlname!==row.urlname||note.status&&note.status!=='published'||!(note.publishAt||note.publish_at||note.status==='published'))
+  throw new Error(row.index+'番の記事の公開状態・作者・記事IDを確認できません：'+row.url);
+ if(note.name!==row.title||(note.user.nickname||note.user.name)!==row.creator)
+  throw new Error(row.index+'番の現在の記事タイトルまたは作者名がZIPと一致しません：'+row.url);
+}
 async function makeFile(row){
  if(row.preparedSha256){
   const file=preparedFiles.get(row.preparedSha256);
   if(!file)throw new Error('「作成済みZIPを貼る」で同じZIPを選ぶと続きから再開できます');
   const response=await xhrJSON('https://note.com/api/v3/notes/'+encodeURIComponent(row.key));
   const note=response?.data;
-  if(!note||note.key!==row.key||note.user?.urlname!==row.urlname||note.status&&note.status!=='published'||!(note.publishAt||note.publish_at||note.status==='published'))
-   throw new Error(row.index+'番の記事の公開状態・作者・記事IDを確認できません：'+row.url);
-  if(note.name!==row.title||(note.user.nickname||note.user.name)!==row.creator)
-   throw new Error(row.index+'番の現在の記事タイトルまたは作者名がZIPと一致しません：'+row.url);
+  assertPreparedNote(row,note);
+  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer())),v=>v.toString(16).padStart(2,'0')).join('');
+  if(hash!==row.preparedSha256)throw new Error(row.index+'番 貼付直前のSHA-256不一致');
   return file;
  }
  const [avatar,thumb]=await Promise.all([continuousBitmap(speedAssetUrl(row.actorImageUrl,160)),continuousBitmap(speedAssetUrl(row.thumbUrl,720))]);
@@ -5240,6 +5275,7 @@ function amountLabel(mode,count){return mode==='all'?'全数':String(count)+'件
 
 async function coreProfileAvailable(row){
  if(row?.finalMarker)return true;
+ if(row?.preparedSha256){if(row.presentation?.content==='profile'&&(!row.presentation.text||row.presentation.status!=='available'))throw new Error('ZIPのプロフィール照合が未完了です');return true}
  if(String(row?.profileText||'').trim())return true;
  // No mode selected (name only), or article reading/summary: a creator's
  // profile is not needed to display the selected content.
@@ -5663,6 +5699,10 @@ async function pasteSavedSpecial(){
   }
 
   run=readRun()||run;
+  if(run.preparedArchive){
+   const hits=resolveOwnedImageHits(view).sort((a,b)=>a.pos-b.pos);
+   if(hits.length!==rows.length||hits.some((hit,i)=>hit.node.attrs?.link!==rows[i].url||hit.node.textContent!==rows[i].preparedCaption))throw new Error('ZIP貼付後の画像順・リンク・キャプションが一致しません');
+  }
   const actualCount=rows.filter(row=>!row.finalMarker).length;
   const shortage=run.count!=null&&actualCount<run.count?{requested:run.count,accepted:actualCount}:null;
   const selection=run.sourceSelection;
@@ -6369,7 +6409,7 @@ function mount(){
  </style>
  <div class="head"><div class="title">極薄サム v${VERSION}</div><button data-ui="collapse">－</button><button data-ui="tiny">×</button></div>
  <div class="body">
-  <label>紹介文（ZIP用）</label><select data-zip-content aria-label="ZIPの紹介文"><option value="name">名前のみ</option><option value="profile">プロフィール（コード）</option><option value="summary">本文要約（コード）</option></select><input type="file" data-prepared-file accept=".zip,application/zip" hidden><button type="button" data-a="prepared-zip">ZIPを貼る／続き</button>
+  <label>紹介文（ZIP用）</label><select data-zip-content aria-label="ZIPの紹介文"><option value="name">名前のみ</option><option value="profile">プロフィール（コード）</option><option value="summary">本文要約（コード）</option><option value="medium">中薄（画像内要約）</option></select><input type="file" data-prepared-file accept=".zip,application/zip" hidden><button type="button" data-a="prepared-zip">ZIPを貼る／続き</button>
   <div class="hint" data-zip-guide>本文の位置を選択 → ZIPを選択。中断後は同じZIPを選択。</div>
   <button type="button" data-ui="legacy" aria-expanded="${showLegacy}">${showLegacy?'従来の抽出・生成を閉じる':'＋ 従来の抽出・生成'}</button>
   <label data-legacy-label>#・記事のスキ・マガジン（複合可／上から優先）</label>
@@ -6465,7 +6505,7 @@ function mount(){
  const zip=p.querySelector('[data-prepared-file]'),pick=p.querySelector('[data-a="prepared-zip"]');
  const zipContent=p.querySelector('[data-zip-content]');
  try{zipContent.value=localStorage.getItem('mumei-thumbnail-zip-content')||'name'}catch{}
- if(!['name','profile','summary'].includes(zipContent.value))zipContent.value='name';
+ if(!['name','profile','summary','medium'].includes(zipContent.value))zipContent.value='name';
  zipContent.addEventListener('change',()=>{try{localStorage.setItem('mumei-thumbnail-zip-content',zipContent.value)}catch{}});
  let zipAnchor=null;
  const rememberZipAnchor=()=>{
@@ -6777,7 +6817,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.89';
+const VERSION='2.9.90';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
