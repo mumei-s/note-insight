@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.103
+// @version      2.9.104
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -915,7 +915,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.103';
+const VERSION='2.9.104';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -3787,6 +3787,13 @@ function needsPreparedFiles(run){
  const view=findView();
  return !view||run.items?.length!==run.rows.length||resolveOwnedImageHits(view).length!==run.rows.length;
 }
+// Note may normalize whitespace and invisible display characters on save.
+// Compare captions only after matching the unique article link and image.
+function preparedCaptionMatches(actual,expected){
+ const key=value=>String(value??'').normalize('NFKC').replace(/[\s\u00AD\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFE0E\uFE0F\uFEFF]/gu,'');
+ const a=key(actual),e=key(expected);
+ return Boolean(a&&e&&a===e);
+}
 function preparedImageProgress(view,run){
  const items=run.items||[],rows=run.rows;
  const positions=new Map(rows.map((row,i)=>[norm(row.url),i]));
@@ -3806,7 +3813,7 @@ function preparedImageProgress(view,run){
   const fail=reason=>{throw Error((done+1)+'番 '+(row?.creator||'')+'｜'+reason+'。本文は保持しました')};
   if(index!==done||!item)fail('記事リンクまたは画像の順序が不一致');
   if(counts.get(index)!==1)fail('同一記事の画像が複数存在');
-  if(captionOf(node.textContent)!==captionOf(row.preparedCaption))fail('名前不一致：期待 '+row.preparedCaption+'／実際 '+String(node.textContent||'').slice(0,80));
+  if(!preparedCaptionMatches(node.textContent,row.preparedCaption))fail('名前不一致：期待 '+row.preparedCaption+'／実際 '+String(node.textContent||'').slice(0,80));
   if(!remoteImage(node)||!id&&!src)fail('画像のアップロードが未確認');
   const priorIdentity=Boolean(item.id&&item.id===id||sameAsset(item.src,src));
   if(!priorIdentity){
@@ -6247,7 +6254,7 @@ async function pasteSavedSpecial(){
   run=readRun()||run;
   if(run.preparedArchive){
    const hits=resolveOwnedImageHits(view).sort((a,b)=>a.pos-b.pos);
-   if(hits.length!==rows.length||hits.some((hit,i)=>norm(hit.node.attrs?.link)!==norm(rows[i].url)||preparedDisplayText(hit.node.textContent)!==preparedDisplayText(rows[i].preparedCaption)))throw new Error('ZIP貼付後の画像順・リンク・キャプションが一致しません');
+   if(hits.length!==rows.length||hits.some((hit,i)=>norm(hit.node.attrs?.link)!==norm(rows[i].url)||!preparedCaptionMatches(hit.node.textContent,rows[i].preparedCaption)))throw new Error('ZIP貼付後の画像順・リンク・キャプションが一致しません');
   }
   if(run.preparedArchive&&!rows.length)throw Error('貼付可能な記事が0件です。除外一覧を確認してください');
   const actualCount=rows.filter(row=>!row.finalMarker).length;
@@ -6536,7 +6543,7 @@ async function createCardsAtTap({resume=false,magazineSource=null,clickedAnchor=
   if(run?.preparedArchive){
    const imagePatch=preparedImageProgress(view,run);if(imagePatch){writeRun({...run,...imagePatch});await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();run=readRun()||run;}
    const hits=resolveOwnedImageHits(view).sort((a,b)=>a.pos-b.pos);
-   if(hits.length!==rows.length||hits.some((hit,i)=>norm(hit.node.attrs.link)!==norm(rows[i].url)||preparedDisplayText(hit.node.textContent)!==preparedDisplayText(rows[i].preparedCaption)))
+   if(hits.length!==rows.length||hits.some((hit,i)=>norm(hit.node.attrs.link)!==norm(rows[i].url)||!preparedCaptionMatches(hit.node.textContent,rows[i].preparedCaption)))
     throw new Error('ZIPと本文の画像順・リンク・名前が一致しません。先に画像を確認してください');
    run=await reconcilePreparedProgress(view,'cards');
   }
@@ -7398,7 +7405,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.103';
+const VERSION='2.9.104';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
