@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.99
+// @version      2.9.100
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -913,7 +913,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.99';
+const VERSION='2.9.100';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -5647,11 +5647,39 @@ function preparedAfterDeletion(run,view){
  };
 }
 page.__MUMEI_PROFILE_CARD_PREPARED_AFTER_DELETION__=preparedAfterDeletion;
+function preparedDeletionReceipts(view,run){
+ if(!run.preparedArchive||!Array.isArray(run.imageBaselineRecords))return run;
+ const baseline=run.imageBaselineRecords,all=imageNodes(view),rows=new Map((run.rows||[]).map(row=>[norm(row.url),row]));
+ const identity=(rec,node)=>Boolean(rec.id&&String(node.attrs?.id||'')===String(rec.id)||rec.src&&node.attrs?.src===rec.src);
+ const original=node=>baseline.some(rec=>identity(rec,node)||rec.link&&norm(rec.link)===norm(node.attrs?.link));
+ const items=(run.items||[]).map(rec=>{
+  const row=rows.get(norm(rec.url));if(!row)return rec;
+  const matches=all.filter(hit=>norm(hit.node.attrs?.link)===norm(rec.url));
+  if(matches.length!==1)return rec;
+  const node=matches[0].node;
+  if(original(node))return rec;
+  const caption=value=>String(value||'').normalize('NFC').trim();
+  if(!identity(rec,node)&&!(remoteImage(node)&&/^https:\/\/assets\.st-note\.com\//i.test(node.attrs?.src||'')&&caption(node.textContent)===caption(row.preparedCaption)))return rec;
+  return {...rec,id:String(node.attrs?.id||''),src:String(node.attrs?.src||'')};
+ });
+ const remap=records=>(records||[]).map(record=>{
+  const rec=items.find(item=>norm(item.url)===norm(record.image?.url));
+  return rec?{...record,image:{...record.image,id:rec.id,src:rec.src}}:record;
+ });
+ return {...run,items,coreDividerRecords:remap(run.coreDividerRecords),coreExternalDividerRecords:remap(run.coreExternalDividerRecords)};
+}
+function preparedDeletionFormulaMatch(actual,expected){
+ const a=String(actual||'').trim(),e=String(expected||'').trim();
+ if(a===e)return true;
+ if(!e.startsWith('$$')||!e.endsWith('$$'))return false;
+ const inner=e.slice(2,-2);
+ return a===inner||inner.startsWith('{')&&inner.endsWith('}')&&a===inner.slice(1,-1);
+}
 async function deleteAllGenerated({save=true}={}){
  await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.hydrate?.();
  await contestStore()?.hydrate();
  if(contestModeActive())throw new Error('秋の陣の通知カードは「今回のカードだけ一括削除」で削除できます');
- const run=readRun(),empty={removedCards:0,removedImages:0,removedHeadings:0,removedActivities:0,removedDividers:0};
+ let run=readRun();const empty={removedCards:0,removedImages:0,removedHeadings:0,removedActivities:0,removedDividers:0};
  if(!run||run.pendingTagAppend)return empty;
  if(!run.articleKey||run.articleKey!==editorArticleKey())throw new Error('この記事の作成記録を確認できないため全削除を停止しました。本文と途中記録は保持しています');
  const view=findView();if(!view)throw new Error('note本文編集欄を取得できません');
@@ -5659,6 +5687,7 @@ async function deleteAllGenerated({save=true}={}){
   const result=await deleteMagazineBatchCards(view,run,{confirm:false,save});
   return {...empty,...result,prepared:!result?.savePending,magazineCardsOnly:true};
  }
+ if(run.preparedArchive){run=preparedDeletionReceipts(view,run);writeRun(run);await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();}
  const presentationHits=presentationActivityHits(view,run),presentationPositions=presentationHits?new Set(presentationHits.map(hit=>hit.pos)):null;
  const records=Array.isArray(run.items)?run.items:[],allImages=imageNodes(view),baseline=generatedContentBaselinePositions(view,run);
  const imageBaseline=Array.isArray(run.imageBaselineRecords)?run.imageBaselineRecords:[];
@@ -5671,6 +5700,18 @@ async function deleteAllGenerated({save=true}={}){
  const ownedImagePositions=new Set(images.map(hit=>hit.pos)),rowUrls=new Set((run.rows||[]).map(row=>norm(row.url)));
  const unknownImages=allImages.filter(hit=>!baseline.has(hit.pos)&&!ownedImagePositions.has(hit.pos)&&!isBaselineImage(hit)&&(rowUrls.has(norm(hit.node.attrs?.link))||Object.values(hit.node.attrs||{}).some(value=>/mumei_profile_note_v(?:1|17|22)/i.test(String(value||'')))));
  const textCandidates={headings:[],activities:[]},headingCounts=new Map(),activityCounts=new Map();
+ // note can save the source without its dollar delimiters. Accept that exact
+ // variant only directly above a positively identified generated image.
+ const rawFormulaHits=[];
+ if(run.preparedArchive){
+  const blocks=[];view.state.doc.forEach((node,pos)=>blocks.push({node,pos}));
+  for(const image of images){
+   const expected=run.presentationTexts?.[norm(image.node.attrs?.link)];
+   const index=blocks.findIndex(block=>block.pos===image.pos),prev=blocks[index-1];
+   if(expected&&prev?.node.type?.name==='paragraph'&&!baseline.has(prev.pos)&&preparedDeletionFormulaMatch(prev.node.textContent,expected))rawFormulaHits.push(prev);
+  }
+ }
+
  for(const text of run.sectionHeadings||[])headingCounts.set(String(text),(headingCounts.get(String(text))||0)+1);
  for(const text of run.activityTexts||[])activityCounts.set(String(text),(activityCounts.get(String(text))||0)+1);
  let uncertainTexts=0;
@@ -5695,7 +5736,7 @@ async function deleteAllGenerated({save=true}={}){
    if(actual.get(text)>counts.get(text)){list.splice(i,1);uncertainTexts++;}
   }
  }
- const headings=textCandidates.headings,activities=textCandidates.activities,tracked=resolveOwnedCardHits(view),cardAnchorPos=run.cardAnchorPos;
+ const headings=textCandidates.headings,activities=[...new Map([...textCandidates.activities,...rawFormulaHits].map(hit=>[hit.pos,hit])).values()],tracked=resolveOwnedCardHits(view),cardAnchorPos=run.cardAnchorPos;
  const hasCardAnchor=cardAnchorPos!=null&&cardAnchorPos!==''&&Number.isFinite(Number(cardAnchorPos))&&Number(cardAnchorPos)>=0&&Number(cardAnchorPos)<=view.state.doc.content.size;
  const cardBaseline=notificationCardBaselinePositions(view,run);
  const ownedNoteKeys=new Set(images.map(hit=>noteKey(hit.node.attrs?.link)).filter(Boolean)),trackedKeys=new Set((run.cardKeys||[]).map(record=>String(record.key||'')).filter(Boolean));
@@ -5706,6 +5747,7 @@ async function deleteAllGenerated({save=true}={}){
  const dividers=resolveOwnedDividerHits(view,images).filter(hit=>!baseline.has(hit.pos));
  const result={removedCards:cards.length,removedImages:images.length,removedHeadings:headings.length,removedActivities:activities.length,removedDividers:dividers.length,uncertain:unknownImages.length+uncertainTexts};
  const removed=deleteVerifiedGeneratedHits(view,[...cards,...images,...headings,...activities,...dividers]);
+ if(run.preparedArchive&&result.uncertain){await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();return {...result,prepared:false};}
  if(save&&(removed||records.length||run.cardKeys?.length||headingCounts.size||activityCounts.size||run.clearSavePending)){
   writeRun({...run,clearSavePending:true});
   const saved=await saveOnce('今回分を全削除｜下書き保存中…');
@@ -7318,7 +7360,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.99';
+const VERSION='2.9.100';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
