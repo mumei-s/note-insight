@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.98
+// @version      2.9.99
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -913,7 +913,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.98';
+const VERSION='2.9.99';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -3906,7 +3906,7 @@ async function importPreparedArchive(file,anchor){
   const batch=await readPreparedArchive(file),previous=readRun();
   if(anchor.resumeArchive&&(!previous||previous.preparedArchive!==anchor.resumeArchive||batch.id!==anchor.resumeArchive))throw Error('選んだZIPまたは下書きが前回と異なります。「再開」から同じZIPを選んでください');
   const sameArchive=previous?.preparedArchive===batch.id&&!previous.awaitingInsertion;
-  const requested=batch.requiredContent||(sameArchive?previous.preparedContent||'name':anchor.content)||'name';
+  const requested=batch.requiredContent||(sameArchive?previous.preparedContent||'profile':anchor.content)||(batch.rows.every(row=>row.presentation.size==='medium')?'medium':'profile');
   if(batch.rows.some(row=>row.presentation.size!==(requested==='medium'?'medium':'thin')))throw new Error('ZIP画像形式と紹介形式が一致しません');
   if(stopRequested||view!==findView()||articleKey!==editorArticleKey()||!view.state.doc.eq(anchor.doc))throw new Error('本文が変わりました。貼る位置を選び直してください');
   if(previous?.articleKey&&previous.articleKey!==articleKey)throw new Error('下書きが一致しません');
@@ -6856,7 +6856,7 @@ function mount(){
  #${PANEL} .dragbar{position:absolute;left:0;right:0;top:-15px;height:15px;border:1px solid #365b70;border-bottom:0;border-radius:7px 7px 0 0;background:#0a2938;color:#c9f4ff;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:6.4px;letter-spacing:.05em;touch-action:none;user-select:none;cursor:grab;z-index:2}\n #${PANEL} .head{display:grid;grid-template-columns:1fr 20px 20px;gap:1px;align-items:center;touch-action:none;user-select:none}
  #${PANEL} .title{font-weight:950;font-size:7.6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:grab}
  #${PANEL} .body{max-height:calc(52vh - 23px);overflow:auto;padding-right:1px}
- #${PANEL}.zip-first [data-legacy-label],#${PANEL}.zip-first [data-sources],#${PANEL}.zip-first .amount,#${PANEL}.zip-first .choices,#${PANEL}.zip-first [data-article-selection],#${PANEL}.zip-first [data-amount-hint],#${PANEL}.zip-first [data-presentation-hint],#${PANEL}.zip-first [data-a="images"],#${PANEL}.zip-first [data-a="magazine-articles"],#${PANEL}.zip-first [data-a="magazine-cards-only"],#${PANEL}.zip-first details[data-like300]{display:none!important}
+ #${PANEL}.zip-first [data-a="exact-zip"],#${PANEL}.zip-first [data-a="same-day-zip"],#${PANEL}.zip-first [data-same-day-source],#${PANEL}.zip-first [data-legacy-label],#${PANEL}.zip-first [data-sources],#${PANEL}.zip-first .amount,#${PANEL}.zip-first .choices,#${PANEL}.zip-first [data-article-selection],#${PANEL}.zip-first [data-amount-hint],#${PANEL}.zip-first [data-presentation-hint],#${PANEL}.zip-first [data-a="images"],#${PANEL}.zip-first [data-a="magazine-articles"],#${PANEL}.zip-first [data-a="magazine-cards-only"],#${PANEL}.zip-first details[data-like300]{display:none!important}
  #${PANEL}.zip-first .image-phase{grid-template-columns:1fr}
  #${PANEL}.zip-first [data-a="prepared-zip"]{width:100%;min-height:30px;font-size:10px;background:#0b6176;border-color:#64d8ef}
  #${PANEL}.zip-first [data-a="cards"],#${PANEL}.zip-first [data-a="delete"],#${PANEL}.zip-first [data-a="resume"],#${PANEL}.zip-first [data-a="pause"],#${PANEL}.zip-first [data-a="stop"]{min-height:26px;font-size:8px}
@@ -6883,7 +6883,7 @@ function mount(){
  </style>
  <div class="head"><div class="title">極薄サム v${VERSION}</div><button data-ui="collapse">－</button><button data-ui="tiny">×</button></div>
  <div class="body">
-  <label>紹介文（ZIP用）</label><select data-zip-content aria-label="ZIPの紹介文"><option value="name">名前のみ</option><option value="profile">プロフィール（コード）</option><option value="summary">本文要約（コード）</option><option value="medium">中薄（画像内要約）</option></select><input type="file" data-prepared-file accept=".zip,application/zip" hidden><button type="button" data-a="prepared-zip">ZIPを貼る／続き</button>
+  <label>紹介文（ZIP用）</label><select data-zip-content aria-label="ZIPの紹介文"><option value="profile" selected>プロフィール（コード）</option><option value="name">名前のみ</option><option value="summary">本文要約（コード）</option><option value="medium">中薄（画像内要約）</option></select><input type="file" data-prepared-file accept=".zip,application/zip" hidden><button type="button" data-a="prepared-zip">ZIPを貼る／続き</button>
   <div class="hint" data-zip-guide>本文の位置を選択 → ZIPを選択。中断後は同じZIPを選択。</div><input type="file" data-exact-url-file accept=".txt,text/plain" hidden><button type="button" data-a="exact-zip" style="width:100%;min-height:30px;font-size:10px">URL一覧TXTから極薄ZIPを作成</button>
   <button type="button" data-ui="legacy" aria-expanded="${showLegacy}">${showLegacy?'従来の抽出・生成を閉じる':'＋ 従来の抽出・生成'}</button>
   <label data-legacy-label>#・記事のスキ・マガジン（複合可／上から優先）</label>
@@ -7318,7 +7318,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.98';
+const VERSION='2.9.99';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
