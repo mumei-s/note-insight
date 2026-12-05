@@ -3599,6 +3599,13 @@ async function makeFile(row){
   const response=await xhrJSON('https://note.com/api/v3/notes/'+encodeURIComponent(row.key));
   const note=response?.data;
   assertPreparedNote(row,note);
+  if(['profile','summary'].includes(row.presentation?.content)){
+   const mode=row.presentation.content,profile=mode==='profile'?await creatorProfile(row.urlname):{};
+   if(mode==='profile'&&profile?.presentationAccount!==row.urlname.toLowerCase())throw new Error(row.index+'番 プロフィールの作者が一致しません');
+   const actual=contentApi?.compose?.(row,note,profile,{size:row.presentation.size,content:mode});
+   if(actual?.status!=='available'||actual.text!==row.presentation.text||actual.source?.account!==row.urlname.toLowerCase()||(mode==='summary'&&(actual.source?.key!==row.key||actual.source?.kind!=='note-free')))throw new Error(row.index+'番 紹介文が変化しました。元のZIPを確認してください');
+   if(row.presentation.size==='medium'&&actual.text!==row.preparedSummary)throw new Error(row.index+'番 中薄要約が一致しません');
+  }
   const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer())),v=>v.toString(16).padStart(2,'0')).join('');
   if(hash!==row.preparedSha256)throw new Error(row.index+'番 貼付直前のSHA-256不一致');
   return file;
@@ -5545,6 +5552,9 @@ async function pasteSavedSpecial(){
  await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.hydrate?.();
  if(actionBlocked())return;
  let prepared=readRun();
+ if(prepared?.preparedArchive&&!prepared.clearSavePending&&(!prepared.rows?.length||prepared.rows.some(row=>!row.preparedDesignId||!preparedFiles.has(row.preparedSha256)))){
+  setStatus('元の作成済みZIPを再選択してください。本文・保存済みの画像は変更しません',true);return;
+ }
  if(prepared?.clearSavePending){
   const view=findView();
   if(!view||Object.values(trackedContentCount(view)).some(Boolean)){
