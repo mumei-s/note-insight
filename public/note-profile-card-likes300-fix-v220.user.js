@@ -1035,6 +1035,10 @@ async function summarySelectArticle(row,note,firstPage=null){
  setStatus((row.creator||account)+'さん｜要約に使える記事がないため次へ');return null;
 }
 async function summaryRefreshRows(rows,completed=0){
+ if(rows.some(row=>row.preparedSha256)){
+  if(rows.some((row,index)=>index>=completed&&(!row.preparedSha256||summaryNeedsRefresh(row))))throw new Error('ZIPの要約が未確認です。元のZIPを確認してください。記事の自動差し替えは行いません');
+  return rows;
+ }
  const historyRun=readRun();
  if(historyRunLocked(historyRun)||rows.some(row=>historySelectionLocked(row)))return historyRefreshLockedRows(rows,completed,historyRun);
  if(!rows.some((row,index)=>index>=completed&&summaryNeedsRefresh(row)))return rows;
@@ -1097,6 +1101,7 @@ async function summaryRebuildTail(view,run,rows,first){
 page.__MUMEI_PROFILE_CARD_SUMMARY_REBUILD__=summaryRebuildTail;
 
 async function summaryRepairCompleted(view,run){
+ if(run?.preparedArchive)return run;
  if(historyRunLocked(run)||run?.rows?.some(row=>historySelectionLocked(row))){
   if(run?.rows?.some(row=>summaryNeedsRefresh(row)&&(run.items||[]).some(item=>norm(item.url)===norm(row.url))))setStatus("保存済みの要約は自動で作り直しません。完成分と記事URLを保持します");
   return run;
@@ -3568,6 +3573,8 @@ async function importPreparedArchive(file,anchor){
     contentBaselineNodes:originalTextBlocks(view),cardBaselineKeys:embedNodes(view).map(cardKey).filter(Boolean),
     imageBaselineRecords:imageNodes(view).map(hit=>({id:String(hit.node.attrs?.id||''),src:String(hit.node.attrs?.src||''),link:String(hit.node.attrs?.link||'')}))});
    await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
+  }else if(previous.rows?.length!==batch.rows.length||previous.rows.some((row,i)=>row.url!==batch.rows[i].url||row.preparedSha256!==batch.rows[i].preparedSha256||row.preparedDesignId!==batch.rows[i].preparedDesignId||row.preparedCaption!==batch.rows[i].preparedCaption||row.presentation?.size!==batch.rows[i].presentation.size)){
+   throw new Error('旧版の保存記録またはZIPの照合が不一致です。既存の本文を保持しました。自動再送は行いません');
   }else if((previous.preparedContent||'name')!==requested){
    throw new Error('前回のZIPと紹介文の選択が異なります。元の選択で再開するか、今回分を全削除してください');
   }else if(!previous.awaitingInsertion&&['complete','cards_building','images_ready'].includes(previous.stage)){
@@ -3580,7 +3587,7 @@ async function importPreparedArchive(file,anchor){
 }
 
 function assertPreparedNote(row,note){
- if(!note||note.key!==row.key||note.user?.urlname!==row.urlname||note.status&&note.status!=='published'||!(note.publishAt||note.publish_at||note.status==='published'))
+ if(!note||note.key!==row.key||note.user?.urlname!==row.urlname||note.is_draft===true||note.isDraft===true||note.is_published===false||note.isPublished===false||note.is_public===false||note.isPublic===false||note.status&&note.status!=='published'||!(note.publishAt||note.publish_at||note.status==='published'))
   throw new Error(row.index+'番の記事の公開状態・作者・記事IDを確認できません：'+row.url);
  if(note.name!==row.title||(note.user.nickname||note.user.name)!==row.creator)
   throw new Error(row.index+'番の現在の記事タイトルまたは作者名がZIPと一致しません：'+row.url);
@@ -5609,7 +5616,7 @@ async function pasteSavedSpecial(){
   const summaryRows=await summaryRefreshRows(rows,run.items?.length||0);
   if(summaryRows!==rows){rows=summaryRows;run={...run,rows,updatedAt:Date.now()};writeRun(run);await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();}
   const allowedRows=excludePendingCreatorRows(rows,run);
-  if(allowedRows!==rows){rows=allowedRows;run={...run,rows,updatedAt:Date.now()};writeRun(run);await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();}
+  if(allowedRows!==rows){if(run.preparedArchive)throw new Error('ZIPに除外対象が含まれます。元の並びを保持しました');rows=allowedRows;run={...run,rows,updatedAt:Date.now()};writeRun(run);await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();}
   let total=rows.length;
   const completedCount=completedContinuousCount(rows,run.items);
   if(Array.isArray(run.imageBaselineRecords)){
@@ -5980,7 +5987,7 @@ async function createCardsAtTap({resume=false,magazineSource=null,clickedAnchor=
   if(savedPlan?.articleKey===editorArticleKey()&&!savedPlan.gallery126&&Array.isArray(savedPlan.rows)){
    const existingUrls=savedPlan.rows.some(excludedCreator)?generatedCardHits(view,savedPlan,savedPlan.rows).map(hit=>hit.targetUrl):[];
    const selected=excludePendingCreatorRows(savedPlan.rows,savedPlan,existingUrls);
-   if(selected!==savedPlan.rows){writeRun({...savedPlan,rows:selected,updatedAt:Date.now()});await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();}
+   if(selected!==savedPlan.rows){if(savedPlan.preparedArchive)throw new Error('ZIPに除外対象が含まれます。元の並びを保持しました');writeRun({...savedPlan,rows:selected,updatedAt:Date.now()});await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();}
   }
   await page.__MUMEI_PROFILE_CARD_ENSURE_CARDS_READY__?.(view,anchors);
   const tappedAnchor=anchors.tappedAnchor;
@@ -6940,6 +6947,10 @@ async function summarySelectArticle(row,note,firstPage=null){
  setStatus((row.creator||account)+'さん｜要約に使える記事がないため次へ');return null;
 }
 async function summaryRefreshRows(rows,completed=0){
+ if(rows.some(row=>row.preparedSha256)){
+  if(rows.some((row,index)=>index>=completed&&(!row.preparedSha256||summaryNeedsRefresh(row))))throw new Error('ZIPの要約が未確認です。元のZIPを確認してください。記事の自動差し替えは行いません');
+  return rows;
+ }
  const historyRun=readRun();
  if(historyRunLocked(historyRun)||rows.some(row=>historySelectionLocked(row)))return historyRefreshLockedRows(rows,completed,historyRun);
  if(!rows.some((row,index)=>index>=completed&&summaryNeedsRefresh(row)))return rows;
@@ -6959,6 +6970,7 @@ async function summaryRefreshRows(rows,completed=0){
  return refreshed.map((row,index)=>({...row,index:index+1}));
 }
 async function summaryRepairCompleted(view,run){
+ if(run?.preparedArchive)return run;
  if(historyRunLocked(run)||run?.rows?.some(row=>historySelectionLocked(row))){
   if(run?.rows?.some(row=>summaryNeedsRefresh(row)&&(run.items||[]).some(item=>norm(item.url)===norm(row.url))))setStatus("保存済みの要約は自動で作り直しません。完成分と記事URLを保持します");
   return run;
