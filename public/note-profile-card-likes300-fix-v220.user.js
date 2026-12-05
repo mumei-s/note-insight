@@ -737,7 +737,7 @@ function aboveLayout(row,widthPx=288,fontBasePx=20){
  const formula='$$'+'{\\tiny\\boxed{\\begin{array}{l}'+segments.join('\\\\')+'\\end{array}}}$$';
  // fcolorbox parses its third argument in text mode, where array is invalid.
  // Use math-mode boxed with color; no nested dollars to confuse note's delimiter parser.
- const colored=row.profileColor&&/^#[0-9a-f]{6}$/i.test(row.profileColor)?'$'+'{\\tiny\\color{'+row.profileColor+'}\\boxed{\\begin{array}{l}'+segments.join('\\\\')+'\\end{array}}}$':formula;
+ const colored=row.profileColor&&/^#[0-9a-f]{6}$/i.test(row.profileColor)?'$$'+'{\\tiny\\color{'+row.profileColor+'}\\boxed{\\begin{array}{l}'+segments.join('\\\\')+'\\end{array}}}$$':formula;
  if(!/^\$\$\{[\s\S]+\}\$\$/.test(colored)||colored.includes('\\fcolorbox'))throw Object.assign(Error('数式の開始・終了記号または枠構文が不正です'),{code:'PRESENTATION_UNRECOVERABLE'});
  return{...contract,text:colored,lines:body.lines,lineCount:body.lines.length,wordSplitCandidate:body.wordSplitCandidate,kinsokuCandidate:body.kinsokuCandidate,truncated:Boolean(value.truncated)};
 }
