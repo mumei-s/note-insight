@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.91
+// @version      2.9.92
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -909,7 +909,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.91';
+const VERSION='2.9.92';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -3719,11 +3719,20 @@ async function importPreparedArchive(file,anchor){
  return pasteSavedSpecial();
 }
 
+function preparedDisplayText(value){
+ return typeof value==='string'?value.normalize('NFC').replace(/\r\n?/g,'\n').trim():'';
+}
 function assertPreparedNote(row,note){
- if(!note||note.key!==row.key||note.user?.urlname!==row.urlname||note.is_draft===true||note.isDraft===true||note.is_published===false||note.isPublished===false||note.is_public===false||note.isPublic===false||note.status&&note.status!=='published'||!(note.publishAt||note.publish_at||note.status==='published'))
+ const user=note?.user||note?.author;
+ if(!note||note.key!==row.key||user?.urlname!==row.urlname||note.is_draft===true||note.isDraft===true||note.is_published===false||note.isPublished===false||note.is_public===false||note.isPublic===false||note.status&&note.status!=='published'||!(note.publishAt||note.publish_at||note.published_at||note.status==='published'))
   throw new Error(row.index+'番の記事の公開状態・作者・記事IDを確認できません：'+row.url);
- if(note.name!==row.title||(note.user.nickname||note.user.name)!==row.creator)
-  throw new Error(row.index+'番の現在の記事タイトルまたは作者名がZIPと一致しません：'+row.url);
+ const title=preparedDisplayText(note.name||note.title),creator=preparedDisplayText(user.nickname||user.name);
+ const expectedTitle=preparedDisplayText(row.title),expectedCreator=preparedDisplayText(row.creator);
+ const short=v=>JSON.stringify(Array.from(v).slice(0,100).join(''));
+ if(!title||title!==expectedTitle)
+  throw new Error(row.index+'番 記事タイトル不一致｜ZIP '+short(expectedTitle)+'｜note '+short(title)+'｜'+row.url);
+ if(!creator||creator!==expectedCreator)
+  throw new Error(row.index+'番 作者名不一致｜ZIP '+short(expectedCreator)+'｜note '+short(creator)+'｜'+row.url);
 }
 async function makeFile(row){
  if(row.preparedSha256){
@@ -6968,7 +6977,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.91';
+const VERSION='2.9.92';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
