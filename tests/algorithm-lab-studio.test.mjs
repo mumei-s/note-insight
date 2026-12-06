@@ -91,3 +91,16 @@ test("only real, relevant own links can be suggested, and the selected article i
  assert.deepEqual(relatedArticles(rows,"福祉","",rows[0].article_key),[{title:rows[1].title,url:rows[1].url}]);
  assert.deepEqual(relatedArticles(rows,"料理",""),[]);
 });
+
+test("independent archive keeps data private, bounded, and connected to article maker",async()=>{
+ const read=p=>readFile(new URL("../"+p,import.meta.url),"utf8");
+ const a=await read("supabase/functions/insight-algorithm-archive/index.ts"),s=await read("supabase/functions/insight-algorithm-research/index.ts"),p=await read("public/algorithm-research.html"),u=await read("src/algorithm-lab.tsx"),m=await read("src/member-insight-analysis-hub.tsx");
+ assert.ok(a.includes("MAX_FILES=200,MAX_BYTES=262144"));
+ assert.ok(a.includes("if(!await authorized(req))"));
+ assert.ok(a.includes("CompressionStream"));assert.ok(a.includes("DecompressionStream"));
+ assert.ok(a.includes("REDIRECT_KEYWORD"));assert.ok(a.includes("refTags"));assert.ok(a.includes('action==="auto"'));
+ assert.ok(a.includes('a.group==="reference"'));assert.ok(s.includes("compressedTopic(keyword)"));
+ assert.ok(s.includes('a.group!=="peer"'));assert.ok(u.includes("ArchiveComparison token={token}"));
+ assert.ok(m.includes("researchArchive"));assert.ok(p.includes("次のテーマを自動調査"));
+ assert.doesNotMatch(a+p,/hidehito_n/);assert.doesNotMatch(a+s,/api\.openai\.com/);
+});
