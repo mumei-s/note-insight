@@ -37,7 +37,7 @@ async function publicBody(url:string){
  if(main.length!==1)throw Error("PUBLIC_BODY_UNAVAILABLE");
  const body=main.find('[data-name="body"].note-common-styles__textnote-body,.note-common-styles__textnote-body').first();
  const tags:string[]=[];
- for(const a of main.find('a[href^="/hashtag/"],a[href^="https://note.com/hashtag/"]').toArray()){
+ for(const a of main.find('[data-name="hashtags"] a[href],[data-name="hashtag"] a[href],a[href^="/hashtag/"][data-name="hashtag"],a[href^="https://note.com/hashtag/"][data-name="hashtag"]').toArray()){
   if($(a).parents(".note-common-styles__textnote-body").length)continue;
   const t=$(a).text().trim().replace(/^[#＃]/,"").trim();if(t&&t.length<=150&&!tags.includes(t))tags.push(t);
  }
@@ -125,12 +125,12 @@ async function collect():Promise<Snapshot>{
  return {at:new Date().toISOString(),own,benchmark,surfaces:lists.map(l=>l.surface),official};
 }
 async function history(){
- const {data,error}=await db.from("insight_algorithm_lab_runs").select("slot,created_at,payload").eq("owner_id","ss_yr").eq("state","complete").order("slot",{ascending:false}).limit(20);
+ const {data,error}=await db.from("insight_algorithm_lab_runs").select("slot,created_at,payload").eq("owner_id","ss_yr").eq("state","complete").order("created_at",{ascending:false}).limit(20);
  if(error)throw error;
  return (data||[]).map(r=>({slot:r.slot,at:r.payload?.at||r.created_at,snapshot:r.payload as Snapshot}));
 }
 async function research(){
- const slot=Math.floor(Date.now()/WINDOW),now=new Date().toISOString();
+ const slot=Math.floor(Date.now()/WINDOW)*10+4,now=new Date().toISOString();
  const {error}=await db.from("insight_algorithm_lab_runs").insert({owner_id:"ss_yr",slot,created_at:now,state:"running"});
  if(error){
   if(error.code!=="23505")throw error;
