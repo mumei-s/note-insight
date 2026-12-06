@@ -94,7 +94,11 @@ async function collect():Promise<Snapshot>{
  const comparator=canonical(cfg?.comparator_url);
  const {data:catalog,error:ae}=await db.from("insight_public_articles").select("article_key,title,url,publish_at,like_count,comment_count,last_seen_at").eq("member_id","owner").order("publish_at",{ascending:false}).limit(20);
  if(ae)throw ae;
- const ownRows=(catalog||[]).filter(x=>canonical(x.url).startsWith(ROOT+"/ss_yr/")).slice(0,10);
+ const {data:success,error:he}=await db.from("insight_public_articles").select("article_key,title,url,publish_at,like_count,comment_count,last_seen_at").eq("member_id","owner").order("like_count",{ascending:false,nullsFirst:false}).limit(5);
+ if(he)throw he;
+ const {data:pinned,error:pe}=await db.from("insight_public_articles").select("article_key,title,url,publish_at,like_count,comment_count,last_seen_at").eq("member_id","owner").eq("article_key","n60c07768f8e0").maybeSingle();
+ if(pe)throw pe;
+ const ownRows=[...new Map([...(catalog||[]).slice(0,10),...(success||[]),...(pinned?[pinned]:[])].filter(x=>canonical(x.url).startsWith(ROOT+"/ss_yr/")).map(x=>[x.article_key,x])).values()];
  const own=await parallel(ownRows,5,x=>details(canonical(x.url),"own",x));
  const ownTags=new Map<string,number>();
  for(const x of own)for(const t of x.tags||[]){if(t.length<=80&&!/[\p{Cc}\s]/u.test(t)&&t!=="."&&t!=="..")ownTags.set(t,(ownTags.get(t)||0)+1);}
