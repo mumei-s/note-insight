@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { Snapshot, Feature } from "./algorithm-lab-diagnosis";
+import { pairedGrowth } from "./algorithm-lab-growth";
 import { median } from "./algorithm-lab-diagnosis";
 type Run={slot:number;at:string;snapshot:Snapshot};
 type Metric="likes"|"comments"|"titleChars"|"bodyChars"|"headings"|"tags";
@@ -8,12 +9,6 @@ const groups=[["top","上位抽出群","#32ae8a"],["own","自分の記事","#648
 function value(x:Feature,k:Metric){return k==="tags"?x.tags===null?null:x.tags.length:x[k];}
 function group(s:Snapshot,g:string){return g==="own"?s.own:s.benchmark.filter(x=>x.group===g);}
 const fmt=(v:number|null)=>v===null?"未取得":v.toLocaleString("ja-JP",{maximumFractionDigits:1});
-export function pairedGrowth(previous:Snapshot,current:Snapshot,g:string,metric:"likes"|"comments"){
- if(Date.parse(current.at)<=Date.parse(previous.at))return {n:0,value:null};
- const prev=new Map(group(previous,g).map(a=>[a.id,a]));
- const data=group(current,g).flatMap(a=>{const b=prev.get(a.id);const x=a[metric],y=b?.[metric],days=(Date.parse(a.metadataAt||"")-Date.parse(b?.metadataAt||""))/86400000;return typeof x==="number"&&typeof y==="number"&&Number.isFinite(days)&&days>0?[(x-y)/days]:[];});
- return {n:data.length,value:data.length>=3?median(data):null};
-}
 export function AlgorithmLabChart({runs}:{runs:Run[]}){
  const [metric,setMetric]=useState<Metric>("likes"),[growthMetric,setGrowthMetric]=useState<"likes"|"comments">("likes");
  const s=runs[0]?.snapshot;
@@ -34,5 +29,6 @@ export function AlgorithmLabChart({runs}:{runs:Run[]}){
  <div className="alab-highlight"><b>伸び方の推移（同じ記事の1日あたり増減）</b><label>指標<select value={growthMetric} onChange={e=>setGrowthMetric(e.target.value as "likes"|"comments")}><option value="likes">スキの増減</option><option value="comments">コメントの増減</option></select></label>
  {!pairs.length?<p>観測はまだ1回です。2回目以降、同じ記事の増減を比較します。</p>:pairs.slice(-8).map(p=><div key={p.at} className="alab-period"><small>{date(p.prev)} → {date(p.at)}</small>{p.values.map(v=><div key={v.id} className="alab-chart-row"><span>{v.label}</span><b>{v.value===null?"未取得":(v.value>0?"+":"")+fmt(v.value)} <small>{v.n}件</small></b><div className="alab-diverge"><i style={{left:v.value!==null&&v.value<0?(50-Math.abs(v.value)/graphMax*50)+"%":"50%",width:(v.value===null?0:Math.abs(v.value)/graphMax*50)+"%",background:v.color}}/></div></div>)}</div>)}
  <small>前後両方で反応数を取得できた同一記事のみ。群の入れ替わりによる単純な中央値差を伸びとみなしません。マイナスもそのまま表示。</small></div>
+ <div className="alab-highlight"><b>自分の記事別の実績</b><small>最新の自記事サンプルのみ。値が確認できた記事を表示。</small>{s.own.slice().sort((a,b)=>(b.likes??-1)-(a.likes??-1)).map(a=>{const mx=Math.max(1,...s.own.map(x=>x.likes??0));const old=ordered.length>1?ordered[ordered.length-2].snapshot.own.find(x=>x.id===a.id):null;const change=old&&old.likes!==null&&a.likes!==null&&Date.parse(a.metadataAt||"")>Date.parse(old.metadataAt||"")?a.likes-old.likes:null;return <div key={a.id} className="alab-chart-row"><span>{a.title||"自記事"}</span><b>{fmt(a.likes)}<small>　前回差 {change===null?"未取得":(change>0?"+":"")+fmt(change)}</small></b><div className="alab-track"><i style={{width:(a.likes===null?0:a.likes/mx*100)+"%",background:"#648cf1"}}/></div></div>})}</div>
  </section>;
 }
