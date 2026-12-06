@@ -22,7 +22,7 @@ test("studio server uses owner-only catalog and fresh external peers, not just o
  const read=p=>readFile(new URL("../"+p,import.meta.url),"utf8");
  assert.equal(await read("src/algorithm-lab-studio.ts"),await read("supabase/functions/insight-algorithm-research/studio.ts"));
  const server=await read("supabase/functions/insight-algorithm-research/index.ts"),ui=await read("src/algorithm-lab.tsx");
- assert.ok(server.includes('!u.startsWith(ROOT+"/ss_yr/")'));assert.ok(server.includes('const l=await listing(keyword)'));assert.ok(server.includes('if(!await owner(req))'));assert.ok(server.includes('b.consent!==true'));assert.ok(server.includes('PUBLIC_BODY_UNAVAILABLE'));assert.ok(ui.includes('AlgorithmLabChart runs={runs}'));assert.ok(ui.includes('action:"catalog"'));
+ assert.ok(server.includes('!u.startsWith(ROOT+"/ss_yr/")'));assert.ok(server.includes('const l=await listing(keyword)'));assert.ok(server.includes('if(!await owner(req))'));assert.doesNotMatch(server,/api\.openai\.com/);assert.ok(server.includes('PUBLIC_BODY_UNAVAILABLE'));assert.ok(ui.includes('AlgorithmLabChart runs={runs}'));assert.ok(ui.includes('action:"catalog"'));
 });
 
 test("campaign dates and cross-tag counts are not treated as actual referrals",()=>{
@@ -56,4 +56,13 @@ test("age comparison excludes unfinished periods and documents card-history unce
  const x=ageWindows(d);assert.equal(x.total,810);assert.equal(x.late,486);assert.equal(x.lateShare,60);assert.equal(ageWindows({...d,through:"2026-11-29"}).late,null);assert.equal(ageWindows({...d,complete:false}).first,null);
  const ctx=campaignWritingContext([],[],[],{daily:[d],overlap:[],hashtagSurfaces:[],readerOverlap:[{id:CAMPAIGN_ARTICLES[1].id,shared:12,target:50,other:30,laterShared:5}]});
  assert.ok(ctx.cardHistoryNote.includes("変更日・過去の枚数は未確認"));assert.ok(ctx.limits.includes("クリックした証拠ではない"));assert.equal(ctx.readerOverlap[0].shared,12);
+});
+
+test("knowledge handoff references files, avoids paid generation and retains protected seed",async()=>{
+ const read=p=>readFile(new URL("../"+p,import.meta.url),"utf8");
+ const ui=await read("src/algorithm-lab.tsx"),kb=await read("src/algorithm-lab-knowledge.tsx"),server=await read("supabase/functions/insight-algorithm-research/index.ts");
+ assert.ok(ui.includes('setTab("knowledge")'));assert.ok(ui.includes('AlgorithmKnowledge incoming={prompt} seed={seed}'));assert.ok(server.includes('select("knowledge_seed")'));assert.ok(server.indexOf('if(!await owner(req))')<server.indexOf('if(b.action==="history")'));
+ assert.ok(kb.includes("CompressionStream"));assert.ok(kb.includes("DecompressionStream"));assert.ok(kb.includes("2_000_000"));assert.ok(kb.includes("最終プロンプトをコピー"));
+ assert.ok(studioPrompt("new","note",null,"",null,[]).includes("note_algorithm_knowledge.md"));
+ assert.doesNotMatch(server,/api\.openai\.com/);
 });
