@@ -4,7 +4,6 @@ const db=createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVI
 const headers={"Access-Control-Allow-Origin":"https://mumei-s.github.io","Access-Control-Allow-Headers":"content-type,x-insight-token","Access-Control-Allow-Methods":"POST,OPTIONS","Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","Vary":"Origin"};
 const out=(v:unknown,status=200)=>new Response(JSON.stringify(v),{status,headers});
 const keywords=["note初心者","収益化","有料記事","アルゴリズム","インプレッション"];
-const target="https://note.com/hidehito_n/n/n8ef040da2a19";
 const articlePattern=/^https:\/\/note\.com\/([a-z0-9_-]+)\/n\/(n[0-9a-f]{12})\/?$/i;
 async function owner(req:Request){
  const raw=req.headers.get("x-insight-token")||"";
@@ -45,6 +44,9 @@ Deno.serve(async req=>{
  if(req.method!=="POST")return out({ok:false,error:"METHOD_NOT_ALLOWED"},405);
  try{
   if(!await owner(req))return out({ok:false,error:"OWNER_ONLY"},403);
+  const {data:cfg,error:ce}=await db.from("insight_algorithm_lab_config").select("comparator_url").eq("owner_id","ss_yr").maybeSingle();
+  if(ce||typeof cfg?.comparator_url!=="string"||!articlePattern.test(cfg.comparator_url))throw Error("CONFIG_UNAVAILABLE");
+  const target=cfg.comparator_url;
   const {data,error}=await db.from("insight_public_articles").select("article_key,title,url,publish_at,like_count,comment_count,last_seen_at").eq("member_id","owner").order("publish_at",{ascending:false}).limit(10);
   if(error)throw error;
   const own=(data||[]).filter(x=>typeof x.url==="string"&&articlePattern.test(x.url)&&x.url.startsWith("https://note.com/ss_yr/"));
