@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {GENRES,validGenre,inferGenre,evidenceSummary,studioPrompt} from "../src/algorithm-lab-studio.ts";
-import {pairedGrowth} from "../src/algorithm-lab-growth.ts";
+import {campaignSummary,overlapCount,periodMean,campaignWritingContext,CAMPAIGN_ARTICLES} from "../src/algorithm-lab-campaign.ts";
+import {pairedGrowth,articleTrends} from "../src/algorithm-lab-growth.ts";
 const sample={titleChars:20,bodyChars:1000,headings:3,introChars:50,likes:10,comments:0,ratings:null,price:0,tags:["note初心者"]};
 test("genre selection and draft classification",()=>{assert.ok(validGenre("note運用","アルゴリズム"));assert.equal(validGenre("note運用","旅行"),false);assert.equal(validGenre("__proto__","note"),false);assert.equal(inferGenre("note初心者の収益化").sub,"note初心者");assert.ok(Object.keys(GENRES).length>=8);});
 test("all modes include other-article evidence and ignore missing values and identities",()=>{
@@ -22,4 +23,30 @@ test("studio server uses owner-only catalog and fresh external peers, not just o
  assert.equal(await read("src/algorithm-lab-studio.ts"),await read("supabase/functions/insight-algorithm-research/studio.ts"));
  const server=await read("supabase/functions/insight-algorithm-research/index.ts"),ui=await read("src/algorithm-lab.tsx");
  assert.ok(server.includes('!u.startsWith(ROOT+"/ss_yr/")'));assert.ok(server.includes('const l=await listing(keyword)'));assert.ok(server.includes('if(!await owner(req))'));assert.ok(server.includes('b.consent!==true'));assert.ok(server.includes('PUBLIC_BODY_UNAVAILABLE'));assert.ok(ui.includes('AlgorithmLabChart runs={runs}'));assert.ok(ui.includes('action:"catalog"'));
+});
+
+test("campaign dates and cross-tag counts are not treated as actual referrals",()=>{
+ const daily={id:CAMPAIGN_ARTICLES[0].id,label:"own",published:"2026-11-17",ok:true,complete:true,days:[{day:"2026-11-19",count:25},{day:"2026-11-20",count:12},{day:"2026-11-21",count:23},{day:"2026-11-22",count:12}]};
+ assert.equal(periodMean(daily,"2026-11-19","2026-11-22"),18);
+ assert.equal(periodMean(daily,"2026-11-19","2026-11-23"),null);
+ assert.equal(periodMean({...daily,complete:false},"2026-11-19","2026-11-22"),null);
+ assert.deepEqual(overlapCount(["a","b","b"],["b","c"]),{count:1,sizeA:2,sizeB:2});
+ const c=campaignWritingContext([],[],[],{daily:[daily],overlap:[],hashtagSurfaces:[]});
+ assert.equal(c.ownCase.before,18);assert.equal(c.ownCase.after,null);assert.ok(c.limits.includes("流入クリック数ではない"));
+ assert.ok(campaignSummary([],[],[]).every(x=>!x.ok));
+});
+test("all article timelines preserve individual observations and anonymous comparison labels",()=>{
+ const t1="2026-12-05T00:00:00Z",t2="2026-12-06T00:00:00Z";
+ const a={...sample,id:"peer",group:"top",title:"PRIVATE_TITLE",url:"PRIVATE_URL",metadataAt:t1,positions:{x:1,y:2}};
+ const old={at:t1,own:[],benchmark:[a],surfaces:[{keyword:"x",ok:true},{keyword:"y",ok:true}]};
+ const next={at:t2,own:[],benchmark:[{...a,group:"control",metadataAt:t2,likes:25,positions:{x:null}}],surfaces:[{keyword:"x",ok:true}]};
+ const runs=[{at:t2,snapshot:next},{at:t1,snapshot:old}];
+ const result=articleTrends(runs,"likes");assert.equal(result.rows.length,1);assert.deepEqual(result.rows[0].points.map(x=>x.value),[10,25]);assert.ok(!JSON.stringify(result).includes("PRIVATE_"));
+ assert.deepEqual(articleTrends(runs,"coverage").rows[0].points.map(x=>x.value),[1,0]);assert.equal(articleTrends(runs,"coverage").common,1);
+});
+test("campaign model parity and chart integration",async()=>{
+ const read=p=>readFile(new URL("../"+p,import.meta.url),"utf8");
+ assert.equal((await read("src/algorithm-lab-campaign.ts")).replace("./algorithm-lab-diagnosis","./diagnosis.ts"),await read("supabase/functions/insight-algorithm-research/campaign.ts"));
+ const server=await read("supabase/functions/insight-algorithm-research/index.ts"),chart=await read("src/algorithm-lab-chart.tsx");
+ assert.ok(server.includes("campaignWritingContext(latest.own"));assert.ok(server.includes("CAMPAIGN_ARTICLES.map(x=>x.id)"));assert.ok(chart.includes("articleTrends(runs,trendMetric)"));assert.ok(chart.includes("日別スキ履歴"));
 });
