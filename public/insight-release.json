@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.06.6",
+  "appVersion": "2026.12.06.7",
   "notificationVersion": "3.6.79",
   "dashboardVersion": "1.7.9",
   "releasedAt": "2026-12-06",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ss_yr専用：比較グラフから研究メーカーへ自動引継ぎ、最終プロンプト作成・研究知識管理。AI API不要。",
+  "note": "ss_yr専用：分析一覧に記事メーカーを追加。研究原本と同テーマの観測から、1回で執筆プロンプトを作成。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
-import {GENRES,validGenre,inferGenre,evidenceSummary,studioPrompt} from "../src/algorithm-lab-studio.ts";
+import {GENRES,relatedArticles,validGenre,inferGenre,evidenceSummary,studioPrompt} from "../src/algorithm-lab-studio.ts";
 import {campaignSummary,overlapCount,periodMean,campaignWritingContext,CAMPAIGN_ARTICLES,ageWindows} from "../src/algorithm-lab-campaign.ts";
 import {pairedGrowth,articleTrends} from "../src/algorithm-lab-growth.ts";
 const sample={titleChars:20,bodyChars:1000,headings:3,introChars:50,likes:10,comments:0,ratings:null,price:0,tags:["note初心者"]};
@@ -22,7 +22,7 @@ test("studio server uses owner-only catalog and fresh external peers, not just o
  const read=p=>readFile(new URL("../"+p,import.meta.url),"utf8");
  assert.equal(await read("src/algorithm-lab-studio.ts"),await read("supabase/functions/insight-algorithm-research/studio.ts"));
  const server=await read("supabase/functions/insight-algorithm-research/index.ts"),ui=await read("src/algorithm-lab.tsx");
- assert.ok(server.includes('!u.startsWith(ROOT+"/ss_yr/")'));assert.ok(server.includes('const l=await listing(keyword)'));assert.ok(server.includes('if(!await owner(req))'));assert.doesNotMatch(server,/api\.openai\.com/);assert.ok(server.includes('PUBLIC_BODY_UNAVAILABLE'));assert.ok(ui.includes('AlgorithmLabChart runs={runs}'));assert.ok(ui.includes('action:"catalog"'));
+ assert.ok(server.includes('!u.startsWith(ROOT+"/ss_yr/")'));assert.ok(server.includes('keyword?await listing(keyword):null'));assert.ok(server.includes('if(!await owner(req))'));assert.doesNotMatch(server,/api\.openai\.com/);assert.ok(server.includes('PUBLIC_BODY_UNAVAILABLE'));assert.ok(ui.includes('AlgorithmLabChart runs={runs}'));assert.ok(ui.includes('action:"studio-library"'));
 });
 
 test("campaign dates and cross-tag counts are not treated as actual referrals",()=>{
@@ -58,11 +58,36 @@ test("age comparison excludes unfinished periods and documents card-history unce
  assert.ok(ctx.cardHistoryNote.includes("変更日・過去の枚数は未確認"));assert.ok(ctx.limits.includes("クリックした証拠ではない"));assert.equal(ctx.readerOverlap[0].shared,12);
 });
 
-test("knowledge handoff references files, avoids paid generation and retains protected seed",async()=>{
+test("studio has an owner-only entry, portable backups, and an inlined private source",async()=>{
  const read=p=>readFile(new URL("../"+p,import.meta.url),"utf8");
- const ui=await read("src/algorithm-lab.tsx"),kb=await read("src/algorithm-lab-knowledge.tsx"),server=await read("supabase/functions/insight-algorithm-research/index.ts");
- assert.ok(ui.includes('setTab("knowledge")'));assert.ok(ui.includes('AlgorithmKnowledge incoming={prompt} seed={seed}'));assert.ok(server.includes('select("knowledge_seed")'));assert.ok(server.indexOf('if(!await owner(req))')<server.indexOf('if(b.action==="history")'));
- assert.ok(kb.includes("CompressionStream"));assert.ok(kb.includes("DecompressionStream"));assert.ok(kb.includes("2_000_000"));assert.ok(kb.includes("最終プロンプトをコピー"));
- assert.ok(studioPrompt("new","note",null,"",null,[]).includes("note_algorithm_knowledge.md"));
+ const server=await read("supabase/functions/insight-algorithm-research/index.ts"),kb=await read("src/algorithm-lab-knowledge.tsx");
+ assert.ok(server.indexOf("if(!await owner(req))")<server.indexOf('if(b.action==="studio-library")'));
+ assert.ok(server.includes('select("knowledge_seed")'));
+ assert.match(kb,/new CompressionStream/);assert.match(kb,/new DecompressionStream/);
  assert.doesNotMatch(server,/api\.openai\.com/);
+ const prompt=studioPrompt("draft","福祉",null,"もとの言葉",null,[],"メモ");
+ for(const value of ["入口","関連記事","もとの言葉","メモ","標本は未取得","14日"])assert.ok(prompt.includes(value));
+});
+
+import {chooseKnowledge,decodeBackup,mergeImported,attachKnowledge} from "../src/algorithm-knowledge-model.ts";
+test("old independent and INSIGHT backups retain provenance, and the final prompt contains the selected bodies",()=>{
+ const old={id:"guide",title:"添える資料",body:"出典 https://note.com/example/n/nabcdef123456",status:"公式情報",tags:["福祉"],source:"研究原本",date:"2026-12-06",always:true};
+ const entries=decodeBackup(JSON.stringify({items:[old]}));
+ const [e]=entries;assert.equal(e.level,old.status);assert.equal(e.tags,"福祉");assert.equal(e.date,old.date);assert.equal(e.always,true);
+ assert.deepEqual(decodeBackup(JSON.stringify({entries})),entries);
+ assert.deepEqual(mergeImported(entries,entries),entries);
+ const revised=mergeImported(entries,[{...e,body:"端末の編集"}]);assert.equal(revised.length,2);assert.notEqual(revised[0].id,revised[1].id);
+ const picked=chooseKnowledge([...entries,{...e,id:"w",always:false,tags:"福祉",body:"相談メモ"},{...e,id:"g",always:false,tags:"ゲーム",body:"海賊"}],"福祉","相談");
+ const result=attachKnowledge("執筆",picked);assert.deepEqual(result.used.map(x=>x.id),["guide","w"]);assert.match(result.text,/相談メモ/);
+ assert.doesNotMatch(result.text,/https:\/\/note\.com\/example|海賊/);
+ assert.equal(attachKnowledge("執筆",[{...e,body:"x".repeat(30001)},e]).used.length,1);
+});
+test("only real, relevant own links can be suggested, and the selected article is excluded",()=>{
+ const own="https://note.com/ss_yr/n/",rows=[
+  {article_key:"n000000000001",title:"福祉の相談",url:own+"n000000000001"},
+  {article_key:"n000000000002",title:"病院で働く人たちへ",url:own+"n000000000002"},
+  {article_key:"n000000000003",title:"福祉と介護",url:"https://note.com/example/n/n000000000003"},
+  {article_key:"n000000000004",title:"旅行日記",url:own+"n000000000004"}];
+ assert.deepEqual(relatedArticles(rows,"福祉","",rows[0].article_key),[{title:rows[1].title,url:rows[1].url}]);
+ assert.deepEqual(relatedArticles(rows,"料理",""),[]);
 });

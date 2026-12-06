@@ -1,7 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.112.4";
 import { load } from "npm:cheerio@1.0.0/slim";
-import { count, type Feature, type Snapshot, type Surface } from "./diagnosis.ts";
-import { validGenre, inferGenre, evidenceSummary, studioPrompt, type StudioMode, type StudioEvidence } from "./studio.ts";
+import { count, publicReport, type Feature, type Snapshot, type Surface } from "./diagnosis.ts";
+import { validGenre, inferGenre, evidenceSummary, studioPrompt, relatedArticles, type Sample, type StudioMode, type StudioEvidence } from "./studio.ts";
 import { CAMPAIGN_KEYWORDS, CAMPAIGN_ARTICLES, campaignWritingContext, overlapCount, type CampaignDaily, type CampaignSnapshot } from "./campaign.ts";
 const db=createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,{auth:{persistSession:false}});
 const headers={"Access-Control-Allow-Origin":"https://mumei-s.github.io","Access-Control-Allow-Headers":"content-type,x-insight-token","Access-Control-Allow-Methods":"POST,OPTIONS","Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","Vary":"Origin"};
@@ -176,6 +176,53 @@ async function catalog(){
  if(error)throw error;
  return (data||[]).filter(x=>canonical(x.url).startsWith(ROOT+"/ss_yr/"));
 }
+async function studioLibrary(){
+ const [config,articles,surfaces,own,others,listings,observations,runs]=await Promise.all([
+  db.from("insight_algorithm_lab_config").select("knowledge_seed").eq("owner_id","ss_yr").single(),
+  catalog(),
+  db.from("insight_algorithm_collect_surfaces").select("keyword",{count:"exact",head:true}),
+  db.from("insight_algorithm_corpus").select("url",{count:"exact",head:true}).eq("own",true),
+  db.from("insight_algorithm_corpus").select("url",{count:"exact",head:true}).eq("own",false),
+  db.from("insight_algorithm_listing_observations").select("status",{count:"exact",head:true}).eq("status","ok"),
+  db.from("insight_algorithm_article_observations").select("status",{count:"exact",head:true}).eq("status","ok"),
+  db.from("insight_algorithm_lab_runs").select("state",{count:"exact",head:true}).eq("owner_id","ss_yr").eq("state","complete")
+ ]);
+ if(config.error||!Array.isArray(config.data?.knowledge_seed))throw Error("LIBRARY_UNAVAILABLE");
+ const counted=(r:{error:unknown;count:number|null})=>r.error?null:r.count;
+ return out({ok:true,knowledge:config.data.knowledge_seed,articles:articles.map(a=>({id:a.article_key,title:a.title})),
+  inventory:{at:new Date().toISOString(),surfaces:counted(surfaces),own:counted(own),others:counted(others),
+   listings:counted(listings),observations:counted(observations),runs:counted(runs)}});
+}
+
+async function archivedTopic(keyword:string){
+ const l=await db.from("insight_algorithm_listing_observations").select("observed_at,urls").eq("keyword",keyword)
+  .eq("kind","keyword").eq("status","ok").order("observed_at",{ascending:false}).limit(1).maybeSingle();
+ if(l.error)throw l.error;
+ if(!l.data||!Array.isArray(l.data.urls))return null;
+ const urls=l.data.urls.map(canonical),at=l.data.observed_at;
+ const ranked=urls.map((url:string,i:number)=>({url,rank:i+1})).filter((r:{url:string;rank:number})=>
+  r.url&&!r.url.startsWith(ROOT+"/ss_yr/")&&(r.rank<=8||(r.rank>=16&&r.rank<=23)));
+ const evidence:StudioEvidence={keyword,at,depth:urls.length,top:[],control:[]};
+ if(ranked.length){
+  const when=Date.parse(at),windowMs=86400000;
+  const {data,error}=await db.from("insight_algorithm_article_observations").select("url,observed_at,metrics")
+   .in("url",ranked.map((r:{url:string})=>r.url)).eq("status","ok")
+   .gte("observed_at",new Date(when-windowMs).toISOString()).lte("observed_at",new Date(when+windowMs).toISOString())
+   .order("observed_at",{ascending:false}).limit(500);
+  if(error)throw error;
+  for(const r of ranked){
+   const nearest=data?.filter(x=>x.url===r.url&&x.metrics).sort((a,b)=>Math.abs(Date.parse(a.observed_at)-when)-Math.abs(Date.parse(b.observed_at)-when))[0];
+   if(!nearest)continue;
+   const m=nearest.metrics;
+   const sample:Sample={titleChars:count(m.titleChars),bodyChars:count(m.bodyChars),headings:count(m.headings),introChars:count(m.introChars),
+    likes:count(m.likes),comments:count(m.comments),ratings:count(m.ratings),price:count(m.price),linkedNotes:count(m.linkedNotes),
+    tags:Array.isArray(m.tags)&&m.tags.every((t:unknown)=>typeof t==="string")?m.tags:null};
+   (r.rank<=8?evidence.top:evidence.control).push(sample);
+  }
+ }
+ return evidenceSummary(evidence);
+}
+
 async function studio(b:any){
  const mode:StudioMode|null=["new","published","draft"].includes(b.mode)?b.mode:null;
  if(!mode)return out({ok:false,error:"INVALID_MODE"},400);
@@ -186,7 +233,7 @@ async function studio(b:any){
   keyword=sub;
  }else if(mode==="draft"){
   source=text(b.draft);if(!source||source.length>30000)return out({ok:false,error:"INVALID_DRAFT"},400);
-  keyword=inferGenre(source)?.sub||"note";sourceScope="本人の下書き";
+  keyword=inferGenre(source)?.sub||"";sourceScope="本人の下書き";
  }else{
   const row=ownRows.find(x=>x.article_key===b.articleId);
   if(!row)return out({ok:false,error:"ARTICLE_NOT_FOUND"},404);
@@ -194,26 +241,43 @@ async function studio(b:any){
   own=await details(url,"own",row);
   let body="";try{body=(await publicBody(url)).markdown;}catch{}
   source=(row.title||"")+"\n本人の公開記事URL："+url+"\n\n"+(body&&body.length<=28000?body:"公開本文は未取得または長文のため未同梱。ChatGPTで本人記事の公開範囲を確認してから改稿し、取得できない部分は創作しない。");
-  keyword=inferGenre((row.title||"")+" "+(own.tags||[]).join(" ")+" "+body)?.sub||(own.tags||[]).find(t=>t.length<=80&&!/[\p{Cc}\s]/u.test(t)&&t!=="."&&t!=="..")||"note";
+  keyword=inferGenre((row.title||"")+" "+(own.tags||[]).join(" ")+" "+body)?.sub||(own.tags||[]).find(t=>t.length<=80&&!/[\p{Cc}\s]/u.test(t)&&t!=="."&&t!=="..")||"";
   sourceScope=body&&body.length<=28000?"取得できた公開本文のみ（有料・限定部分は変更しない）":"本文未同梱・公開URL参照";
  }
- const runs=await history(),savedOwn=runs[0]?.snapshot?.own||[];
+ const l=keyword?await listing(keyword):null;
  let report:ReturnType<typeof evidenceSummary>=null;
- const l=await listing(keyword);
- if(l.surface.ok){
-  const peers=l.urls.filter(u=>!u.startsWith(ROOT+"/ss_yr/"));
-  const top=await parallel(peers.slice(0,8),2,u=>details(u,"top")),control=await parallel(peers.slice(15,23),2,u=>details(u,"control"));
-  const evidence:StudioEvidence={keyword,at:l.surface.at,depth:l.surface.depth,top,control};
-  if(top.filter(x=>x.metadataAt!==null||x.bodyChars!==null).length>=3)report=evidenceSummary(evidence);
+ let origin="同テーマの掲載面を未取得";
+ if(l?.surface.ok){
+  const peers=(urls:string[])=>urls.filter(u=>!u.startsWith(ROOT+"/ss_yr/"));
+  const top=await parallel(peers(l.urls.slice(0,8)),4,u=>details(u,"top"));
+  const control=await parallel(peers(l.urls.slice(15,23)),4,u=>details(u,"control"));
+  const observed=(x:Feature)=>x.metadataAt!==null||x.bodyChars!==null||x.tags!==null;
+  report=evidenceSummary({keyword,at:l.surface.at,depth:l.surface.depth,top:top.filter(observed),control:control.filter(observed)});
+  origin="今回取得したキーワード面";
  }
- if(!report){
-  const saved=runs.find(r=>r.snapshot.surfaces.some(s=>s.ok&&s.keyword===keyword));
-  if(saved){const s=saved.snapshot,matched=s.benchmark.filter(x=>typeof x.positions[keyword]==="number");const top=matched.filter(x=>x.group==="top");if(top.length>=3)report=evidenceSummary({keyword,at:s.at,depth:s.surfaces.find(x=>x.keyword===keyword)?.depth||0,top,control:matched.filter(x=>x.group==="control")});}
+ const runs=await history();
+ const sameTopic=runs.find(r=>r.snapshot.surfaces.some(s=>s.ok&&s.keyword===keyword));
+ if((!report||report.top.n<3)&&sameTopic){
+  const s=sameTopic.snapshot, surface=s.surfaces.find(v=>v.ok&&v.keyword===keyword)!;
+  const atRank=(x:Feature,a:number,b:number)=>{const rank=x.positions[keyword];return typeof rank==="number"&&rank>=a&&rank<=b&&x.group!=="reference"&&(x.metadataAt!==null||x.bodyChars!==null);};
+  const cached=evidenceSummary({keyword,at:surface.at,depth:surface.depth,top:s.benchmark.filter(x=>atRank(x,1,8)),control:s.benchmark.filter(x=>atRank(x,16,23))});
+  if(cached&&cached.top.n>(report?.top.n??0)){report=cached;origin="保存済みの比較グラフ";}
  }
- const related=savedOwn.filter(a=>inferGenre((a.title||"")+" "+(a.tags||[]).join(" "))?.sub===keyword).slice(0,5).map(a=>({title:a.title||"",tags:a.tags}));
- const latest=runs[0]?.snapshot;const context=latest?campaignWritingContext(latest.own,latest.benchmark,latest.surfaces,latest.campaign):null;
- const prompt=studioPrompt(mode,keyword,report,source,own,related)+(context?"\n【企画とタグ面の観測・本人の反応履歴】\n"+JSON.stringify(context)+"\n関連する場合のみ記事制作に活用。企画参加やタグ流入を因果と断定しない。":"");
- return out({ok:true,status:"prepared",report,prompt,sourceScope,aiAvailable:false});
+ let archive=null,archiveAvailable=true;
+ try{if(keyword)archive=await archivedTopic(keyword);}catch{archiveAvailable=false;}
+ const related=relatedArticles(ownRows,keyword,source+" "+text(b.memo),mode==="published"?b.articleId:"");
+ // Use the selected article only. A different article's graph never becomes this article's evidence.
+ const graphRun=mode==="published"?runs.find(r=>r.snapshot.own.some(x=>x.id===b.articleId)):null;
+ const graph=graphRun?publicReport(graphRun.snapshot,b.articleId):null;
+ const topic=keyword||"テーマ未特定";
+ const primary=studioPrompt(mode,topic,report,source,own,related,text(b.memo).slice(0,2000));
+ const extra=[origin,"【同テーマの収集台帳】",archive?JSON.stringify(archive)+"（同じ掲載面の抽出順位と前後24時間内の保存指標。今回取得分とは別の時点）":archiveAvailable?"該当する保存観測なし":"保存観測の読み込み未完了"];
+ if(graph)extra.push("【選択した本人記事の保存診断】",JSON.stringify(graph));
+ const latest=runs[0]?.snapshot;
+ const usesCampaign=latest?.campaign&&/タイミー|コンテスト|共同マガジン|スキのお釣り/.test([keyword,text(b.memo),source].join(" "));
+ if(usesCampaign)extra.push("【企画に関する保存グラフ・観測 "+latest.at+"】",JSON.stringify(campaignWritingContext(latest.own,latest.benchmark,latest.surfaces,latest.campaign)));
+ const prompt=[primary,...extra].join("\n\n");
+ return out({ok:true,status:"prepared",keyword:topic,report,archive,archiveAvailable,origin,related,prompt,campaignAt:usesCampaign?latest.at:null,graphAt:graphRun?.at??null,sourceScope,aiAvailable:false});
 }
 
 Deno.serve(async req=>{
@@ -222,6 +286,7 @@ Deno.serve(async req=>{
  try{
   if(!await owner(req))return out({ok:false,error:"OWNER_ONLY"},403);
   const b=await req.json().catch(()=>({}));
+  if(b.action==="studio-library")return await studioLibrary();
   if(b.action==="catalog")return out({ok:true,articles:(await catalog()).map(x=>({id:x.article_key,title:x.title,at:x.publish_at}))});
   if(b.action==="studio")return await studio(b);
   if(b.action==="history"){const {data,error}=await db.from("insight_algorithm_lab_config").select("knowledge_seed").eq("owner_id","ss_yr").maybeSingle();if(error)throw error;return out({ok:true,status:"history",runs:await history(),knowledge:Array.isArray(data?.knowledge_seed)?data.knowledge_seed:[],aiAvailable:false});}

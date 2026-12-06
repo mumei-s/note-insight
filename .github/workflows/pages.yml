@@ -71,6 +71,8 @@ jobs:
       # Emergency maintenance/filter deploy: card-tool regressions are unrelated and temporarily skipped.
       - name: Check isolated algorithm observation model and owner gate
         run: node --experimental-strip-types --test tests/algorithm-lab.test.mjs tests/algorithm-lab-diagnosis.test.mjs tests/algorithm-lab-studio.test.mjs
+      - name: Check article studio controls and copy flow
+        run: node --test tests/algorithm-article-studio-ui.test.mjs
       - run: npm run build
       - name: Check whole-app audit regressions and account-safe persistence
         run: node --experimental-vm-modules --test tests/notification-reclassify-account-lifecycle.test.mjs tests/notification-checkpoint-scope.test.mjs tests/notification-network-account-budget-v3621.test.mjs tests/dm-reader-background-budget.test.mjs tests/dm-history-v144.test.mjs tests/dashboard-queue-timeout.test.mjs tests/favorites-saved-display.test.mjs tests/outgoing-comment-history-panel.test.mjs

@@ -39,7 +39,7 @@ test("screen owner gate uses verified session, not fallback creator ID",async()=
   const live=await read("member-insight-live-v2.tsx"),hub=await read("member-insight-analysis-hub.tsx"),lab=await read("algorithm-lab.tsx");
   assert.ok(live.includes('algorithmToken={official?.member?.noteId==="ss_yr"?official.token:""}'));
   assert.ok(hub.includes('cleanNoteId==="ss_yr" && !!algorithmToken'));
-  assert.ok(hub.includes('panel==="algorithm"&&!canLab ? "menu" : panel'));
+  assert.ok(hub.includes('(panel==="algorithm"||panel==="studio")&&!canLab ? "menu" : panel'));
   assert.ok(lab.includes("verifiedInsightSessionIdentity(await readInsightSession(token))"));
 });
 

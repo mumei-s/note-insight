@@ -1,0 +1,34 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import * as React from "react";
+import { sceneFixture,pause } from "./react-scene-fixture.mjs";
+
+const entry={id:"guide",title:"出典付き資料",tags:"福祉",source:"テスト",level:"観測",body:"独自の研究本文",always:true};
+const library={knowledge:[entry],articles:[{id:"n000000000002",title:"福祉の相談"}],inventory:{at:"2026-12-01T00:00:00Z",own:9,others:8,surfaces:7,listings:1,observations:3,runs:1}};
+test("新規・改稿・下書きの各入口は1回でコピー用の全文と採用根拠を表示する",async t=>{
+ let copied="",calls=[];
+ const h=await sceneFixture(t,{globals:{navigator:{clipboard:{writeText:async s=>{copied=s;}}}}});
+ const {AlgorithmArticleStudio}=h.load("src/algorithm-article-studio.tsx");
+ const prepare=async body=>{
+  calls.push(body);
+  return {prompt:"元の指示 "+(body.draft||body.articleId||body.sub),keyword:"福祉",related:[],sourceScope:"入力",archive:null,archiveAvailable:true,report:null,origin:"未取得"};
+ };
+ await h.render(AlgorithmArticleStudio,{library,initialArticle:"",prepare});
+ const doc=h.w.document,button=name=>[...doc.querySelectorAll("button")].find(n=>n.textContent===name);
+ for(const [label,mode] of [["新しく書く","new"],["公開記事を直す","published"],["下書きを直す","draft"]]){
+  await h.click(button(label));
+  assert.equal(button("最終プロンプトをコピー"),undefined);
+  if(mode==="published"){
+   const select=doc.querySelector("select");await React.act(async()=>{select.value=library.articles[0].id;select.dispatchEvent(new h.w.Event("change",{bubbles:true}));await pause();});
+  }
+  if(mode==="draft"){
+   const area=doc.querySelector("textarea");await React.act(async()=>{Object.getOwnPropertyDescriptor(h.w.HTMLTextAreaElement.prototype,"value").set.call(area,"福祉の相談の下書き");area.dispatchEvent(new h.w.Event("input",{bubbles:true}));await pause();});
+  }
+  const make=button("記事用プロンプトを作る");assert.equal(make.disabled,false);
+  await h.click(make);await h.click(button("最終プロンプトをコピー"));
+  assert.equal(calls.at(-1).mode,mode);assert.match(copied,/独自の研究本文/);
+  assert.equal(doc.querySelector('[aria-label="最終プロンプト"]').value,copied);
+ }
+ assert.equal(calls.length,3);assert.match(copied,/福祉の相談の下書き/);
+ assert.match(doc.querySelector(".alab-inventory").textContent,/記事観測 3件/);
+});

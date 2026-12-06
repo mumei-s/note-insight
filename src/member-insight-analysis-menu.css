@@ -23,4 +23,6 @@
 @media(min-width:1000px){.miah-menu{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(prefers-reduced-motion:reduce){.miah-menu-card,.miah-menu-card::before,.miah-menu-card::after,.miah-selected{animation:none!important;transform:none!important}.miah-menu-card{transition:none}}
 
-.miah-menu-card.miah-kind-algorithm{--menu-light:#9be5bd;grid-template-columns:minmax(0,1fr);grid-column:1/-1;border-color:#4b806b}
+.miah-menu-card.miah-kind-algorithm,.miah-menu-card.miah-kind-studio{--menu-light:#9be5bd;grid-template-columns:minmax(0,1fr);border-color:#4b806b}
+
+.miah[data-panel="studio"]>.miah-menu,.miah[data-panel="studio"]>.miah-menu-heading{display:none}

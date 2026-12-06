@@ -1,7 +1,7 @@
 name: Algorithm Lab preflight
 on:
   push:
-    branches: [feature/ssyr-algorithm-lab-v1, feature/ssyr-algorithm-auto-v2, feature/ssyr-algorithm-diagnosis-v3, feature/ssyr-algorithm-studio-v4, feature/ssyr-algorithm-card-research-v5, feature/ssyr-algorithm-knowledge-v6]
+    branches: [feature/ssyr-algorithm-lab-v1, feature/ssyr-algorithm-auto-v2, feature/ssyr-algorithm-diagnosis-v3, feature/ssyr-algorithm-studio-v4, feature/ssyr-algorithm-card-research-v5, feature/ssyr-algorithm-knowledge-v6, feature/ssyr-article-studio-v7]
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,4 +17,6 @@ jobs:
           cache: npm
       - run: npm ci --prefer-offline --no-audit --no-fund
       - run: node --experimental-strip-types --test tests/algorithm-lab.test.mjs tests/algorithm-lab-diagnosis.test.mjs tests/algorithm-lab-studio.test.mjs
+      - name: Check article studio controls and copy flow
+        run: node --test tests/algorithm-article-studio-ui.test.mjs
       - run: npm run build

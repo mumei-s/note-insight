@@ -1,4 +1,4 @@
-INSIGHT 2026.12.06.6 / notification 3.6.79 / dashboard 1.7.9 / DM 1.4.20
+INSIGHT 2026.12.06.7 / notification 3.6.79 / dashboard 1.7.9 / DM 1.4.20
 Keep INSIGHT on the current screen at launch or resume; refresh saved data without opening the official note dashboard.
 Restore native bell context after article history navigation; preserve each tab's source entry and bounded scroll restoration.
 Suppress proven duplicate native notices and rearm a collapsed filtered page only on a downward gesture or explicit continuation.
@@ -61,3 +61,5 @@ Reduce the time to process and confirm owner likes and magazine edits during gal
 2026-12-06: age-aligned saved reaction comparisons, aggregate shared readers, and present outbound article link counts. Historical card changes remain unverified.
 
 2026-12-06: knowledge maker, protected compact seed, local editable knowledge and gzip backups, read-only research and free ChatGPT prompt handoff.
+
+2026-12-06: Dedicated owner article studio with private research sources and per-topic evidence.

@@ -69,24 +69,25 @@ function NotificationAnalysisView({revision=0}:{revision?:number}){
     <div className="miah-insights"><span><b>{n(data.peakHour)}時台</b>に通知が最も集中</span><span><b>{data.weekName||"—"}曜日</b>が最多</span><span><b>{Number(data.topActorShare||0).toFixed(1)}%</b>最多反応者への集中率</span><span><b>{Number(data.coverage||0).toFixed(1)}%</b>保存件数に対する分析取得率</span></div><p>本人通知では<strong>「誰が・何に・いつ反応したか」</strong>を分析します。相対日時は概算、日時未取得分は保存日時で集計します。直近7日の比較は対象期間にかかわらず前7日と比較します。分類済み率は分類の正答率ではありません。Dashboard同期が無くても利用できます。</p></section>;
 }
 
-type AnalysisPanel = "menu" | "dashboard" | "notifications" | "verdict" | "algorithm";
+type AnalysisPanel = "menu" | "dashboard" | "notifications" | "verdict" | "algorithm" | "studio";
 function requestedPanel(): AnalysisPanel {
   const value = new URL(window.location.href).searchParams.get("analysisPanel");
-  return value === "dashboard" || value === "notifications" || value === "verdict" || value === "algorithm" ? value : "menu";
+  return value === "dashboard" || value === "notifications" || value === "verdict" || value === "algorithm" || value === "studio" ? value : "menu";
 }
 export function MemberInsightAnalysisHub({revision=0,noteId="",algorithmToken=""}:{revision?:number;algorithmToken?:string;onBack?:()=>void;noteId?:string;dashboardInstalled?:string;notificationInstalled?:string;dashboardLatest?:string;notificationLatest?:string}){
   const scene = useVisibleMotion<HTMLElement>(), [panel, setPanel] = useState<AnalysisPanel>(requestedPanel);
   const cleanNoteId=String(noteId||"").match(/[A-Za-z0-9_-]+/)?.[0]?.toLowerCase()||"",role=cleanNoteId==="ss_yr"?"owner":"member";
   const canLab = cleanNoteId==="ss_yr" && !!algorithmToken && algorithmToken===localStorage.getItem(INSIGHT_TOKEN_KEY);
-  const selectedPanel = panel==="algorithm"&&!canLab ? "menu" : panel;
-  const returnUrl = new URL(window.location.href); returnUrl.searchParams.set("insightMode", "analysis"); returnUrl.searchParams.delete("analysisPanel"); returnUrl.hash = "dashboard";
+  const selectedPanel = (panel==="algorithm"||panel==="studio")&&!canLab ? "menu" : panel;
+  const returnUrl = new URL(window.location.href); returnUrl.searchParams.set("insightMode", "analysis"); returnUrl.searchParams.delete("analysisPanel"); returnUrl.searchParams.delete("studioArticle"); returnUrl.hash = "dashboard";
   const setupHref=`./dashboard-setup.html?from=analysis&role=${role}&account=${encodeURIComponent(cleanNoteId)}&return=${encodeURIComponent(returnUrl.href)}&auto=0`;
   const normalHref=`./install-free-analysis-v3.html?account=${encodeURIComponent(cleanNoteId)}&return=${encodeURIComponent(returnUrl.href)}`;
   useEffect(() => { const restore = () => setPanel(requestedPanel()); window.addEventListener("popstate", restore); return () => window.removeEventListener("popstate", restore); }, []);
-  function openPanel(next: AnalysisPanel) {
-    if (next === "algorithm" && !canLab) return;
+  function openPanel(next: AnalysisPanel, article="") {
+    if ((next === "algorithm" || next === "studio") && !canLab) return;
     if (next === panel) return;
     const url = new URL(window.location.href); url.searchParams.set("insightMode", "analysis");
+    if(next==="studio" && /^n[0-9a-f]{12}$/.test(article))url.searchParams.set("studioArticle",article);else url.searchParams.delete("studioArticle");
     if (next === "menu") url.searchParams.delete("analysisPanel"); else url.searchParams.set("analysisPanel", next);
     window.history.pushState({...window.history.state,route:"dashboard",insightMode:"analysis",analysisPanel:next,insightScrollY:window.scrollY}, "", url.href);
     setPanel(next);
@@ -97,17 +98,18 @@ export function MemberInsightAnalysisHub({revision=0,noteId="",algorithmToken=""
     { id: "dashboard", title: "ダッシュボード INSIGHTプロ", icon: "▥", copy: "公式値・成長・流入・収益", hint: "連携・更新は右の⚙", settings: "#dashboardTitle" },
     { id: "notifications", title: "本人通知分析", icon: "🔔", copy: "人物・交流・反応の履歴", hint: "連携・更新は右の⚙", settings: "#noticeTitle" },
     { id: "verdict", title: "総合判定", icon: "✦", copy: "伸び・記事評価・通知との照合", hint: "連携・更新は右の⚙", settings: "" },
-    ...(canLab ? [{ id: "algorithm", title: "ALGORITHM LAB", icon: "◎", copy: "順位・タグ・反応の観測研究", hint: "ss_yr限定・試験版", settings: "" }] : []),
+    ...(canLab ? [{ id: "algorithm", title: "ALGORITHM LAB", icon: "◎", copy: "順位・タグ・反応の観測研究", hint: "ss_yr専用", settings: "" },
+      { id:"studio", title:"記事メーカー", icon:"✎", copy:"研究資料から執筆プロンプトを作成", hint:"ss_yr専用", settings:"" }] : []),
   ];
   return <section ref={scene.ref} className="miah" data-panel={selectedPanel} data-motion={scene.motion ? "on" : "off"} aria-label="分析メニュー">
-    <header className="miah-menu-heading"><span>分析を選ぶ</span><small>{canLab?"5つの視点で、次の一歩へ":"4つの視点で、次の一歩へ"}</small></header>
+    <header className="miah-menu-heading"><span>分析を選ぶ</span></header>
     <nav className="miah-menu" aria-label="分析一覧">{choices.map((choice, order) => <article key={choice.id} className={`miah-menu-card miah-kind-${choice.id}`} data-choice={choice.id} data-selected={selectedPanel===choice.id} style={{ "--card-order": order } as React.CSSProperties}>
       {choice.id === "normal" ? <a className="miah-menu-main" href={normalHref}><i aria-hidden="true">{choice.icon}</i><strong>{choice.title}</strong><span>{choice.copy}</span><small>{choice.hint}</small></a> : <button className="miah-menu-main" onClick={() => openPanel(choice.id as AnalysisPanel)} aria-pressed={selectedPanel===choice.id}><i aria-hidden="true">{choice.icon}</i><strong>{choice.title}</strong><span>{choice.copy}</span><small>{choice.hint}</small></button>}
-      {choice.id !== "normal" && choice.id !== "algorithm" && <a className="miah-menu-settings" href={setupHref+choice.settings} aria-label={`${choice.title}の設定`}>⚙</a>}
+      {choice.id !== "normal" && choice.id !== "algorithm" && choice.id !== "studio" && <a className="miah-menu-settings" href={setupHref+choice.settings} aria-label={`${choice.title}の設定`}>⚙</a>}
     </article>)}</nav>
     {selectedPanel !== "menu" && <section key={`${cleanNoteId}:${selectedPanel}`} className={`miah-selected miah-kind-${selectedPanel}`} aria-label={choices.find(choice=>choice.id===selectedPanel)?.title}>
       <button className="miah-menu-back" onClick={() => openPanel("menu")}>← 分析一覧</button>
-      {selectedPanel === "algorithm" ? <Suspense fallback={<p>研究室を読み込んでいます…</p>}><AlgorithmLab key={algorithmToken} token={algorithmToken}/></Suspense> : selectedPanel === "notifications" ? <NotificationDeepAnalysis revision={revision}/> : <MemberInsightAnalyticsProV3 revision={revision} view={selectedPanel === "verdict" ? "verdict" : "dashboard"}/>}
+      {(selectedPanel === "algorithm" || selectedPanel === "studio") ? <Suspense fallback={<p>研究室を読み込んでいます…</p>}><AlgorithmLab key={algorithmToken} token={algorithmToken} studio={selectedPanel==="studio"} initialArticle={new URL(window.location.href).searchParams.get("studioArticle")||""} openStudio={id=>openPanel("studio",id)}/></Suspense> : selectedPanel === "notifications" ? <NotificationDeepAnalysis revision={revision}/> : <MemberInsightAnalyticsProV3 revision={revision} view={selectedPanel === "verdict" ? "verdict" : "dashboard"}/>}
     </section>}
   </section>;
 }
