@@ -121,7 +121,7 @@ Deno.serve(async req=>{
    stage="scan";const batch=await scan(topic,kind),name=(await hash(batch.topic)).slice(0,16)+"_"+Date.now()+"_"+crypto.randomUUID().slice(0,8)+".json.gz";
    stage="compress";const compressed=await new Response(new Blob([JSON.stringify(batch)]).stream().pipeThrough(new CompressionStream("gzip"))).blob();
    if(compressed.size>MAX_BYTES)return out({ok:false,error:"ARCHIVE_SIZE"},409);
-   stage="upload";checked(await db.storage.from(BUCKET).upload(PREFIX+"/"+name,compressed,{contentType:"application/gzip",upsert:false}));
+   stage="upload";checked(await db.storage.from(BUCKET).upload(PREFIX+"/"+name,await compressed.arrayBuffer(),{contentType:"application/gzip",upsert:false}));
    stage="verify";const verify=await readFile(name);if(verify.at!==batch.at)throw Error("VERIFY_FAILED");
    return out({ok:true,name,bytes:compressed.size,summary:summary(verify)});
   }finally{await db.from("insight_algorithm_collect_control").update({lease_until:iso()}).eq("id","ss_yr");}
