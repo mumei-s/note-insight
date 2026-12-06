@@ -1,5 +1,5 @@
 import type {CampaignSnapshot} from "./campaign.ts";
-export type Feature={id:string;group:"own"|"top"|"control"|"reference";title?:string;url?:string;published:string|null;likes:number|null;comments:number|null;ratings:number|null;price:number|null;tags:string[]|null;titleChars:number|null;bodyChars:number|null;headings:number|null;introChars:number|null;metadataAt:string|null;positions:Record<string,number|null>;archiveAt?:string|null;archiveLikes?:number|null;archiveComments?:number|null};
+export type Feature={id:string;group:"own"|"top"|"control"|"reference";title?:string;url?:string;published:string|null;likes:number|null;comments:number|null;ratings:number|null;price:number|null;tags:string[]|null;linkedNotes?:number|null;titleChars:number|null;bodyChars:number|null;headings:number|null;introChars:number|null;metadataAt:string|null;positions:Record<string,number|null>;archiveAt?:string|null;archiveLikes?:number|null;archiveComments?:number|null};
 export type Surface={keyword:string;ok:boolean;depth:number;at:string};
 export type Snapshot={campaign?:CampaignSnapshot;at:string;own:Feature[];benchmark:Feature[];surfaces:Surface[];official?:{at:string;start:string|null;end:string|null;rows:{id:string;views:number|null;impressions:number|null}[]}|null};
 export const count=(v:unknown):number|null=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0?v:null;
@@ -9,8 +9,8 @@ const norm=(s:string)=>s.normalize("NFKC").toLowerCase().trim();
 const topic=(a:Feature,b:Feature)=>{const tags=new Set((a.tags||[]).map(norm));return (b.tags||[]).some(t=>tags.has(norm(t)));};
 const found=(a:Feature,surfaces:Surface[])=>surfaces.filter(s=>s.ok&&typeof a.positions[s.keyword]==="number").length;
 const covered=(a:Feature,surfaces:Surface[])=>surfaces.filter(s=>s.ok&&Object.prototype.hasOwnProperty.call(a.positions,s.keyword)).length;
-const fields=[["titleChars","タイトル文字数"],["bodyChars","公開本文文字数"],["headings","公開本文の見出し数"],["likes","公開スキ数"],["comments","公開コメント数"],["ratings","公開高評価数"],["price","価格"],["tagCount","タグ数"]] as const;
-function val(a:Feature,k:typeof fields[number][0]){return k==="tagCount"?a.tags===null?null:a.tags.length:a[k];}
+const fields=[["titleChars","タイトル文字数"],["bodyChars","公開本文文字数"],["headings","公開本文の見出し数"],["likes","公開スキ数"],["comments","公開コメント数"],["ratings","公開高評価数"],["price","価格"],["tagCount","タグ数"],["linkedNotes","公開本文のnoteリンク先記事数"]] as const;
+function val(a:Feature,k:typeof fields[number][0]){return k==="tagCount"?a.tags===null?null:a.tags.length:a[k]??null;}
 export function diagnose(s:Snapshot,ownId:string){
  const own=s.own.find(a=>a.id===ownId);
  if(!own)return null;
