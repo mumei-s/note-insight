@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.06.4",
+  "appVersion": "2026.12.06.5",
   "notificationVersion": "3.6.79",
   "dashboardVersion": "1.7.9",
   "releasedAt": "2026-12-06",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ss_yr専用：他記事比較グラフ・記事新規作成・公開記事改稿・下書き改稿。",
+  "note": "ss_yr専用：紹介記事の再伸び比較、公開後日数別の反応、共通読者、現行noteリンク数。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }

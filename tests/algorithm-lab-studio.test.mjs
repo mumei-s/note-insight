@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {GENRES,validGenre,inferGenre,evidenceSummary,studioPrompt} from "../src/algorithm-lab-studio.ts";
-import {campaignSummary,overlapCount,periodMean,campaignWritingContext,CAMPAIGN_ARTICLES} from "../src/algorithm-lab-campaign.ts";
+import {campaignSummary,overlapCount,periodMean,campaignWritingContext,CAMPAIGN_ARTICLES,ageWindows} from "../src/algorithm-lab-campaign.ts";
 import {pairedGrowth,articleTrends} from "../src/algorithm-lab-growth.ts";
 const sample={titleChars:20,bodyChars:1000,headings:3,introChars:50,likes:10,comments:0,ratings:null,price:0,tags:["note初心者"]};
 test("genre selection and draft classification",()=>{assert.ok(validGenre("note運用","アルゴリズム"));assert.equal(validGenre("note運用","旅行"),false);assert.equal(validGenre("__proto__","note"),false);assert.equal(inferGenre("note初心者の収益化").sub,"note初心者");assert.ok(Object.keys(GENRES).length>=8);});
@@ -49,4 +49,11 @@ test("campaign model parity and chart integration",async()=>{
  assert.equal((await read("src/algorithm-lab-campaign.ts")).replace("./algorithm-lab-diagnosis","./diagnosis.ts"),await read("supabase/functions/insight-algorithm-research/campaign.ts"));
  const server=await read("supabase/functions/insight-algorithm-research/index.ts"),chart=await read("src/algorithm-lab-chart.tsx");
  assert.ok(server.includes("campaignWritingContext(latest.own"));assert.ok(server.includes("CAMPAIGN_ARTICLES.map(x=>x.id)"));assert.ok(chart.includes("articleTrends(runs,trendMetric)"));assert.ok(chart.includes("日別スキ履歴"));
+});
+
+test("age comparison excludes unfinished periods and documents card-history uncertainty",()=>{
+ const d={id:CAMPAIGN_ARTICLES[0].id,label:"own",published:"2026-11-17",through:"2026-11-30",ok:true,complete:true,days:[{day:"2026-11-17",count:211},{day:"2026-11-20",count:113},{day:"2026-11-24",count:486}]};
+ const x=ageWindows(d);assert.equal(x.total,810);assert.equal(x.late,486);assert.equal(x.lateShare,60);assert.equal(ageWindows({...d,through:"2026-11-29"}).late,null);assert.equal(ageWindows({...d,complete:false}).first,null);
+ const ctx=campaignWritingContext([],[],[],{daily:[d],overlap:[],hashtagSurfaces:[],readerOverlap:[{id:CAMPAIGN_ARTICLES[1].id,shared:12,target:50,other:30,laterShared:5}]});
+ assert.ok(ctx.cardHistoryNote.includes("変更日・過去の枚数は未確認"));assert.ok(ctx.limits.includes("クリックした証拠ではない"));assert.equal(ctx.readerOverlap[0].shared,12);
 });
