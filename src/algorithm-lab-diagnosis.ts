@@ -34,13 +34,15 @@ export function diagnose(s:Snapshot,ownId:string){
  if(own.tags===null)actions.push({title:"タグ情報の取得を優先",evidence:"自記事のタグ情報が未取得。",do:"タグの過不足を断定せず、次回取得で確認。下書きの場合は本文と一致するタグのみ選ぶ。",verify:"タグ一覧が取得できた時点で再診断。"});
  if(pool.length<3)actions.push({title:"同テーマ比較データを増やす",evidence:"比較可能な上位抽出記事が "+pool.length+"件。",do:"現在のタイトル・タグを維持し、同テーマの観測結果を追加する。記事作成時は独自体験・具体例・根拠を優先。",verify:"同テーマ3件以上を取得後に再評価。"});
  if(!actions.length)actions.push({title:"一度に複数条件を変えない",evidence:"現時点で明確な構造差・関連タグ不足を検出していない。",do:"導入で読者の疑問と記事で提供する内容を明確にし、必要なら導入だけを改善する。これは編集上の提案であり順位要因の判定ではない。",verify:"変更前後24時間・72時間を同条件で記録。"});
+ const reference=s.benchmark.find(x=>x.group==="reference");
+ const referenceMetrics=reference?fields.map(([key,label])=>({key,label,value:val(reference,key)})):[];
  const official=s.official?.rows.find(x=>x.id===own.id)||null;
- return {own,topCount:pool.length,ageMatched:matched,controlCount:control.length,metrics,actions,candidates,found:found(own,s.surfaces),covered:covered(own,s.surfaces),official,officialPeriod:official?{at:s.official!.at,start:s.official!.start,end:s.official!.end}:null};
+ return {own,referenceMetrics,topCount:pool.length,ageMatched:matched,controlCount:control.length,metrics,actions,candidates,found:found(own,s.surfaces),covered:covered(own,s.surfaces),official,officialPeriod:official?{at:s.official!.at,start:s.official!.start,end:s.official!.end}:null};
 }
 export function publicReport(s:Snapshot,ownId:string){
  const d=diagnose(s,ownId);if(!d)return null;
  // Do not include individual third-party URLs, names, titles, identifiers, exact positions or raw prose.
- return {observedAt:s.at.slice(0,10),scope:"公開キーワードページの抽出結果。公式推薦順位・因果関係ではない。",surfaceCount:s.surfaces.filter(x=>x.ok).length,attempted:s.surfaces.length,own:{title:d.own.title||"",found:d.found,covered:d.covered},sample:{top:d.topCount,control:d.controlCount,ageMatched:d.ageMatched},metrics:d.metrics.map(x=>({...x,top:x.n>=3?x.top:null,control:x.controlN>=3?x.control:null})),actions:d.actions,official:d.official?{views:d.official.views,impressions:d.official.impressions,period:d.officialPeriod}:null,limits:"同一タグを持つ記事の小標本。フォロワー規模・流入経路・内部評価は未調整。無料/有料本文は公開範囲のみ。未取得はnull。"};
+ return {observedAt:s.at.slice(0,10),scope:"公開キーワードページの抽出結果。公式推薦順位・因果関係ではない。",surfaceCount:s.surfaces.filter(x=>x.ok).length,attempted:s.surfaces.length,own:{found:d.found,covered:d.covered},sample:{top:d.topCount,control:d.controlCount,ageMatched:d.ageMatched},metrics:d.metrics.map(x=>({...x,top:x.n>=3?x.top:null,control:x.controlN>=3?x.control:null})),actions:d.actions,official:d.official?{views:d.official.views,impressions:d.official.impressions,period:d.officialPeriod}:null,limits:"同一タグを持つ記事の小標本。フォロワー規模・流入経路・内部評価は未調整。無料/有料本文は公開範囲のみ。未取得はnull。"};
 }
 export function writingPrompt(report:ReturnType<typeof publicReport>,mode:"new"|"rewrite",topicText:string,draft:string){
  return ["あなたは無名S noteの記事編集者。以下の観測データを参考に、"+(mode==="rewrite"?"原稿を改稿":"新規記事の完成下書きを作成")+"してください。","他のクリエイターの名前・URL・タイトル・文体・独自表現を再現しない。データは相関でありアルゴリズムの公式仕様として断定しない。ユーザーの経験、事実、数字は創作しない。必要な根拠がなければ確認事項として分離する。機械的な反復・AIらしい定型句を避け、自然な日本語。タイトル、本文（# / ##見出し）、本文と関連するタグ候補、変更理由、検証方法を出力。タグは最大30、無関係なタグを入れない。原稿にある事実・立場を維持。noteに投稿しない。","【匿名集計・診断】",JSON.stringify(report,null,2),"【テーマ・目的】",topicText,"【本人の原稿・事実メモ】",draft].join("\n");
