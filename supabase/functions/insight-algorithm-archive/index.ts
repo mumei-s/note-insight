@@ -32,7 +32,8 @@ async function readFile(name:string){
 }
 function summary(b:any){
  const fields=["likes","comments","ratings","bodyChars","titleChars","headings","linkedNotes","tags","price","published","externalLinks","images"];
- return {at:b.at,topic:b.topic,kind:b.kind,surfaces:b.surfaces.map((s:any)=>({kind:s.kind,status:s.status,depth:s.urls.length,referenceRank:s.referenceRank??null})),articles:b.articles.length,observed:b.articles.filter((x:any)=>x.status==="ok").length,coverage:Object.fromEntries(fields.map(k=>[k,b.articles.filter((x:any)=>x.metrics?.[k]!=null).length])),stopped:b.stopped};
+ const rows=b.articles.filter((a:any)=>a.status==="ok").map((a:any,i:number)=>({label:a.group==="reference"?"研究対象A":a.group==="own"?"自記事 "+(i+1):a.group==="same_author"||b.kind==="reference"?"同一作者の別記事 "+(i+1):"匿名比較 "+(i+1),group:a.group,positions:b.surfaces.map((s:any)=>({kind:s.kind,position:s.urls.includes(a.url)?s.urls.indexOf(a.url)+1:null})),likes:num(a.metrics?.likes),comments:num(a.metrics?.comments),ratings:num(a.metrics?.ratings),price:num(a.metrics?.price),bodyChars:num(a.metrics?.bodyChars),titleChars:num(a.metrics?.titleChars),headings:num(a.metrics?.headings),linkedNotes:num(a.metrics?.linkedNotes),tags:Array.isArray(a.metrics?.tags)?a.metrics.tags.length:null,ageDays:typeof a.metrics?.published==="string"&&Number.isFinite(Date.parse(a.metrics.published))?Math.max(0,(Date.parse(a.observedAt)-Date.parse(a.metrics.published))/86400000):null}));
+ return {at:b.at,topic:b.topic,kind:b.kind,surfaces:b.surfaces.map((s:any)=>({kind:s.kind,status:s.status,depth:s.urls.length,referenceRank:s.referenceRank??null})),articles:b.articles.length,observed:rows.length,coverage:Object.fromEntries(fields.map(k=>[k,b.articles.filter((x:any)=>x.metrics?.[k]!=null).length])),rows,stopped:b.stopped};
 }
 async function scan(topic:string,kind:string){
  let stopped="",requests=0;const start=Date.now(),at=iso();
@@ -71,7 +72,7 @@ async function scan(topic:string,kind:string){
  for(const s of surfaces){
   if(s.status!=="ok")continue;
   const peers=(xs:string[])=>xs.filter(u=>u!==reference&&!u.startsWith(ROOT+"/ss_yr/")).slice(0,3);const picks=kind==="reference"?s.urls.slice(0,7):[...peers(s.urls.slice(0,8)),...peers(s.urls.slice(15,23)),...s.urls.filter((u:string)=>u===reference||u.startsWith(ROOT+"/ss_yr/")).slice(0,3)];
-  for(const u of picks)if(!urls.has(u)&&urls.size<10)urls.set(u,u===reference?"reference":u.startsWith(ROOT+"/ss_yr/")?"own":"peer");
+  for(const u of picks)if(!urls.has(u)&&urls.size<10)urls.set(u,u===reference?"reference":u.startsWith(ROOT+"/ss_yr/")?"own":kind==="reference"?"same_author":"peer");
  }
  const articles:any[]=[];
  for(const [url,group] of urls){
@@ -105,7 +106,7 @@ Deno.serve(async req=>{
  let stage="auth";try{
   if(!await authorized(req))return out({ok:false,error:"OWNER_ONLY"},403);
   const b=await req.json().catch(()=>({})),action=b.action;
-  if(action==="status"){const f=await files();return out({ok:true,files:f.map((x:any)=>({name:x.name,bytes:x.metadata?.size??null,at:x.created_at})),cap:MAX_FILES,byteCap:MAX_FILES*MAX_BYTES});}
+  if(action==="status"){const f=await files(),ordered=[...f].sort((a:any,b:any)=>Number(b.name.split("_")[1])-Number(a.name.split("_")[1]));const latest=[];for(const x of ordered.slice(0,8)){try{latest.push({name:x.name,summary:summary(await readFile(x.name))});}catch{}}return out({ok:true,files:ordered.map((x:any)=>({name:x.name,bytes:x.metadata?.size??null,at:x.created_at})),latest,cap:MAX_FILES,byteCap:MAX_FILES*MAX_BYTES});}
   if(action==="summary"){const f=await readFile(String(b.name));return out({ok:true,summary:summary(f)});}
   if(action==="export"){const f=await readFile(String(b.name));return out({ok:true,archive:f});}
   if(action!=="collect"&&action!=="auto")return out({ok:false,error:"ACTION"},400);
@@ -120,7 +121,7 @@ Deno.serve(async req=>{
    const prior=[...f].sort((a:any,b:any)=>Date.parse(b.created_at||"")-Date.parse(a.created_at||""))[0];if(prior&&Date.now()-Date.parse(prior.created_at||"")<2*3600000){const p=await readFile(prior.name);if(p.stopped)return out({ok:false,error:"REMOTE_COOLDOWN"},429);}
    if(action==="auto"){
     const refHash=(await hash("研究対象A")).slice(0,16),ref=f.filter((x:any)=>x.name.startsWith(refHash+"_")).sort((a:any,b:any)=>b.name.localeCompare(a.name))[0];
-    if(!ref||Date.now()-Number(ref.name.split("_")[1])>7*86400000)kind="reference";
+    if(!ref||Date.now()-Number(ref.name.split("_")[1])>86400000)kind="reference";
     else{
      const old=await readFile(ref.name),refTags=(old.articles.find((x:any)=>x.group==="reference")?.metrics?.tags||[]).filter((t:unknown)=>typeof t==="string"&&t.length<=80&&!/[\p{Cc}/?#]/u.test(t as string));
      const registry=checked(await db.from("insight_algorithm_collect_surfaces").select("keyword").eq("kind","keyword").order("keyword").limit(150)).map((x:any)=>x.keyword);
