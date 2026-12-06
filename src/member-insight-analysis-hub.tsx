@@ -98,14 +98,15 @@ export function MemberInsightAnalysisHub({revision=0,noteId="",algorithmToken=""
     { id: "dashboard", title: "ダッシュボード INSIGHTプロ", icon: "▥", copy: "公式値・成長・流入・収益", hint: "連携・更新は右の⚙", settings: "#dashboardTitle" },
     { id: "notifications", title: "本人通知分析", icon: "🔔", copy: "人物・交流・反応の履歴", hint: "連携・更新は右の⚙", settings: "#noticeTitle" },
     { id: "verdict", title: "総合判定", icon: "✦", copy: "伸び・記事評価・通知との照合", hint: "連携・更新は右の⚙", settings: "" },
-    ...(canLab ? [{ id: "algorithm", title: "ALGORITHM LAB", icon: "◎", copy: "順位・タグ・反応の観測研究", hint: "ss_yr専用", settings: "" },
+    ...(canLab ? [{ id: "algorithm", title: "ALGORITHM LAB", icon: "◎", copy: "自記事と他記事の比較グラフ", hint: "ss_yr専用", settings: "" },
+      { id:"researchArchive",title:"ALGORITHM RESEARCH",icon:"▤",copy:"独立研究ツール・全ジャンルデータ収集",hint:"ss_yr専用",settings:"" },
       { id:"studio", title:"記事メーカー", icon:"✎", copy:"研究資料から執筆プロンプトを作成", hint:"ss_yr専用", settings:"" }] : []),
   ];
   return <section ref={scene.ref} className="miah" data-panel={selectedPanel} data-motion={scene.motion ? "on" : "off"} aria-label="分析メニュー">
     <header className="miah-menu-heading"><span>分析を選ぶ</span></header>
     <nav className="miah-menu" aria-label="分析一覧">{choices.map((choice, order) => <article key={choice.id} className={`miah-menu-card miah-kind-${choice.id}`} data-choice={choice.id} data-selected={selectedPanel===choice.id} style={{ "--card-order": order } as React.CSSProperties}>
-      {choice.id === "normal" ? <a className="miah-menu-main" href={normalHref}><i aria-hidden="true">{choice.icon}</i><strong>{choice.title}</strong><span>{choice.copy}</span><small>{choice.hint}</small></a> : <button className="miah-menu-main" onClick={() => openPanel(choice.id as AnalysisPanel)} aria-pressed={selectedPanel===choice.id}><i aria-hidden="true">{choice.icon}</i><strong>{choice.title}</strong><span>{choice.copy}</span><small>{choice.hint}</small></button>}
-      {choice.id !== "normal" && choice.id !== "algorithm" && choice.id !== "studio" && <a className="miah-menu-settings" href={setupHref+choice.settings} aria-label={`${choice.title}の設定`}>⚙</a>}
+      {choice.id === "normal" || choice.id === "researchArchive" ? <a className="miah-menu-main" href={choice.id==="researchArchive"?import.meta.env.BASE_URL+"algorithm-research.html":normalHref}><i aria-hidden="true">{choice.icon}</i><strong>{choice.title}</strong><span>{choice.copy}</span><small>{choice.hint}</small></a> : <button className="miah-menu-main" onClick={() => openPanel(choice.id as AnalysisPanel)} aria-pressed={selectedPanel===choice.id}><i aria-hidden="true">{choice.icon}</i><strong>{choice.title}</strong><span>{choice.copy}</span><small>{choice.hint}</small></button>}
+      {choice.id !== "normal" && choice.id !== "algorithm" && choice.id !== "studio" && choice.id !== "researchArchive" && <a className="miah-menu-settings" href={setupHref+choice.settings} aria-label={`${choice.title}の設定`}>⚙</a>}
     </article>)}</nav>
     {selectedPanel !== "menu" && <section key={`${cleanNoteId}:${selectedPanel}`} className={`miah-selected miah-kind-${selectedPanel}`} aria-label={choices.find(choice=>choice.id===selectedPanel)?.title}>
       <button className="miah-menu-back" onClick={() => openPanel("menu")}>← 分析一覧</button>
