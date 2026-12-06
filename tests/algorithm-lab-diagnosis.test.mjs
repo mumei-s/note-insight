@@ -35,6 +35,6 @@ test("client and server share identical diagnosis and server enforces owner auth
  const server=await read("supabase/functions/insight-algorithm-research/index.ts");
  assert.ok(server.includes('String(a.note_id).toLowerCase()==="ss_yr"'));
  assert.ok(server.includes("if(!await owner(req))"));
- assert.ok(server.includes("b.consent!==true"));
- assert.ok(server.includes("store:false"));
+ assert.doesNotMatch(server,/api\.openai\.com/);
+ assert.doesNotMatch(server,/\.from\("insight_algorithm_lab_runs"\)\.(insert|update|upsert|delete)\(/);
 });
