@@ -219,7 +219,7 @@ async function compressedTopic(keyword:string){
  return null;
 }
 async function archivedTopic(keyword:string){
- const compressed=await compressedTopic(keyword);if(compressed)return compressed;
+ try{const compressed=await compressedTopic(keyword);if(compressed)return compressed;}catch{/* Preserve access to legacy observations. */}
  const l=await db.from("insight_algorithm_listing_observations").select("observed_at,urls").eq("keyword",keyword)
   .eq("kind","keyword").eq("status","ok").order("observed_at",{ascending:false}).limit(1).maybeSingle();
  if(l.error)throw l.error;
@@ -273,7 +273,9 @@ async function studio(b:any){
  let report:ReturnType<typeof evidenceSummary>=null;
  let origin="同テーマの掲載面を未取得";
  if(l?.surface.ok){
-  const peers=(urls:string[])=>urls.filter(u=>!u.startsWith(ROOT+"/ss_yr/"));
+  const cfg=await db.from("insight_algorithm_lab_config").select("comparator_url").eq("owner_id","ss_yr").maybeSingle();
+  const reference=canonical(cfg.data?.comparator_url);
+  const peers=(urls:string[])=>urls.filter(u=>!u.startsWith(ROOT+"/ss_yr/")&&u!==reference);
   const top=await parallel(peers(l.urls.slice(0,8)),4,u=>details(u,"top"));
   const control=await parallel(peers(l.urls.slice(15,23)),4,u=>details(u,"control"));
   const observed=(x:Feature)=>x.metadataAt!==null||x.bodyChars!==null||x.tags!==null;
