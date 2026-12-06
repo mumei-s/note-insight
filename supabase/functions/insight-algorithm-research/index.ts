@@ -194,7 +194,32 @@ async function studioLibrary(){
    listings:counted(listings),observations:counted(observations),runs:counted(runs)}});
 }
 
+const ARCHIVE_BUCKET="insight-algorithm-archive",ARCHIVE_PREFIX="algorithm-research/ss_yr/v1";
+async function compressedTopic(keyword:string){
+ const key=(await sha(keyword.normalize("NFKC"))).slice(0,16)+"_";
+ const list=await db.storage.from(ARCHIVE_BUCKET).list(ARCHIVE_PREFIX,{search:key,limit:10,sortBy:{column:"name",order:"desc"}});
+ if(list.error)throw list.error;
+ for(const file of (list.data||[]).filter(x=>x.name.startsWith(key)&&/^[a-f0-9]{16}_[0-9]{13}_[a-f0-9]{8}\.json\.gz$/.test(x.name)).slice(0,3)){
+  try{
+   const res=await db.storage.from(ARCHIVE_BUCKET).download(ARCHIVE_PREFIX+"/"+file.name);
+   if(res.error||!res.data)continue;
+   const reader=res.data.stream().pipeThrough(new DecompressionStream("gzip")).getReader(),parts:Uint8Array[]=[];let size=0;
+   for(;;){const q=await reader.read();if(q.done)break;size+=q.value.byteLength;if(size>2000000){await reader.cancel();throw Error("ARCHIVE_LIMIT");}parts.push(q.value);}
+   const b=JSON.parse(await new Blob(parts as BlobPart[]).text());
+   if(b.topic!==keyword.normalize("NFKC")||!Array.isArray(b.surfaces)||!Array.isArray(b.articles))continue;
+   const s=b.surfaces.find((x:any)=>x.kind==="keyword"&&x.status==="ok"&&Array.isArray(x.urls));if(!s)continue;
+   const e:StudioEvidence={keyword,at:s.at||b.at,depth:s.urls.length,top:[],control:[]};
+   for(const a of b.articles){if(a.group!=="peer"||a.status!=="ok"||!a.metrics)continue;const rank=s.urls.indexOf(a.url)+1;if(!(rank>=1&&rank<=8)&&!(rank>=16&&rank<=23))continue;const m=a.metrics;
+    const sample:Sample={titleChars:count(m.titleChars),bodyChars:count(m.bodyChars),headings:count(m.headings),introChars:count(m.introChars),likes:count(m.likes),comments:count(m.comments),ratings:count(m.ratings),price:count(m.price),linkedNotes:count(m.linkedNotes),tags:Array.isArray(m.tags)&&m.tags.every((x:unknown)=>typeof x==="string")?m.tags:null};
+    (rank<=8?e.top:e.control).push(sample);
+   }
+   if(e.top.length||e.control.length)return evidenceSummary(e);
+  }catch{/* A corrupt archive is not counted as evidence. */}
+ }
+ return null;
+}
 async function archivedTopic(keyword:string){
+ try{const compressed=await compressedTopic(keyword);if(compressed)return compressed;}catch{/* Preserve access to legacy observations. */}
  const l=await db.from("insight_algorithm_listing_observations").select("observed_at,urls").eq("keyword",keyword)
   .eq("kind","keyword").eq("status","ok").order("observed_at",{ascending:false}).limit(1).maybeSingle();
  if(l.error)throw l.error;
@@ -248,7 +273,9 @@ async function studio(b:any){
  let report:ReturnType<typeof evidenceSummary>=null;
  let origin="同テーマの掲載面を未取得";
  if(l?.surface.ok){
-  const peers=(urls:string[])=>urls.filter(u=>!u.startsWith(ROOT+"/ss_yr/"));
+  const cfg=await db.from("insight_algorithm_lab_config").select("comparator_url").eq("owner_id","ss_yr").maybeSingle();
+  const reference=canonical(cfg.data?.comparator_url);
+  const peers=(urls:string[])=>urls.filter(u=>!u.startsWith(ROOT+"/ss_yr/")&&u!==reference);
   const top=await parallel(peers(l.urls.slice(0,8)),4,u=>details(u,"top"));
   const control=await parallel(peers(l.urls.slice(15,23)),4,u=>details(u,"control"));
   const observed=(x:Feature)=>x.metadataAt!==null||x.bodyChars!==null||x.tags!==null;
@@ -271,7 +298,7 @@ async function studio(b:any){
  const graph=graphRun?publicReport(graphRun.snapshot,b.articleId):null;
  const topic=keyword||"テーマ未特定";
  const primary=studioPrompt(mode,topic,report,source,own,related,text(b.memo).slice(0,2000));
- const extra=[origin,"【同テーマの収集台帳】",archive?JSON.stringify(archive)+"（同じ掲載面の抽出順位と前後24時間内の保存指標。今回取得分とは別の時点）":archiveAvailable?"該当する保存観測なし":"保存観測の読み込み未完了"];
+ const extra=[origin,"【同テーマの収集台帳】",archive?JSON.stringify(archive)+"（同じキーワード面の保存観測。圧縮ファイルまたは従来の台帳。取得日時の違いに注意し、今回取得分と合算しない）":archiveAvailable?"該当する保存観測なし":"保存観測の読み込み未完了"];
  if(graph)extra.push("【選択した本人記事の保存診断】",JSON.stringify(graph));
  const latest=runs[0]?.snapshot;
  const usesCampaign=latest?.campaign&&/タイミー|コンテスト|共同マガジン|スキのお釣り/.test([keyword,text(b.memo),source].join(" "));
