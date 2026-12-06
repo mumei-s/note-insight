@@ -1,4 +1,4 @@
-export type LabMode = "keyword-popular" | "hashtag-popular" | "hashtag-rising" | "hashtag-new" | "feed-new";
+export type LabMode = "keyword-popular" | "hashtag-popular" | "hashtag-rising" | "hashtag-new" | "feed-new" | "keyword-page" | "article-archive";
 export type LabStatus = "found" | "not-found" | "unknown";
 export type LabObservation = {
   id: string; at: string; article: string; keyword: string; mode: LabMode;
@@ -9,7 +9,7 @@ export type LabObservation = {
 };
 export const LAB_MODES: Record<LabMode,string> = {
   "keyword-popular":"キーワード・人気", "hashtag-popular":"タグ・人気",
-  "hashtag-rising":"タグ・急上昇", "hashtag-new":"タグ・新着", "feed-new":"INSIGHT新着取得順（API併用）"
+  "hashtag-rising":"タグ・急上昇", "hashtag-new":"タグ・新着", "feed-new":"INSIGHT新着取得順（API併用）", "keyword-page":"公開キーワードページ抽出順", "article-archive":"自記事保存値（公開反応）"
 };
 export const LAB_STORAGE = "mumei-insight-algorithm-lab:ss_yr:v1";
 export const LAB_LIMIT = 5000;
@@ -62,4 +62,39 @@ export function feedObservation(input:{article:string; keyword:string; result:an
   if(new Set(keys).size!==keys.length)throw Error("新着一覧に重複があります");
   const index=keys.indexOf(article.split("/").pop()),depth=urls.length||null;
   return validateObservation({id:input.id,at:p.checkedAt,article,keyword,mode:"feed-new",status:index>=0?"found":depth?"not-found":"unknown",rank:index>=0?index+1:null,depth,likes:null,ratings:null,comments:null,views:null,impressions:null,price:null,tags:"",event:"INSIGHT新着API取得順。タグページと公開APIの補完結果の可能性あり。人気順位・公式画面順位ではない。要求"+input.requested+"件、取得"+urls.length+"件。",source:"https://note.com/tag/"+encodeURIComponent(keyword)+"?mode=new"});
+}
+
+export const AUTO_KEYWORDS=["note初心者","収益化","有料記事","アルゴリズム","インプレッション"];
+export const AUTO_TARGET="https://note.com/hidehito_n/n/n8ef040da2a19";
+function countFrom(v:unknown){return typeof v==="number"&&Number.isSafeInteger(v)&&v>=0?v:null;}
+export function autoObservations(payload:any,makeId:()=>string){
+ if(payload?.ok!==true||payload.target!==AUTO_TARGET||!Array.isArray(payload.own)||payload.own.length>10||!Array.isArray(payload.lists)||payload.lists.length!==AUTO_KEYWORDS.length)throw Error("自動観測結果が不正です");
+ const own=payload.own.map((x:any)=>({url:articleUrl(x.url),title:String(x.title||""),raw:x}));
+ if(own.some((x:any)=>!x.url.startsWith("https://note.com/ss_yr/")))throw Error("自記事の照合に失敗しました");
+ const rows:LabObservation[]=[], failed:string[]=[];
+ const base={status:"unknown" as LabStatus,rank:null,depth:null,likes:null,ratings:null,comments:null,views:null,impressions:null,price:null,tags:""};
+ for(const x of own){
+  if(!Number.isFinite(Date.parse(x.raw.last_seen_at)))continue;
+  rows.push(validateObservation({...base,id:makeId(),at:x.raw.last_seen_at,article:x.url,keyword:"自記事保存値",mode:"article-archive",likes:countFrom(x.raw.like_count),comments:countFrom(x.raw.comment_count),event:"INSIGHT保存済み公開反応。現在時刻の値ではない。 "+x.title.slice(0,300),source:x.url}));
+ }
+ for(const keyword of AUTO_KEYWORDS){
+  const p=payload.lists.filter((l:any)=>l.keyword===keyword);
+  if(p.length!==1)throw Error("キーワード結果が重複または欠落しています");
+  const list=p[0],source="https://note.com/tag/"+encodeURIComponent(keyword);
+  if(list.source!==source)throw Error("取得元が一致しません");
+  if(list.ok!==true||!Array.isArray(list.rows)||list.rows.length<1||list.rows.length>50){failed.push(keyword);continue;}
+  const articles:string[]=list.rows.map((x:any)=>articleUrl(x.url));
+  if(new Set(articles).size!==articles.length)throw Error("ページ抽出結果が重複しています");
+  // Capture the comparator, the latest own articles, and the visible top ten.
+  for(const article of new Set<string>([AUTO_TARGET,...own.map((x:any)=>x.url),...articles.slice(0,10)])){
+   const index=articles.indexOf(article);
+   rows.push(validateObservation({...base,id:makeId(),at:list.at,article,keyword,mode:"keyword-page",status:index>=0?"found":"not-found",rank:index>=0?index+1:null,depth:articles.length,event:"公開ページHTMLから抽出した記事の順番。公式人気順位や未抽出記事を保証しない。",source}));
+  }
+ }
+ return {rows,failed,own:own.map((x:any)=>({url:x.url,title:x.title}))};
+}
+export function mergeAutoRows(old:LabObservation[],next:LabObservation[]){
+ const key=(x:LabObservation)=>JSON.stringify([x.article,x.keyword,x.mode,x.at]);
+ const seen=new Set(old.map(key)),added=next.filter(x=>{const k=key(x);if(seen.has(k))return false;seen.add(k);return true;});
+ return {rows:[...old,...added],added:added.length};
 }
