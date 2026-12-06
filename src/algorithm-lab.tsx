@@ -23,7 +23,7 @@ const CACHE="insight-algorithm-readonly:ss_yr:v6";
 function cachedRuns():Run[]{try{const v=JSON.parse(localStorage.getItem(CACHE)||"[]");return Array.isArray(v)?v.slice(0,8):[]}catch{return []}}
 function mergeRuns(a:Run[],b:Run[]){return [...new Map([...a,...b].map(r=>[r.at,r])).values()].sort((x,y)=>Date.parse(y.at)-Date.parse(x.at)).slice(0,10);}
 function cacheRuns(v:Run[]){try{const s=JSON.stringify(v.slice(0,8));if(s.length<700000)localStorage.setItem(CACHE,s)}catch{}}
-const STATUS:Record<string,string>={"read-only":"最新の観測を端末に保存しました（サーバーへの追加保存なし）",collected:"最新の研究データを保存しました",cached:"同じ6時間枠の保存済み研究を表示",failed:"公開ページを取得できませんでした。前回データを維持しています", "retry-later":"観測間隔制限中。保存済みデータを表示",history:"保存済み研究データ"};
+const STATUS:Record<string,string>={"read-only":"最新の観測を取得しました（サーバーへの追加保存なし）",collected:"最新の研究データを保存しました",cached:"同じ6時間枠の保存済み研究を表示",failed:"公開ページを取得できませんでした。前回データを維持しています", "retry-later":"観測間隔制限中。保存済みデータを表示",history:"保存済み研究データ"};
 export function AlgorithmLab({token}:{token:string}){
  const [authorized,setAuthorized]=useState(false),[runs,setRuns]=useState<Run[]>([]),[selected,setSelected]=useState(""),[busy,setBusy]=useState(false),[message,setMessage]=useState("本人認証確認中"),[seed,setSeed]=useState<unknown[]>([]),[tab,setTab]=useState<"diagnosis"|"write"|"research"|"knowledge">("research");
  const [mode,setMode]=useState<StudioMode>("new"),[genre,setGenre]=useState("note運用"),[sub,setSub]=useState("アルゴリズム"),[draft,setDraft]=useState(""),[copyStatus,setCopyStatus]=useState(""),[prompt,setPrompt]=useState(""),[articleId,setArticleId]=useState(""),[catalog,setCatalog]=useState<{id:string;title:string;at:string|null}[]>([]),[search,setSearch]=useState(""),[studioEvidence,setStudioEvidence]=useState<ReturnType<typeof evidenceSummary>>(null),[sourceScope,setSourceScope]=useState("");
@@ -50,7 +50,7 @@ export function AlgorithmLab({token}:{token:string}){
  }
  async function run(action:"research"|"studio"){
   if(!authorized||flight.current||!current(token))return;
-  flight.current=true;setBusy(true);setMessage(action==="research"?"記事を分析・比較しています…":"診断結果を使って原稿を作成しています…");
+  flight.current=true;setBusy(true);setMessage(action==="research"?"記事を分析・比較しています…":"比較データから執筆指示を作成しています…");
   const seq=generation.current,c=new AbortController();controller.current=c;
   const valid=()=>active.current&&seq===generation.current&&current(token)&&!c.signal.aborted;
   try{
@@ -65,7 +65,7 @@ export function AlgorithmLab({token}:{token:string}){
  }
  useEffect(()=>{
   active.current=true;const seq=++generation.current,c=new AbortController();controller.current=c;
-  const invalidate=()=>{if(!current(token)){generation.current++;controller.current?.abort();setAuthorized(false);setRuns([]);setGenerated("");setDraft("");setPrompt("");setCatalog([]);setSeed([]);setStudioEvidence(null);setMessage("アカウントが変更されました");}};
+  const invalidate=()=>{if(!current(token)){generation.current++;controller.current?.abort();setAuthorized(false);setRuns([]);setDraft("");setPrompt("");setCatalog([]);setSeed([]);setStudioEvidence(null);setMessage("アカウントが変更されました");}};
   const valid=()=>active.current&&seq===generation.current&&current(token)&&!c.signal.aborted;
   const begin=async()=>{
    setBusy(true);flight.current=true;
@@ -76,10 +76,10 @@ export function AlgorithmLab({token}:{token:string}){
     if(!Array.isArray(old.runs))throw Error("研究データが不正です");
     const prior=mergeRuns(old.runs,cachedRuns());setRuns(prior);setSeed(Array.isArray(old.knowledge)?old.knowledge:[]);setAuthorized(true);
     const list=await api({action:"catalog"},c.signal);if(!valid())return;if(Array.isArray(list.articles))setCatalog(list.articles);
-    if(prior[0]&&Date.now()-Date.parse(prior[0].at)<6*3600000){setMessage("保存済みの比較データを表示しています");return;}
+    if(cachedRuns()[0]&&Date.now()-Date.parse(cachedRuns()[0].at)<6*3600000){setMessage("保存済みの比較データを表示しています");return;}
     const p=await api({action:"research"},c.signal);
     await check();if(!valid())return;
-    if(!Array.isArray(p.runs))throw Error("研究データが不正です");setRuns(p.runs);setAiAvailable(p.aiAvailable===true);setMessage(STATUS[p.status]||"研究データを更新しました");
+    if(!Array.isArray(p.runs))throw Error("研究データが不正です");const next=mergeRuns(p.runs,cachedRuns());setRuns(next);cacheRuns(next);setMessage(STATUS[p.status]||"研究データを更新しました");
    }catch(e){if(valid())setMessage(String((e as Error).message||e));}
    finally{if(controller.current===c){controller.current=null;flight.current=false;if(active.current)setBusy(false);}}
   };
