@@ -42,8 +42,9 @@ async function publicBody(url:string){
   if($(a).parents(".note-common-styles__textnote-body").length)continue;
   const t=$(a).text().trim().replace(/^[#＃]/,"").trim();if(t&&t.length<=150&&!tags.includes(t))tags.push(t);
  }
- if(!body.length)return {tags:tags.length?tags:null,bodyChars:null,headings:null,introChars:null,markdown:""};
+ if(!body.length)return {tags:tags.length?tags:null,bodyChars:null,headings:null,introChars:null,linkedNotes:null,markdown:""};
  body.find("script,style,iframe,button,svg,noscript,[hidden],[aria-hidden=true]").remove();
+ const linkedNotes=new Set(body.find("a[href]").toArray().map(a=>{const h=$(a).attr("href")||"";return canonical(h.startsWith("/")?ROOT+h:h);}).filter(Boolean)).size;
  const clean=body.text().trim(),first=body.find("p").first().text().trim(),headings=body.find("h1,h2,h3,h4,h5,h6").length;
  for(const a of body.find("a[href]").toArray()){const e=$(a),href=e.attr("href")||"";if(/^https?:\/\//i.test(href))e.replaceWith($("<span>").text("["+e.text()+"]("+href+")"));}
  for(const im of body.find("img").toArray()){const e=$(im),src=e.attr("src")||"";e.replaceWith($("<span>").text(/^https:\/\//i.test(src)?"![挿絵]("+src+")":"【挿絵】"));}
@@ -51,7 +52,7 @@ async function publicBody(url:string){
  for(const el of body.find("h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,figure").toArray()){
   const e=$(el),tag=el.tagName;if(/^h[1-6]$/.test(tag))e.prepend(tag==="h1"?"# ":"## ");if(tag==="li")e.prepend("- ");if(tag==="blockquote")e.prepend("> ");e.append("\n\n");
  }
- return {tags:tags.length?tags:null,bodyChars:clean?[...clean].length:null,headings:clean?headings:null,introChars:first?[...first].length:null,markdown:body.text().trim()};
+ return {tags:tags.length?tags:null,bodyChars:clean?[...clean].length:null,headings:clean?headings:null,introChars:first?[...first].length:null,linkedNotes,markdown:body.text().trim()};
 }
 async function details(url:string,group:Feature["group"],saved?:any):Promise<Feature>{
  const key=url.split("/").pop()!,id=group==="own"?key:(await sha(url)).slice(0,24);
@@ -71,7 +72,7 @@ async function details(url:string,group:Feature["group"],saved?:any):Promise<Fea
   result.tags=tagsOf(d);
   result.metadataAt=new Date().toISOString();
  }catch{/* Keep missing fields null rather than inventing values. */}
- try{const p=await publicBody(url);result.tags=result.tags??p.tags;result.bodyChars=p.bodyChars;result.headings=p.headings;result.introChars=p.introChars;}catch{}
+ try{const p=await publicBody(url);result.tags=result.tags??p.tags;result.bodyChars=p.bodyChars;result.headings=p.headings;result.introChars=p.introChars;result.linkedNotes=p.linkedNotes;}catch{}
  return result;
 }
 async function listing(keyword:string,hashtag=false):Promise<{surface:Surface;urls:string[]}>{
@@ -91,24 +92,29 @@ async function listing(keyword:string,hashtag=false):Promise<{surface:Surface;ur
 }
 async function collectCampaign(lists:{surface:Surface;urls:string[]}[]):Promise<CampaignSnapshot>{
  const today=new Date(Date.now()+9*3600000).toISOString().slice(0,10);
+ const through=new Date(Date.parse(today)-86400000).toISOString().slice(0,10);
+ const readers=new Map<string,{all:Set<string>;later:Set<string>}>();
  const daily=await parallel([...CAMPAIGN_ARTICLES],2,async item=>{
-  const days=new Map<string,number>();let complete=false,ok=false;
+  const days=new Map<string,number>(),all=new Set<string>(),later=new Set<string>();let complete=false,ok=false;
   try{
    for(let offset=0;offset<10000;offset+=500){
     const {data,error}=await db.from("insight_public_likes").select("liked_at,liker_key").eq("member_id","owner").eq("article_key",item.id).not("liked_at","is",null).order("liked_at").order("liker_key").range(offset,offset+499);
     if(error)throw error;
     ok=true;
-    for(const row of data||[]){const n=Date.parse(row.liked_at);if(!Number.isFinite(n))continue;const day=new Date(n+9*3600000).toISOString().slice(0,10);if(day>=item.date&&day<today)days.set(day,(days.get(day)||0)+1);}
+    for(const row of data||[]){const n=Date.parse(row.liked_at);if(!Number.isFinite(n))continue;const day=new Date(n+9*3600000).toISOString().slice(0,10);if(day>=item.date&&day<today){days.set(day,(days.get(day)||0)+1);if(typeof row.liker_key==="string"&&row.liker_key){all.add(row.liker_key);if(day>="2026-11-23")later.add(row.liker_key);}}}
     if((data||[]).length<500){complete=true;break;}
    }
   }catch{ok=false;}
   // Do not silently interpret missing records as no reactions.
-  return {id:item.id,label:item.label,published:item.date,ok,complete,days:[...days].sort(([a],[b])=>a.localeCompare(b)).map(([day,count])=>({day,count}))};
+  if(ok&&complete)readers.set(item.id,{all,later});
+  return {id:item.id,label:item.label,published:item.date,through,ok,complete,days:[...days].sort(([a],[b])=>a.localeCompare(b)).map(([day,count])=>({day,count}))};
  });
  const tags=await parallel(CAMPAIGN_KEYWORDS,3,k=>listing(k,true));
  const overlap=[];
  for(let i=0;i<tags.length;i++)for(let j=i+1;j<tags.length;j++)if(tags[i].surface.ok&&tags[j].surface.ok)overlap.push({a:tags[i].surface.keyword,b:tags[j].surface.keyword,...overlapCount(tags[i].urls,tags[j].urls)});
- return {daily,overlap,hashtagSurfaces:tags.map(t=>({keyword:t.surface.keyword,ok:t.surface.ok,depth:t.surface.depth,ownListed:t.urls.filter(u=>u.startsWith(ROOT+"/ss_yr/")).map(u=>u.split("/").pop()!)}))};
+ const target=readers.get(CAMPAIGN_ARTICLES[0].id);
+ const readerOverlap=target?[...readers].filter(([id])=>id!==CAMPAIGN_ARTICLES[0].id).map(([id,r])=>({id,shared:[...r.all].filter(k=>target.all.has(k)).length,target:target.all.size,other:r.all.size,laterShared:[...r.all].filter(k=>target.later.has(k)).length})):[];
+ return {daily,overlap,readerOverlap,hashtagSurfaces:tags.map(t=>({keyword:t.surface.keyword,ok:t.surface.ok,depth:t.surface.depth,ownListed:t.urls.filter(u=>u.startsWith(ROOT+"/ss_yr/")).map(u=>u.split("/").pop()!)}))};
 }
 async function collect():Promise<Snapshot>{
  const {data:cfg,error:ce}=await db.from("insight_algorithm_lab_config").select("comparator_url").eq("owner_id","ss_yr").maybeSingle();
@@ -157,7 +163,7 @@ async function history(){
  return (data||[]).map(r=>({slot:r.slot,at:r.payload?.at||r.created_at,snapshot:r.payload as Snapshot}));
 }
 async function research(){
- const slot=Math.floor(Date.now()/WINDOW)*10+4,now=new Date().toISOString();
+ const slot=Math.floor(Date.now()/WINDOW)*10+5,now=new Date().toISOString();
  const {error}=await db.from("insight_algorithm_lab_runs").insert({owner_id:"ss_yr",slot,created_at:now,state:"running"});
  if(error){
   if(error.code!=="23505")throw error;
