@@ -1,4 +1,4 @@
-INSIGHT 2026.12.06.1 / notification 3.6.79 / dashboard 1.7.9 / DM 1.4.20
+INSIGHT 2026.12.06.2 / notification 3.6.79 / dashboard 1.7.9 / DM 1.4.20
 Keep INSIGHT on the current screen at launch or resume; refresh saved data without opening the official note dashboard.
 Restore native bell context after article history navigation; preserve each tab's source entry and bounded scroll restoration.
 Suppress proven duplicate native notices and rearm a collapsed filtered page only on a downward gesture or explicit continuation.
@@ -51,3 +51,5 @@ Open the magazine list immediately, show existing memberships beside each magazi
 Reduce the time to process and confirm owner likes and magazine edits during gallery reads.
 
 2026-12-06: Verified ss_yr session only: isolated algorithm observation pilot with new-feed position, manual evidence, comparisons and CSV export. No scheduled collection or backend writes.
+
+2026-12-06: ss_yr Algorithm Lab automatic read-only public keyword observations and own archive selection. No changes to notification or dashboard tool versions.

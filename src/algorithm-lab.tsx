@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { INSIGHT_TOKEN_KEY, currentStoredInsightAccount, EXPLICIT_LOGOUT_KEY_PREFIX } from "./insight-account-store";
 import { readInsightSession, verifiedInsightSessionIdentity } from "./insight-session-request";
-import { LAB_MODES, LAB_STORAGE, LAB_LIMIT, validateObservation, optionalCount, labCsv, previousObservation, delta, feedObservation, type LabObservation, type LabMode, type LabStatus } from "./algorithm-lab-model";
+import { LAB_MODES, LAB_STORAGE, LAB_LIMIT, validateObservation, optionalCount, labCsv, previousObservation, delta, feedObservation, autoObservations, mergeAutoRows, AUTO_TARGET, AUTO_KEYWORDS, type LabObservation, type LabMode, type LabStatus } from "./algorithm-lab-model";
 import { fetchInsightResource } from "./insight-view-lifecycle";
 import "./algorithm-lab.css";
 
+const AUTO_CHECK_KEY=LAB_STORAGE+":auto-last-success";
+const AUTO_ATTEMPT_KEY=LAB_STORAGE+":auto-last-attempt";
 const empty={article:"",keyword:"",mode:"keyword-popular" as LabMode,status:"unknown" as LabStatus,rank:"",depth:"",likes:"",ratings:"",comments:"",views:"",impressions:"",price:"",tags:"",event:"",source:""};
 function current(token:string){return !!token&&localStorage.getItem(INSIGHT_TOKEN_KEY)===token&&currentStoredInsightAccount()?.noteId?.toLowerCase()==="ss_yr"&&localStorage.getItem(EXPLICIT_LOGOUT_KEY_PREFIX+"ss_yr")!=="1";}
 function readRows():LabObservation[]{
@@ -25,7 +27,7 @@ function download(name:string,content:string,mime:string){
   a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();window.setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 export function AlgorithmLab({token}:{token:string}){
-  const [authorized,setAuthorized]=useState(false),[rows,setRows]=useState<LabObservation[]>([]),[form,setForm]=useState(empty),[at,setAt]=useState(localTime),[message,setMessage]=useState("認証確認中"),[busy,setBusy]=useState(false),[filter,setFilter]=useState("");
+  const [authorized,setAuthorized]=useState(false),[rows,setRows]=useState<LabObservation[]>([]),[form,setForm]=useState(empty),[at,setAt]=useState(localTime),[message,setMessage]=useState("認証確認中"),[busy,setBusy]=useState(false),[filter,setFilter]=useState(""),[ownArticles,setOwnArticles]=useState<{url:string;title:string}[]>([]);
   const active=useRef(false),generation=useRef(0),flight=useRef(false);
   const check=async()=>{
     if(!current(token))throw Error("ss_yrでログインしてください");
@@ -70,6 +72,20 @@ export function AlgorithmLab({token}:{token:string}){
     const row=feedObservation({article,keyword,result,requested:50,id:crypto.randomUUID()});
     await check();if(stillCurrent())persist(row);
   });}
+  function autoResearch(force=false){void run(async stillCurrent=>{
+    const last=Number(localStorage.getItem(AUTO_CHECK_KEY)||0),attempt=Number(localStorage.getItem(AUTO_ATTEMPT_KEY)||0);
+    if(!force&&(Date.now()-last<6*3600000||Date.now()-attempt<15*60000))return;
+    localStorage.setItem(AUTO_ATTEMPT_KEY,String(Date.now()));
+    const response=await fetchInsightResource("https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-algorithm-observe",{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:"{}",cache:"no-store"},35000);
+    if(!response.ok)throw Error("自動観測に失敗しました。前回の記録は維持しています。");
+    const payload=await response.json();if(!stillCurrent())return;
+    const result=autoObservations(payload,()=>crypto.randomUUID());
+    await check();if(!stillCurrent())return;
+    const merged=mergeAutoRows(readRows(),result.rows);saveRows(merged.rows);setRows(merged.rows);setOwnArticles(result.own);
+    if(!result.failed.length)localStorage.setItem(AUTO_CHECK_KEY,String(Date.now()));
+    setMessage("自動観測："+merged.added+"件保存"+(result.failed.length?" / 取得失敗："+result.failed.join("、"):" / 5語取得成功"));
+  });}
+  useEffect(()=>{if(authorized)autoResearch();},[authorized,token]);
   function submit(e:FormEvent){e.preventDefault();void run(()=>{
     const o=validateObservation({id:crypto.randomUUID(),at:new Date(at).toISOString(),article:form.article,keyword:form.keyword,mode:form.mode,status:form.status,rank:optionalCount(form.rank),depth:optionalCount(form.depth),likes:optionalCount(form.likes),ratings:optionalCount(form.ratings),comments:optionalCount(form.comments),views:optionalCount(form.views),impressions:optionalCount(form.impressions),price:optionalCount(form.price),tags:form.tags,event:form.event,source:form.source});
     persist(o);
@@ -81,15 +97,17 @@ export function AlgorithmLab({token}:{token:string}){
   const exportRows=()=>void run(()=>{const data=readRows();download("algorithm-lab-"+new Date().toISOString().slice(0,10)+".csv",labCsv(data),"text/csv;charset=utf-8");});
   return <section className="alab" aria-label="ss_yr専用アルゴリズム研究室">
     <header><small>SS_YR RESEARCH / PILOT 1</small><h3>ALGORITHM LAB</h3><p>観測記録・比較・記事用データ出力</p></header>
-    <p className="alab-notice">初期版：新着一覧のボタン取得＋手動観測。同じ端末のブラウザ内に保存します。定期自動収集・サーバー同期は未実装。空欄は未取得であり、0ではありません。</p>
+    <p className="alab-notice">自動観測：研究室を開くと、前回の全件成功から6時間以上経過している場合に取得します。端末内保存。研究室を閉じている間の定期収集とサーバー同期は未実装。空欄は未取得であり、0ではありません。</p>
     <div className="alab-kpis"><b>{rows.length}件の観測</b><b>{new Set(rows.map(x=>x.article)).size}記事</b><b>{new Set(rows.map(x=>x.keyword)).size}語</b></div>
-    <form onSubmit={submit}>
+    <section className="alab-auto"><h4>自動観測（手入力不要）</h4><p>自分の最新10記事・中野氏の対象記事・各ページの上位抽出10記事を比較します。</p><p>{AUTO_KEYWORDS.join(" ／ ")}</p><button disabled={busy} onClick={()=>autoResearch(true)}>{busy?"観測中…":"今すぐ全自動観測"}</button><small>取得失敗は未掲載として記録しません。公開ページの抽出順は公式人気順位と区別します。</small></section>
+    <details><summary>任意の追加観測（手入力・新着取得）</summary><form onSubmit={submit}>
       <h4>観測を追加</h4>
+      <label>記事を選ぶ<select value={form.article} onChange={e=>setForm(f=>({...f,article:e.target.value,views:"",impressions:""}))}><option value="">選択・URL直接入力</option><option value={AUTO_TARGET}>中野氏の対象記事</option>{ownArticles.map(a=><option key={a.url} value={a.url}>{a.title||a.url}</option>)}</select></label>
       <div className="alab-form">
         <label className="alab-wide">記事URL<input type="url" required value={form.article} onChange={e=>setForm(f=>({...f,article:e.target.value,...(!/^https:\/\/note\.com\/ss_yr\//i.test(e.target.value)?{views:"",impressions:""}:{})}))} placeholder="https://note.com/ss_yr/n/…"/></label>
         <label>観測日時（端末の時刻）<input type="datetime-local" required value={at} onChange={e=>setAt(e.target.value)}/></label>
         <label>キーワード<input required maxLength={150} value={form.keyword} onChange={e=>set("keyword",e.target.value)}/></label>
-        <label>掲載面<select value={form.mode} onChange={e=>set("mode",e.target.value)}>{Object.entries(LAB_MODES).filter(([k])=>k!=="feed-new").map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+        <label>掲載面<select value={form.mode} onChange={e=>set("mode",e.target.value)}>{Object.entries(LAB_MODES).filter(([k])=>!["feed-new","keyword-page","article-archive"].includes(k)).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
         <label>掲載状態<select value={form.status} onChange={e=>set("status",e.target.value)}><option value="unknown">未確認</option><option value="found">掲載あり</option><option value="not-found">確認範囲内にない</option></select></label>
         {field("rank","掲載順位",form.status!=="found")}{field("depth","確認範囲（上位何件）",form.status==="unknown")}
         {field("likes","スキ")}{field("ratings","高評価")}{field("comments","コメント・返信合計")}{field("price","価格（円）")}
@@ -101,12 +119,12 @@ export function AlgorithmLab({token}:{token:string}){
       <button disabled={busy} type="submit">手動観測を保存</button>
       <button disabled={busy||!form.article||!form.keyword} type="button" onClick={autoFeed}>新着50件を取得して観測を保存</button>
       <small>新着取得順はAPI補完を含む可能性があるため、note画面の人気順とは別集計です。記事URL・タグだけで取得できます。</small>
-    </form>
+    </form></details>
     <p role="status" aria-live="polite">{message}</p>
     <div className="alab-listhead"><h4>観測履歴・前回比較</h4><button disabled={busy||!rows.length} onClick={exportRows}>CSV出力（全件）</button></div>
     <label>絞り込み<input value={filter} onChange={e=>setFilter(e.target.value)} placeholder="記事URL・キーワード・メモ"/></label>
     {!visible.length?<p>観測はまだありません。</p>:<p>表示 {Math.min(visible.length,100)} / {visible.length} 件（全件CSVで取得可能）</p>}
-    {visible.slice(0,100).map(o=>{const prev=previousObservation(rows,o),d=prev?delta(o.likes,prev.likes):null,rank=prev?delta(prev.rank,o.rank):null;return <article key={o.id} className="alab-record"><b>{o.keyword} / {LAB_MODES[o.mode]}</b><small>{new Date(o.at).toLocaleString("ja-JP",{timeZone:"Asia/Tokyo"})} JST</small><a href={o.article} target="_blank" rel="noreferrer">{o.article}</a><p>{o.status==="found"?o.rank+"位（上位"+o.depth+"件）":o.status==="not-found"?"上位"+o.depth+"件に未掲載":"順位未確認"}　{rank===null?"":"順位変化 "+(rank>0?"↑"+rank:rank<0?"↓"+Math.abs(rank):"変化なし")}</p><p>スキ {fmt(o.likes)} {d===null?"": "（前回比 "+(d>0?"+":"")+d+"）"} / 高評価 {fmt(o.ratings)} / コメント {fmt(o.comments)}</p><p>PV {fmt(o.views)} / 表示 {fmt(o.impressions)} / 価格 {fmt(o.price)}</p>{o.tags&&<p>タグ：{o.tags}</p>}{o.event&&<p>メモ：{o.event}</p>}<a href={o.source} target="_blank" rel="noreferrer">観測元 ↗</a></article>})}
+    {visible.slice(0,100).map(o=>{const prev=previousObservation(rows,o),d=prev?delta(o.likes,prev.likes):null,rank=prev?delta(prev.rank,o.rank):null;return <article key={o.id} className="alab-record"><b>{o.keyword} / {LAB_MODES[o.mode]}</b><small>{new Date(o.at).toLocaleString("ja-JP",{timeZone:"Asia/Tokyo"})} JST</small><a href={o.article} target="_blank" rel="noreferrer">{o.article}</a><p>{o.status==="found"?o.rank+(o.mode==="keyword-page"?"番目（抽出":"位（上位")+o.depth+"件）":o.status==="not-found"?(o.mode==="keyword-page"?"抽出":"上位")+o.depth+"件に含まれない":"順位未確認"}　{rank===null?"":"順位変化 "+(rank>0?"↑"+rank:rank<0?"↓"+Math.abs(rank):"変化なし")}</p><p>スキ {fmt(o.likes)} {d===null?"": "（前回比 "+(d>0?"+":"")+d+"）"} / 高評価 {fmt(o.ratings)} / コメント {fmt(o.comments)}</p><p>PV {fmt(o.views)} / 表示 {fmt(o.impressions)} / 価格 {fmt(o.price)}</p>{o.tags&&<p>タグ：{o.tags}</p>}{o.event&&<p>メモ：{o.event}</p>}<a href={o.source} target="_blank" rel="noreferrer">観測元 ↗</a></article>})}
     <p className="alab-notice">前回比較は同一記事・同一キーワード・同一掲載面に限定します。順位変化と反応の相関は因果関係を証明しません。</p>
   </section>;
 }
