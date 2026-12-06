@@ -1,130 +1,123 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { INSIGHT_TOKEN_KEY, currentStoredInsightAccount, EXPLICIT_LOGOUT_KEY_PREFIX } from "./insight-account-store";
 import { readInsightSession, verifiedInsightSessionIdentity } from "./insight-session-request";
-import { LAB_MODES, LAB_STORAGE, LAB_LIMIT, validateObservation, optionalCount, labCsv, previousObservation, delta, feedObservation, autoObservations, mergeAutoRows, AUTO_TARGET, AUTO_KEYWORDS, type LabObservation, type LabMode, type LabStatus } from "./algorithm-lab-model";
 import { fetchInsightResource } from "./insight-view-lifecycle";
+import { diagnose, publicReport, writingPrompt, type Snapshot } from "./algorithm-lab-diagnosis";
+import { LAB_STORAGE } from "./algorithm-lab-model";
 import "./algorithm-lab.css";
 
-const AUTO_CHECK_KEY=LAB_STORAGE+":auto-last-success";
-const AUTO_ATTEMPT_KEY=LAB_STORAGE+":auto-last-attempt";
-const empty={article:"",keyword:"",mode:"keyword-popular" as LabMode,status:"unknown" as LabStatus,rank:"",depth:"",likes:"",ratings:"",comments:"",views:"",impressions:"",price:"",tags:"",event:"",source:""};
+const ENDPOINT="https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-algorithm-research";
+type Run={slot:number;at:string;snapshot:Snapshot};
 function current(token:string){return !!token&&localStorage.getItem(INSIGHT_TOKEN_KEY)===token&&currentStoredInsightAccount()?.noteId?.toLowerCase()==="ss_yr"&&localStorage.getItem(EXPLICIT_LOGOUT_KEY_PREFIX+"ss_yr")!=="1";}
-function readRows():LabObservation[]{
-  const raw=localStorage.getItem(LAB_STORAGE);
-  if(!raw)return [];
-  const data=JSON.parse(raw);
-  if(data?.version!==1||!Array.isArray(data.rows)||data.rows.length>LAB_LIMIT)throw Error("研究データの形式を確認してください。上書きせず停止しました。");
-  return data.rows.map(validateObservation);
-}
-function saveRows(rows:LabObservation[]){
-  if(rows.length>LAB_LIMIT)throw Error("保存上限です。CSVを保存してください。");
-  localStorage.setItem(LAB_STORAGE,JSON.stringify({version:1,rows}));
-}
-function localTime(){const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);}
-function fmt(v:number|null){return v===null?"未取得":v.toLocaleString("ja-JP");}
+const fmt=(v:number|null|undefined)=>v==null?"未取得":v.toLocaleString("ja-JP",{maximumFractionDigits:1});
+const date=(v:string)=>new Date(v).toLocaleString("ja-JP",{timeZone:"Asia/Tokyo"});
 function download(name:string,content:string,mime:string){
-  const url=URL.createObjectURL(new Blob([content],{type:mime})),a=document.createElement("a");
-  a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+ const url=URL.createObjectURL(new Blob([content],{type:mime})),a=document.createElement("a");a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();window.setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
+function legacyCount(){try{return JSON.parse(localStorage.getItem(LAB_STORAGE)||"null")?.rows?.length||0}catch{return 0}}
+const STATUS:Record<string,string>={collected:"最新の研究データを保存しました",cached:"同じ6時間枠の保存済み研究を表示",failed:"公開ページを取得できませんでした。前回データを維持しています", "retry-later":"観測間隔制限中。保存済みデータを表示",history:"保存済み研究データ"};
 export function AlgorithmLab({token}:{token:string}){
-  const [authorized,setAuthorized]=useState(false),[rows,setRows]=useState<LabObservation[]>([]),[form,setForm]=useState(empty),[at,setAt]=useState(localTime),[message,setMessage]=useState("認証確認中"),[busy,setBusy]=useState(false),[filter,setFilter]=useState(""),[ownArticles,setOwnArticles]=useState<{url:string;title:string}[]>([]);
-  const active=useRef(false),generation=useRef(0),flight=useRef(false);
-  const check=async()=>{
-    if(!current(token))throw Error("ss_yrでログインしてください");
-    const identity=verifiedInsightSessionIdentity(await readInsightSession(token));
-    if(!current(token)||identity?.member.noteId!=="ss_yr"||identity.token!==token)throw Error("ss_yr本人の認証を確認できません");
+ const [authorized,setAuthorized]=useState(false),[runs,setRuns]=useState<Run[]>([]),[selected,setSelected]=useState(""),[busy,setBusy]=useState(false),[message,setMessage]=useState("本人認証確認中"),[aiAvailable,setAiAvailable]=useState(false),[tab,setTab]=useState<"diagnosis"|"write"|"research">("diagnosis");
+ const [mode,setMode]=useState<"new"|"rewrite">("new"),[topic,setTopic]=useState(""),[draft,setDraft]=useState(""),[generated,setGenerated]=useState(""),[consent,setConsent]=useState(false),[copyStatus,setCopyStatus]=useState("");
+ const active=useRef(false),generation=useRef(0),flight=useRef(false),controller=useRef<AbortController|null>(null);
+ const snap=runs[0]?.snapshot;
+ const ownId=selected&&snap?.own.some(x=>x.id===selected)?selected:snap?.own[0]?.id||"";
+ const result=useMemo(()=>snap?diagnose(snap,ownId):null,[snap,ownId]);
+ const report=useMemo(()=>snap?publicReport(snap,ownId):null,[snap,ownId]);
+ const reference=snap?.benchmark.find(x=>x.group==="reference");
+ const refFound=reference?snap!.surfaces.filter(x=>x.ok&&typeof reference.positions[x.keyword]==="number").length:null;
+ const refHistory=runs.map(r=>{const ref=r.snapshot.benchmark.find(x=>x.group==="reference");return {at:r.at,found:ref?r.snapshot.surfaces.filter(x=>x.ok&&typeof ref.positions[x.keyword]==="number").length:null,covered:r.snapshot.surfaces.filter(x=>x.ok).length};});
+ const prompt=report?writingPrompt(report,mode,topic,draft):"";
+ async function check(){
+  if(!current(token))throw Error("ss_yrでログインしてください");
+  const identity=verifiedInsightSessionIdentity(await readInsightSession(token));
+  if(!current(token)||identity?.member.noteId!=="ss_yr"||identity.token!==token)throw Error("ss_yr本人の認証を確認できません");
+ }
+ async function api(body:Record<string,unknown>,signal:AbortSignal,timeout=85000){
+  const response=await fetchInsightResource(ENDPOINT,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify(body),cache:"no-store",signal},timeout);
+  const p=await response.json().catch(()=>null);
+  if(!response.ok||p?.ok!==true)throw Error(p?.error==="AI_NOT_CONFIGURED"?"AI連携用のAPIキーが未設定です":p?.error==="AI_OUTPUT_INCOMPLETE"?"AIの回答が完了しませんでした。入力を短くして再試行してください":"取得または生成に失敗しました。既存の原稿・データは維持しています");
+  return p;
+ }
+ async function run(action:"research"|"generate"){
+  if(!authorized||flight.current||!current(token))return;
+  flight.current=true;setBusy(true);setMessage(action==="research"?"記事を分析・比較しています…":"診断結果を使って原稿を作成しています…");
+  const seq=generation.current,c=new AbortController();controller.current=c;
+  const valid=()=>active.current&&seq===generation.current&&current(token)&&!c.signal.aborted;
+  try{
+   await check();if(!valid())return;
+   const body=action==="research"?{action}:{action,mode,topic,draft,ownId,consent};
+   const p=await api(body,c.signal);
+   await check();if(!valid())return;
+   if(action==="generate"){if(typeof p.draft!=="string"||!p.draft.trim())throw Error("完成稿を取得できませんでした");setGenerated(p.draft);setMessage("完成下書きができました。原稿は上書きしていません。");}
+   else {if(!Array.isArray(p.runs))throw Error("研究データが不正です");setRuns(p.runs);setAiAvailable(p.aiAvailable===true);setMessage(STATUS[p.status]||"研究データを更新しました");}
+  }catch(e){if(valid())setMessage(String((e as Error).message||e));}
+  finally{if(controller.current===c)controller.current=null;flight.current=false;if(active.current)setBusy(false);}
+ }
+ useEffect(()=>{
+  active.current=true;const seq=++generation.current,c=new AbortController();controller.current=c;
+  const invalidate=()=>{if(!current(token)){generation.current++;controller.current?.abort();setAuthorized(false);setRuns([]);setGenerated("");setDraft("");setTopic("");setMessage("アカウントが変更されました");}};
+  const valid=()=>active.current&&seq===generation.current&&current(token)&&!c.signal.aborted;
+  const begin=async()=>{
+   setBusy(true);flight.current=true;
+   try{
+    await check();if(!valid())return;
+    const old=await api({action:"history"},c.signal);
+    if(!valid())return;
+    if(!Array.isArray(old.runs))throw Error("研究データが不正です");
+    setRuns(old.runs);setAiAvailable(old.aiAvailable===true);setAuthorized(true);
+    // Server owns the six-hour lock; no repeated browser-based writes.
+    const p=await api({action:"research"},c.signal);
+    await check();if(!valid())return;
+    if(!Array.isArray(p.runs))throw Error("研究データが不正です");setRuns(p.runs);setAiAvailable(p.aiAvailable===true);setMessage(STATUS[p.status]||"研究データを更新しました");
+   }catch(e){if(valid())setMessage(String((e as Error).message||e));}
+   finally{if(controller.current===c)controller.current=null;flight.current=false;if(active.current)setBusy(false);}
   };
-  useEffect(()=>{
-    active.current=true;
-    const verify=async()=>{
-      const seq=++generation.current;
-      setAuthorized(false);setRows([]);
-      try{await check();if(active.current&&generation.current===seq){const data=readRows();setRows(data);setAuthorized(true);setMessage("");}}
-      catch(e){if(active.current&&generation.current===seq)setMessage(String((e as Error).message||e));}
-    };
-    const invalidate=()=>{if(!current(token)){generation.current++;setAuthorized(false);setRows([]);setMessage("アカウントが変更されました");}};
-    const refresh=(e:StorageEvent)=>{if(e.key===LAB_STORAGE&&current(token))void verify();else invalidate();};
-    window.addEventListener("storage",refresh);window.addEventListener("mumei-insight-accounts",invalidate);window.addEventListener("focus",invalidate);
-    void verify();
-    return()=>{active.current=false;generation.current++;window.removeEventListener("storage",refresh);window.removeEventListener("mumei-insight-accounts",invalidate);window.removeEventListener("focus",invalidate);};
-  },[token]);
-  const set=(key:keyof typeof empty,value:string)=>setForm(f=>({...f,[key]:value,...(key==="status"?{rank:"",depth:""}:{})}));
-  async function run(fn:(stillCurrent:()=>boolean)=>void|Promise<void>){
-    if(!authorized||flight.current)return;
-    flight.current=true;setBusy(true);setMessage("");
-    const seq=generation.current;
-    try{await check();const stillCurrent=()=>active.current&&seq===generation.current&&current(token);if(!stillCurrent())return;await fn(stillCurrent);}
-    catch(e){if(active.current)setMessage(String((e as Error).message||e));}
-    finally{flight.current=false;if(active.current)setBusy(false);}
-  }
-  function persist(o:LabObservation){
-    const old=readRows();
-    if(old.some(x=>x.at===o.at&&x.article===o.article&&x.keyword===o.keyword&&x.mode===o.mode))throw Error("同じ日時・記事・検索条件の記録があります。観測日時を確認してください。");
-    const next=[...old,o];saveRows(next);setRows(next);setMessage("観測データを保存しました");setAt(localTime());
-  }
-  function autoFeed(){void run(async stillCurrent=>{
-    const keyword=form.keyword.trim().replace(/^[#＃]/u,"").trim();
-    if(!keyword||[...keyword].length>80||/[\p{Cc}\s]/u.test(keyword))throw Error("タグを1つ入力してください");
-    const article=form.article;
-    const response=await fetchInsightResource("https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-tag-feed",{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify({tag:keyword,count:50}),cache:"no-store"},14000);
-    if(!response.ok)throw Error("新着一覧を取得できませんでした。既存記録は変更しません。");
-    const result=await response.json();if(!stillCurrent())return;
-    const row=feedObservation({article,keyword,result,requested:50,id:crypto.randomUUID()});
-    await check();if(stillCurrent())persist(row);
-  });}
-  function autoResearch(force=false){void run(async stillCurrent=>{
-    const last=Number(localStorage.getItem(AUTO_CHECK_KEY)||0),attempt=Number(localStorage.getItem(AUTO_ATTEMPT_KEY)||0);
-    if(!force&&(Date.now()-last<6*3600000||Date.now()-attempt<15*60000))return;
-    localStorage.setItem(AUTO_ATTEMPT_KEY,String(Date.now()));
-    const response=await fetchInsightResource("https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-algorithm-observe",{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:"{}",cache:"no-store"},35000);
-    if(!response.ok)throw Error("自動観測に失敗しました。前回の記録は維持しています。");
-    const payload=await response.json();if(!stillCurrent())return;
-    const result=autoObservations(payload,()=>crypto.randomUUID());
-    await check();if(!stillCurrent())return;
-    const merged=mergeAutoRows(readRows(),result.rows);saveRows(merged.rows);setRows(merged.rows);setOwnArticles(result.own);
-    if(!result.failed.length)localStorage.setItem(AUTO_CHECK_KEY,String(Date.now()));
-    setMessage("自動観測："+merged.added+"件保存"+(result.failed.length?" / 取得失敗："+result.failed.join("、"):" / 5語取得成功"));
-  });}
-  useEffect(()=>{if(authorized)autoResearch();},[authorized,token]);
-  function submit(e:FormEvent){e.preventDefault();void run(()=>{
-    const o=validateObservation({id:crypto.randomUUID(),at:new Date(at).toISOString(),article:form.article,keyword:form.keyword,mode:form.mode,status:form.status,rank:optionalCount(form.rank),depth:optionalCount(form.depth),likes:optionalCount(form.likes),ratings:optionalCount(form.ratings),comments:optionalCount(form.comments),views:optionalCount(form.views),impressions:optionalCount(form.impressions),price:optionalCount(form.price),tags:form.tags,event:form.event,source:form.source});
-    persist(o);
-  });}
-  if(!authorized||!current(token))return <section className="alab"><h3>ALGORITHM LAB</h3><p role="status">{message||"認証確認中"}</p></section>;
-  const visible=rows.filter(o=>!filter||[o.article,o.keyword,o.event].some(v=>v.toLowerCase().includes(filter.toLowerCase()))).sort((a,b)=>Date.parse(b.at)-Date.parse(a.at));
-  const own=/^https:\/\/note\.com\/ss_yr\//i.test(form.article);
-  const field=(key:"rank"|"depth"|"likes"|"ratings"|"comments"|"views"|"impressions"|"price",label:string,disabled=false)=><label>{label}<input inputMode="numeric" pattern="[0-9]*" value={form[key]} onChange={e=>set(key,e.target.value)} disabled={disabled} placeholder="未取得"/></label>;
-  const exportRows=()=>void run(()=>{const data=readRows();download("algorithm-lab-"+new Date().toISOString().slice(0,10)+".csv",labCsv(data),"text/csv;charset=utf-8");});
-  return <section className="alab" aria-label="ss_yr専用アルゴリズム研究室">
-    <header><small>SS_YR RESEARCH / PILOT 1</small><h3>ALGORITHM LAB</h3><p>観測記録・比較・記事用データ出力</p></header>
-    <p className="alab-notice">自動観測：研究室を開くと、前回の全件成功から6時間以上経過している場合に取得します。端末内保存。研究室を閉じている間の定期収集とサーバー同期は未実装。空欄は未取得であり、0ではありません。</p>
-    <div className="alab-kpis"><b>{rows.length}件の観測</b><b>{new Set(rows.map(x=>x.article)).size}記事</b><b>{new Set(rows.map(x=>x.keyword)).size}語</b></div>
-    <section className="alab-auto"><h4>自動観測（手入力不要）</h4><p>自分の最新10記事・中野氏の対象記事・各ページの上位抽出10記事を比較します。</p><p>{AUTO_KEYWORDS.join(" ／ ")}</p><button disabled={busy} onClick={()=>autoResearch(true)}>{busy?"観測中…":"今すぐ全自動観測"}</button><small>取得失敗は未掲載として記録しません。公開ページの抽出順は公式人気順位と区別します。</small></section>
-    <details><summary>任意の追加観測（手入力・新着取得）</summary><form onSubmit={submit}>
-      <h4>観測を追加</h4>
-      <label>記事を選ぶ<select value={form.article} onChange={e=>setForm(f=>({...f,article:e.target.value,views:"",impressions:""}))}><option value="">選択・URL直接入力</option><option value={AUTO_TARGET}>中野氏の対象記事</option>{ownArticles.map(a=><option key={a.url} value={a.url}>{a.title||a.url}</option>)}</select></label>
-      <div className="alab-form">
-        <label className="alab-wide">記事URL<input type="url" required value={form.article} onChange={e=>setForm(f=>({...f,article:e.target.value,...(!/^https:\/\/note\.com\/ss_yr\//i.test(e.target.value)?{views:"",impressions:""}:{})}))} placeholder="https://note.com/ss_yr/n/…"/></label>
-        <label>観測日時（端末の時刻）<input type="datetime-local" required value={at} onChange={e=>setAt(e.target.value)}/></label>
-        <label>キーワード<input required maxLength={150} value={form.keyword} onChange={e=>set("keyword",e.target.value)}/></label>
-        <label>掲載面<select value={form.mode} onChange={e=>set("mode",e.target.value)}>{Object.entries(LAB_MODES).filter(([k])=>!["feed-new","keyword-page","article-archive"].includes(k)).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
-        <label>掲載状態<select value={form.status} onChange={e=>set("status",e.target.value)}><option value="unknown">未確認</option><option value="found">掲載あり</option><option value="not-found">確認範囲内にない</option></select></label>
-        {field("rank","掲載順位",form.status!=="found")}{field("depth","確認範囲（上位何件）",form.status==="unknown")}
-        {field("likes","スキ")}{field("ratings","高評価")}{field("comments","コメント・返信合計")}{field("price","価格（円）")}
-        {field("views","自記事PV",!own)}{field("impressions","自記事表示数",!own)}
-        <label className="alab-wide">タグ（観測時の一覧）<textarea value={form.tags} onChange={e=>set("tags",e.target.value)} maxLength={5000}/></label>
-        <label className="alab-wide">変更・条件メモ（タグ変更、X拡散、マガジン追加等）<textarea value={form.event} onChange={e=>set("event",e.target.value)} maxLength={2000}/></label>
-        <label className="alab-wide">取得元の公開URL<input type="url" required value={form.source} onChange={e=>set("source",e.target.value)} placeholder="https://note.com/tag/…"/></label>
-      </div>
-      <button disabled={busy} type="submit">手動観測を保存</button>
-      <button disabled={busy||!form.article||!form.keyword} type="button" onClick={autoFeed}>新着50件を取得して観測を保存</button>
-      <small>新着取得順はAPI補完を含む可能性があるため、note画面の人気順とは別集計です。記事URL・タグだけで取得できます。</small>
-    </form></details>
-    <p role="status" aria-live="polite">{message}</p>
-    <div className="alab-listhead"><h4>観測履歴・前回比較</h4><button disabled={busy||!rows.length} onClick={exportRows}>CSV出力（全件）</button></div>
-    <label>絞り込み<input value={filter} onChange={e=>setFilter(e.target.value)} placeholder="記事URL・キーワード・メモ"/></label>
-    {!visible.length?<p>観測はまだありません。</p>:<p>表示 {Math.min(visible.length,100)} / {visible.length} 件（全件CSVで取得可能）</p>}
-    {visible.slice(0,100).map(o=>{const prev=previousObservation(rows,o),d=prev?delta(o.likes,prev.likes):null,rank=prev?delta(prev.rank,o.rank):null;return <article key={o.id} className="alab-record"><b>{o.keyword} / {LAB_MODES[o.mode]}</b><small>{new Date(o.at).toLocaleString("ja-JP",{timeZone:"Asia/Tokyo"})} JST</small><a href={o.article} target="_blank" rel="noreferrer">{o.article}</a><p>{o.status==="found"?o.rank+(o.mode==="keyword-page"?"番目（抽出":"位（上位")+o.depth+"件）":o.status==="not-found"?(o.mode==="keyword-page"?"抽出":"上位")+o.depth+"件に含まれない":"順位未確認"}　{rank===null?"":"順位変化 "+(rank>0?"↑"+rank:rank<0?"↓"+Math.abs(rank):"変化なし")}</p><p>スキ {fmt(o.likes)} {d===null?"": "（前回比 "+(d>0?"+":"")+d+"）"} / 高評価 {fmt(o.ratings)} / コメント {fmt(o.comments)}</p><p>PV {fmt(o.views)} / 表示 {fmt(o.impressions)} / 価格 {fmt(o.price)}</p>{o.tags&&<p>タグ：{o.tags}</p>}{o.event&&<p>メモ：{o.event}</p>}<a href={o.source} target="_blank" rel="noreferrer">観測元 ↗</a></article>})}
-    <p className="alab-notice">前回比較は同一記事・同一キーワード・同一掲載面に限定します。順位変化と反応の相関は因果関係を証明しません。</p>
-  </section>;
+  window.addEventListener("storage",invalidate);window.addEventListener("mumei-insight-accounts",invalidate);window.addEventListener("focus",invalidate);
+  void begin();
+  return()=>{active.current=false;generation.current++;c.abort();controller.current?.abort();window.removeEventListener("storage",invalidate);window.removeEventListener("mumei-insight-accounts",invalidate);window.removeEventListener("focus",invalidate);};
+ },[token]);
+ async function copy(value:string){try{await navigator.clipboard.writeText(value);setCopyStatus("コピーしました")}catch{setCopyStatus("コピーできませんでした。テキスト欄から選択してください")}}
+ const validInput=mode==="rewrite"?!!draft.trim():!!(topic.trim()||draft.trim());
+ if(!authorized||!current(token))return <section className="alab"><h3>ALGORITHM LAB</h3><p role="status">{message}</p><button onClick={()=>location.reload()}>再確認</button></section>;
+ return <section className="alab" aria-label="ss_yr専用アルゴリズム研究室">
+  <header><small>SS_YR / PRIVATE RESEARCH</small><h3>ALGORITHM LAB</h3><p>研究・自己診断・記事制作</p></header>
+  <div className="alab-tabs">{([["diagnosis","改善診断"],["write","記事制作・改稿"],["research","研究データ"]] as const).map(([id,label])=><button key={id} aria-pressed={tab===id} onClick={()=>setTab(id)}>{label}</button>)}</div>
+  <button disabled={busy} onClick={()=>void run("research")}>{busy?"処理中…":"研究データを自動取得"}</button>
+  <p role="status" aria-live="polite">{message}</p>
+  {snap?<div className="alab-kpis"><b>自記事 {snap.own.length}件</b><b>比較 {snap.benchmark.length}件</b><b>掲載面 {snap.surfaces.filter(x=>x.ok).length}/{snap.surfaces.length}</b></div>:<p>初回取得前です。研究結果がない状態で順位や効果は推定しません。</p>}
+  {snap&&<><small>研究日時 {date(snap.at)} JST</small><label>分析する自分の記事<select value={ownId} onChange={e=>{setSelected(e.target.value);setGenerated("");setCopyStatus("");}}>{snap.own.map(a=><option key={a.id} value={a.id}>{a.title||a.id}</option>)}</select></label></>}
+  {tab==="diagnosis"&&result&&<div className="alab-section">
+   <h4>今回、何をどう改善するか</h4>
+   <div className="alab-highlight"><b>確認できた掲載範囲 {result.found}/{result.covered}</b><p>{result.ageMatched?"テーマ・公開後日数が近い比較群":"同テーマ比較（公開後日数の一致不足）"}　{result.topCount}件</p><small>抽出結果はnote公式ランキング全体を示さず、因果関係も証明しません。</small></div>
+   {result.actions.map((a,i)=><article key={i} className="alab-record"><b>{i+1}. {a.title}</b><p><strong>根拠：</strong>{a.evidence}</p><p><strong>実施：</strong>{a.do}</p><p><strong>検証：</strong>{a.verify}</p></article>)}
+   <button onClick={()=>setTab("write")}>この診断を使って記事を作る・改稿する</button>
+   <h4>比較データ（中央値）</h4><div className="alab-table-scroll"><table><thead><tr><th>指標</th><th>自記事</th><th>上位抽出群</th><th>下位抽出群</th></tr></thead><tbody>{result.metrics.map(m=><tr key={m.key}><th>{m.label}</th><td>{fmt(m.own)}</td><td>{m.n>=3?fmt(m.top):"不足"} ({m.n})</td><td>{m.controlN>=3?fmt(m.control):"不足"} ({m.controlN})</td></tr>)}</tbody></table></div>
+   <p>自記事の公式表示数：{fmt(result.official?.impressions)} ／ PV：{fmt(result.official?.views)}{result.officialPeriod?.at?"（保存 "+date(result.officialPeriod.at)+"）":""}</p>
+   <button disabled={!report} onClick={()=>download("algorithm-research-anonymous.json",JSON.stringify(report,null,2),"application/json")}>匿名化した研究・改善データを出力</button>
+  </div>}
+  {tab==="write"&&<div className="alab-section">
+   <h4>記事制作スタジオ</h4>
+   <div className="alab-tabs"><button aria-pressed={mode==="new"} onClick={()=>{setMode("new");setGenerated("")}}>新規記事</button><button aria-pressed={mode==="rewrite"} onClick={()=>{setMode("rewrite");setGenerated("")}}>下書き改稿</button></div>
+   <label>テーマ・目的（本人の言葉で）<textarea value={topic} maxLength={1500} onChange={e=>{setTopic(e.target.value);setGenerated("")}} placeholder="例：共同マガジンを研究した結果を記事にする"/></label>
+   <label>{mode==="rewrite"?"元の下書き（必須）":"体験・事実・入れたい内容"}<textarea rows={9} value={draft} maxLength={20000} onChange={e=>{setDraft(e.target.value);setGenerated("")}} placeholder="原稿を貼り付ける。未確認の事実を自動で追加しません。"/></label>
+   <p>選んだ自記事の診断を反映します。テーマが異なる場合、数値を別テーマへそのまま適用しないでください。</p>
+   <label className="alab-consent"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/>AIへ匿名集計と入力原稿を送ることに同意（API利用料が発生する場合があります）</label>
+   <button disabled={busy||!report||!validInput||!aiAvailable||!consent} onClick={()=>void run("generate")}>{mode==="rewrite"?"診断に基づき改稿する":"診断に基づき完成下書きを作る"}</button>
+   {!aiAvailable&&<p className="alab-notice">AI API連携が未設定です。直接生成は利用できません。以下の診断付きプロンプトをChatGPTへ貼り付ける方法は利用できます。</p>}
+   {generated&&<><h4>完成稿（編集可能・未投稿）</h4><textarea rows={14} value={generated} onChange={e=>setGenerated(e.target.value)}/><button onClick={()=>void copy(generated)}>完成稿をコピー</button><button onClick={()=>download("note-draft.md",generated,"text/markdown;charset=utf-8")}>完成稿を保存</button></>}
+   <details><summary>診断付きChatGPT執筆指示</summary><textarea readOnly rows={8} value={prompt}/><button disabled={!report||!validInput} onClick={()=>void copy(prompt)}>指示と診断をコピー</button><a href="https://chatgpt.com/" target="_blank" rel="noreferrer">ChatGPTを開く ↗</a></details>
+   <p role="status">{copyStatus}</p>
+  </div>}
+  {tab==="research"&&<div className="alab-section">
+   <h4>匿名比較・継続観測</h4><p>研究対象Aの掲載範囲：{fmt(refFound)} / {snap?.surfaces.filter(x=>x.ok).length||0}取得面</p>
+   <p>上位抽出群 {snap?.benchmark.filter(x=>x.group==="top").length||0}件 ／ 下位抽出群 {snap?.benchmark.filter(x=>x.group==="control").length||0}件</p>
+   <p>比較対象の個人名・記事URL・タイトルは表示・出力しません。</p>
+   {snap?.surfaces.map(x=><div key={x.keyword} className="alab-record"><b>{x.keyword}</b><span>{x.ok?x.depth+"件抽出":"取得失敗（未掲載とは区別）"}</span></div>)}
+   <h4>研究対象Aの履歴（取得面が異なる場合は単純比較しない）</h4>{refHistory.map(x=><p key={x.at}>{date(x.at)}　{fmt(x.found)} / {x.covered}</p>)}
+   <small>サーバーに研究履歴を保存します。研究室を開いた時の収集は6時間枠で重複防止。閉じている間の収集は未実装。最新20回を表示。</small>
+   {legacyCount()>0&&<small>旧版の端末内観測 {legacyCount()}件は削除せず保管しています。新しい診断とは集計条件が異なるため混ぜません。</small>}
+  </div>}
+  <p className="alab-notice">自記事の公開反応・公開範囲の構造を比較します。非公開の購入・PV・高評価等は取得できた場合のみ表示。noteへの投稿やタグ変更は行いません。</p>
+ </section>;
 }
