@@ -1,4 +1,4 @@
-INSIGHT 2026.12.04.2 / notification 3.6.79 / dashboard 1.7.9 / DM 1.4.20
+INSIGHT 2026.12.06.1 / notification 3.6.79 / dashboard 1.7.9 / DM 1.4.20
 Keep INSIGHT on the current screen at launch or resume; refresh saved data without opening the official note dashboard.
 Restore native bell context after article history navigation; preserve each tab's source entry and bounded scroll restoration.
 Suppress proven duplicate native notices and rearm a collapsed filtered page only on a downward gesture or explicit continuation.
@@ -49,3 +49,5 @@ Preserve confirmed magazine changes when article data arrives late and recheck u
 Open the magazine list immediately, show existing memberships beside each magazine, and reduce the delay in confirming additions and removals.
 2026-12-03: Open the magazine list while articles load and reduce the wait for owner likes and magazine changes to reach note.
 Reduce the time to process and confirm owner likes and magazine edits during gallery reads.
+
+2026-12-06: Verified ss_yr session only: isolated algorithm observation pilot with new-feed position, manual evidence, comparisons and CSV export. No scheduled collection or backend writes.
