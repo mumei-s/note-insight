@@ -9,10 +9,9 @@ function value(x:Feature,k:Metric){return k==="tags"?x.tags===null?null:x.tags.l
 function group(s:Snapshot,g:string){return g==="own"?s.own:s.benchmark.filter(x=>x.group===g);}
 const fmt=(v:number|null)=>v===null?"未取得":v.toLocaleString("ja-JP",{maximumFractionDigits:1});
 export function pairedGrowth(previous:Snapshot,current:Snapshot,g:string,metric:"likes"|"comments"){
- const days=(Date.parse(current.at)-Date.parse(previous.at))/86400000;
- if(!Number.isFinite(days)||days<=0)return {n:0,value:null};
+ if(Date.parse(current.at)<=Date.parse(previous.at))return {n:0,value:null};
  const prev=new Map(group(previous,g).map(a=>[a.id,a]));
- const data=group(current,g).flatMap(a=>{const b=prev.get(a.id);const x=a[metric],y=b?.[metric];return typeof x==="number"&&typeof y==="number"?[(x-y)/days]:[];});
+ const data=group(current,g).flatMap(a=>{const b=prev.get(a.id);const x=a[metric],y=b?.[metric],days=(Date.parse(a.metadataAt||"")-Date.parse(b?.metadataAt||""))/86400000;return typeof x==="number"&&typeof y==="number"&&Number.isFinite(days)&&days>0?[(x-y)/days]:[];});
  return {n:data.length,value:data.length>=3?median(data):null};
 }
 export function AlgorithmLabChart({runs}:{runs:Run[]}){
@@ -28,7 +27,7 @@ export function AlgorithmLabChart({runs}:{runs:Run[]}){
  const ref=s.benchmark.find(a=>a.group==="reference"),count=s.surfaces.filter(x=>x.ok).length;
  const coverage=groups.map(([id,label,color])=>{const a=group(s,id);const rates=a.flatMap(x=>{const keys=s.surfaces.filter(k=>k.ok&&Object.prototype.hasOwnProperty.call(x.positions,k.keyword));return keys.length?[keys.filter(k=>typeof x.positions[k.keyword]==="number").length/keys.length*100]:[]});return {label,color,n:rates.length,v:rates.length>=3?median(rates):null};});
  return <section className="alab-section"><h4>記事の比較グラフ</h4><small>取得した記事群の実測値。note全体の統計や公式推薦スコアではありません。</small>
- <div className="alab-highlight"><b>現在の実績（中央値）</b><label>指標<select value={metric} onChange={e=>setMetric(e.target.value as Metric)}>{Object.entries(labels).map(([k,l])=><option value={k} key={k}>{l}</option>)}</select></label>
+ <div className="alab-highlight"><b>データ取得状況</b>{(["likes","comments","tags","bodyChars","headings"] as Metric[]).map(k=>{const a=[...s.own,...s.benchmark],n=a.filter(x=>value(x,k)!==null).length;return <div className="alab-chart-row" key={k}><span>{labels[k]}</span><b>{n}/{a.length}件</b><div className="alab-track"><i style={{width:(a.length?n/a.length*100:0)+"%",background:"#32ae8a"}}/></div></div>})}</div><div className="alab-highlight"><b>現在の実績（中央値）</b><label>指標<select value={metric} onChange={e=>setMetric(e.target.value as Metric)}>{Object.entries(labels).map(([k,l])=><option value={k} key={k}>{l}</option>)}</select></label>
  {bars.map(b=><div key={b.id} className="alab-chart-row"><span>{b.label}</span><b>{fmt(b.v)} <small>{b.n}/{b.total}件</small></b><div className="alab-track"><i style={{width:b.v===null?"0%":(b.v/max*100)+"%",background:b.color}}/></div></div>)}
  <small>3件未満は中央値を表示しません。累計スキ数は公開からの日数が異なるため、伸び率とは別です。</small></div>
  <div className="alab-highlight"><b>掲載面の確認割合（記事別の中央値）</b>{coverage.map(b=><div className="alab-chart-row" key={b.label}><span>{b.label}</span><b>{b.v===null?"未取得":fmt(b.v)+"%"} <small>{b.n}件</small></b><div className="alab-track"><i style={{width:(b.v??0)+"%",background:b.color}}/></div></div>)}<small>研究対象A：{ref?s.surfaces.filter(x=>x.ok&&typeof ref.positions[x.keyword]==="number").length:"未取得"} / {count}取得面。掲載面は観測対象キーワードに限ります。</small></div>
