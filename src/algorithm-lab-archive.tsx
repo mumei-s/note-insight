@@ -1,0 +1,15 @@
+import {useEffect,useState} from "react";
+const ENDPOINT="https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-algorithm-archive";
+type Row={label:string;group:string;likes:number|null;tags:number|null;bodyChars:number|null;comments:number|null;linkedNotes:number|null;price:number|null;ageDays:number|null};
+type Summary={topic:string;at:string;observed:number;articles:number;rows:Row[];surfaces:{kind:string;status:string;depth:number;referenceRank:number|null}[]};
+type Item={name:string;summary:Summary};
+const labels={likes:"スキ",comments:"コメント",tags:"タグ数",bodyChars:"公開本文文字数",linkedNotes:"本文内noteリンク数",price:"価格",ageDays:"公開後日数"} as const;
+const fmt=(v:number|null)=>v===null?"未取得":v.toLocaleString("ja-JP",{maximumFractionDigits:1});
+export function ArchiveComparison({token}:{token:string}){
+ const [items,setItems]=useState<Item[]>([]),[selected,setSelected]=useState(""),[metric,setMetric]=useState<keyof typeof labels>("likes"),[state,setState]=useState("読み込み中"),[count,setCount]=useState(0),[bytes,setBytes]=useState(0);
+ useEffect(()=>{const c=new AbortController();setItems([]);setState("読み込み中");void(async()=>{try{const r=await fetch(ENDPOINT,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify({action:"status"}),cache:"no-store",signal:c.signal});const p=await r.json();if(!r.ok||!p.ok||!Array.isArray(p.latest))throw Error("取得失敗");if(c.signal.aborted)return;setItems(p.latest);setCount(p.files.length);setBytes(p.files.reduce((n:number,x:{bytes:number|null})=>n+(x.bytes||0),0));setSelected(p.latest[0]?.name||"");setState("");}catch{if(!c.signal.aborted)setState("圧縮観測の取得を確認できませんでした");}})();return()=>c.abort();},[token]);
+ const s=items.find(x=>x.name===selected)?.summary,max=Math.max(1,...(s?.rows||[]).map(x=>x[metric]??0));
+ return <section className="alab-section"><h4>全ジャンル研究・圧縮観測</h4><a href={import.meta.env.BASE_URL+"algorithm-research.html"}>独立した研究ツールを開く</a>{state?<p>{state}</p>:<small>保存 {count}ファイル ／ {(bytes/1024).toFixed(1)} KB（記事数ではありません）</small>}
+ {items.length>0&&<><label>観測テーマ<select value={selected} onChange={e=>setSelected(e.target.value)}>{items.map(x=><option value={x.name} key={x.name}>{x.summary.topic} ／ {new Date(x.summary.at).toLocaleString("ja-JP",{timeZone:"Asia/Tokyo"})}</option>)}</select></label><label>指標<select value={metric} onChange={e=>setMetric(e.target.value as keyof typeof labels)}>{Object.entries(labels).map(([key,label])=><option value={key} key={key}>{label}</option>)}</select></label>{s&&<div className="alab-highlight"><small>{s.observed}/{s.articles}記事取得。抽出順は公式順位と断定しません。</small>{s.surfaces.map((x,i)=><p key={i}>{x.kind}：{x.status==="ok"?x.depth+"件"+(x.referenceRank!==null?" ／ 研究対象A "+x.referenceRank+"番目":""):"未取得・"+x.status}</p>)}{s.rows.map((x,i)=><div key={i} className="alab-chart-row"><span>{x.label}</span><b>{fmt(x[metric])}</b><div className="alab-track"><i style={{width:(x[metric]??0)/max*100+"%",background:x.group==="reference"?"#32ae8a":x.group==="own"?"#a77fe0":"#6a91c5"}}/></div></div>)}</div>}</>}
+ </section>;
+}
