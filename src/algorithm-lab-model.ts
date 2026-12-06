@@ -65,10 +65,10 @@ export function feedObservation(input:{article:string; keyword:string; result:an
 }
 
 export const AUTO_KEYWORDS=["note初心者","収益化","有料記事","アルゴリズム","インプレッション"];
-export const AUTO_TARGET="https://note.com/hidehito_n/n/n8ef040da2a19";
 function countFrom(v:unknown){return typeof v==="number"&&Number.isSafeInteger(v)&&v>=0?v:null;}
 export function autoObservations(payload:any,makeId:()=>string){
- if(payload?.ok!==true||payload.target!==AUTO_TARGET||!Array.isArray(payload.own)||payload.own.length>10||!Array.isArray(payload.lists)||payload.lists.length!==AUTO_KEYWORDS.length)throw Error("自動観測結果が不正です");
+ if(payload?.ok!==true||typeof payload.target!=="string"||!Array.isArray(payload.own)||payload.own.length>10||!Array.isArray(payload.lists)||payload.lists.length!==AUTO_KEYWORDS.length)throw Error("自動観測結果が不正です");
+ const target=articleUrl(payload.target);
  const own=payload.own.map((x:any)=>({url:articleUrl(x.url),title:String(x.title||""),raw:x}));
  if(own.some((x:any)=>!x.url.startsWith("https://note.com/ss_yr/")))throw Error("自記事の照合に失敗しました");
  const rows:LabObservation[]=[], failed:string[]=[];
@@ -86,7 +86,7 @@ export function autoObservations(payload:any,makeId:()=>string){
   const articles:string[]=list.rows.map((x:any)=>articleUrl(x.url));
   if(new Set(articles).size!==articles.length)throw Error("ページ抽出結果が重複しています");
   // Capture the comparator, the latest own articles, and the visible top ten.
-  for(const article of new Set<string>([AUTO_TARGET,...own.map((x:any)=>x.url),...articles.slice(0,10)])){
+  for(const article of new Set<string>([target,...own.map((x:any)=>x.url),...articles.slice(0,10)])){
    const index=articles.indexOf(article);
    rows.push(validateObservation({...base,id:makeId(),at:list.at,article,keyword,mode:"keyword-page",status:index>=0?"found":"not-found",rank:index>=0?index+1:null,depth:articles.length,event:"公開ページHTMLから抽出した記事の順番。公式人気順位や未抽出記事を保証しない。",source}));
   }
