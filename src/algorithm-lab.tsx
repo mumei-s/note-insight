@@ -5,6 +5,7 @@ import { fetchInsightResource } from "./insight-view-lifecycle";
 import { diagnose, publicReport, type Snapshot } from "./algorithm-lab-diagnosis";
 import { AlgorithmArticleStudio, type StudioLibrary, type Prepared } from "./algorithm-article-studio";
 import { campaignWritingContext } from "./algorithm-lab-campaign";
+import { ArchiveComparison } from "./algorithm-lab-archive";
 import { AlgorithmLabChart } from "./algorithm-lab-chart";
 import { LAB_STORAGE } from "./algorithm-lab-model";
 import "./algorithm-lab.css";
@@ -134,7 +135,7 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
    <button disabled={!report} onClick={()=>download("algorithm-research-anonymous.json",JSON.stringify(report,null,2),"application/json")}>匿名化した研究・改善データを出力</button>
   </div>}
   {tab==="research"&&<div className="alab-section">
-   <AlgorithmLabChart runs={runs}/><h4>匿名比較・継続観測</h4><p>研究対象Aの掲載範囲：{fmt(refFound)} / {snap?.surfaces.filter(x=>x.ok).length||0}取得面</p>
+   <ArchiveComparison token={token}/><AlgorithmLabChart runs={runs}/><h4>匿名比較・継続観測</h4><p>研究対象Aの掲載範囲：{fmt(refFound)} / {snap?.surfaces.filter(x=>x.ok).length||0}取得面</p>
    <p>上位抽出群 {snap?.benchmark.filter(x=>x.group==="top").length||0}件 ／ 下位抽出群 {snap?.benchmark.filter(x=>x.group==="control").length||0}件</p>
    <p>比較対象の個人名・記事URL・タイトルは表示・出力しません。</p>
    {snap?.surfaces.map(x=><div key={x.keyword} className="alab-record"><b>{x.keyword}</b><span>{x.ok?x.depth+"件抽出":"取得失敗（未掲載とは区別）"}</span></div>)}
