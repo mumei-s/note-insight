@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { INSIGHT_TOKEN_KEY, currentStoredInsightAccount, EXPLICIT_LOGOUT_KEY_PREFIX } from "./insight-account-store";
 import { readInsightSession, verifiedInsightSessionIdentity } from "./insight-session-request";
-import { LAB_MODES, LAB_STORAGE, LAB_LIMIT, validateObservation, optionalCount, labCsv, previousObservation, delta, type LabObservation, type LabMode, type LabStatus } from "./algorithm-lab-model";
+import { LAB_MODES, LAB_STORAGE, LAB_LIMIT, validateObservation, optionalCount, labCsv, previousObservation, delta, feedObservation, type LabObservation, type LabMode, type LabStatus } from "./algorithm-lab-model";
+import { fetchInsightResource } from "./insight-view-lifecycle";
 import "./algorithm-lab.css";
 
 const empty={article:"",keyword:"",mode:"keyword-popular" as LabMode,status:"unknown" as LabStatus,rank:"",depth:"",likes:"",ratings:"",comments:"",views:"",impressions:"",price:"",tags:"",event:"",source:""};
@@ -46,19 +47,32 @@ export function AlgorithmLab({token}:{token:string}){
     return()=>{active.current=false;generation.current++;window.removeEventListener("storage",refresh);window.removeEventListener("mumei-insight-accounts",invalidate);window.removeEventListener("focus",invalidate);};
   },[token]);
   const set=(key:keyof typeof empty,value:string)=>setForm(f=>({...f,[key]:value,...(key==="status"?{rank:"",depth:""}:{})}));
-  async function run(fn:()=>void){
+  async function run(fn:(stillCurrent:()=>boolean)=>void|Promise<void>){
     if(!authorized||flight.current)return;
     flight.current=true;setBusy(true);setMessage("");
     const seq=generation.current;
-    try{await check();if(!active.current||seq!==generation.current||!current(token))return;fn();}
+    try{await check();const stillCurrent=()=>active.current&&seq===generation.current&&current(token);if(!stillCurrent())return;await fn(stillCurrent);}
     catch(e){if(active.current)setMessage(String((e as Error).message||e));}
     finally{flight.current=false;if(active.current)setBusy(false);}
   }
-  function submit(e:FormEvent){e.preventDefault();void run(()=>{
-    const o=validateObservation({id:crypto.randomUUID(),at:new Date(at).toISOString(),article:form.article,keyword:form.keyword,mode:form.mode,status:form.status,rank:optionalCount(form.rank),depth:optionalCount(form.depth),likes:optionalCount(form.likes),ratings:optionalCount(form.ratings),comments:optionalCount(form.comments),views:optionalCount(form.views),impressions:optionalCount(form.impressions),price:optionalCount(form.price),tags:form.tags,event:form.event,source:form.source});
+  function persist(o:LabObservation){
     const old=readRows();
     if(old.some(x=>x.at===o.at&&x.article===o.article&&x.keyword===o.keyword&&x.mode===o.mode))throw Error("同じ日時・記事・検索条件の記録があります。観測日時を確認してください。");
     const next=[...old,o];saveRows(next);setRows(next);setMessage("観測データを保存しました");setAt(localTime());
+  }
+  function autoFeed(){void run(async stillCurrent=>{
+    const keyword=form.keyword.trim().replace(/^[#＃]/u,"").trim();
+    if(!keyword||[...keyword].length>80||/[\p{Cc}\s]/u.test(keyword))throw Error("タグを1つ入力してください");
+    const article=form.article;
+    const response=await fetchInsightResource("https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-tag-feed",{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify({tag:keyword,count:50}),cache:"no-store"},14000);
+    if(!response.ok)throw Error("新着一覧を取得できませんでした。既存記録は変更しません。");
+    const result=await response.json();if(!stillCurrent())return;
+    const row=feedObservation({article,keyword,result,requested:50,id:crypto.randomUUID()});
+    await check();if(stillCurrent())persist(row);
+  });}
+  function submit(e:FormEvent){e.preventDefault();void run(()=>{
+    const o=validateObservation({id:crypto.randomUUID(),at:new Date(at).toISOString(),article:form.article,keyword:form.keyword,mode:form.mode,status:form.status,rank:optionalCount(form.rank),depth:optionalCount(form.depth),likes:optionalCount(form.likes),ratings:optionalCount(form.ratings),comments:optionalCount(form.comments),views:optionalCount(form.views),impressions:optionalCount(form.impressions),price:optionalCount(form.price),tags:form.tags,event:form.event,source:form.source});
+    persist(o);
   });}
   if(!authorized||!current(token))return <section className="alab"><h3>ALGORITHM LAB</h3><p role="status">{message||"認証確認中"}</p></section>;
   const visible=rows.filter(o=>!filter||[o.article,o.keyword,o.event].some(v=>v.toLowerCase().includes(filter.toLowerCase()))).sort((a,b)=>Date.parse(b.at)-Date.parse(a.at));
@@ -67,7 +81,7 @@ export function AlgorithmLab({token}:{token:string}){
   const exportRows=()=>void run(()=>{const data=readRows();download("algorithm-lab-"+new Date().toISOString().slice(0,10)+".csv",labCsv(data),"text/csv;charset=utf-8");});
   return <section className="alab" aria-label="ss_yr専用アルゴリズム研究室">
     <header><small>SS_YR RESEARCH / PILOT 1</small><h3>ALGORITHM LAB</h3><p>観測記録・比較・記事用データ出力</p></header>
-    <p className="alab-notice">初期版：手動観測。同じ端末のブラウザ内に保存します。自動収集・サーバー同期は未実装。空欄は未取得であり、0ではありません。</p>
+    <p className="alab-notice">初期版：新着一覧のボタン取得＋手動観測。同じ端末のブラウザ内に保存します。定期自動収集・サーバー同期は未実装。空欄は未取得であり、0ではありません。</p>
     <div className="alab-kpis"><b>{rows.length}件の観測</b><b>{new Set(rows.map(x=>x.article)).size}記事</b><b>{new Set(rows.map(x=>x.keyword)).size}語</b></div>
     <form onSubmit={submit}>
       <h4>観測を追加</h4>
@@ -75,7 +89,7 @@ export function AlgorithmLab({token}:{token:string}){
         <label className="alab-wide">記事URL<input type="url" required value={form.article} onChange={e=>setForm(f=>({...f,article:e.target.value,...(!/^https:\/\/note\.com\/ss_yr\//i.test(e.target.value)?{views:"",impressions:""}:{})}))} placeholder="https://note.com/ss_yr/n/…"/></label>
         <label>観測日時（端末の時刻）<input type="datetime-local" required value={at} onChange={e=>setAt(e.target.value)}/></label>
         <label>キーワード<input required maxLength={150} value={form.keyword} onChange={e=>set("keyword",e.target.value)}/></label>
-        <label>掲載面<select value={form.mode} onChange={e=>set("mode",e.target.value)}>{Object.entries(LAB_MODES).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+        <label>掲載面<select value={form.mode} onChange={e=>set("mode",e.target.value)}>{Object.entries(LAB_MODES).filter(([k])=>k!=="feed-new").map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
         <label>掲載状態<select value={form.status} onChange={e=>set("status",e.target.value)}><option value="unknown">未確認</option><option value="found">掲載あり</option><option value="not-found">確認範囲内にない</option></select></label>
         {field("rank","掲載順位",form.status!=="found")}{field("depth","確認範囲（上位何件）",form.status==="unknown")}
         {field("likes","スキ")}{field("ratings","高評価")}{field("comments","コメント・返信合計")}{field("price","価格（円）")}
@@ -84,7 +98,9 @@ export function AlgorithmLab({token}:{token:string}){
         <label className="alab-wide">変更・条件メモ（タグ変更、X拡散、マガジン追加等）<textarea value={form.event} onChange={e=>set("event",e.target.value)} maxLength={2000}/></label>
         <label className="alab-wide">取得元の公開URL<input type="url" required value={form.source} onChange={e=>set("source",e.target.value)} placeholder="https://note.com/tag/…"/></label>
       </div>
-      <button disabled={busy} type="submit">観測を保存</button>
+      <button disabled={busy} type="submit">手動観測を保存</button>
+      <button disabled={busy||!form.article||!form.keyword} type="button" onClick={autoFeed}>新着50件を取得して観測を保存</button>
+      <small>新着取得順はAPI補完を含む可能性があるため、note画面の人気順とは別集計です。記事URL・タグだけで取得できます。</small>
     </form>
     <p role="status" aria-live="polite">{message}</p>
     <div className="alab-listhead"><h4>観測履歴・前回比較</h4><button disabled={busy||!rows.length} onClick={exportRows}>CSV出力（全件）</button></div>
