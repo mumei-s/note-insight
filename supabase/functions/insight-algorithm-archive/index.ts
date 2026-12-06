@@ -42,7 +42,7 @@ async function scan(topic:string,kind:string){
   if(requests)await new Promise(r=>setTimeout(r,750));requests++;
   const res=await fetch(url,{headers:{Accept:json?"application/json":"text/html","Accept-Language":"ja","User-Agent":"INSIGHT-Research/1.0"},redirect:"manual",signal:AbortSignal.timeout(5000)});
   if([403,429,503].includes(res.status))stopped="HTTP_"+res.status;
-  if(!res.ok)throw Error("HTTP_"+res.status);
+  if(!res.ok){const redirect=res.headers.get("location");if([301,302,303,307,308].includes(res.status)&&redirect){const dest=new URL(redirect,url);if(dest.origin===ROOT&&dest.pathname.startsWith("/tag/"))throw Error("REDIRECT_KEYWORD");if(dest.origin===ROOT&&dest.pathname.startsWith("/hashtag/"))throw Error("REDIRECT_HASHTAG");}throw Error("HTTP_"+res.status);}
   if(json)return await res.json();
   const t=await res.text();if(t.length>5_000_000)throw Error("PAGE_TOO_LARGE");return load(t);
  }
@@ -62,7 +62,7 @@ async function scan(topic:string,kind:string){
  }
  const surfaces:any[]=[];
  if(kind==="reference"){
-  if(reference){const profile=reference.split("/n/")[0];surfaces.push(await surface(profile,"profile",profile));}
+  if(reference){const profile=reference.split("/n/")[0];let s=await surface(profile,"profile",profile+"/portal");if(s.status!=="ok"&&!stopped){try{const data=(await get(ROOT+"/api/v2/creators/"+encodeURIComponent(profile.split("/").pop()!)+"/contents?kind=note&page=1",true))?.data;const rows=data?.contents;if(!Array.isArray(rows))throw Error("PROFILE_API_UNKNOWN");const urls=[...new Set<string>(rows.filter((x:any)=>x&&typeof x.key==="string"&&/^n[0-9a-f]{12}$/i.test(x.key)&&(!x.status||x.status==="published")).map((x:any)=>canonical(profile+"/n/"+x.key)).filter(Boolean))].slice(0,50);if(!urls.length)throw Error("PROFILE_EMPTY");s={kind:"profile",status:"ok",at:iso(),urls,referenceRank:reference&&urls.includes(reference)?urls.indexOf(reference)+1:null,scope:"public creator list API first page; sort not verified"};}catch(e){s={...s,status:(e as Error).message};}}surfaces.push(s);}
  }else{
   for(const k of ["keyword","hashtag"]){if(stopped)break;surfaces.push(await surface(topic,k,ROOT+(k==="keyword"?"/tag/":"/hashtag/")+encodeURIComponent(topic)));}
  }
@@ -70,7 +70,7 @@ async function scan(topic:string,kind:string){
  if(kind==="reference"&&reference)urls.set(reference,"reference");
  for(const s of surfaces){
   if(s.status!=="ok")continue;
-  const picks=kind==="reference"?s.urls.slice(0,7):[...s.urls.slice(0,3),...s.urls.slice(15,18)];
+  const peers=(xs:string[])=>xs.filter(u=>u!==reference&&!u.startsWith(ROOT+"/ss_yr/")).slice(0,3);const picks=kind==="reference"?s.urls.slice(0,7):[...peers(s.urls.slice(0,8)),...peers(s.urls.slice(15,23)),...s.urls.filter((u:string)=>u===reference||u.startsWith(ROOT+"/ss_yr/")).slice(0,3)];
   for(const u of picks)if(!urls.has(u)&&urls.size<10)urls.set(u,u===reference?"reference":u.startsWith(ROOT+"/ss_yr/")?"own":"peer");
  }
  const articles:any[]=[];
@@ -108,16 +108,28 @@ Deno.serve(async req=>{
   if(action==="status"){const f=await files();return out({ok:true,files:f.map((x:any)=>({name:x.name,bytes:x.metadata?.size??null,at:x.created_at})),cap:MAX_FILES,byteCap:MAX_FILES*MAX_BYTES});}
   if(action==="summary"){const f=await readFile(String(b.name));return out({ok:true,summary:summary(f)});}
   if(action==="export"){const f=await readFile(String(b.name));return out({ok:true,archive:f});}
-  if(action!=="collect")return out({ok:false,error:"ACTION"},400);
-  const topic=typeof b.topic==="string"?b.topic.normalize("NFKC").trim():"",kind=b.kind==="reference"?"reference":"topic";
-  if(kind!=="reference"&&(!topic||topic.length>80||/[\p{Cc}/?#]/u.test(topic)))return out({ok:false,error:"TOPIC"},400);
+  if(action!=="collect"&&action!=="auto")return out({ok:false,error:"ACTION"},400);
+  let topic=typeof b.topic==="string"?b.topic.normalize("NFKC").trim():"",kind=b.kind==="reference"?"reference":"topic";
+  if(action==="collect"&&kind!=="reference"&&(!topic||topic.length>80||/[\p{Cc}/?#]/u.test(topic)))return out({ok:false,error:"TOPIC"},400);
   stage="list";const f=await files();if(f.length>=MAX_FILES)return out({ok:false,error:"ARCHIVE_CAP"},409);
   // Shared lease prevents concurrent batches, regardless of whether the legacy collector is paused.
   stage="lease";const now=iso(),lease=checked(await db.from("insight_algorithm_collect_control").update({lease_until:new Date(Date.now()+180000).toISOString()}).eq("id","ss_yr").lt("lease_until",now).select("id").maybeSingle());
   if(!lease)return out({ok:false,error:"BUSY"},409);
   try{
    // Persist a cooldown for remote throttling independently of the permanently paused legacy collector.
-   const prior=[...f].sort((a:any,b:any)=>Date.parse(b.created_at||"")-Date.parse(a.created_at||""))[0];if(prior&&Date.now()-Date.parse(prior.created_at||"")<120000){const p=await readFile(prior.name);if(p.stopped)return out({ok:false,error:"REMOTE_COOLDOWN"},429);}
+   const prior=[...f].sort((a:any,b:any)=>Date.parse(b.created_at||"")-Date.parse(a.created_at||""))[0];if(prior&&Date.now()-Date.parse(prior.created_at||"")<2*3600000){const p=await readFile(prior.name);if(p.stopped)return out({ok:false,error:"REMOTE_COOLDOWN"},429);}
+   if(action==="auto"){
+    const refHash=(await hash("研究対象A")).slice(0,16),ref=f.filter((x:any)=>x.name.startsWith(refHash+"_")).sort((a:any,b:any)=>b.name.localeCompare(a.name))[0];
+    if(!ref||Date.now()-Number(ref.name.split("_")[1])>7*86400000)kind="reference";
+    else{
+     const old=await readFile(ref.name),refTags=(old.articles.find((x:any)=>x.group==="reference")?.metrics?.tags||[]).filter((t:unknown)=>typeof t==="string"&&t.length<=80&&!/[\p{Cc}/?#]/u.test(t as string));
+     const registry=checked(await db.from("insight_algorithm_collect_surfaces").select("keyword").eq("kind","keyword").order("keyword").limit(150)).map((x:any)=>x.keyword);
+     const base=["AI活用","副業","エッセイ","創作","家計","旅行","社会","収益化"];
+     const keys=[...new Set<string>([...base,...refTags,...registry])];
+     const seen=new Map<string,number>();for(const x of f){const [h,t]=x.name.split("_");seen.set(h,Math.max(seen.get(h)||0,Number(t)||0));}
+     const queue=[];for(const k of keys)queue.push({key:k,last:seen.get((await hash(k)).slice(0,16))||0});queue.sort((x,y)=>x.last-y.last);topic=queue[0]?.key||"";if(!topic)return out({ok:false,error:"EMPTY_QUEUE"},409);
+    }
+   }
    stage="scan";const batch=await scan(topic,kind),name=(await hash(batch.topic)).slice(0,16)+"_"+Date.now()+"_"+crypto.randomUUID().slice(0,8)+".json.gz";
    stage="compress";const compressed=await new Response(new Blob([JSON.stringify(batch)]).stream().pipeThrough(new CompressionStream("gzip"))).blob();
    if(compressed.size>MAX_BYTES)return out({ok:false,error:"ARCHIVE_SIZE"},409);
