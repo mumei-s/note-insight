@@ -224,7 +224,7 @@ Deno.serve(async req=>{
   const b=await req.json().catch(()=>({}));
   if(b.action==="catalog")return out({ok:true,articles:(await catalog()).map(x=>({id:x.article_key,title:x.title,at:x.publish_at}))});
   if(b.action==="studio")return await studio(b);
-  if(b.action==="history")return out({ok:true,status:"history",runs:await history(),aiAvailable:aiAvailable()});
+  if(b.action==="history"){const {data,error}=await db.from("insight_algorithm_lab_config").select("knowledge_seed").eq("owner_id","ss_yr").maybeSingle();if(error)throw error;return out({ok:true,status:"history",runs:await history(),knowledge:Array.isArray(data?.knowledge_seed)?data.knowledge_seed:[],aiAvailable:false});}
   if(b.action==="research")return out(await research());
   if(b.action==="generate")return out({ok:false,error:"USE_CHATGPT_PROMPT"},409);
   return out({ok:false,error:"INVALID_ACTION"},400);
