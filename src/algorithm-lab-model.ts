@@ -1,4 +1,4 @@
-export type LabMode = "keyword-popular" | "hashtag-popular" | "hashtag-rising" | "hashtag-new";
+export type LabMode = "keyword-popular" | "hashtag-popular" | "hashtag-rising" | "hashtag-new" | "feed-new";
 export type LabStatus = "found" | "not-found" | "unknown";
 export type LabObservation = {
   id: string; at: string; article: string; keyword: string; mode: LabMode;
@@ -9,14 +9,14 @@ export type LabObservation = {
 };
 export const LAB_MODES: Record<LabMode,string> = {
   "keyword-popular":"キーワード・人気", "hashtag-popular":"タグ・人気",
-  "hashtag-rising":"タグ・急上昇", "hashtag-new":"タグ・新着"
+  "hashtag-rising":"タグ・急上昇", "hashtag-new":"タグ・新着", "feed-new":"INSIGHT新着取得順（API併用）"
 };
 export const LAB_STORAGE = "mumei-insight-algorithm-lab:ss_yr:v1";
 export const LAB_LIMIT = 5000;
 export function articleUrl(value:string) {
   const u = new URL(value.trim());
   if (u.origin !== "https://note.com" || u.username || u.password || !/^\/[a-z0-9_-]+\/n\/n[0-9a-f]{12}\/?$/i.test(u.pathname)) throw Error("公開note記事のURLを指定してください");
-  return u.origin + u.pathname.replace(/\/$/,"");
+  return u.origin + u.pathname.replace(/\/$/,"").toLowerCase();
 }
 export function evidenceUrl(value:string) {
   const u = new URL(value.trim());
@@ -52,3 +52,14 @@ export function csvCell(v:unknown){
 }
 export const LAB_COLUMNS: (keyof LabObservation)[]=["id","at","article","keyword","mode","status","rank","depth","likes","ratings","comments","views","impressions","price","tags","event","source"];
 export function labCsv(rows:LabObservation[]){return "\uFEFF"+[LAB_COLUMNS.join(","),...rows.map(o=>LAB_COLUMNS.map(k=>csvCell(o[k])).join(","))].join("\r\n");}
+
+export function feedObservation(input:{article:string; keyword:string; result:any; requested:number; id:string}):LabObservation{
+  const article=articleUrl(input.article), keyword=input.keyword;
+  const p=input.result;
+  if(!p?.ok||p.tag!==keyword||!Array.isArray(p.rows)||!Number.isInteger(input.requested)||input.requested<1||input.requested>50||p.rows.length>input.requested||typeof p.checkedAt!=="string")throw Error("新着一覧の取得結果が不正です");
+  const urls:string[]=p.rows.map((r:any)=>{const u=articleUrl(String(r?.url||""));if(u.split("/").pop()!==r.key)throw Error("記事キー不一致");return u;});
+  const keys=urls.map(u=>u.split("/").pop());
+  if(new Set(keys).size!==keys.length)throw Error("新着一覧に重複があります");
+  const index=keys.indexOf(article.split("/").pop()),depth=urls.length||null;
+  return validateObservation({id:input.id,at:p.checkedAt,article,keyword,mode:"feed-new",status:index>=0?"found":depth?"not-found":"unknown",rank:index>=0?index+1:null,depth,likes:null,ratings:null,comments:null,views:null,impressions:null,price:null,tags:"",event:"INSIGHT新着API取得順。タグページと公開APIの補完結果の可能性あり。人気順位・公式画面順位ではない。要求"+input.requested+"件、取得"+urls.length+"件。",source:"https://note.com/tag/"+encodeURIComponent(keyword)+"?mode=new"});
+}
