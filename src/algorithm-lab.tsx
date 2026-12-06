@@ -52,7 +52,7 @@ export function AlgorithmLab({token}:{token:string}){
    if(action==="generate"){if(typeof p.draft!=="string"||!p.draft.trim())throw Error("完成稿を取得できませんでした");setGenerated(p.draft);setMessage("完成下書きができました。原稿は上書きしていません。");}
    else {if(!Array.isArray(p.runs))throw Error("研究データが不正です");setRuns(p.runs);setAiAvailable(p.aiAvailable===true);setMessage(STATUS[p.status]||"研究データを更新しました");}
   }catch(e){if(valid())setMessage(String((e as Error).message||e));}
-  finally{if(controller.current===c)controller.current=null;flight.current=false;if(active.current)setBusy(false);}
+  finally{if(controller.current===c){controller.current=null;flight.current=false;if(active.current)setBusy(false);}}
  }
  useEffect(()=>{
   active.current=true;const seq=++generation.current,c=new AbortController();controller.current=c;
@@ -71,7 +71,7 @@ export function AlgorithmLab({token}:{token:string}){
     await check();if(!valid())return;
     if(!Array.isArray(p.runs))throw Error("研究データが不正です");setRuns(p.runs);setAiAvailable(p.aiAvailable===true);setMessage(STATUS[p.status]||"研究データを更新しました");
    }catch(e){if(valid())setMessage(String((e as Error).message||e));}
-   finally{if(controller.current===c)controller.current=null;flight.current=false;if(active.current)setBusy(false);}
+   finally{if(controller.current===c){controller.current=null;flight.current=false;if(active.current)setBusy(false);}}
   };
   window.addEventListener("storage",invalidate);window.addEventListener("mumei-insight-accounts",invalidate);window.addEventListener("focus",invalidate);
   void begin();
@@ -93,6 +93,7 @@ export function AlgorithmLab({token}:{token:string}){
    {result.actions.map((a,i)=><article key={i} className="alab-record"><b>{i+1}. {a.title}</b><p><strong>根拠：</strong>{a.evidence}</p><p><strong>実施：</strong>{a.do}</p><p><strong>検証：</strong>{a.verify}</p></article>)}
    <button onClick={()=>setTab("write")}>この診断を使って記事を作る・改稿する</button>
    <h4>比較データ（中央値）</h4><div className="alab-table-scroll"><table><thead><tr><th>指標</th><th>自記事</th><th>上位抽出群</th><th>下位抽出群</th></tr></thead><tbody>{result.metrics.map(m=><tr key={m.key}><th>{m.label}</th><td>{fmt(m.own)}</td><td>{m.n>=3?fmt(m.top):"不足"} ({m.n})</td><td>{m.controlN>=3?fmt(m.control):"不足"} ({m.controlN})</td></tr>)}</tbody></table></div>
+   <h4>自記事の改善前後（同じ観測面だけを比較）</h4>{runs.slice(1,6).map(old=>{const past=old.snapshot.own.find(a=>a.id===ownId);if(!past||!snap)return null;const keys=snap.surfaces.filter(x=>x.ok&&old.snapshot.surfaces.some(y=>y.ok&&y.keyword===x.keyword)&&Object.prototype.hasOwnProperty.call(past.positions,x.keyword)&&Object.prototype.hasOwnProperty.call(result.own.positions,x.keyword)).map(x=>x.keyword);if(!keys.length)return null;const before=keys.filter(k=>typeof past.positions[k]==="number").length,after=keys.filter(k=>typeof result.own.positions[k]==="number").length;return <p key={old.slot}>{date(old.at)} → 最新：掲載 {before} → {after} / 共通{keys.length}面{past.likes!==null&&result.own.likes!==null?" ／ スキ "+(result.own.likes-past.likes>=0?"+":"")+(result.own.likes-past.likes):""}（変化の原因は未確定）</p>})}
    <p>自記事の公式表示数：{fmt(result.official?.impressions)} ／ PV：{fmt(result.official?.views)}{result.officialPeriod?.at?"（保存 "+date(result.officialPeriod.at)+"）":""}</p>
    <button disabled={!report} onClick={()=>download("algorithm-research-anonymous.json",JSON.stringify(report,null,2),"application/json")}>匿名化した研究・改善データを出力</button>
   </div>}
@@ -114,6 +115,7 @@ export function AlgorithmLab({token}:{token:string}){
    <p>上位抽出群 {snap?.benchmark.filter(x=>x.group==="top").length||0}件 ／ 下位抽出群 {snap?.benchmark.filter(x=>x.group==="control").length||0}件</p>
    <p>比較対象の個人名・記事URL・タイトルは表示・出力しません。</p>
    {snap?.surfaces.map(x=><div key={x.keyword} className="alab-record"><b>{x.keyword}</b><span>{x.ok?x.depth+"件抽出":"取得失敗（未掲載とは区別）"}</span></div>)}
+   <h4>研究対象Aの特徴（非公開の研究画面のみ）</h4>{result?.referenceMetrics.length?<div className="alab-table-scroll"><table><thead><tr><th>指標</th><th>研究対象A</th><th>選択した自記事</th></tr></thead><tbody>{result.referenceMetrics.map(m=><tr key={m.key}><th>{m.label}</th><td>{fmt(m.value)}</td><td>{fmt(result.metrics.find(x=>x.key===m.key)?.own)}</td></tr>)}</tbody></table></div>:<p>比較対象の特徴は未取得です。</p>}
    <h4>研究対象Aの履歴（取得面が異なる場合は単純比較しない）</h4>{refHistory.map(x=><p key={x.at}>{date(x.at)}　{fmt(x.found)} / {x.covered}</p>)}
    <small>サーバーに研究履歴を保存します。研究室を開いた時の収集は6時間枠で重複防止。閉じている間の収集は未実装。最新20回を表示。</small>
    {legacyCount()>0&&<small>旧版の端末内観測 {legacyCount()}件は削除せず保管しています。新しい診断とは集計条件が異なるため混ぜません。</small>}
