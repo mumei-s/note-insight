@@ -2,6 +2,7 @@ import { createClient } from "npm:@supabase/supabase-js@2.112.4";
 import { load } from "npm:cheerio@1.0.0/slim";
 import { count, publicReport, writingPrompt, type Feature, type Snapshot, type Surface } from "./diagnosis.ts";
 import { validGenre, inferGenre, evidenceSummary, studioPrompt, type StudioMode, type StudioEvidence } from "./studio.ts";
+import { CAMPAIGN_KEYWORDS, CAMPAIGN_ARTICLES, campaignWritingContext, overlapCount, type CampaignDaily, type CampaignSnapshot } from "./campaign.ts";
 const db=createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,{auth:{persistSession:false}});
 const headers={"Access-Control-Allow-Origin":"https://mumei-s.github.io","Access-Control-Allow-Headers":"content-type,x-insight-token","Access-Control-Allow-Methods":"POST,OPTIONS","Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","Vary":"Origin"};
 const out=(v:unknown,status=200)=>new Response(JSON.stringify(v),{status,headers});
@@ -73,8 +74,8 @@ async function details(url:string,group:Feature["group"],saved?:any):Promise<Fea
  try{const p=await publicBody(url);result.tags=result.tags??p.tags;result.bodyChars=p.bodyChars;result.headings=p.headings;result.introChars=p.introChars;}catch{}
  return result;
 }
-async function listing(keyword:string):Promise<{surface:Surface;urls:string[]}>{
- const source=ROOT+"/tag/"+encodeURIComponent(keyword);
+async function listing(keyword:string,hashtag=false):Promise<{surface:Surface;urls:string[]}>{
+ const source=ROOT+(hashtag?"/hashtag/":"/tag/")+encodeURIComponent(keyword);
  try{
   const response=await fetchPublic(source,"text/html");if(!response.ok)throw Error("HTTP");
   const $=load(await response.text()),main=$("main");if(main.length!==1)throw Error("MAIN");
@@ -88,6 +89,27 @@ async function listing(keyword:string):Promise<{surface:Surface;urls:string[]}>{
   return {surface:{keyword,ok:true,depth:urls.length,at:new Date().toISOString()},urls};
  }catch{return {surface:{keyword,ok:false,depth:0,at:new Date().toISOString()},urls:[]};}
 }
+async function collectCampaign(lists:{surface:Surface;urls:string[]}[]):Promise<CampaignSnapshot>{
+ const today=new Date(Date.now()+9*3600000).toISOString().slice(0,10);
+ const daily=await parallel([...CAMPAIGN_ARTICLES],2,async item=>{
+  const days=new Map<string,number>();let complete=false,ok=false;
+  try{
+   for(let offset=0;offset<10000;offset+=500){
+    const {data,error}=await db.from("insight_public_likes").select("liked_at,liker_key").eq("member_id","owner").eq("article_key",item.id).not("liked_at","is",null).order("liked_at").order("liker_key").range(offset,offset+499);
+    if(error)throw error;
+    ok=true;
+    for(const row of data||[]){const n=Date.parse(row.liked_at);if(!Number.isFinite(n))continue;const day=new Date(n+9*3600000).toISOString().slice(0,10);if(day>=item.date&&day<today)days.set(day,(days.get(day)||0)+1);}
+    if((data||[]).length<500){complete=true;break;}
+   }
+  }catch{ok=false;}
+  // Do not silently interpret missing records as no reactions.
+  return {id:item.id,label:item.label,published:item.date,ok,complete,days:[...days].sort(([a],[b])=>a.localeCompare(b)).map(([day,count])=>({day,count}))};
+ });
+ const tags=await parallel(CAMPAIGN_KEYWORDS,3,k=>listing(k,true));
+ const overlap=[];
+ for(let i=0;i<tags.length;i++)for(let j=i+1;j<tags.length;j++)if(tags[i].surface.ok&&tags[j].surface.ok)overlap.push({a:tags[i].surface.keyword,b:tags[j].surface.keyword,...overlapCount(tags[i].urls,tags[j].urls)});
+ return {daily,overlap,hashtagSurfaces:tags.map(t=>({keyword:t.surface.keyword,ok:t.surface.ok,depth:t.surface.depth,ownListed:t.urls.filter(u=>u.startsWith(ROOT+"/ss_yr/")).map(u=>u.split("/").pop()!)}))};
+}
 async function collect():Promise<Snapshot>{
  const {data:cfg,error:ce}=await db.from("insight_algorithm_lab_config").select("comparator_url").eq("owner_id","ss_yr").maybeSingle();
  if(ce)throw ce;
@@ -96,13 +118,13 @@ async function collect():Promise<Snapshot>{
  if(ae)throw ae;
  const {data:success,error:he}=await db.from("insight_public_articles").select("article_key,title,url,publish_at,like_count,comment_count,last_seen_at").eq("member_id","owner").order("like_count",{ascending:false,nullsFirst:false}).limit(5);
  if(he)throw he;
- const {data:pinned,error:pe}=await db.from("insight_public_articles").select("article_key,title,url,publish_at,like_count,comment_count,last_seen_at").eq("member_id","owner").eq("article_key","n60c07768f8e0").maybeSingle();
+ const {data:pinned,error:pe}=await db.from("insight_public_articles").select("article_key,title,url,publish_at,like_count,comment_count,last_seen_at").eq("member_id","owner").in("article_key",CAMPAIGN_ARTICLES.map(x=>x.id));
  if(pe)throw pe;
- const ownRows=[...new Map([...(catalog||[]).slice(0,10),...(success||[]),...(pinned?[pinned]:[])].filter(x=>canonical(x.url).startsWith(ROOT+"/ss_yr/")).map(x=>[x.article_key,x])).values()];
+ const ownRows=[...new Map([...(catalog||[]).slice(0,10),...(success||[]),...(pinned||[])].filter(x=>canonical(x.url).startsWith(ROOT+"/ss_yr/")).map(x=>[x.article_key,x])).values()];
  const own=await parallel(ownRows,5,x=>details(canonical(x.url),"own",x));
  const ownTags=new Map<string,number>();
  for(const x of own)for(const t of x.tags||[]){if(t.length<=80&&!/[\p{Cc}\s]/u.test(t)&&t!=="."&&t!=="..")ownTags.set(t,(ownTags.get(t)||0)+1);}
- const keywords=[...new Set([...BASE_TAGS,...[...ownTags].sort((a,b)=>b[1]-a[1]).map(([t])=>t).filter(t=>!BASE_TAGS.includes(t)).slice(0,5)])];
+ const keywords=[...new Set([...CAMPAIGN_KEYWORDS,...BASE_TAGS,...[...ownTags].sort((a,b)=>b[1]-a[1]).map(([t])=>t).filter(t=>!BASE_TAGS.includes(t)).slice(0,5)])];
  const lists=await parallel(keywords,5,listing);
  const top=new Set<string>(),lower=new Set<string>();
  // Round-robin across all successfully parsed surfaces: avoid using only the first topic.
@@ -126,7 +148,8 @@ async function collect():Promise<Snapshot>{
    official={at:snap.official_collected_at||snap.captured_at,start:snap.period_start,end:snap.period_end,rows};
   }
  }catch{/* Public research still works when official metrics are unavailable. */}
- return {at:new Date().toISOString(),own,benchmark,surfaces:lists.map(l=>l.surface),official};
+ const campaign=await collectCampaign(lists);
+ return {at:new Date().toISOString(),own,benchmark,surfaces:lists.map(l=>l.surface),official,campaign};
 }
 async function history(){
  const {data,error}=await db.from("insight_algorithm_lab_runs").select("slot,created_at,payload").eq("owner_id","ss_yr").eq("state","complete").order("created_at",{ascending:false}).limit(20);
@@ -208,7 +231,8 @@ async function studio(b:any){
  if(!report||top.filter(x=>x.metadataAt!==null||x.bodyChars!==null).length<3)return out({ok:false,error:"TOP_SAMPLE_INSUFFICIENT"},409);
  const runs=await history(),savedOwn=runs[0]?.snapshot?.own||[];
  const related=savedOwn.filter(a=>inferGenre((a.title||"")+" "+(a.tags||[]).join(" "))?.sub===keyword).slice(0,5).map(a=>({title:a.title||"",tags:a.tags}));
- const prompt=studioPrompt(mode,keyword,report,source,own,related);
+ const latest=runs[0]?.snapshot;const context=latest?campaignWritingContext(latest.own,latest.benchmark,latest.surfaces,latest.campaign):null;
+ const prompt=studioPrompt(mode,keyword,report,source,own,related)+(context?"\n【企画とタグ面の観測・本人の反応履歴】\n"+JSON.stringify(context)+"\n関連する場合のみ記事制作に活用。企画参加やタグ流入を因果と断定しない。":"");
  const key=Deno.env.get("OPENAI_API_KEY");
  if(!key||b.consent!==true)return out({ok:true,status:"prepared",report,prompt,sourceScope,aiAvailable:Boolean(key)});
  try{
