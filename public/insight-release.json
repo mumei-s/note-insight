@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.06.1",
+  "appVersion": "2026.12.06.2",
   "notificationVersion": "3.6.79",
   "dashboardVersion": "1.7.9",
   "releasedAt": "2026-12-06",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ss_yr専用のアルゴリズム研究室（試験版）を分析メニューに追加。その他の会員の機能は変更なし。",
+  "note": "ss_yr専用研究室：主要5語と最新自記事の自動観測。手動入力は任意。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }
