@@ -1,5 +1,5 @@
-import type { Snapshot } from "./algorithm-lab-diagnosis.ts";
-import { median } from "./algorithm-lab-diagnosis.ts";
+import type { Snapshot } from "./algorithm-lab-diagnosis";
+function median(v:number[]){const a=[...v].sort((a,b)=>a-b);return a.length%2?a[(a.length-1)/2]:(a[a.length/2-1]+a[a.length/2])/2;}
 function group(s:Snapshot,g:string){return g==="own"?s.own:s.benchmark.filter(x=>x.group===g);}
 export function pairedGrowth(previous:Snapshot,current:Snapshot,g:string,metric:"likes"|"comments"){
  if(Date.parse(current.at)<=Date.parse(previous.at))return {n:0,value:null};
