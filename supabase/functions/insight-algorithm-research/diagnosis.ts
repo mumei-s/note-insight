@@ -1,6 +1,7 @@
+import type {CampaignSnapshot} from "./campaign.ts";
 export type Feature={id:string;group:"own"|"top"|"control"|"reference";title?:string;url?:string;published:string|null;likes:number|null;comments:number|null;ratings:number|null;price:number|null;tags:string[]|null;titleChars:number|null;bodyChars:number|null;headings:number|null;introChars:number|null;metadataAt:string|null;positions:Record<string,number|null>;archiveAt?:string|null;archiveLikes?:number|null;archiveComments?:number|null};
 export type Surface={keyword:string;ok:boolean;depth:number;at:string};
-export type Snapshot={at:string;own:Feature[];benchmark:Feature[];surfaces:Surface[];official?:{at:string;start:string|null;end:string|null;rows:{id:string;views:number|null;impressions:number|null}[]}|null};
+export type Snapshot={campaign?:CampaignSnapshot;at:string;own:Feature[];benchmark:Feature[];surfaces:Surface[];official?:{at:string;start:string|null;end:string|null;rows:{id:string;views:number|null;impressions:number|null}[]}|null};
 export const count=(v:unknown):number|null=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0?v:null;
 export const median=(v:(number|null)[])=>{const a=v.filter((n):n is number=>n!==null&&Number.isFinite(n)).sort((a,b)=>a-b);return !a.length?null:a.length%2?a[(a.length-1)/2]:(a[a.length/2-1]+a[a.length/2])/2;};
 const age=(a:Feature,at:string)=>{const n=Date.parse(at)-Date.parse(a.published||"");return Number.isFinite(n)&&n>=0?n/86400000:null};

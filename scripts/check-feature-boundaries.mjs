@@ -15,7 +15,7 @@ const support = (p) =>
 
 const rules = [
   // Research pilot and its exact analysis-menu wiring form one feature.
-  ['algorithm-lab', (p) => /^supabase\/functions\/insight-algorithm-(?:observe|research)\//.test(p) || /^src\/algorithm-lab(?:-model|-diagnosis)?\.(?:tsx?|css)$/.test(p) || (files.includes('src/algorithm-lab.tsx') && ['src/member-insight-analysis-hub.tsx','src/member-insight-analysis-menu.css','src/member-insight-live-v2.tsx'].includes(p))],
+  ['algorithm-lab', (p) => /^supabase\/functions\/insight-algorithm-(?:observe|research)\//.test(p) || /^src\/algorithm-lab(?:-model|-diagnosis|-studio|-chart|-growth|-campaign)?\.(?:tsx?|css)$/.test(p) || (files.includes('src/algorithm-lab.tsx') && ['src/member-insight-analysis-hub.tsx','src/member-insight-analysis-menu.css','src/member-insight-live-v2.tsx'].includes(p))],
   ['tag-discovery', (p) => p === 'src/insight-tag-discovery.tsx' || /^supabase\/functions\/insight-tag-feed\//.test(p) || (p === 'src/member-insight-unified-v4.tsx' && files.includes('src/insight-tag-discovery.tsx'))],
   ['owner-note-actions', (p) => /^src\/owner-note-[a-z-]+\.(?:tsx?|css)$/.test(p) || /^public\/insight-owner-(?:(?:wake|device)-v1\.js|actions(?:-runtime-v2\.js|\.user\.js))$/.test(p) || /^supabase\/functions\/insight-owner-actions\//.test(p)],
   ['profile-card-paster', (p) => p === 'public/insight-likes-export.html' || /^public\/note-profile-card-(?:paster|likes300-fix)/.test(p) || /^supabase\/functions\/insight-likes-export\//.test(p)],

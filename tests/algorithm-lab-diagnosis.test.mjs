@@ -31,7 +31,7 @@ test("unknown and insufficient samples do not produce fabricated tag recommendat
 });
 test("client and server share identical diagnosis and server enforces owner authorization",async()=>{
  const read=p=>readFile(new URL("../"+p,import.meta.url),"utf8");
- assert.equal(await read("src/algorithm-lab-diagnosis.ts"),await read("supabase/functions/insight-algorithm-research/diagnosis.ts"));
+ assert.equal((await read("src/algorithm-lab-diagnosis.ts")).replace("./algorithm-lab-campaign","./campaign.ts"),await read("supabase/functions/insight-algorithm-research/diagnosis.ts"));
  const server=await read("supabase/functions/insight-algorithm-research/index.ts");
  assert.ok(server.includes('String(a.note_id).toLowerCase()==="ss_yr"'));
  assert.ok(server.includes("if(!await owner(req))"));
