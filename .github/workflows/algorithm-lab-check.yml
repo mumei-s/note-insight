@@ -1,7 +1,7 @@
 name: Algorithm Lab preflight
 on:
   push:
-    branches: [feature/ssyr-algorithm-lab-v1, feature/ssyr-algorithm-auto-v2]
+    branches: [feature/ssyr-algorithm-lab-v1, feature/ssyr-algorithm-auto-v2, feature/ssyr-algorithm-diagnosis-v3]
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,5 +16,5 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --prefer-offline --no-audit --no-fund
-      - run: node --experimental-strip-types --test tests/algorithm-lab.test.mjs
+      - run: node --experimental-strip-types --test tests/algorithm-lab.test.mjs tests/algorithm-lab-diagnosis.test.mjs
       - run: npm run build
