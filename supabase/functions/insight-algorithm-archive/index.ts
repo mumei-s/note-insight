@@ -7,7 +7,7 @@ const out=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,h
 const hash=async(s:string)=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s)))].map(x=>x.toString(16).padStart(2,"0")).join("");
 const iso=()=>new Date().toISOString(),num=(x:unknown)=>typeof x==="number"&&Number.isSafeInteger(x)&&x>=0?x:null;
 const canonical=(x:string)=>{const m=(x.startsWith("/")?ROOT+x:x).split(/[?#]/)[0].match(/^https:\/\/note\.com\/([a-z0-9_-]+)\/n\/(n[0-9a-f]{12})\/?$/i);return m?ROOT+"/"+m[1].toLowerCase()+"/n/"+m[2].toLowerCase():"";};
-function checked(r:any){if(r.error)throw Error("STORAGE_OR_DB");return r.data;}
+function checked(r:any){if(r.error){const code=String(r.error.code??r.error.statusCode??r.error.status??"unknown").replace(/[^a-zA-Z0-9_-]/g,"").slice(0,40);throw Error("BACKEND_"+code);}return r.data;}
 async function authorized(req:Request){
  const raw=req.headers.get("x-insight-token")||"";
  if(raw&&raw.length<=1024){
@@ -102,7 +102,7 @@ async function scan(topic:string,kind:string){
 Deno.serve(async req=>{
  if(req.method==="OPTIONS")return new Response(null,{status:204,headers});
  if(req.method!=="POST")return out({ok:false,error:"METHOD"},405);
- try{
+ let stage="auth";try{
   if(!await authorized(req))return out({ok:false,error:"OWNER_ONLY"},403);
   const b=await req.json().catch(()=>({})),action=b.action;
   if(action==="status"){const f=await files();return out({ok:true,files:f.map((x:any)=>({name:x.name,bytes:x.metadata?.size??null,at:x.created_at})),cap:MAX_FILES,byteCap:MAX_FILES*MAX_BYTES});}
@@ -111,19 +111,19 @@ Deno.serve(async req=>{
   if(action!=="collect")return out({ok:false,error:"ACTION"},400);
   const topic=typeof b.topic==="string"?b.topic.normalize("NFKC").trim():"",kind=b.kind==="reference"?"reference":"topic";
   if(kind!=="reference"&&(!topic||topic.length>80||/[\p{Cc}/?#]/u.test(topic)))return out({ok:false,error:"TOPIC"},400);
-  const f=await files();if(f.length>=MAX_FILES)return out({ok:false,error:"ARCHIVE_CAP"},409);
+  stage="list";const f=await files();if(f.length>=MAX_FILES)return out({ok:false,error:"ARCHIVE_CAP"},409);
   // Shared lease prevents concurrent batches, regardless of whether the legacy collector is paused.
-  const now=iso(),lease=checked(await db.from("insight_algorithm_collect_control").update({lease_until:new Date(Date.now()+180000).toISOString()}).eq("id","ss_yr").lt("lease_until",now).select("id").maybeSingle());
+  stage="lease";const now=iso(),lease=checked(await db.from("insight_algorithm_collect_control").update({lease_until:new Date(Date.now()+180000).toISOString()}).eq("id","ss_yr").lt("lease_until",now).select("id").maybeSingle());
   if(!lease)return out({ok:false,error:"BUSY"},409);
   try{
    // Persist a cooldown for remote throttling independently of the permanently paused legacy collector.
    const prior=[...f].sort((a:any,b:any)=>Date.parse(b.created_at||"")-Date.parse(a.created_at||""))[0];if(prior&&Date.now()-Date.parse(prior.created_at||"")<120000){const p=await readFile(prior.name);if(p.stopped)return out({ok:false,error:"REMOTE_COOLDOWN"},429);}
-   const batch=await scan(topic,kind),name=(await hash(batch.topic)).slice(0,16)+"_"+Date.now()+"_"+crypto.randomUUID().slice(0,8)+".json.gz";
-   const compressed=await new Response(new Blob([JSON.stringify(batch)]).stream().pipeThrough(new CompressionStream("gzip"))).blob();
+   stage="scan";const batch=await scan(topic,kind),name=(await hash(batch.topic)).slice(0,16)+"_"+Date.now()+"_"+crypto.randomUUID().slice(0,8)+".json.gz";
+   stage="compress";const compressed=await new Response(new Blob([JSON.stringify(batch)]).stream().pipeThrough(new CompressionStream("gzip"))).blob();
    if(compressed.size>MAX_BYTES)return out({ok:false,error:"ARCHIVE_SIZE"},409);
-   checked(await db.storage.from(BUCKET).upload(PREFIX+"/"+name,compressed,{contentType:"application/gzip",upsert:false}));
-   const verify=await readFile(name);if(verify.at!==batch.at)throw Error("VERIFY_FAILED");
+   stage="upload";checked(await db.storage.from(BUCKET).upload(PREFIX+"/"+name,compressed,{contentType:"application/gzip",upsert:false}));
+   stage="verify";const verify=await readFile(name);if(verify.at!==batch.at)throw Error("VERIFY_FAILED");
    return out({ok:true,name,bytes:compressed.size,summary:summary(verify)});
   }finally{await db.from("insight_algorithm_collect_control").update({lease_until:iso()}).eq("id","ss_yr");}
- }catch{return out({ok:false,error:"COLLECTION_UNAVAILABLE"},502);}
+ }catch(e){return out({ok:false,error:"COLLECTION_UNAVAILABLE",stage,code:/^BACKEND_[a-zA-Z0-9_-]+$/.test(String((e as Error).message))?(e as Error).message:"RUNTIME_ERROR"},502);}
 });
