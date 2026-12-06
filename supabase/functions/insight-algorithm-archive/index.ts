@@ -1,7 +1,7 @@
 import {createClient} from "npm:@supabase/supabase-js@2.112.4";
 import {load} from "npm:cheerio@1.0.0/slim";
 const db=createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,{auth:{persistSession:false}});
-const ROOT="https://note.com",BUCKET="insight-evidence",PREFIX="algorithm-research/ss_yr/v1",MAX_FILES=200,MAX_BYTES=262144;
+const ROOT="https://note.com",BUCKET="insight-algorithm-archive",PREFIX="algorithm-research/ss_yr/v1",MAX_FILES=200,MAX_BYTES=262144;
 const headers={"Access-Control-Allow-Origin":"https://mumei-s.github.io","Access-Control-Allow-Headers":"content-type,x-insight-token","Access-Control-Allow-Methods":"POST,OPTIONS","Cache-Control":"no-store","Content-Type":"application/json"};
 const out=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers});
 const hash=async(s:string)=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s)))].map(x=>x.toString(16).padStart(2,"0")).join("");
@@ -117,7 +117,7 @@ Deno.serve(async req=>{
   if(!lease)return out({ok:false,error:"BUSY"},409);
   try{
    // Persist a cooldown for remote throttling independently of the permanently paused legacy collector.
-   const prior=f[0];if(prior&&Date.now()-Date.parse(prior.created_at||"")<120000){const p=await readFile(prior.name);if(p.stopped)return out({ok:false,error:"REMOTE_COOLDOWN"},429);}
+   const prior=[...f].sort((a:any,b:any)=>Date.parse(b.created_at||"")-Date.parse(a.created_at||""))[0];if(prior&&Date.now()-Date.parse(prior.created_at||"")<120000){const p=await readFile(prior.name);if(p.stopped)return out({ok:false,error:"REMOTE_COOLDOWN"},429);}
    const batch=await scan(topic,kind),name=(await hash(batch.topic)).slice(0,16)+"_"+Date.now()+"_"+crypto.randomUUID().slice(0,8)+".json.gz";
    const compressed=await new Response(new Blob([JSON.stringify(batch)]).stream().pipeThrough(new CompressionStream("gzip"))).blob();
    if(compressed.size>MAX_BYTES)return out({ok:false,error:"ARCHIVE_SIZE"},409);
