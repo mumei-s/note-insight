@@ -1,6 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.112.4";
 import { load } from "npm:cheerio@1.0.0/slim";
 import { count, publicReport, writingPrompt, type Feature, type Snapshot, type Surface } from "./diagnosis.ts";
+import { validGenre, inferGenre, evidenceSummary, studioPrompt, type StudioMode, type StudioEvidence } from "./studio.ts";
 const db=createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,{auth:{persistSession:false}});
 const headers={"Access-Control-Allow-Origin":"https://mumei-s.github.io","Access-Control-Allow-Headers":"content-type,x-insight-token","Access-Control-Allow-Methods":"POST,OPTIONS","Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","Vary":"Origin"};
 const out=(v:unknown,status=200)=>new Response(JSON.stringify(v),{status,headers});
@@ -24,19 +25,40 @@ const aiAvailable=()=>Boolean(Deno.env.get("OPENAI_API_KEY"));
 async function parallel<T,R>(items:T[],width:number,fn:(x:T)=>Promise<R>){const result:R[]=[];for(let i=0;i<items.length;i+=width)result.push(...await Promise.all(items.slice(i,i+width).map(fn)));return result;}
 async function fetchPublic(url:string,accept:string){return fetch(url,{headers:{Accept:accept,"Accept-Language":"ja"},signal:AbortSignal.timeout(4500),redirect:"error"});}
 function tagsOf(d:any):string[]|null{
- const a=d.hashtags??d.hash_tags??d.tags;
+ const a=d.hashtag_notes??d.hashtagNotes??d.hashtags??d.hash_tags??d.tags;
  if(!Array.isArray(a))return null;
- const values=a.map((v:any)=>text(typeof v==="string"?v:v?.name??v?.hashtag??v?.tag?.name).replace(/^[#＃]/,"").trim());
+ const values=a.map((v:any)=>text(typeof v==="string"?v:v?.name??v?.hashtag?.name??v?.hashtag?.hashtag??(typeof v?.hashtag==="string"?v.hashtag:undefined)??v?.tag?.name).replace(/^[#＃]/,"").trim());
  if(values.some((x:string)=>!x||x.length>150||/[\p{Cc}]/u.test(x)))return null;
  return [...new Set<string>(values)].slice(0,100);
+}
+async function publicBody(url:string){
+ const response=await fetchPublic(url,"text/html");if(!response.ok)throw Error("PUBLIC_BODY_UNAVAILABLE");
+ const $=load(await response.text()),main=$("main");
+ if(main.length!==1)throw Error("PUBLIC_BODY_UNAVAILABLE");
+ const body=main.find('[data-name="body"].note-common-styles__textnote-body,.note-common-styles__textnote-body').first();
+ const tags:string[]=[];
+ for(const a of main.find('a[href^="/hashtag/"],a[href^="https://note.com/hashtag/"]').toArray()){
+  if($(a).parents(".note-common-styles__textnote-body").length)continue;
+  const t=$(a).text().trim().replace(/^[#＃]/,"").trim();if(t&&t.length<=150&&!tags.includes(t))tags.push(t);
+ }
+ if(!body.length)return {tags:tags.length?tags:null,bodyChars:null,headings:null,introChars:null,markdown:""};
+ body.find("script,style,iframe,button,svg,noscript,[hidden],[aria-hidden=true]").remove();
+ const clean=body.text().trim(),first=body.find("p").first().text().trim(),headings=body.find("h1,h2,h3,h4,h5,h6").length;
+ for(const a of body.find("a[href]").toArray()){const e=$(a),href=e.attr("href")||"";if(/^https?:\/\//i.test(href))e.replaceWith($("<span>").text("["+e.text()+"]("+href+")"));}
+ for(const im of body.find("img").toArray()){const e=$(im),src=e.attr("src")||"";e.replaceWith($("<span>").text(/^https:\/\//i.test(src)?"![挿絵]("+src+")":"【挿絵】"));}
+ body.find("br").replaceWith("\n");
+ for(const el of body.find("h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,figure").toArray()){
+  const e=$(el),tag=el.tagName;if(/^h[1-6]$/.test(tag))e.prepend(tag==="h1"?"# ":"## ");if(tag==="li")e.prepend("- ");if(tag==="blockquote")e.prepend("> ");e.append("\n\n");
+ }
+ return {tags:tags.length?tags:null,bodyChars:clean?[...clean].length:null,headings:clean?headings:null,introChars:first?[...first].length:null,markdown:body.text().trim()};
 }
 async function details(url:string,group:Feature["group"],saved?:any):Promise<Feature>{
  const key=url.split("/").pop()!,id=group==="own"?key:(await sha(url)).slice(0,24);
  const result:Feature={id,group,...(group==="own"?{url,title:text(saved?.title)}:{}),published:date(saved?.publish_at),likes:null,comments:null,ratings:null,price:null,tags:null,titleChars:null,bodyChars:null,headings:null,introChars:null,metadataAt:null,positions:{},...(group==="own"?{archiveAt:date(saved?.last_seen_at),archiveLikes:count(saved?.like_count),archiveComments:count(saved?.comment_count)}:{})};
  try{
-  const res=await fetchPublic(ROOT+"/api/v3/notes/"+key,"application/json");if(!res.ok)return result;
+  const res=await fetchPublic(ROOT+"/api/v3/notes/"+key,"application/json");if(!res.ok)throw Error("META");
   const json=await res.json(),d=json?.data?.note??json?.data;
-  if(!d||d.key!==key)return result;
+  if(!d||d.key!==key)throw Error("META");
   const title=text(d.name??d.title);
   if(group==="own"&&title)result.title=title;
   result.titleChars=title?[...title].length:null;
@@ -46,17 +68,9 @@ async function details(url:string,group:Feature["group"],saved?:any):Promise<Fea
   result.ratings=count(d.ratingCount??d.rating_count??d.highRatingCount??d.high_rating_count);
   result.price=count(d.price);
   result.tags=tagsOf(d);
-  // Never inspect paid-only bodies. Only a confirmed free, non-members-only public article
-  // or an explicitly named public/free excerpt is eligible; no raw prose is persisted.
-  const free=text(d.freeBody??d.free_body);
-  const body=free||(result.price===0&&d.isMembershipOnly===false&&d.isLimited===false?text(d.body):"");
-  if(body){
-   const $=load(body);$("script,style").remove();
-   const clean=$("body").text().trim();
-   if(clean){result.bodyChars=[...clean].length;result.headings=$("h1,h2,h3,h4,h5,h6").length;const intro=$("p").first().text().trim();result.introChars=intro?[...intro].length:null;}
-  }
   result.metadataAt=new Date().toISOString();
  }catch{/* Keep missing fields null rather than inventing values. */}
+ try{const p=await publicBody(url);result.tags=result.tags??p.tags;result.bodyChars=p.bodyChars;result.headings=p.headings;result.introChars=p.introChars;}catch{}
  return result;
 }
 async function listing(keyword:string):Promise<{surface:Surface;urls:string[]}>{
@@ -153,12 +167,62 @@ async function generate(b:any){
  if(p.status!=="completed"||!value)return out({ok:false,error:"AI_OUTPUT_INCOMPLETE"},502);
  return out({ok:true,draft:value});
 }
+async function catalog(){
+ const {data,error}=await db.from("insight_public_articles").select("article_key,title,url,publish_at,like_count,comment_count,last_seen_at").eq("member_id","owner").order("publish_at",{ascending:false}).limit(1000);
+ if(error)throw error;
+ return (data||[]).filter(x=>canonical(x.url).startsWith(ROOT+"/ss_yr/"));
+}
+async function studio(b:any){
+ const mode:StudioMode|null=["new","published","draft"].includes(b.mode)?b.mode:null;
+ if(!mode)return out({ok:false,error:"INVALID_MODE"},400);
+ const ownRows=await catalog();
+ let keyword="",source="",own:Feature|null=null,sourceScope="新規";
+ if(mode==="new"){
+  const genre=text(b.genre),sub=text(b.sub);if(!validGenre(genre,sub))return out({ok:false,error:"INVALID_GENRE"},400);
+  keyword=sub;
+ }else if(mode==="draft"){
+  source=text(b.draft);if(!source||source.length>30000)return out({ok:false,error:"INVALID_DRAFT"},400);
+  keyword=inferGenre(source)?.sub||"note";sourceScope="本人の下書き";
+ }else{
+  const row=ownRows.find(x=>x.article_key===b.articleId);
+  if(!row)return out({ok:false,error:"ARTICLE_NOT_FOUND"},404);
+  const url=canonical(row.url);
+  own=await details(url,"own",row);
+  const p=await publicBody(url);source=(row.title||"")+"\n\n"+p.markdown;
+  if(!p.markdown)return out({ok:false,error:"PUBLIC_BODY_UNAVAILABLE"},409);
+  if(source.length>30000)return out({ok:false,error:"ARTICLE_TOO_LONG"},400);
+  keyword=inferGenre((row.title||"")+" "+(own.tags||[]).join(" ")+" "+p.markdown)?.sub||(own.tags||[]).find(t=>t.length<=80&&!/[\p{Cc}\s]/u.test(t)&&t!=="."&&t!=="..")||"note";
+  sourceScope=own.price===0?"公開本文（無料記事）":"公開部分のみ（有料・限定部分は変更しない）";
+ }
+ const l=await listing(keyword);
+ if(!l.surface.ok)return out({ok:false,error:"TOP_SAMPLE_UNAVAILABLE"},502);
+ const peers=l.urls.filter(u=>!u.startsWith(ROOT+"/ss_yr/"));
+ const topUrls=peers.slice(0,8),controlUrls=peers.slice(15,23);
+ const top=await parallel(topUrls,4,u=>details(u,"top")),control=await parallel(controlUrls,4,u=>details(u,"control"));
+ const evidence:StudioEvidence={keyword,at:l.surface.at,depth:l.surface.depth,top,control};
+ const report=evidenceSummary(evidence);
+ if(!report||top.filter(x=>x.metadataAt!==null||x.bodyChars!==null).length<3)return out({ok:false,error:"TOP_SAMPLE_INSUFFICIENT"},409);
+ const runs=await history(),savedOwn=runs[0]?.snapshot?.own||[];
+ const related=savedOwn.filter(a=>inferGenre((a.title||"")+" "+(a.tags||[]).join(" "))?.sub===keyword).slice(0,5).map(a=>({title:a.title||"",tags:a.tags}));
+ const prompt=studioPrompt(mode,keyword,report,source,own,related);
+ const key=Deno.env.get("OPENAI_API_KEY");
+ if(!key||b.consent!==true)return out({ok:true,status:"prepared",report,prompt,sourceScope,aiAvailable:Boolean(key)});
+ try{
+ const response=await fetch("https://api.openai.com/v1/responses",{method:"POST",headers:{"Authorization":"Bearer "+key,"Content-Type":"application/json"},body:JSON.stringify({model:"gpt-4.1-mini",input:prompt,store:false,max_output_tokens:6000}),signal:AbortSignal.timeout(55000)});
+ if(!response.ok)throw Error("AI_REQUEST_FAILED");
+ const p=await response.json(),value=(p.output||[]).flatMap((x:any)=>x.content||[]).filter((x:any)=>x.type==="output_text").map((x:any)=>x.text).join("\n").trim();
+ if(p.status!=="completed"||!value)throw Error("AI_OUTPUT_INCOMPLETE");
+ return out({ok:true,status:"generated",report,draft:value,sourceScope,aiAvailable:true});
+ }catch{return out({ok:true,status:"prepared",report,prompt,sourceScope,aiAvailable:true,aiError:true});}
+}
 Deno.serve(async req=>{
  if(req.method==="OPTIONS")return new Response(null,{status:204,headers});
  if(req.method!=="POST")return out({ok:false,error:"METHOD_NOT_ALLOWED"},405);
  try{
   if(!await owner(req))return out({ok:false,error:"OWNER_ONLY"},403);
   const b=await req.json().catch(()=>({}));
+  if(b.action==="catalog")return out({ok:true,articles:(await catalog()).map(x=>({id:x.article_key,title:x.title,at:x.publish_at}))});
+  if(b.action==="studio")return await studio(b);
   if(b.action==="history")return out({ok:true,status:"history",runs:await history(),aiAvailable:aiAvailable()});
   if(b.action==="research")return out(await research());
   if(b.action==="generate")return await generate(b);
