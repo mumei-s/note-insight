@@ -1,7 +1,7 @@
 name: Algorithm Lab preflight
 on:
   push:
-    branches: [feature/ssyr-algorithm-lab-v1, feature/ssyr-algorithm-auto-v2, feature/ssyr-algorithm-diagnosis-v3, feature/ssyr-algorithm-studio-v4, feature/ssyr-algorithm-card-research-v5, feature/ssyr-algorithm-knowledge-v6, feature/ssyr-article-studio-v7, feature/ssyr-algorithm-research-archive-v8, feature/ssyr-algorithm-dashboard-v9, feature/ssyr-research-first-v10, feature/ssyr-fresh-observation-v11]
+    branches: [feature/ssyr-algorithm-lab-v1, feature/ssyr-algorithm-auto-v2, feature/ssyr-algorithm-diagnosis-v3, feature/ssyr-algorithm-studio-v4, feature/ssyr-algorithm-card-research-v5, feature/ssyr-algorithm-knowledge-v6, feature/ssyr-article-studio-v7, feature/ssyr-algorithm-research-archive-v8, feature/ssyr-algorithm-dashboard-v9, feature/ssyr-research-first-v10, feature/ssyr-fresh-observation-v11, feature/ssyr-priority-genres-v12]
   workflow_dispatch:
 permissions:
   contents: read

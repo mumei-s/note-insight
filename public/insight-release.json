@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.07.3",
+  "appVersion": "2026.12.07.4",
   "notificationVersion": "3.6.79",
   "dashboardVersion": "1.7.9",
   "releasedAt": "2026-12-07",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ss_yr専用：重点4テーマの最新HTTP再検証・端末保存・記事メーカーへの反映。",
+  "note": "ss_yr専用：記事メーカーのnote運用テーマに重点6面を明示。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }

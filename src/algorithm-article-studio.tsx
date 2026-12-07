@@ -66,7 +66,7 @@ export function AlgorithmArticleStudio({library,initialArticle,prepare}:Props){
     <header><h3>記事メーカー</h3><p>他者の研究結果を主軸に執筆プロンプトを作成。自記事は比較・改稿の対象です。</p></header>
     <div className="alab-tabs" aria-label="記事の種類">{modes.map(([key,label])=><button key={key} disabled={busy} aria-pressed={mode===key} onClick={()=>{setMode(key);reset();}}>{label}</button>)}</div>
     {mode==="new"&&<div className="alab-form"><label>ジャンル<select disabled={busy} value={genre} onChange={e=>{setGenre(e.target.value);setSub(GENRES[e.target.value][0]);reset();}}>{Object.keys(GENRES).map(g=><option key={g}>{g}</option>)}</select></label>
-      <label>テーマ<select disabled={busy} value={sub} onChange={e=>{setSub(e.target.value);reset();}}>{GENRES[genre].map(g=><option key={g}>{g}</option>)}</select></label></div>}
+      <label>テーマ<select disabled={busy} value={sub} onChange={e=>{setSub(e.target.value);reset();}}>{GENRES[genre].map(g=><option key={g} value={g}>{g==="収益化"&&genre==="note運用"?"note収益化（#収益化）":g}</option>)}</select></label></div>}
     {mode==="published"&&<><label>自分の記事を検索<input disabled={busy} type="search" value={search} onChange={e=>setSearch(e.target.value)} placeholder="タイトルの一部"/></label>
       <label>公開記事（{library.articles.length}件）<select disabled={busy} value={article} onChange={e=>{setArticle(e.target.value);reset();}}><option value="">記事を選ぶ</option>{library.articles.filter(a=>a.id===article||a.title?.includes(search)).map(a=><option value={a.id} key={a.id}>{a.title}</option>)}</select></label></>}
     {mode==="draft"&&<label>下書き<textarea rows={9} maxLength={30000} disabled={busy} value={draft} onChange={e=>{setDraft(e.target.value);reset();}} placeholder="タイトルと本文をそのまま貼り付け"/></label>}

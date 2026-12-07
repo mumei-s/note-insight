@@ -1,4 +1,4 @@
-export const GENRES:Record<string,string[]>={"note運用":["note初心者","アルゴリズム","収益化","有料記事","共同マガジン","メンバーシップ","フォロワー"],"AI・技術":["AI活用","AIイラスト","AI画像生成","プロンプト","プログラミング","Canva"],"仕事・副業":["副業","タイミー","個人事業主","働き方","在宅ワーク"],"暮らし・体験":["日記","エッセイ","育児日記","入院生活","健康"],"創作":["イラスト","創作","小説","キャラクター"],"お金・学び":["家計","税金","お金","勉強","読書"],"趣味・文化":["旅行","音楽","映画","料理","スポーツ","ゲーム"],"社会・教育":["教育","社会","子育て","ニュース","福祉","医療","介護"]};
+export const GENRES:Record<string,string[]>={"note運用":["note初心者","アルゴリズム","収益化","有料note","noteアルゴリズム","note有料記事","有料記事","共同マガジン","メンバーシップ","フォロワー"],"AI・技術":["AI活用","AIイラスト","AI画像生成","プロンプト","プログラミング","Canva"],"仕事・副業":["副業","タイミー","個人事業主","働き方","在宅ワーク"],"暮らし・体験":["日記","エッセイ","育児日記","入院生活","健康"],"創作":["イラスト","創作","小説","キャラクター"],"お金・学び":["家計","税金","お金","勉強","読書"],"趣味・文化":["旅行","音楽","映画","料理","スポーツ","ゲーム"],"社会・教育":["教育","社会","子育て","ニュース","福祉","医療","介護"]};
 export type StudioMode="new"|"published"|"draft";
 export type Sample={linkedNotes?:number|null;titleChars:number|null;bodyChars:number|null;headings:number|null;introChars:number|null;likes:number|null;comments:number|null;ratings:number|null;price:number|null;tags:string[]|null};
 export type StudioEvidence={keyword:string;at:string;top:Sample[];control:Sample[];depth:number};
@@ -7,7 +7,7 @@ const normal=(s:string)=>s.normalize("NFKC").toLowerCase();
 const relatedWords:Record<string,string[]>={
  "福祉":["福祉","相談支援","生活支援","障害福祉","医療ソーシャルワーカー"],
  "医療":["医療","看護","病院","入院","通院"],"介護":["介護","ケアマネ","訪問介護"],
- "収益化":["収益化","利益化","収益"],"個人事業主":["個人事業主","開業"]
+ "収益化":["note収益化","収益化","利益化","収益"],"個人事業主":["個人事業主","開業"]
 };
 export function inferGenre(value:string){
  const t=normal(value);
