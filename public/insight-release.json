@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.06.8",
+  "appVersion": "2026.12.07.1",
   "notificationVersion": "3.6.79",
   "dashboardVersion": "1.7.9",
-  "releasedAt": "2026-12-06",
+  "releasedAt": "2026-12-07",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ss_yr専用：独立研究ツール、全ジャンルの圧縮観測、比較グラフ、記事メーカーへの保存観測連携。",
+  "note": "ss_yr専用：公式ダッシュボードの期間表示・PV・反応を研究グラフと記事メーカーへ連携。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }
