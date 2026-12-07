@@ -56,3 +56,48 @@ export function mergeKnowledge(old,entries){
  if(!Array.isArray(old))throw Error("既存資料の形式を確認してください");
  const next=new Map(old.map(e=>[e.id,e]));for(const e of entries)next.set(e.id,e);return [...next.values()];
 }
+
+// Read-only transfer from existing archives. No new collection or server storage.
+export async function syncSavedResearch({token,signal,valid=()=>true,onProgress=()=>{}}){
+ const check=()=>{if(signal?.aborted||!valid())throw Error("本人認証が変更されました");};
+ const call=async body=>{check();const res=await fetch("https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-algorithm-archive",{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify(body),cache:"no-store",signal});const p=await res.json();check();if(!res.ok||p.ok!==true)throw Error("保存観測の読み出しに失敗");return p};
+ let pack={version:1,batches:[],manifest:[]};
+ const raw=localStorage.getItem(DATA_KEY);
+ if(raw){
+  let decoded=raw;
+  if(raw.startsWith("gz:")){
+   const bytes=Uint8Array.from(atob(raw.slice(3)),x=>x.charCodeAt(0));
+   const reader=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")).getReader();
+   let size=0;const decoder=new TextDecoder();decoded="";
+   for(;;){const p=await reader.read();if(p.done)break;size+=p.value.byteLength;if(size>12000000){await reader.cancel();throw Error("端末データの上限を超えています");}decoded+=decoder.decode(p.value,{stream:true});}decoded+=decoder.decode();
+  }
+  pack=JSON.parse(decoded);
+  if(!Array.isArray(pack.batches)||!pack.batches.every(validCompact)||!Array.isArray(pack.manifest))throw Error("端末の観測資料を確認してください");
+ }
+ const state=await call({action:"status"}),seen=new Set(pack.manifest),next=[...pack.batches];
+ const missing=(state.files||[]).filter(f=>!seen.has(f.name));let failures=0,done=0;
+ for(let i=0;i<missing.length;i+=3){
+  check();
+  const results=await Promise.all(missing.slice(i,i+3).map(async f=>{try{const p=await call({action:"export",name:f.name});return {name:f.name,batch:await compactArchive(p.archive)}}catch{return null}}));
+  check();
+  for(const v of results){done++;if(v){next.push(v.batch);seen.add(v.name)}else failures++;}
+  onProgress(done,missing.length);
+ }
+ const batches=[...new Map(next.map(b=>[b.id,b])).values()],report=analyze(batches),entries=makeEntries(report);
+ if(!report.peerArticles)throw Error("他者の記事観測を取得できませんでした");
+ const data=JSON.stringify({version:1,batches,manifest:[...seen]});
+ if(new TextEncoder().encode(data).length>12000000)throw Error("端末の展開上限です");
+ let stored=data;
+ if(typeof CompressionStream!=="undefined"){
+  const blob=await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream("gzip"))).blob();
+  const bytes=new Uint8Array(await blob.arrayBuffer());let binary="";
+  for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+  stored="gz:"+btoa(binary);
+ }
+ const old=JSON.parse(localStorage.getItem(KNOWLEDGE_KEY)||"[]"),knowledge=JSON.stringify(mergeKnowledge(old,entries)),summary=JSON.stringify(report);
+ if(stored.length>1500000||new TextEncoder().encode(knowledge).length>2000000||summary.length>500000)throw Error("端末保存上限。既存資料は保持します");
+ check();
+ // Store the knowledge last, so a partial write never reports an applied study.
+ localStorage.setItem(DATA_KEY,stored);localStorage.setItem(REPORT_KEY,summary);localStorage.setItem(KNOWLEDGE_KEY,knowledge);
+ return {report,entries,failures};
+}

@@ -1,7 +1,7 @@
 name: Algorithm Lab preflight
 on:
   push:
-    branches: [feature/ssyr-algorithm-lab-v1, feature/ssyr-algorithm-auto-v2, feature/ssyr-algorithm-diagnosis-v3, feature/ssyr-algorithm-studio-v4, feature/ssyr-algorithm-card-research-v5, feature/ssyr-algorithm-knowledge-v6, feature/ssyr-article-studio-v7, feature/ssyr-algorithm-research-archive-v8, feature/ssyr-algorithm-dashboard-v9]
+    branches: [feature/ssyr-algorithm-lab-v1, feature/ssyr-algorithm-auto-v2, feature/ssyr-algorithm-diagnosis-v3, feature/ssyr-algorithm-studio-v4, feature/ssyr-algorithm-card-research-v5, feature/ssyr-algorithm-knowledge-v6, feature/ssyr-article-studio-v7, feature/ssyr-algorithm-research-archive-v8, feature/ssyr-algorithm-dashboard-v9, feature/ssyr-research-first-v10]
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,3 +20,6 @@ jobs:
       - name: Check article studio controls and copy flow
         run: node --test tests/algorithm-article-studio-ui.test.mjs
       - run: npm run build
+
+      - name: Check release label consistency
+        run: node -e 'const fs=require("fs"),r=JSON.parse(fs.readFileSync("public/insight-release.json","utf8"));if(!fs.readFileSync("public/deploy-version.txt","utf8").split("\\n")[0].includes(r.appVersion))process.exit(1)'

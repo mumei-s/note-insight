@@ -4,6 +4,7 @@ import { readInsightSession, verifiedInsightSessionIdentity } from "./insight-se
 import { fetchInsightResource } from "./insight-view-lifecycle";
 import { diagnose, publicReport, type Snapshot } from "./algorithm-lab-diagnosis";
 import { AlgorithmArticleStudio, type StudioLibrary, type Prepared } from "./algorithm-article-studio";
+import { readEntries } from "./algorithm-knowledge-model";
 import { campaignWritingContext } from "./algorithm-lab-campaign";
 import { DashboardResearch } from "./algorithm-lab-dashboard";
 import { ArchiveComparison } from "./algorithm-lab-archive";
@@ -51,11 +52,25 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
   if(!response.ok||p?.ok!==true)throw Error(p?.error==="AI_NOT_CONFIGURED"?"AI連携用のAPIキーが未設定です":p?.error==="AI_OUTPUT_INCOMPLETE"?"AIの回答が完了しませんでした。入力を短くして再試行してください":"取得または生成に失敗しました。既存の原稿・データは維持しています");
   return p;
  }
+ async function ensureExternalResearch(signal:AbortSignal){
+  const existing=readEntries([]).find(e=>e.id==="local-cross-v1"&&e.body.includes("他者"));
+  if(existing)return true;
+  const url=new URL("algorithm-research-local.mjs",new URL(import.meta.env.BASE_URL,location.origin)).href;
+  const module=await import(/* @vite-ignore */ url);
+  const d=await module.syncSavedResearch({token,signal,valid:()=>active.current&&current(token),onProgress:(n:number,total:number)=>{if(active.current)setMessage("他者研究の取り込み "+n+"/"+total);}});
+  if(d.report.peerArticles>0){window.dispatchEvent(new Event("algorithm-research-updated"));return true;}
+  return false;
+ }
  async function prepareArticle(body:Record<string,unknown>,signal:AbortSignal):Promise<Prepared>{
   const seq=generation.current;
   await check();
   if(signal.aborted||seq!==generation.current)throw Error("記事作成を中断しました");
+  let external=false;
+  try{external=await ensureExternalResearch(signal);}catch{/* A real same-topic peer comparison is the only fallback. */}
+  if(signal.aborted||seq!==generation.current||!current(token))throw Error("記事作成を中断しました");
   const p=await api(body,signal,145000);
+  const realPeer=(x:any)=>x&&x.top?.n>=3&&x.control?.n>=3;
+  if(!external&&!realPeer(p.report)&&!realPeer(p.archive))throw Error("他者の比較データが不足しています。本人の記事だけから成功法則を作ることはしません。研究資料を再取得してください。");
   await check();
   if(signal.aborted||seq!==generation.current||!active.current)throw Error("記事作成を中断しました");
   const local=cachedRuns();
@@ -105,6 +120,8 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
     if(!valid())return;
     if(!Array.isArray(old.runs))throw Error("研究データが不正です");
     const prior=mergeRuns(old.runs,cachedRuns());setRuns(prior);setAuthorized(true);
+    try{await ensureExternalResearch(c.signal);}catch{/* Existing graphs remain available. */}
+    if(!valid())return;
     if(cachedRuns()[0]&&Date.now()-Date.parse(cachedRuns()[0].at)<6*3600000){setMessage("保存済みの比較データを表示しています");return;}
     const p=await api({action:"research"},c.signal);
     await check();if(!valid())return;
@@ -119,11 +136,11 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
  if(!authorized||!current(token))return <section className="alab"><h3>{studio?"記事メーカー":"ALGORITHM LAB"}</h3><p role="status">{message}</p><button onClick={()=>location.reload()}>再確認</button></section>;
  if(studio&&library)return <AlgorithmArticleStudio library={library} initialArticle={initialArticle} prepare={prepareArticle}/>;
  return <section className="alab" aria-label="ss_yr専用アルゴリズム研究室">
-  <header><small>SS_YR / PRIVATE RESEARCH</small><h3>ALGORITHM LAB</h3><p>他記事との比較から記事制作まで</p></header>
+  <header><small>SS_YR / PRIVATE RESEARCH</small><h3>アルゴリズム研究</h3><p>他者から成功要因を検証し、自記事と比較する</p></header>
   <div className="alab-tabs">{([["research","比較グラフ"],["diagnosis","自記事の診断"]] as const).map(([id,label])=><button key={id} aria-pressed={tab===id} onClick={()=>setTab(id)}>{label}</button>)}<button onClick={()=>openStudio()}>記事メーカーを開く</button></div>
   <button disabled={busy} onClick={()=>void refreshResearch()}>{busy?"処理中…":"研究データを自動取得"}</button>
   <p role="status" aria-live="polite">{message}</p>
-  {snap?<div className="alab-kpis"><b>自記事 {snap.own.length}件</b><b>比較 {snap.benchmark.length}件</b><b>掲載面 {snap.surfaces.filter(x=>x.ok).length}/{snap.surfaces.length}</b></div>:<p>初回取得前です。研究結果がない状態で順位や効果は推定しません。</p>}
+  {tab==="diagnosis"&&(snap?<div className="alab-kpis"><b>自記事 {snap.own.length}件</b><b>比較 {snap.benchmark.length}件</b><b>掲載面 {snap.surfaces.filter(x=>x.ok).length}/{snap.surfaces.length}</b></div>:<p>初回取得前です。研究結果がない状態で順位や効果は推定しません。</p>)}
   {snap&&tab==="diagnosis"&&<><small>研究日時 {date(snap.at)} JST</small><label>分析する自分の記事<select value={ownId} onChange={e=>{setSelected(e.target.value);}}>{snap.own.map(a=><option key={a.id} value={a.id}>{a.title||a.id}</option>)}</select></label></>}
   {tab==="diagnosis"&&result&&<div className="alab-section">
    <h4>今回、何をどう改善するか</h4>
@@ -136,14 +153,14 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
    <button disabled={!report} onClick={()=>download("algorithm-research-anonymous.json",JSON.stringify(report,null,2),"application/json")}>匿名化した研究・改善データを出力</button>
   </div>}
   {tab==="research"&&<div className="alab-section">
-   <DashboardResearch token={token}/><ArchiveComparison token={token}/><AlgorithmLabChart runs={runs}/><h4>匿名比較・継続観測</h4><p>研究対象Aの掲載範囲：{fmt(refFound)} / {snap?.surfaces.filter(x=>x.ok).length||0}取得面</p>
+   <ArchiveComparison token={token}/><DashboardResearch token={token}/><details className="alab-drawer"><summary>従来の比較グラフ・詳細観測</summary><AlgorithmLabChart runs={runs}/><h4>匿名比較・継続観測</h4><p>研究対象Aの掲載範囲：{fmt(refFound)} / {snap?.surfaces.filter(x=>x.ok).length||0}取得面</p>
    <p>上位抽出群 {snap?.benchmark.filter(x=>x.group==="top").length||0}件 ／ 下位抽出群 {snap?.benchmark.filter(x=>x.group==="control").length||0}件</p>
    <p>比較対象の個人名・記事URL・タイトルは表示・出力しません。</p>
    {snap?.surfaces.map(x=><div key={x.keyword} className="alab-record"><b>{x.keyword}</b><span>{x.ok?x.depth+"件抽出":"取得失敗（未掲載とは区別）"}</span></div>)}
    <h4>研究対象Aの特徴（非公開の研究画面のみ）</h4>{result?.referenceMetrics.length?<div className="alab-table-scroll"><table><thead><tr><th>指標</th><th>研究対象A</th><th>選択した自記事</th></tr></thead><tbody>{result.referenceMetrics.map(m=><tr key={m.key}><th>{m.label}</th><td>{fmt(m.value)}</td><td>{fmt(result.metrics.find(x=>x.key===m.key)?.own)}</td></tr>)}</tbody></table></div>:<p>比較対象の特徴は未取得です。</p>}
    <h4>研究対象Aの履歴（取得面が異なる場合は単純比較しない）</h4>{refHistory.map(x=><p key={x.at}>{date(x.at)}　{fmt(x.found)} / {x.covered}</p>)}
-   <small>既存のサーバー履歴と端末内の直近観測を表示。容量対策のため新しい観測は端末へ最大8回保存し、圧縮研究の定期収集は独立した研究ツールで実行しています。</small>
-   {legacyCount()>0&&<small>旧版の端末内観測 {legacyCount()}件は削除せず保管しています。新しい診断とは集計条件が異なるため混ぜません。</small>}
+   <small>既存のサーバー履歴と端末内の直近観測を表示。容量対策のため新しい観測は端末へ最大8回保存し、研究サーバーへの定期保存は停止済みです。</small>
+   {legacyCount()>0&&<small>旧版の端末内観測 {legacyCount()}件は削除せず保管しています。新しい診断とは集計条件が異なるため混ぜません。</small>}</details>
   </div>}
   <p className="alab-notice">自記事の公開反応・公開範囲の構造を比較します。非公開の購入・PV・高評価等は取得できた場合のみ表示。noteへの投稿やタグ変更は行いません。</p>
  </section>;

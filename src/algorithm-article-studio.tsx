@@ -47,7 +47,8 @@ export function AlgorithmArticleStudio({library,initialArticle,prepare}:Props){
       if(controller.signal.aborted)return;
       if(!response.prompt||!response.keyword)throw Error("執筆用の比較結果を取得できませんでした");
       const material=(mode==="published"?articleTitle:mode==="draft"?draft:genre)+" "+memo;
-      const picked=chooseKnowledge(entries,response.keyword,material);
+      const latest=readEntries(sourceSeed);setEntries(latest);
+      const picked=chooseKnowledge(latest,response.keyword,material);
       setSelected(picked.map(e=>e.id));setResult(response);
     }catch(e){if(!controller.signal.aborted)setStatus(String((e as Error).message));}
     finally{if(!controller.signal.aborted){request.current=null;setBusy(false);}}
@@ -62,7 +63,7 @@ export function AlgorithmArticleStudio({library,initialArticle,prepare}:Props){
   }
   const inv=library.inventory;
   return <section className="alab alab-studio" aria-label="記事メーカー">
-    <header><h3>記事メーカー</h3><p>他者の横断研究・自記事の実測・テーマ別比較を使って執筆プロンプトを作ります。</p><a href="./algorithm-research.html">研究データを確認・更新する</a></header>
+    <header><h3>記事メーカー</h3><p>他者の研究結果を主軸に執筆プロンプトを作成。自記事は比較・改稿の対象です。</p></header>
     <div className="alab-tabs" aria-label="記事の種類">{modes.map(([key,label])=><button key={key} disabled={busy} aria-pressed={mode===key} onClick={()=>{setMode(key);reset();}}>{label}</button>)}</div>
     {mode==="new"&&<div className="alab-form"><label>ジャンル<select disabled={busy} value={genre} onChange={e=>{setGenre(e.target.value);setSub(GENRES[e.target.value][0]);reset();}}>{Object.keys(GENRES).map(g=><option key={g}>{g}</option>)}</select></label>
       <label>テーマ<select disabled={busy} value={sub} onChange={e=>{setSub(e.target.value);reset();}}>{GENRES[genre].map(g=><option key={g}>{g}</option>)}</select></label></div>}
@@ -71,10 +72,10 @@ export function AlgorithmArticleStudio({library,initialArticle,prepare}:Props){
     {mode==="draft"&&<label>下書き<textarea rows={9} maxLength={30000} disabled={busy} value={draft} onChange={e=>{setDraft(e.target.value);reset();}} placeholder="タイトルと本文をそのまま貼り付け"/></label>}
     <details className="alab-drawer"><summary>本人メモを添える（任意）</summary><label>残したい言葉や事実<textarea rows={3} maxLength={2000} disabled={busy} value={memo} onChange={e=>{setMemo(e.target.value);reset();}}/></label></details>
     <button className="alab-primary" disabled={busy||!ready} onClick={()=>void make()}>{busy?"同じテーマの記事を照合中…":"記事用プロンプトを作る"}</button>
-    {busy&&<p role="status">掲載面・本人の記事・保存資料を確認しています。</p>}
+    {busy&&<p role="status">他者の研究結果を取り込み、選択テーマと照合しています。</p>}
     {output&&result&&<div className="alab-section alab-result">
       <h4>プロンプトができました</h4>
-      <p>テーマ「{result.keyword}」／ 研究資料{output.used.length}項目 ／ {result.report?"同テーマの上位側 "+result.report.top.n+"件・比較側 "+result.report.control.n+"件":"同テーマの比較は未取得"}</p>
+      <p>テーマ「{result.keyword}」／ 他者横断研究 {output.used.some(e=>e.id==="local-cross-v1")?"適用済み":"同テーマ比較を参照"} ／ 研究資料{output.used.length}項目 ／ {result.report?"同テーマの上位側 "+result.report.top.n+"件・比較側 "+result.report.control.n+"件":"同テーマの比較は未取得"}</p>
       <div className="alab-tabs"><button className="alab-primary" onClick={()=>void copy()}>最終プロンプトをコピー</button><a href="https://chatgpt.com/" target="_blank" rel="noreferrer">ChatGPTを開く</a></div>
       <details className="alab-drawer"><summary>今回の根拠を見る</summary><div className="alab-section">
         <small>原稿の範囲　{result.sourceScope}</small>
@@ -83,7 +84,7 @@ export function AlgorithmArticleStudio({library,initialArticle,prepare}:Props){
         {!result.archive&&<small>{result.archiveAvailable?"収集台帳に同テーマの成功記録はありません。":"収集台帳を確認できませんでした。"}</small>}
         <small>関連記事候補　{result.related?.map(x=>x.title).join(" ／ ")||"該当なし"}</small>
         {output.used.map(e=><details key={e.id}><summary>{e.id}　{e.title}</summary><small>{[e.level,e.date,e.source].filter(Boolean).join(" ／ ")}</small><p className="alab-pre">{e.body}</p></details>)}
-        <details><summary>使う研究資料を変更</summary>{entries.map(e=><label key={e.id} className="alab-consent"><input type="checkbox" checked={selected.includes(e.id)} onChange={v=>{setSelected(old=>v.target.checked?[...old,e.id]:old.filter(x=>x!==e.id));setStatus("");}}/>{e.title}</label>)}</details>
+        <details><summary>研究資料の選択（通常は操作不要）</summary>{entries.map(e=><label key={e.id} className="alab-consent"><input type="checkbox" checked={selected.includes(e.id)} onChange={v=>{setSelected(old=>v.target.checked?[...old,e.id]:old.filter(x=>x!==e.id));setStatus("");}}/>{e.title}</label>)}</details>
       </div></details>
       <details className="alab-drawer"><summary>プロンプト全文</summary><textarea aria-label="最終プロンプト" ref={outputRef} rows={10} readOnly value={output.text}/></details>
     </div>}
