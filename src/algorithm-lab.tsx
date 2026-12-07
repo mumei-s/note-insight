@@ -140,7 +140,7 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
   <div className="alab-tabs">{([["research","比較グラフ"],["diagnosis","自記事の診断"]] as const).map(([id,label])=><button key={id} aria-pressed={tab===id} onClick={()=>setTab(id)}>{label}</button>)}<button onClick={()=>openStudio()}>記事メーカーを開く</button></div>
   <button disabled={busy} onClick={()=>void refreshResearch()}>{busy?"処理中…":"研究データを自動取得"}</button>
   <p role="status" aria-live="polite">{message}</p>
-  {snap?<div className="alab-kpis"><b>自記事 {snap.own.length}件</b><b>比較 {snap.benchmark.length}件</b><b>掲載面 {snap.surfaces.filter(x=>x.ok).length}/{snap.surfaces.length}</b></div>:<p>初回取得前です。研究結果がない状態で順位や効果は推定しません。</p>}
+  {tab==="diagnosis"&&(snap?<div className="alab-kpis"><b>自記事 {snap.own.length}件</b><b>比較 {snap.benchmark.length}件</b><b>掲載面 {snap.surfaces.filter(x=>x.ok).length}/{snap.surfaces.length}</b></div>:<p>初回取得前です。研究結果がない状態で順位や効果は推定しません。</p>)}
   {snap&&tab==="diagnosis"&&<><small>研究日時 {date(snap.at)} JST</small><label>分析する自分の記事<select value={ownId} onChange={e=>{setSelected(e.target.value);}}>{snap.own.map(a=><option key={a.id} value={a.id}>{a.title||a.id}</option>)}</select></label></>}
   {tab==="diagnosis"&&result&&<div className="alab-section">
    <h4>今回、何をどう改善するか</h4>
@@ -159,7 +159,7 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
    {snap?.surfaces.map(x=><div key={x.keyword} className="alab-record"><b>{x.keyword}</b><span>{x.ok?x.depth+"件抽出":"取得失敗（未掲載とは区別）"}</span></div>)}
    <h4>研究対象Aの特徴（非公開の研究画面のみ）</h4>{result?.referenceMetrics.length?<div className="alab-table-scroll"><table><thead><tr><th>指標</th><th>研究対象A</th><th>選択した自記事</th></tr></thead><tbody>{result.referenceMetrics.map(m=><tr key={m.key}><th>{m.label}</th><td>{fmt(m.value)}</td><td>{fmt(result.metrics.find(x=>x.key===m.key)?.own)}</td></tr>)}</tbody></table></div>:<p>比較対象の特徴は未取得です。</p>}
    <h4>研究対象Aの履歴（取得面が異なる場合は単純比較しない）</h4>{refHistory.map(x=><p key={x.at}>{date(x.at)}　{fmt(x.found)} / {x.covered}</p>)}
-   <small>既存のサーバー履歴と端末内の直近観測を表示。容量対策のため新しい観測は端末へ最大8回保存し、圧縮研究の定期収集は独立した研究ツールで実行しています。</small>
+   <small>既存のサーバー履歴と端末内の直近観測を表示。容量対策のため新しい観測は端末へ最大8回保存し、研究サーバーへの定期保存は停止済みです。</small>
    {legacyCount()>0&&<small>旧版の端末内観測 {legacyCount()}件は削除せず保管しています。新しい診断とは集計条件が異なるため混ぜません。</small>}</details>
   </div>}
   <p className="alab-notice">自記事の公開反応・公開範囲の構造を比較します。非公開の購入・PV・高評価等は取得できた場合のみ表示。noteへの投稿やタグ変更は行いません。</p>
