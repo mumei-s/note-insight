@@ -1,0 +1,58 @@
+// Pure local research analysis. No network, private identifiers or server writes in its output.
+export const DATA_KEY="insight-algorithm-local-observations:ss_yr:v1";
+export const REPORT_KEY="insight-algorithm-local-report:ss_yr:v1";
+export const KNOWLEDGE_KEY="insight-algorithm-knowledge:ss_yr:v1";
+const metrics=["likes","comments","tags","bodyChars","titleChars","headings","linkedNotes"];
+export const labels={likes:"スキ",comments:"コメント",tags:"タグ数",bodyChars:"公開本文文字数",titleChars:"タイトル文字数",headings:"見出し数",linkedNotes:"本文内noteリンク数"};
+const n=v=>typeof v==="number"&&Number.isFinite(v)&&v>=0?v:null;
+const validDate=v=>typeof v==="string"&&Number.isFinite(Date.parse(v));
+const hash=async s=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s)))].slice(0,16).map(x=>x.toString(16).padStart(2,"0")).join("");
+const med=xs=>{const v=xs.filter(x=>x!==null).sort((a,b)=>a-b);return !v.length?null:v.length%2?v[(v.length-1)/2]:(v[v.length/2-1]+v[v.length/2])/2;};
+const norm=s=>String(s).normalize("NFKC").trim();
+export async function compactArchive(b){
+ if(!b||!validDate(b.at)||typeof b.topic!=="string"||b.topic.length>100||!Array.isArray(b.articles)||b.articles.length>100||!Array.isArray(b.surfaces))throw Error("観測ファイルの形式が違います");
+ const topic=norm(b.topic),kind=b.kind==="reference"?"reference":"topic";
+ const surface=b.surfaces.find(s=>s.kind==="keyword"&&s.status==="ok"&&Array.isArray(s.urls));
+ const rows=[];
+ for(const a of b.articles){
+  if(a.status!=="ok"||typeof a.url!=="string"||!/^https:\/\/note\.com\/[a-z0-9_-]+\/n\/n[0-9a-f]{12}$/i.test(a.url))continue;
+  const m=a.metrics||{},at=validDate(a.observedAt)?a.observedAt:b.at;
+  const rank=surface?surface.urls.indexOf(a.url)+1:0;
+  const group=a.group==="reference"?"reference":a.group==="own"?"own":kind==="reference"?"same_author":"peer";
+  rows.push({id:await hash(a.url),author:await hash(a.url.split("/")[3]),group,at,rank:rank||null,age:validDate(m.published)?n((Date.parse(at)-Date.parse(m.published))/86400000):null,price:n(m.price),ratings:n(m.ratings),...Object.fromEntries(metrics.map(k=>[k,k==="tags"?Array.isArray(m.tags)?m.tags.length:null:n(m[k])]))});
+ }
+ return {id:await hash(JSON.stringify([topic,b.at,rows])),at:b.at,topic,kind,depth:surface?surface.urls.length:0,rows};
+}
+export function validCompact(b){
+ return b&&typeof b.id==="string"&&/^[a-f0-9]{32}$/.test(b.id)&&validDate(b.at)&&typeof b.topic==="string"&&b.topic.length<=100&&["reference","topic"].includes(b.kind)&&Array.isArray(b.rows)&&b.rows.length<=100&&b.rows.every(r=>r&&/^[a-f0-9]{32}$/.test(r.id)&&/^[a-f0-9]{32}$/.test(r.author)&&["own","peer","reference","same_author"].includes(r.group)&&validDate(r.at)&&["rank","age","price","ratings",...metrics].every(k=>r[k]===null||n(r[k])!==null));
+}
+export function analyze(batches){
+ const bs=[...new Map(batches.filter(validCompact).map(b=>[b.id,b])).values()].sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
+ const rows=bs.flatMap(b=>b.rows.map(r=>({...r,topic:b.topic,kind:b.kind}))),peers=rows.filter(r=>r.group==="peer"&&r.kind==="topic"),unique=rs=>new Set(rs.map(r=>r.id)).size;
+ const pairMap=new Map();
+ for(const b of bs){if(b.kind!=="topic")continue;const top=b.rows.filter(r=>r.group==="peer"&&r.rank!==null&&r.rank>=1&&r.rank<=8),lower=b.rows.filter(r=>r.group==="peer"&&r.rank>=16&&r.rank<=23);
+  for(const a of top)for(const c of lower)if(a.id!==c.id&&a.age!==null&&c.age!==null&&a.price!==null&&c.price!==null&&(a.price===0)===(c.price===0)&&Math.abs(a.age-c.age)<=Math.max(3,.25*Math.max(a.age,c.age)))pairMap.set(a.id+":"+c.id,{a,c,topic:b.topic});
+ }
+ const pairs=[...pairMap.values()];
+ const comparisons=metrics.map(k=>{const p=pairs.filter(({a,c})=>a[k]!==null&&c[k]!==null);return {key:k,label:labels[k],n:p.length,higher:p.filter(({a,c})=>a[k]>c[k]).length,ties:p.filter(({a,c})=>a[k]===c[k]).length,lower:p.filter(({a,c})=>a[k]<c[k]).length,topics:new Set(p.map(x=>x.topic)).size};});
+ const topics=[...new Set(bs.filter(b=>b.kind==="topic").map(b=>b.topic))].sort((a,b)=>a.localeCompare(b,"ja")).map(topic=>{
+  const p=[...new Map(peers.filter(r=>r.topic===topic&&r.rank!==null&&(r.rank<=8||r.rank>=16&&r.rank<=23)).map(r=>[r.id,r])).values()];
+  const group=rs=>({n:rs.length,metrics:Object.fromEntries(metrics.map(k=>[k,{n:rs.filter(r=>r[k]!==null).length,median:med(rs.map(r=>r[k]))}]))});
+  const own=rows.filter(r=>r.topic===topic&&r.group==="own"&&r.rank!==null),ref=rows.filter(r=>r.topic===topic&&r.group==="reference"&&r.rank!==null);
+  return {topic,top:group(p.filter(r=>r.rank<=8)),control:group(p.filter(r=>r.rank>=16)),ownBest:own.length?Math.min(...own.map(r=>r.rank)):null,referenceBest:ref.length?Math.min(...ref.map(r=>r.rank)):null};
+ });
+ const matchedPerDay=pairs.filter(({a,c})=>a.age>=1&&c.age>=1&&a.likes!==null&&c.likes!==null);
+ const repeated=new Map();for(const r of peers){if(r.likes===null)continue;const a=repeated.get(r.id)||[];a.push(r);repeated.set(r.id,a);}
+ const intervals=[...repeated.values()].filter(rs=>new Set(rs.map(r=>r.at)).size>=2).map(rs=>{const p=[...rs].sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));return (Date.parse(p.at(-1).at)-Date.parse(p[0].at))/3600000;});
+ return {version:1,at:bs.at(-1)?.at||null,files:bs.length,observations:rows.length,uniqueArticles:unique(rows),peerArticles:unique(peers),peerCreators:new Set(peers.map(r=>r.author)).size,peerObservations:peers.length,topics,comparisons,pairs:pairs.length,pairTopics:new Set(pairs.map(p=>p.topic)).size,perDay:{n:matchedPerDay.length,higher:matchedPerDay.filter(({a,c})=>a.likes/a.age>c.likes/c.age).length},repeat:{articles:intervals.length,sixHours:intervals.filter(x=>x>=6).length,day:intervals.filter(x=>x>=24).length},coverage:{tags:rows.filter(r=>r.tags!==null).length,body:rows.filter(r=>r.bodyChars!==null).length,ratings:rows.filter(r=>r.ratings!==null).length}};
+}
+export function makeEntries(report){
+ if(!report.files)return [];
+ const date=report.at.slice(0,10),source="端末内の公開観測・"+report.files+"ファイル（最終観測 "+report.at+"）",level="実測相関・因果未確定";
+ const general={id:"local-cross-v1",title:"全ジャンル横断・他者アルゴリズム比較",date,source,level,always:true,tags:"全ジャンル アルゴリズム 露出 スキ コメント タグ 記事制作 改稿",body:"他者"+report.peerCreators+"人・"+report.peerArticles+"記事、"+report.topics.length+"テーマ、延べ"+report.observations+"観測。上位1〜8位相当と比較16〜23位相当の同一掲載面、無料有料区分一致、公開後日数差が3日または長い方の25%以内の重複除外"+report.pairs+"組（"+report.pairTopics+"テーマ）。"+report.comparisons.map(m=>m.label+"：上位が大"+m.higher+"/"+m.n+"、同値"+m.ties+"、下位が大"+m.lower).join("。")+"。累計スキ/経過日数が上位側で高い組"+report.perDay.higher+"/"+report.perDay.n+"（日別の実測増加ではない）。24時間以上再観測の他者記事"+report.repeat.day+"件。サンプルは意図的抽出、相関のみ。各面の公式順位や重み、PV、因果は不明。関連性のないタグ増量、長文化、コメント要求を成功法則としない。新規制作はテーマ需要・対象読者・入口・独自性・回遊・関連タグを具体的に設計。改稿は表示不足と閲覧不足を切り分け、変更前後を同条件で検証。共同マガジンは研究対象外。"};
+ return [general,...report.topics.map((t,i)=>({id:"local-topic-v1-"+t.topic,title:t.topic+"：他者掲載面の比較",date,source,level,tags:t.topic+" アルゴリズム",body:"同テーマの重複除外上位群"+t.top.n+"、比較群"+t.control.n+"。"+metrics.map(k=>labels[k]+" 中央値 上位"+(t.top.metrics[k].median??"未取得")+"（"+t.top.metrics[k].n+"件）／比較"+(t.control.metrics[k].median??"未取得")+"（"+t.control.metrics[k].n+"件）").join("。")+"。公開後日数や価格は未調整の記述比較。3件未満なら判断材料不足。自記事の最良抽出位置 "+(t.ownBest??"未取得")+"。研究対象Aの最良抽出位置 "+(t.referenceBest??"未取得")+"。掲載面の抽出順は公式順位と断定しない。"}))];
+}
+export function mergeKnowledge(old,entries){
+ if(!Array.isArray(old))throw Error("既存資料の形式を確認してください");
+ const next=new Map(old.map(e=>[e.id,e]));for(const e of entries)next.set(e.id,e);return [...next.values()];
+}
