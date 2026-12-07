@@ -6,7 +6,7 @@
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ss_yr専用：重点3テーマの最新HTTP再検証・端末保存・記事メーカーへの反映。",
+  "note": "ss_yr専用：重点4テーマの最新HTTP再検証・端末保存・記事メーカーへの反映。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }
