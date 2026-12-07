@@ -101,7 +101,7 @@ test("independent archive keeps data private, bounded, and connected to article 
  assert.ok(a.includes("REDIRECT_KEYWORD"));assert.ok(a.includes("refTags"));assert.ok(a.includes('action==="auto"'));
  assert.ok(a.includes('a.group==="reference"'));assert.ok(s.includes("compressedTopic(keyword)"));
  assert.ok(s.includes('a.group!=="peer"'));assert.ok(u.includes("ArchiveComparison token={token}"));
- assert.ok(m.includes("researchArchive"));assert.ok(p.includes("次のテーマを自動調査"));
+ assert.ok(m.includes("researchArchive"));assert.ok(p.includes("収集済み観測を取り込み・再解析"));assert.doesNotMatch(p,/action:"(?:auto|collect)"/);
  assert.doesNotMatch(a+p,/hidehito_n/);assert.doesNotMatch(a+s,/api\.openai\.com/);
 });
 
@@ -113,4 +113,22 @@ test("official dashboard research reads only confirmed owner snapshots and norma
  assert.ok(helper.includes('ids.flatMap(id=>[id,ROOT+"/ss_yr/n/"+id])'));assert.ok(helper.includes("v>0"));assert.ok(helper.includes("flag===false?null"));
  assert.ok(server.includes("本人公式ダッシュボード・期間別の実測"));assert.ok(server.includes('if(b.action==="dashboard-evidence")'));assert.ok(ui.includes("DashboardResearch token={token}"));assert.ok(graph.includes('action:"dashboard-evidence"'));
  assert.doesNotMatch(helper,/\.insert\(|\.upsert\(|\.update\(|\.delete\(/);
+});
+
+import {compactArchive,analyze,makeEntries,mergeKnowledge} from "../public/algorithm-research-local.mjs";
+test("local engine deduplicates matched pairs, preserves unknown values and automatically makes knowledge",async()=>{
+ const url=i=>"https://note.com/example"+i+"/n/n"+String(i).padStart(12,"0"),at="2026-12-06T09:00:00Z";
+ const row=(i,likes,tags,days=10,price=0,group="peer")=>({url:url(i),group,status:"ok",observedAt:at,metrics:{likes,tags,published:new Date(Date.parse(at)-days*86400000).toISOString(),price,comments:0,bodyChars:100,titleChars:20,headings:1,linkedNotes:0}});
+ const urls=Array.from({length:23},(_,i)=>url(i+1));
+ const a=await compactArchive({at,topic:"AI活用",kind:"topic",surfaces:[{kind:"keyword",status:"ok",urls}],articles:[row(1,100,["AI活用"]),row(16,10,["a","b"]),row(17,50,null,40),row(2,900,["x"],10,0,"reference"),row(18,500,["x"],10,100)]});
+ const report=analyze([a,a]);
+ assert.equal(report.files,1);assert.equal(report.peerArticles,4);assert.equal(report.pairs,1);
+ assert.equal(report.comparisons.find(x=>x.key==="likes").higher,1);
+ assert.equal(report.comparisons.find(x=>x.key==="tags").lower,1);
+ assert.equal(report.coverage.tags,4);assert.equal(report.topics[0].referenceBest,2);
+ const entries=makeEntries(report);assert.equal(entries.length,2);assert.equal(entries[0].always,true);
+ assert.doesNotMatch(JSON.stringify(entries),/example1|https:\/\/note\.com/);
+ assert.equal(mergeKnowledge([{id:"existing",body:"keep"}],entries).length,3);
+ assert.equal(chooseKnowledge(entries,"AI活用","")[0].id,"local-cross-v1");
+ assert.equal(chooseKnowledge(entries,"AI活用","")[1].id,"local-topic-v1-AI活用");
 });
