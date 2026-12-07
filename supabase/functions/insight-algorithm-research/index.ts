@@ -116,6 +116,25 @@ async function collectCampaign(lists:{surface:Surface;urls:string[]}[]):Promise<
  const readerOverlap=target?[...readers].filter(([id])=>id!==CAMPAIGN_ARTICLES[0].id).map(([id,r])=>({id,shared:[...r.all].filter(k=>target.all.has(k)).length,target:target.all.size,other:r.all.size,laterShared:[...r.all].filter(k=>target.later.has(k)).length})):[];
  return {daily,overlap,readerOverlap,hashtagSurfaces:tags.map(t=>({keyword:t.surface.keyword,ok:t.surface.ok,depth:t.surface.depth,ownListed:t.urls.filter(u=>u.startsWith(ROOT+"/ss_yr/")).map(u=>u.split("/").pop()!)}))};
 }
+// Read existing confirmed dashboard snapshots; never duplicate dashboard data in research storage.
+async function dashboardEvidence(selectedIds:string[]=[],all=false){
+ const {data:s,error}=await db.from("insight_dashboard_snapshots").select("id,captured_at,official_collected_at,period_start,period_end,total_impressions,total_page_views,total_likes,traffic_sources,metric_series,content_sections,raw_data,dashboard_schema_version").eq("member_id","owner").eq("confirmed",true).eq("period_type","month").order("captured_at",{ascending:false}).limit(1).maybeSingle();
+ if(error)throw error;
+ if(!s||s.raw_data?.noteId!=="ss_yr"||s.content_sections?.article?.scope!=="current-period-expanded")return null;
+ const avail=s.raw_data?.availableTotals||{};
+ const idOf=(k:unknown)=>{const v=text(k);return /^n[0-9a-f]{12}$/i.test(v)?v.toLowerCase():canonical(v).startsWith(ROOT+"/ss_yr/")?canonical(v).split("/").pop()!:"";};
+ const ids=[...new Set(selectedIds.map(idOf).filter(Boolean))];
+ const rowsQuery=db.from("insight_dashboard_article_snapshots").select("article_key,title,impressions,page_views,likes,comments,extra").eq("snapshot_id",s.id);
+ const {data:rs,error:re}=await (all?rowsQuery.order("impressions",{ascending:false,nullsFirst:false}).limit(1000):ids.length?rowsQuery.in("article_key",ids.flatMap(id=>[id,ROOT+"/ss_yr/n/"+id])):rowsQuery.limit(0));
+ if(re)throw re;
+ // Schema 5 connector stores nonzero measurements without per-article flags.
+ // Do not turn historical zero placeholders into actual zeros unless explicitly flagged.
+ const measured=(v:unknown,flag:unknown,enabled:unknown)=>flag===true?count(v):flag===false?null:s.dashboard_schema_version>=5&&enabled===true&&typeof v==="number"&&v>0?count(v):null;
+ const rows=(rs||[]).flatMap(x=>{const id=idOf(x.article_key);if(!id)return [];const flags=x.extra?.availableMetrics||{};return [{id,title:text(x.title),impressions:measured(x.impressions,flags.impressions,avail.impressions),views:measured(x.page_views,flags.pageViews,avail.pageViews),likes:measured(x.likes,flags.likes,avail.likes),comments:measured(x.comments,flags.comments,avail.comments)}];});
+ const daily=Array.isArray(s.metric_series)?s.metric_series.filter((x:any)=>typeof x?.date==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(x.date)).map((x:any)=>({date:x.date,impressions:avail.impressions===true?count(x.impressions):null,views:avail.pageViews===true?count(x.pageViews):null,likes:avail.likes===true?count(x.likes):null})):[];
+ const traffic=Array.isArray(s.traffic_sources)?s.traffic_sources.filter((x:any)=>typeof x?.source==="string"&&count(x.pv)!==null).map((x:any)=>({source:x.source,pv:count(x.pv)})):[];
+ return {at:s.official_collected_at||s.captured_at,savedAt:s.captured_at,start:s.period_start,end:s.period_end,articleCount:count(s.content_sections.article.count),totals:{impressions:avail.impressions===true?count(s.total_impressions):null,views:avail.pageViews===true?count(s.total_page_views):null,likes:avail.likes===true?count(s.total_likes):null},rows,daily,traffic,limits:"本人の公式期間集計。公開スキ累計とは別。PV/表示はクリック率と断定しない。記事単位の流入経路は未取得。個別のゼロは明示フラグがない場合未確定。最終日は途中集計の可能性。"};
+}
 async function collect():Promise<Snapshot>{
  const {data:cfg,error:ce}=await db.from("insight_algorithm_lab_config").select("comparator_url").eq("owner_id","ss_yr").maybeSingle();
  if(ce)throw ce;
@@ -144,15 +163,7 @@ async function collect():Promise<Snapshot>{
  // All third-party titles/URLs stay out of the response and persisted snapshots.
  let official:Snapshot["official"]=null;
  try{
-  const {data:snap,error:se}=await db.from("insight_dashboard_snapshots").select("id,captured_at,official_collected_at,period_start,period_end,content_sections,raw_data").eq("member_id","owner").eq("confirmed",true).order("captured_at",{ascending:false}).limit(1).maybeSingle();
-  if(se)throw se;
-  if(snap&&snap.content_sections?.article?.scope!=="partial-read"){
-   const {data:rs,error:re}=await db.from("insight_dashboard_article_snapshots").select("article_key,page_views,impressions,extra").eq("snapshot_id",snap.id).in("article_key",own.map(x=>x.id));
-   if(re)throw re;
-   // Explicit availability flags are required; historical zero placeholders are not valid evidence.
-   const rows=(rs||[]).map(x=>({id:x.article_key,views:x.extra?.availableMetrics?.pageViews===true?count(x.page_views):null,impressions:x.extra?.availableMetrics?.impressions===true?count(x.impressions):null}));
-   official={at:snap.official_collected_at||snap.captured_at,start:snap.period_start,end:snap.period_end,rows};
-  }
+  const d=await dashboardEvidence(own.map(x=>x.id));if(d)official={at:d.at,start:d.start,end:d.end,rows:d.rows.map(x=>({id:x.id,views:x.views,impressions:x.impressions}))};
  }catch{/* Public research still works when official metrics are unavailable. */}
  const campaign=await collectCampaign(lists);
  return {at:new Date().toISOString(),own,benchmark,surfaces:lists.map(l=>l.surface),official,campaign};
@@ -301,8 +312,18 @@ async function studio(b:any){
  const extra=[origin,"【同テーマの収集台帳】",archive?JSON.stringify(archive)+"（同じキーワード面の保存観測。圧縮ファイルまたは従来の台帳。取得日時の違いに注意し、今回取得分と合算しない）":archiveAvailable?"該当する保存観測なし":"保存観測の読み込み未完了"];
  if(graph)extra.push("【選択した本人記事の保存診断】",JSON.stringify(graph));
  const latest=runs[0]?.snapshot;
- const usesCampaign=latest?.campaign&&/タイミー|コンテスト|共同マガジン|スキのお釣り/.test([keyword,text(b.memo),source].join(" "));
+ const usesCampaign=latest?.campaign&&/タイミー|コンテスト|スキのお釣り/.test([keyword,text(b.memo),source].join(" "));
  if(usesCampaign)extra.push("【企画に関する保存グラフ・観測 "+latest.at+"】",JSON.stringify(campaignWritingContext(latest.own,latest.benchmark,latest.surfaces,latest.campaign)));
+ try{
+  const d=await dashboardEvidence([],true);
+  if(d){
+   const selected=mode==="published"?d.rows.find(x=>x.id===b.articleId):null;
+   const relatedIds=new Set(related.map(x=>canonical(x.url).split("/").pop()));
+   const matched=d.rows.filter(x=>relatedIds.has(x.id)&&x.id!==b.articleId);
+   const top=d.rows.slice(0,5).map(({id,title,...metrics})=>({id,title,...metrics}));
+   extra.push("【本人公式ダッシュボード・期間別の実測】",JSON.stringify({at:d.at,start:d.start,end:d.end,articleCount:d.articleCount,totals:d.totals,selected:selected||null,related:matched,overallTop:top,traffic:d.traffic,limits:d.limits}),"選択記事の表示不足・PV/表示・スキの違いを切り分ける。全体上位は他テーマの参考事例であり、同テーマの因果根拠にしない。共同マガジンは本研究の要因に含めない。");
+  }else extra.push("本人公式ダッシュボード：利用可能な確定観測なし");
+ }catch{extra.push("本人公式ダッシュボード：取得未完了");}
  const prompt=[primary,...extra].join("\n\n");
  return out({ok:true,status:"prepared",keyword:topic,report,archive,archiveAvailable,origin,related,prompt,campaignAt:usesCampaign?latest.at:null,graphAt:graphRun?.at??null,sourceScope,aiAvailable:false});
 }
@@ -313,6 +334,7 @@ Deno.serve(async req=>{
  try{
   if(!await owner(req))return out({ok:false,error:"OWNER_ONLY"},403);
   const b=await req.json().catch(()=>({}));
+  if(b.action==="dashboard-evidence")return out({ok:true,dashboard:await dashboardEvidence([],true)});
   if(b.action==="studio-library")return await studioLibrary();
   if(b.action==="catalog")return out({ok:true,articles:(await catalog()).map(x=>({id:x.article_key,title:x.title,at:x.publish_at}))});
   if(b.action==="studio")return await studio(b);
