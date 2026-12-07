@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.105
+// @version      2.9.106
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -716,7 +716,20 @@ function responsiveWrap(value,budget){
  for(const original of String(value??'').replace(/\r\n?/g,'\n').split('\n'))segment(original);
  return{lines,wordSplitCandidate,kinsokuCandidate};
 }
+const PROFILE_FRAME_COLORS=Object.freeze(["#BE5567","#D3515B","#E34F4F","#EF5042","#F85A3A","#A46A3E","#AD6F2B","#B2761C","#B27F0F","#B18A06","#797B2F","#788321","#748C16","#6D940D","#669E06","#508532","#418D23","#319617","#1E9E0E","#0BA606","#338747","#249046","#17974A","#0E9D53","#06A460","#328477","#238B83","#179191","#0E96A2","#079DBA","#417CAA","#377FCD","#4281E1","#5183F0","#6689F9","#706CC7","#7B6FDB","#8870E9","#9570F3","#A574FA","#9C5BC1","#B055D5","#C54CE3","#DA3EEE","#F12FF7","#BC4DA2","#D145A4","#E142A1","#EF419B","#F84C97"]);
+function profileColorOrder(){
+ const list=[...PROFILE_FRAME_COLORS];
+ for(let i=list.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[list[i],list[j]]=[list[j],list[i]]}
+ return list;
+}
 function applyProfileFormulaColor(formula,color){
+ if(!/^#[0-9a-f]{6}$/i.test(color||''))return formula;
+ // Transparent background and inherited text color, colored border only.
+ const prefix='$${\\tiny\\boxed{',suffix='}}$$';
+ if(!formula.startsWith(prefix)||!formula.endsWith(suffix))throw Error('枠色の数式構造が不正です');
+ return '$${\\tiny\\fcolorbox{'+color+'}{transparent}{\\('+formula.slice(prefix.length,-suffix.length)+'\\)}}$$';
+}
+function legacyProfileFormulaColor(formula,color){
  if(!/^#[0-9a-f]{6}$/i.test(color||''))return formula;
  return formula.replace('\\tiny\\boxed',()=> '\\tiny\\color{'+color+'}\\boxed');
 }
@@ -740,7 +753,7 @@ function aboveLayout(row,widthPx=288,fontBasePx=20){
  const segments=body.lines.map(line=>'\\text{'+tex(line)+'}');
  const formula='$$'+'{\\tiny\\boxed{\\begin{array}{l}'+segments.join('\\\\')+'\\end{array}}}$$';
  const colored=applyProfileFormulaColor(formula,row.profileColor);
- if(!/^\$\$\{[\s\S]+\}\$\$/.test(colored)||colored.includes('\\fcolorbox'))throw Object.assign(Error('数式の開始・終了記号または枠構文が不正です'),{code:'PRESENTATION_UNRECOVERABLE'});
+ if(!/^\$\$\{[\s\S]+\}\$\$/.test(colored)||(colored.includes('\\fcolorbox')&&!/^\$\$\{\\tiny\\fcolorbox\{#[0-9a-f]{6}\}\{transparent\}\{\\\([\s\S]+\\\)\}\}\$\$$/i.test(colored)))throw Object.assign(Error('数式の開始・終了記号または枠構文が不正です'),{code:'PRESENTATION_UNRECOVERABLE'});
  return{...contract,text:colored,lines:body.lines,lineCount:body.lines.length,wordSplitCandidate:body.wordSplitCandidate,kinsokuCandidate:body.kinsokuCandidate,truncated:Boolean(value.truncated)};
 }
 function aboveText(row,widthPx,fontBasePx){return aboveLayout(row,widthPx,fontBasePx).text}
@@ -752,6 +765,8 @@ function layoutContract(layout){
 function matchesAboveText(row,literal,contract){
  if(typeof literal!=='string')return false;
  if(literal===legacyAboveText(row)||literal===aboveText(row,contract?.bodyWidthPx,contract?.fontBasePx))return true;
+ // Previously generated, tracked colored formulas remain valid for resume/deletion.
+ if(row?.profileColor&&literal===legacyProfileFormulaColor(aboveText({...row,profileColor:undefined},contract?.bodyWidthPx,contract?.fontBasePx),row.profileColor))return true;
  // Retain compatibility with already tracked v3 plain-text introductions.
  if(contract?.version===3)return literal==='◇ '+String(row?.presentation?.text||'').replace(/\s+/g,' ').trim();
  return contract?.version===2&&literal.startsWith('$$')&&literal.includes('\\text{');
@@ -779,7 +794,7 @@ function mount(panel){
  const update=()=>{const selected=options({size:row.querySelector('[data-presentation-size]').value,content:row.querySelector('[data-presentation-content]').value});try{localStorage.setItem(PREF,JSON.stringify(selected))}catch{}hint.textContent=selected.content==='name'?'名前は画像のキャプションに表示':selected.size==='thin'?'紹介文は画像の上':'紹介文は画像の中';};
  row.addEventListener('change',update);update();
 }
-page.__MUMEI_PROFILE_CARD_CONTENT__={readOptions,options,compose,aboveText,aboveLayout,legacyAboveText,matchesAboveText,layoutContract,presentationContext,mount,clean,excerpt,freeBody};
+page.__MUMEI_PROFILE_CARD_CONTENT__={readOptions,options,compose,aboveText,aboveLayout,legacyAboveText,matchesAboveText,layoutContract,presentationContext,mount,clean,excerpt,freeBody,profileColorOrder};
 })();
 
 /* Gallery manifest and first-publication checks. No network or editor access on load. */
@@ -915,7 +930,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.105';
+const VERSION='2.9.106';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -3713,7 +3728,7 @@ async function createExactPreparedZip(file,plan=null){
     const bytes=preparedPngMetadata(new Uint8Array(await blob.arrayBuffer()),{ArticleID:row.key,ArticleURL:row.url,Caption:caption,Title:row.title,DesignID:design_id});
     const sha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
     const image='cards/'+String(row.index).padStart(3,'0')+'_'+row.key+'.png';
-    entries.push([image,bytes]);items.push({no:row.index,article_id:row.key,author_id:row.urlname,url:row.url,display_name:row.creator,caption,title:row.title,design_id,image,sha256,size:'thin',width:860,height:h,tag:source.tag,...(plan?{selection:source.selection,publishAt:source.publishAt,profile_color:['#4E9BCA','#C06C92','#699D70','#AB83CE','#C28A42','#498F92','#A17C5D','#818AC5'][Math.floor(Math.random()*8)]}:{} )});
+    entries.push([image,bytes]);items.push({no:row.index,article_id:row.key,author_id:row.urlname,url:row.url,display_name:row.creator,caption,title:row.title,design_id,image,sha256,size:'thin',width:860,height:h,tag:source.tag,...(plan?{selection:source.selection,publishAt:source.publishAt,profile_color:contentApi.profileColorOrder().find(color=>color!==items.at(-1)?.profile_color)}:{} )});
    }catch(error){rejected.push({input_no:i+1,url:source.url,tag:source.tag,reason:String(error?.message||error)})}
    finally{avatar?.close?.();thumb?.close?.()}
   }
@@ -4005,7 +4020,7 @@ async function importPreparedArchive(file,anchor){
     throw new Error('前回の記録があります。手動で削除・保存済みなら「＋ 全削除」→「貼り付け記録だけ初期化」を押してください。');
    const existing=new Set(imageNodes(view).map(hit=>norm(hit.node.attrs?.link)));
    if(batch.rows.some(row=>existing.has(row.url)))throw new Error('同じ記事の画像が本文にあります');
-   const accepted=[],rejected=[];
+   const accepted=[],rejected=[],frameColors=contentApi.profileColorOrder();
    for(let offset=0;offset<batch.rows.length;offset+=4){
     if(stopRequested)throw new Error('手動停止');
     setStatus('貼付前の全件照合 '+offset+'/'+batch.rows.length);
@@ -4014,8 +4029,7 @@ async function importPreparedArchive(file,anchor){
      assertPreparedNote(row,note);
      const safety=articleSafetyCheck(row,note);if(!safety.ok)throw Error(safety.reason);
      if(requested==='name')return;
-     const colors=['#4E9BCA','#C06C92','#699D70','#AB83CE','#C28A42','#498F92','#A17C5D','#818AC5'];
-     row.profileColor=anchor.colorMode==='random'?colors[Math.floor(Math.random()*colors.length)]:undefined;
+     row.profileColor=anchor.colorMode==='random'&&['profile','summary'].includes(requested)?frameColors[0]:undefined;
      const profile=requested==='profile'?await creatorProfile(row.urlname):{};
      if(requested==='profile'&&profile?.presentationAccount!==row.urlname.toLowerCase())throw new Error(row.index+'番 プロフィールの作者を確認できません');
      const value=contentApi?.compose?.(row,note,profile,{size:requested==='medium'?'medium':'thin',content:requested==='medium'?'summary':requested});
@@ -4033,6 +4047,7 @@ async function importPreparedArchive(file,anchor){
      const row=batch.rows[offset+j],result=results[j];
      if(result.status==='rejected'){rejected.push(preparedRejection(row,result.reason));continue}
      if(accepted.at(-1)?.preparedDesignId===row.preparedDesignId){rejected.push(preparedRejection(row,'除外後にデザインが連続するため保留'));continue}
+     if(row.profileColor)row.profileColor=frameColors[accepted.length%frameColors.length];
      accepted.push({...row,preparedOriginalIndex:row.index,index:accepted.length+1});
     }
    }
@@ -4144,6 +4159,8 @@ async function repairTrackedRawFormulas(view){
   const row=byUrl.get(norm(url));
   if(!row?.presentation||row.finalMarker)continue;
   const prior=run.presentationLayouts?.[url]||{};
+  // Do not rewrite a valid existing colored introduction merely because the palette/format changed.
+  if(row.profileColor&&contentApi?.matchesAboveText?.(row,old,prior))continue;
   const layout=contentApi?.aboveLayout?.(row,prior.bodyWidthPx,prior.fontBasePx),next=layout?.text||'';
   if(!next||!next.startsWith('$$')||next===old)continue;
   const expected=Number(run.presentationPositions?.[url]);
@@ -7460,7 +7477,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.105';
+const VERSION='2.9.106';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
@@ -9416,6 +9433,8 @@ async function repairTrackedRawFormulas(view){
   const row=byUrl.get(norm(url));
   if(!row?.presentation||row.finalMarker)continue;
   const prior=run.presentationLayouts?.[url]||{};
+  // Do not rewrite a valid existing colored introduction merely because the palette/format changed.
+  if(row.profileColor&&contentApi?.matchesAboveText?.(row,old,prior))continue;
   const layout=contentApi?.aboveLayout?.(row,prior.bodyWidthPx,prior.fontBasePx),next=layout?.text||'';
   if(!next||!next.startsWith('$$')||next===old)continue;
   const expected=Number(run.presentationPositions?.[url]);
