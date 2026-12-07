@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.07.4",
+  "appVersion": "2026.12.07.5",
   "notificationVersion": "3.6.79",
   "dashboardVersion": "1.7.9",
   "releasedAt": "2026-12-07",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ss_yr専用：記事メーカーのnote運用テーマに重点6面を明示。",
+  "note": "ss_yr専用：実測を具体的な編集設計に変換し、全制作モードに完成稿の品質検閲を追加。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }
