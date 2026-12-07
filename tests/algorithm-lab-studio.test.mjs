@@ -97,8 +97,8 @@ test("independent archive keeps data private, bounded, and connected to article 
  const a=await read("supabase/functions/insight-algorithm-archive/index.ts"),s=await read("supabase/functions/insight-algorithm-research/index.ts"),p=await read("public/algorithm-research.html"),u=await read("src/algorithm-lab.tsx"),m=await read("src/member-insight-analysis-hub.tsx");
  assert.ok(a.includes("MAX_FILES=200,MAX_BYTES=262144"));
  assert.ok(a.includes("if(!await authorized(req))"));
- assert.ok(a.includes("CompressionStream"));assert.ok(a.includes("DecompressionStream"));
- assert.ok(a.includes("REDIRECT_KEYWORD"));assert.ok(a.includes("refTags"));assert.ok(a.includes('action==="auto"'));
+ assert.ok(p.includes("CompressionStream"));assert.ok(a.includes("DecompressionStream"));assert.doesNotMatch(a,/\.upload\(|\.update\(/);
+ assert.ok(a.includes("REDIRECT_KEYWORD"));assert.ok(a.includes('action==="observe"'));assert.ok(a.includes('action==="reobserve"'));assert.ok(a.includes('action==="collect"||action==="auto"'));
  assert.ok(a.includes('a.group==="reference"'));assert.ok(s.includes("compressedTopic(keyword)"));
  assert.ok(s.includes('a.group!=="peer"'));assert.ok(u.includes("ArchiveComparison token={token}"));
  assert.ok(m.includes("アルゴリズム研究"));assert.doesNotMatch(m,/\{ id:"researchArchive",title:/);assert.ok(p.includes("収集済み観測を取り込み・再解析"));assert.doesNotMatch(p,/action:"(?:auto|collect)"/);
