@@ -155,3 +155,5 @@ test("priority topic observations track latest cross-surface presence without se
  const server=await readFile(new URL("../supabase/functions/insight-algorithm-archive/index.ts",import.meta.url),"utf8");
  assert.ok(server.includes('if(action==="observe")'));assert.doesNotMatch(server,/\.upload\(|\.update\(/);
 });
+
+test("all four priority surfaces are selectable with exact keyword values",async()=>{for(const topic of ["有料note","アルゴリズム","noteアルゴリズム","収益化"])assert.ok(validGenre("note運用",topic));assert.equal(inferGenre("note収益化").sub,"収益化");assert.equal(inferGenre("noteアルゴリズム").sub,"noteアルゴリズム");const ui=await readFile(new URL("../src/algorithm-article-studio.tsx",import.meta.url),"utf8");assert.ok(ui.includes("note収益化（#収益化）"));assert.ok(ui.includes("key={g} value={g}"));});
