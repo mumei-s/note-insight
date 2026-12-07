@@ -100,6 +100,66 @@ async function scan(topic:string,kind:string){
  }
  return {version:1,at,topic:kind==="reference"?"研究対象A":topic,kind,surfaces,articles,stopped:stopped||null,requests,limits:"公開ページのみ。抽出順と公式人気順位を混同しない。PV・インプレッション・流入経路・非公開本文は未取得。第三者のURLは非公開アーカイブに限る。"};
 }
+
+/** Revalidate a fixed previously observed cohort; read only, no new archive objects. */
+async function reobserve(name:string){
+ const old=await readFile(name);
+ const topic=String(old.topic||""),kind=old.kind==="reference"?"reference":"topic";
+ if(kind==="topic"&&(!topic||topic.length>80||/[\p{Cc}/?#]/u.test(topic)))throw Error("TOPIC");
+ const at=iso(),started=Date.now();let stopped:string|null=null,requests=0;
+ const checks:any[]=[];
+ async function get(url:string,accept:string){
+  if(stopped||requests>=16||Date.now()-started>70000)throw Error(stopped||"REQUEST_LIMIT");
+  if(requests)await new Promise(r=>setTimeout(r,850));requests++;
+  const r=await fetch(url,{headers:{Accept:accept,"Accept-Language":"ja","Cache-Control":"no-cache, max-age=0",Pragma:"no-cache","User-Agent":"INSIGHT-Research/1.0"},redirect:"manual",signal:AbortSignal.timeout(7000)});
+  const received=Date.now(),d=r.headers.get("date"),ageHeader=r.headers.get("age"),age=ageHeader!==null&&/^\d+$/.test(ageHeader)?Number(ageHeader):null;
+  const dateMs=d?Date.parse(d):NaN,elapsed=Number.isFinite(dateMs)?Math.abs(received-dateMs)/1000:null;
+  const freshness=age!==null&&age>120||elapsed!==null&&elapsed>300?"stale":elapsed!==null&&elapsed<=300&&(age===null||age<=120)?"recent_http_response":"unverified";
+  const info={status:r.status,date:d,age,cache:r.headers.get("cf-cache-status")||r.headers.get("x-cache"),freshness,receivedAt:new Date(received).toISOString()};
+  checks.push(info);
+  if([403,429,503].includes(r.status))stopped="HTTP_"+r.status;
+  if(!r.ok)throw Error("HTTP_"+r.status);
+  if(freshness==="stale")throw Error("STALE_HTTP");
+  return {r,info};
+ }
+ const prior=old.surfaces.find((x:any)=>x.kind==="keyword"&&x.status==="ok"&&Array.isArray(x.urls));
+ let surface:any={kind:"keyword",status:"not_applicable",at,urls:[],referenceRank:null,scope:"public DOM order; active sort unverified",http:null};
+ if(kind==="topic"&&prior)try{
+  const {r,info}=await get(ROOT+"/tag/"+encodeURIComponent(topic),"text/html");
+  const html=await r.text();if(html.length>5_000_000)throw Error("PAGE_LIMIT");const $=load(html),main=$("main");if(main.length!==1)throw Error("MAIN_UNKNOWN");
+  const urls:string[]=[],seen=new Set<string>();
+  for(const a of main.find("a[aria-label][title][href]").toArray()){
+   const el=$(a),u=canonical(el.attr("href")||""),wrap=el.parent();
+   if(!u||seen.has(u)||!wrap.find("h3").length||!wrap.find('a[data-name="avatar"]').length)continue;
+   seen.add(u);urls.push(u);if(urls.length>=50)break;
+  }
+  if(!urls.length)throw Error("LIST_UNKNOWN");
+  const ref=old.articles.find((x:any)=>x.group==="reference")?.url;
+  surface={...surface,status:"ok",at:info.receivedAt,urls,referenceRank:ref&&urls.includes(ref)?urls.indexOf(ref)+1:null,http:info};
+ }catch(e){surface={...surface,status:(e as Error).message};}
+ const articles:any[]=[],pairs:any[]=[];
+ for(const a of old.articles.slice(0,10)){
+  if(stopped)break;
+  const url=canonical(a.url||"");if(!url||a.status!=="ok")continue;
+  const m:any={likes:null,comments:null,ratings:null,price:null,published:null,modified:null,tags:null,titleChars:null,bodyChars:null,headings:null,linkedNotes:null};
+  let info:any=null,error:string|null=null;
+  try{
+   const result=await get(ROOT+"/api/v3/notes/"+url.split("/").pop(),"application/json");info=result.info;const payload=await result.r.json(),d=payload?.data?.note??payload?.data;
+   if(d?.key!==url.split("/").pop())throw Error("METADATA_UNKNOWN");
+   m.likes=num(d.likeCount??d.like_count);m.comments=num(d.commentCount??d.comment_count);m.ratings=num(d.ratingCount??d.rating_count??d.highRatingCount??d.high_rating_count);m.price=num(d.price);
+   const title=d.name??d.title;if(typeof title==="string")m.titleChars=[...title].length;
+   for(const [k,v] of [["published",d.publishAt??d.publish_at],["modified",d.updatedAt??d.updated_at]])if(typeof v==="string"&&Number.isFinite(Date.parse(v)))m[k]=new Date(v).toISOString();
+   const raw=d.hashtag_notes??d.hashtagNotes??d.hashtags??d.hash_tags??d.tags;
+   if(Array.isArray(raw)){const tags=raw.map((x:any)=>typeof x==="string"?x:x?.name??x?.hashtag?.name??x?.hashtag?.hashtag??(typeof x?.hashtag==="string"?x.hashtag:undefined)??x?.tag?.name);if(tags.every((x:unknown)=>typeof x==="string"&&x.length<=150&&x.trim()))m.tags=[...new Set(tags.map((x:string)=>x.trim().replace(/^[#＃]/,"")))].slice(0,100);}
+  }catch(e){error=(e as Error).message;}
+  const ok=error===null&&m.likes!==null,observedAt=info?.receivedAt||iso(),rank0=prior?.urls.indexOf(url)??-1,rank1=surface.status==="ok"?surface.urls.indexOf(url):-1;
+  articles.push({url,group:a.group,observedAt,status:ok?"ok":"failed",metrics:m,http:info,errors:error?[error]:[]});
+  pairs.push({label:a.group==="reference"?"研究対象A":a.group==="own"?"自記事":"匿名比較 "+(pairs.length+1),group:a.group,previousAt:a.observedAt,currentAt:observedAt,previousRank:rank0>=0?rank0+1:null,currentRank:rank1>=0?rank1+1:null,surfaceAvailable:surface.status==="ok",previousLikes:num(a.metrics?.likes),currentLikes:m.likes,previousComments:num(a.metrics?.comments),currentComments:m.comments,ratings:m.ratings,price:m.price,http:info,error});
+ }
+ const archive={version:1,at,topic,kind,surfaces:kind==="topic"?[surface]:[],articles,stopped,requests,limits:"固定標本の再取得。HTTP応答の鮮度と実データ生成時刻は別。公開本文未再取得。抽出順の公式ソート条件未検証。未取得は欠損。"};
+ return {ok:true,archive,comparison:{topic,previousAt:old.at,currentAt:at,surfaceStatus:surface.status,surfaceHttp:surface.http,depth:surface.urls.length,pairs,checks,stopped}};
+}
+
 Deno.serve(async req=>{
  if(req.method==="OPTIONS")return new Response(null,{status:204,headers});
  if(req.method!=="POST")return out({ok:false,error:"METHOD"},405);
@@ -109,35 +169,8 @@ Deno.serve(async req=>{
   if(action==="status"){const f=await files(),ordered=[...f].sort((a:any,b:any)=>Number(b.name.split("_")[1])-Number(a.name.split("_")[1]));const latest=[];for(const x of ordered.slice(0,8)){try{latest.push({name:x.name,summary:summary(await readFile(x.name))});}catch{}}return out({ok:true,files:ordered.map((x:any)=>({name:x.name,bytes:x.metadata?.size??null,at:x.created_at})),latest,cap:MAX_FILES,byteCap:MAX_FILES*MAX_BYTES});}
   if(action==="summary"){const f=await readFile(String(b.name));return out({ok:true,summary:summary(f)});}
   if(action==="export"){const f=await readFile(String(b.name));return out({ok:true,archive:f});}
+  if(action==="reobserve")return out(await reobserve(String(b.name)));
   if(action==="collect"||action==="auto")return out({ok:false,error:"LOCAL_RESEARCH_ONLY"},409);
-  if(action!=="collect"&&action!=="auto")return out({ok:false,error:"ACTION"},400);
-  let topic=typeof b.topic==="string"?b.topic.normalize("NFKC").trim():"",kind=b.kind==="reference"?"reference":"topic";
-  if(action==="collect"&&kind!=="reference"&&(!topic||topic.length>80||/[\p{Cc}/?#]/u.test(topic)))return out({ok:false,error:"TOPIC"},400);
-  stage="list";const f=await files();if(f.length>=MAX_FILES)return out({ok:false,error:"ARCHIVE_CAP"},409);
-  // Shared lease prevents concurrent batches, regardless of whether the legacy collector is paused.
-  stage="lease";const now=iso(),lease=checked(await db.from("insight_algorithm_collect_control").update({lease_until:new Date(Date.now()+180000).toISOString()}).eq("id","ss_yr").lt("lease_until",now).select("id").maybeSingle());
-  if(!lease)return out({ok:false,error:"BUSY"},409);
-  try{
-   // Persist a cooldown for remote throttling independently of the permanently paused legacy collector.
-   const prior=[...f].sort((a:any,b:any)=>Date.parse(b.created_at||"")-Date.parse(a.created_at||""))[0];if(prior&&Date.now()-Date.parse(prior.created_at||"")<2*3600000){const p=await readFile(prior.name);if(p.stopped)return out({ok:false,error:"REMOTE_COOLDOWN"},429);}
-   if(action==="auto"){
-    const refHash=(await hash("研究対象A")).slice(0,16),ref=f.filter((x:any)=>x.name.startsWith(refHash+"_")).sort((a:any,b:any)=>b.name.localeCompare(a.name))[0];
-    if(!ref||Date.now()-Number(ref.name.split("_")[1])>86400000)kind="reference";
-    else{
-     const old=await readFile(ref.name),refTags=(old.articles.find((x:any)=>x.group==="reference")?.metrics?.tags||[]).filter((t:unknown)=>typeof t==="string"&&t.length<=80&&!/[\p{Cc}/?#]/u.test(t as string));
-     const registry=checked(await db.from("insight_algorithm_collect_surfaces").select("keyword").eq("kind","keyword").order("keyword").limit(150)).map((x:any)=>x.keyword);
-     const base=["AI活用","副業","エッセイ","創作","家計","旅行","社会","収益化"];
-     const keys=[...new Set<string>([...base,...refTags,...registry])];
-     const seen=new Map<string,number>();for(const x of f){const [h,t]=x.name.split("_");seen.set(h,Math.max(seen.get(h)||0,Number(t)||0));}
-     const queue=[];for(const k of keys)queue.push({key:k,last:seen.get((await hash(k)).slice(0,16))||0});queue.sort((x,y)=>x.last-y.last);topic=queue[0]?.key||"";if(!topic)return out({ok:false,error:"EMPTY_QUEUE"},409);
-    }
-   }
-   stage="scan";const batch=await scan(topic,kind),name=(await hash(batch.topic)).slice(0,16)+"_"+Date.now()+"_"+crypto.randomUUID().slice(0,8)+".json.gz";
-   stage="compress";const compressed=await new Response(new Blob([JSON.stringify(batch)]).stream().pipeThrough(new CompressionStream("gzip"))).blob();
-   if(compressed.size>MAX_BYTES)return out({ok:false,error:"ARCHIVE_SIZE"},409);
-   stage="upload";checked(await db.storage.from(BUCKET).upload(PREFIX+"/"+name,await compressed.arrayBuffer(),{contentType:"application/gzip",upsert:false}));
-   stage="verify";const verify=await readFile(name);if(verify.at!==batch.at)throw Error("VERIFY_FAILED");
-   return out({ok:true,name,bytes:compressed.size,summary:summary(verify)});
-  }finally{await db.from("insight_algorithm_collect_control").update({lease_until:iso()}).eq("id","ss_yr");}
+  return out({ok:false,error:"ACTION"},400);
  }catch(e){return out({ok:false,error:"COLLECTION_UNAVAILABLE",stage,code:/^BACKEND_[a-zA-Z0-9_-]+$/.test(String((e as Error).message))?(e as Error).message:"RUNTIME_ERROR"},502);}
 });
