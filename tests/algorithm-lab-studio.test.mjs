@@ -147,8 +147,8 @@ test("priority topic observations track latest cross-surface presence without se
  const {priorityStudy}=await import("../public/algorithm-research-local.mjs");
  const now="2026-12-07T04:00:00Z",id="a".repeat(32),id2="b".repeat(32);
  const r={id,author:id2,group:"peer",at:now,rank:1,likes:60,comments:16,price:590,age:0.7,tags:53,bodyChars:2287,explicitTag:false};
- const b=["有料note","アルゴリズム","noteアルゴリズム"].map(topic=>({topic,kind:"topic",at:now,depth:1,listingIds:[id],ownListed:0,httpFreshness:"recent_http_response",rows:[r]}));
- const p=priorityStudy(b);assert.equal(p.allThree,1);assert.equal(p.uniqueListed,1);assert.equal(p.multi[0].likes,60);
+ const b=["有料note","アルゴリズム","noteアルゴリズム","収益化"].map(topic=>({topic,kind:"topic",at:now,depth:1,listingIds:[id],ownListed:0,httpFreshness:"recent_http_response",rows:[r]}));
+ const p=priorityStudy(b);assert.equal(p.allPriority,1);assert.equal(p.uniqueListed,1);assert.equal(p.multi[0].likes,60);
  assert.equal(priorityStudy([{...b[0],httpFreshness:"stale"}]).details.length,0);
  const html=await readFile(new URL("../public/algorithm-research.html",import.meta.url),"utf8");
  assert.ok(html.includes('action:"observe",topic'));assert.ok(html.includes("metaHttp?.freshness"));
