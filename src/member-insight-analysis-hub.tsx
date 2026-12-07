@@ -98,9 +98,8 @@ export function MemberInsightAnalysisHub({revision=0,noteId="",algorithmToken=""
     { id: "dashboard", title: "ダッシュボード INSIGHTプロ", icon: "▥", copy: "公式値・成長・流入・収益", hint: "連携・更新は右の⚙", settings: "#dashboardTitle" },
     { id: "notifications", title: "本人通知分析", icon: "🔔", copy: "人物・交流・反応の履歴", hint: "連携・更新は右の⚙", settings: "#noticeTitle" },
     { id: "verdict", title: "総合判定", icon: "✦", copy: "伸び・記事評価・通知との照合", hint: "連携・更新は右の⚙", settings: "" },
-    ...(canLab ? [{ id: "algorithm", title: "ALGORITHM LAB", icon: "◎", copy: "自記事と他記事の比較グラフ", hint: "ss_yr専用", settings: "" },
-      { id:"researchArchive",title:"ALGORITHM RESEARCH",icon:"▤",copy:"独立研究ツール・全ジャンルデータ収集",hint:"ss_yr専用",settings:"" },
-      { id:"studio", title:"記事メーカー", icon:"✎", copy:"研究資料から執筆プロンプトを作成", hint:"ss_yr専用", settings:"" }] : []),
+    ...(canLab ? [{ id: "algorithm", title: "アルゴリズム研究", icon: "◎", copy: "他者の成功要因・自記事との比較", hint: "ss_yr専用", settings: "" },
+      { id:"studio", title:"記事メーカー", icon:"✎", copy:"他者研究を利用して記事を作る・直す", hint:"ss_yr専用", settings:"" }] : []),
   ];
   return <section ref={scene.ref} className="miah" data-panel={selectedPanel} data-motion={scene.motion ? "on" : "off"} aria-label="分析メニュー">
     <header className="miah-menu-heading"><span>分析を選ぶ</span></header>
