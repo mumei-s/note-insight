@@ -109,6 +109,7 @@ Deno.serve(async req=>{
   if(action==="status"){const f=await files(),ordered=[...f].sort((a:any,b:any)=>Number(b.name.split("_")[1])-Number(a.name.split("_")[1]));const latest=[];for(const x of ordered.slice(0,8)){try{latest.push({name:x.name,summary:summary(await readFile(x.name))});}catch{}}return out({ok:true,files:ordered.map((x:any)=>({name:x.name,bytes:x.metadata?.size??null,at:x.created_at})),latest,cap:MAX_FILES,byteCap:MAX_FILES*MAX_BYTES});}
   if(action==="summary"){const f=await readFile(String(b.name));return out({ok:true,summary:summary(f)});}
   if(action==="export"){const f=await readFile(String(b.name));return out({ok:true,archive:f});}
+  if(action==="collect"||action==="auto")return out({ok:false,error:"LOCAL_RESEARCH_ONLY"},409);
   if(action!=="collect"&&action!=="auto")return out({ok:false,error:"ACTION"},400);
   let topic=typeof b.topic==="string"?b.topic.normalize("NFKC").trim():"",kind=b.kind==="reference"?"reference":"topic";
   if(action==="collect"&&kind!=="reference"&&(!topic||topic.length>80||/[\p{Cc}/?#]/u.test(topic)))return out({ok:false,error:"TOPIC"},400);
