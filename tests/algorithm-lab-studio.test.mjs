@@ -101,7 +101,7 @@ test("independent archive keeps data private, bounded, and connected to article 
  assert.ok(a.includes("REDIRECT_KEYWORD"));assert.ok(a.includes("refTags"));assert.ok(a.includes('action==="auto"'));
  assert.ok(a.includes('a.group==="reference"'));assert.ok(s.includes("compressedTopic(keyword)"));
  assert.ok(s.includes('a.group!=="peer"'));assert.ok(u.includes("ArchiveComparison token={token}"));
- assert.ok(m.includes("researchArchive"));assert.ok(p.includes("収集済み観測を取り込み・再解析"));assert.doesNotMatch(p,/action:"(?:auto|collect)"/);
+ assert.ok(m.includes("アルゴリズム研究"));assert.doesNotMatch(m,/\{ id:"researchArchive",title:/);assert.ok(p.includes("収集済み観測を取り込み・再解析"));assert.doesNotMatch(p,/action:"(?:auto|collect)"/);
  assert.doesNotMatch(a+p,/hidehito_n/);assert.doesNotMatch(a+s,/api\.openai\.com/);
 });
 
@@ -131,4 +131,14 @@ test("local engine deduplicates matched pairs, preserves unknown values and auto
  assert.equal(mergeKnowledge([{id:"existing",body:"keep"}],entries).length,3);
  assert.equal(chooseKnowledge(entries,"AI活用","")[0].id,"local-cross-v1");
  assert.equal(chooseKnowledge(entries,"AI活用","")[1].id,"local-topic-v1-AI活用");
+});
+
+test("research-first generation requires evidence beyond the owner, and syncs newly imported knowledge",async()=>{
+ const read=p=>readFile(new URL("../"+p,import.meta.url),"utf8");
+ const ui=await read("src/algorithm-lab.tsx"),studio=await read("src/algorithm-article-studio.tsx"),local=await read("public/algorithm-research-local.mjs");
+ assert.ok(ui.includes("ensureExternalResearch(signal)"));assert.ok(ui.includes("!external&&!realPeer(p.report)&&!realPeer(p.archive)"));
+ assert.ok(studio.includes("const latest=readEntries(sourceSeed)"));
+ assert.ok(local.includes("export async function syncSavedResearch"));
+ assert.doesNotMatch(local,/action:"(?:collect|auto)"/);
+ assert.match(attachKnowledge("本人原稿",[]).text,/他者の実測・公式情報・ジャンル横断研究を先に評価/);
 });
