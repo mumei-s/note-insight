@@ -62,7 +62,7 @@ export function AlgorithmArticleStudio({library,initialArticle,prepare}:Props){
   }
   const inv=library.inventory;
   return <section className="alab alab-studio" aria-label="記事メーカー">
-    <header><h3>記事メーカー</h3><p>他者の横断研究・自記事の実測・テーマ別比較を使って執筆プロンプトを作ります。</p><a href={import.meta.env.BASE_URL+"algorithm-research.html"}>研究データを確認・更新する</a></header>
+    <header><h3>記事メーカー</h3><p>他者の横断研究・自記事の実測・テーマ別比較を使って執筆プロンプトを作ります。</p><a href="./algorithm-research.html">研究データを確認・更新する</a></header>
     <div className="alab-tabs" aria-label="記事の種類">{modes.map(([key,label])=><button key={key} disabled={busy} aria-pressed={mode===key} onClick={()=>{setMode(key);reset();}}>{label}</button>)}</div>
     {mode==="new"&&<div className="alab-form"><label>ジャンル<select disabled={busy} value={genre} onChange={e=>{setGenre(e.target.value);setSub(GENRES[e.target.value][0]);reset();}}>{Object.keys(GENRES).map(g=><option key={g}>{g}</option>)}</select></label>
       <label>テーマ<select disabled={busy} value={sub} onChange={e=>{setSub(e.target.value);reset();}}>{GENRES[genre].map(g=><option key={g}>{g}</option>)}</select></label></div>}
