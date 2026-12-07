@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.106
+// @version      2.9.107
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -930,7 +930,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.106';
+const VERSION='2.9.107';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -7477,7 +7477,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.106';
+const VERSION='2.9.107';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
@@ -7900,11 +7900,68 @@ async function collectArticleLikers(requested){
  }
  throw new Error('記事のスキ一覧の最終ページを確認できません');
 }
+// Scoped to the existing "スキのお釣り" article; do not reinterpret old run receipts.
+const HISTORY_UNLISTED_ARTICLE='n60c07768f8e0';
+function historyListedAccount(value){
+ const m=String(value||'').trim().match(/^(?:https:\/\/(?:www\.)?note\.com)?\/([a-z0-9_-]+)\/n\/n[a-f0-9]{12}\/?(?:[?#].*)?$/i);
+ return m?m[1].toLowerCase():'';
+}
+function historyCaptionIdentity(value){
+ return String(value||'').normalize('NFKC').replace(/[\u200B-\u200F\uFE0E\uFE0F\uFEFF]/gu,'').trim().replace(/さん$/u,'').replace(/\s+/gu,'');
+}
+function historyListedEvidence(){
+ const accounts=new Set(),captions=new Set();
+ const add=(urls,caption)=>{
+  const ids=urls.map(historyListedAccount).filter(Boolean);
+  ids.forEach(id=>accounts.add(id));
+  if(!ids.length){
+   const key=historyCaptionIdentity(caption);
+   if(key&&key.length<=180)captions.add(key);
+  }
+ };
+ return {accounts,captions,add};
+}
+function historyFilterUnlisted(people,evidence){
+ const kept=[],excluded=[];
+ for(const person of people){
+  const account=canonicalUrlname(person),caption=historyCaptionIdentity(person.creator);
+  const reason=evidence.accounts.has(account)?'掲載済みID':caption&&evidence.captions.has(caption)?'掲載済み・同名キャプション':'';
+  if(reason)excluded.push({urlname:account,creator:person.creator,reason});else kept.push(person);
+ }
+ return {kept,excluded};
+}
+async function historyExistingIntroductions(articleKey,view){
+ if(!view)throw Error('編集中の本文を確認できません');
+ const evidence=historyListedEvidence();
+ for(const {node} of imageNodes(view))evidence.add([node.attrs?.link,node.attrs?.href],node.textContent);
+ for(const {node} of embedNodes(view))evidence.add([node.attrs?.src,node.attrs?.url,node.attrs?.href],'');
+ if(editorArticleKey()!==articleKey){
+  const note=(await xhrJSON('https://note.com/api/v3/notes/'+encodeURIComponent(articleKey)))?.data;
+  if(note?.key!==articleKey||String(note?.user?.urlname||note?.author?.urlname||'').toLowerCase()!=='ss_yr'||typeof note.body!=='string'||!note.body.trim())
+   throw Error('元記事の掲載済み紹介を確認できません。重複防止のため停止しました');
+  const doc=new DOMParser().parseFromString(note.body,'text/html'),source=historyListedEvidence();
+  for(const figure of doc.querySelectorAll('figure')){
+   const urls=[figure.getAttribute('data-src'),figure.getAttribute('data-url'),figure.getAttribute('data-link'),...Array.from(figure.querySelectorAll('a[href]'),a=>a.getAttribute('href'))];
+   for(const img of figure.querySelectorAll('img'))urls.push(img.getAttribute('data-link'),img.getAttribute('data-href'),img.closest('a[href]')?.getAttribute('href'));
+   source.add(urls,figure.querySelector('figcaption')?.textContent);
+  }
+  for(const img of doc.querySelectorAll('img'))if(!img.closest('figure'))source.add([img.getAttribute('data-link'),img.getAttribute('data-href'),img.closest('a[href]')?.getAttribute('href')],'');
+  if(!source.accounts.size&&!source.captions.size)throw Error('元記事の画像リンク・キャプションを取得できません。重複防止のため停止しました');
+  for(const id of source.accounts)evidence.accounts.add(id);
+  for(const caption of source.captions)evidence.captions.add(caption);
+ }
+ if(!evidence.accounts.size&&!evidence.captions.size)throw Error('掲載済み画像のリンク・名前を確認できません。元の記事の編集画面を開いてください');
+ return evidence;
+}
 async function prepareArticleLikers(requested){
  const {mode,count,historyFilter}=requested;
  const previous=readPrep()?.articleLikes;
  if(requested.resumeArticleLikes&&previous?.people?.length&&sameHistoryFilter(previous.historyFilter,historyFilter))return;
  const draftKey=editorArticleKey(),selection={mode,count,historyFilter,choice:historyArticleChoice(requested.choice),at:Date.now(),people:null};
+ const unlisted=historyFilter?.articleKey===HISTORY_UNLISTED_ARTICLE;
+ const view=unlisted?findView():null,originalDoc=view?.state.doc;
+ const evidence=unlisted?await historyExistingIntroductions(historyFilter.articleKey,view):null;
+ if(unlisted&&evidence.accounts.has('fuku444'))throw Error('既存の実績の算数を確認しました。従来の履歴機能は末尾に同じ記事を追加するため、重複防止で停止しました');
  writePrep({articleLikes:selection});
  await flushPrepBackup();
  const people=await collectArticleLikers(requested);
@@ -7912,7 +7969,11 @@ async function prepareArticleLikers(requested){
  checkPause();
  if(editorArticleKey()!==draftKey)throw new Error('編集中の記事が変わりました。貼り付け先の記事で実行してください');
  if(!people.length)throw new Error('指定記事に、表示できるスキのクリエイターがいません');
- writePrep({articleLikes:{...selection,people}});
+ if(unlisted&&(!findView()||findView()!==view||!view.state.doc.eq(originalDoc)))throw Error('掲載済みの本文が変わりました。再度取得してください');
+ const result=evidence?historyFilterUnlisted(people,evidence):{kept:people,excluded:[]};
+ if(!result.kept.length)throw Error('未掲載クリエイター0人｜掲載済み除外 '+result.excluded.length+'人');
+ writePrep({articleLikes:{...selection,people:result.kept,...(unlisted?{existingExcluded:result.excluded,existingCompared:people.length}:{} )}});
+ if(unlisted)setStatus('スキ履歴 '+people.length+'人｜掲載済み除外 '+result.excluded.length+'人｜未掲載 '+result.kept.length+'人');
  await flushPrepBackup();
 }
 async function historyBridge(selection){
