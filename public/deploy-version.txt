@@ -1,4 +1,4 @@
-INSIGHT 2026.12.07.4 / notification 3.6.79 / dashboard 1.7.9 / DM 1.4.20
+INSIGHT 2026.12.07.5 / notification 3.6.79 / dashboard 1.7.9 / DM 1.4.20
 Keep INSIGHT on the current screen at launch or resume; refresh saved data without opening the official note dashboard.
 Restore native bell context after article history navigation; preserve each tab's source entry and bounded scroll restoration.
 Suppress proven duplicate native notices and rearm a collapsed filtered page only on a downward gesture or explicit continuation.
@@ -73,3 +73,5 @@ Reduce the time to process and confirm owner likes and magazine edits during gal
 2026-12-07: Fresh three-priority-topic observations without new server archive writes.
 
 2026-12-07: Expose six priority topics in article maker; note monetization maps to 収益化.
+
+2026-12-07: Generate editorial decisions from matched observations and enforce a complete article quality contract in the copied prompt.

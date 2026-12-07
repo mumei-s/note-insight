@@ -35,7 +35,7 @@ export function AlgorithmArticleStudio({library,initialArticle,prepare}:Props){
   const [result,setResult]=useState<Prepared|null>(null),[selected,setSelected]=useState<string[]>([]),[busy,setBusy]=useState(false),[status,setStatus]=useState("");
   const request=useRef<AbortController|null>(null),outputRef=useRef<HTMLTextAreaElement>(null);
   useEffect(()=>()=>{request.current?.abort();},[]);
-  const output=useMemo(()=>result?attachKnowledge(result.prompt,selected.flatMap(id=>entries.filter(e=>e.id===id))):null,[result,entries,selected]);
+  const output=useMemo(()=>result?attachKnowledge(result.prompt,selected.flatMap(id=>entries.filter(e=>e.id===id)),{mode,topic:result.keyword,report:result.report,archive:result.archive}):null,[result,entries,selected,mode]);
   const articleTitle=library.articles.find(a=>a.id===article)?.title||"";
   const ready=mode==="new"?!!sub:mode==="draft"?!!draft.trim():!!articleTitle;
   function reset(){setResult(null);setSelected([]);setStatus("");}
@@ -74,11 +74,11 @@ export function AlgorithmArticleStudio({library,initialArticle,prepare}:Props){
     <button className="alab-primary" disabled={busy||!ready} onClick={()=>void make()}>{busy?"同じテーマの記事を照合中…":"記事用プロンプトを作る"}</button>
     {busy&&<p role="status">他者の研究結果を取り込み、選択テーマと照合しています。</p>}
     {output&&result&&<div className="alab-section alab-result">
-      <h4>プロンプトができました</h4>
+      <h4>研究に基づく記事制作指示ができました</h4>
       <p>テーマ「{result.keyword}」／ 他者横断研究 {output.used.some(e=>e.id==="local-cross-v1")?"適用済み":"同テーマ比較を参照"} ／ 研究資料{output.used.length}項目 ／ {result.report?"同テーマの上位側 "+result.report.top.n+"件・比較側 "+result.report.control.n+"件":"同テーマの比較は未取得"}</p>
       <div className="alab-tabs"><button className="alab-primary" onClick={()=>void copy()}>最終プロンプトをコピー</button><a href="https://chatgpt.com/" target="_blank" rel="noreferrer">ChatGPTを開く</a></div>
       <details className="alab-drawer"><summary>今回の根拠を見る</summary><div className="alab-section">
-        <small>原稿の範囲　{result.sourceScope}</small>
+        <small>原稿の範囲　{result.sourceScope}</small><details><summary>実測から生成した編集設計・検閲基準</summary><p className="alab-pre">{output.plan}</p><small>ChatGPTで完成稿を作る際の指示です。生成された記事そのものの検閲はChatGPTで実施します。</small></details>
         <SampleView data={result.report} label={result.origin}/>
         <SampleView data={result.archive} label="同テーマの保存観測"/>
         {!result.archive&&<small>{result.archiveAvailable?"収集台帳に同テーマの成功記録はありません。":"収集台帳を確認できませんでした。"}</small>}
