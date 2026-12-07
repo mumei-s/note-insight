@@ -5,6 +5,7 @@ import { fetchInsightResource } from "./insight-view-lifecycle";
 import { diagnose, publicReport, type Snapshot } from "./algorithm-lab-diagnosis";
 import { AlgorithmArticleStudio, type StudioLibrary, type Prepared } from "./algorithm-article-studio";
 import { campaignWritingContext } from "./algorithm-lab-campaign";
+import { DashboardResearch } from "./algorithm-lab-dashboard";
 import { ArchiveComparison } from "./algorithm-lab-archive";
 import { AlgorithmLabChart } from "./algorithm-lab-chart";
 import { LAB_STORAGE } from "./algorithm-lab-model";
@@ -66,7 +67,7 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
    }
   }
   const recent=local.find(r=>r.snapshot.campaign);
-  if(recent&&(!p.campaignAt||Date.parse(recent.at)>Date.parse(p.campaignAt))&&/タイミー|コンテスト|共同マガジン|スキのお釣り/.test([p.keyword,body.memo,body.draft].join(" "))){
+  if(recent&&(!p.campaignAt||Date.parse(recent.at)>Date.parse(p.campaignAt))&&/タイミー|コンテスト|スキのお釣り/.test([p.keyword,body.memo,body.draft].join(" "))){
    const s=recent.snapshot;
    p.prompt+="\n【企画に関する参考グラフ・観測 "+recent.at+"】\n"+JSON.stringify(campaignWritingContext(s.own,s.benchmark,s.surfaces,s.campaign));
   }
@@ -135,13 +136,13 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
    <button disabled={!report} onClick={()=>download("algorithm-research-anonymous.json",JSON.stringify(report,null,2),"application/json")}>匿名化した研究・改善データを出力</button>
   </div>}
   {tab==="research"&&<div className="alab-section">
-   <ArchiveComparison token={token}/><AlgorithmLabChart runs={runs}/><h4>匿名比較・継続観測</h4><p>研究対象Aの掲載範囲：{fmt(refFound)} / {snap?.surfaces.filter(x=>x.ok).length||0}取得面</p>
+   <DashboardResearch token={token}/><ArchiveComparison token={token}/><AlgorithmLabChart runs={runs}/><h4>匿名比較・継続観測</h4><p>研究対象Aの掲載範囲：{fmt(refFound)} / {snap?.surfaces.filter(x=>x.ok).length||0}取得面</p>
    <p>上位抽出群 {snap?.benchmark.filter(x=>x.group==="top").length||0}件 ／ 下位抽出群 {snap?.benchmark.filter(x=>x.group==="control").length||0}件</p>
    <p>比較対象の個人名・記事URL・タイトルは表示・出力しません。</p>
    {snap?.surfaces.map(x=><div key={x.keyword} className="alab-record"><b>{x.keyword}</b><span>{x.ok?x.depth+"件抽出":"取得失敗（未掲載とは区別）"}</span></div>)}
    <h4>研究対象Aの特徴（非公開の研究画面のみ）</h4>{result?.referenceMetrics.length?<div className="alab-table-scroll"><table><thead><tr><th>指標</th><th>研究対象A</th><th>選択した自記事</th></tr></thead><tbody>{result.referenceMetrics.map(m=><tr key={m.key}><th>{m.label}</th><td>{fmt(m.value)}</td><td>{fmt(result.metrics.find(x=>x.key===m.key)?.own)}</td></tr>)}</tbody></table></div>:<p>比較対象の特徴は未取得です。</p>}
    <h4>研究対象Aの履歴（取得面が異なる場合は単純比較しない）</h4>{refHistory.map(x=><p key={x.at}>{date(x.at)}　{fmt(x.found)} / {x.covered}</p>)}
-   <small>既存のサーバー履歴と端末内の直近観測を表示。容量対策のため新しい観測は端末へ最大8回保存し、大量定期収集は停止しています。</small>
+   <small>既存のサーバー履歴と端末内の直近観測を表示。容量対策のため新しい観測は端末へ最大8回保存し、圧縮研究の定期収集は独立した研究ツールで実行しています。</small>
    {legacyCount()>0&&<small>旧版の端末内観測 {legacyCount()}件は削除せず保管しています。新しい診断とは集計条件が異なるため混ぜません。</small>}
   </div>}
   <p className="alab-notice">自記事の公開反応・公開範囲の構造を比較します。非公開の購入・PV・高評価等は取得できた場合のみ表示。noteへの投稿やタグ変更は行いません。</p>
