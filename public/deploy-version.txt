@@ -65,3 +65,5 @@ Reduce the time to process and confirm owner likes and magazine edits during gal
 2026-12-06: Dedicated owner article studio with private research sources and per-topic evidence.
 
 2026-12-06: Independent owner-only compressed research archive, anonymous comparisons, selected-topic evidence handoff. Existing research history preserved.
+
+2026-12-07: Read confirmed owner dashboard data directly for algorithm research, compare impressions and PV separately and pass selected article measurements into prompts.
