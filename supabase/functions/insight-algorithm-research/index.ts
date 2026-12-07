@@ -320,8 +320,8 @@ async function studio(b:any){
    const selected=mode==="published"?d.rows.find(x=>x.id===b.articleId):null;
    const relatedIds=new Set(related.map(x=>canonical(x.url).split("/").pop()));
    const matched=d.rows.filter(x=>relatedIds.has(x.id)&&x.id!==b.articleId);
-   const top=d.rows.slice(0,5).map(({id,title,...metrics})=>({id,title,...metrics}));
-   extra.push("【本人公式ダッシュボード・期間別の実測】",JSON.stringify({at:d.at,start:d.start,end:d.end,articleCount:d.articleCount,totals:d.totals,selected:selected||null,related:matched,overallTop:top,traffic:d.traffic,limits:d.limits}),"選択記事の表示不足・PV/表示・スキの違いを切り分ける。全体上位は他テーマの参考事例であり、同テーマの因果根拠にしない。共同マガジンは本研究の要因に含めない。");
+   // Other-topic owner successes must not become a blueprint for a new article.
+   extra.push("【本人公式ダッシュボード・期間別の実測】",JSON.stringify({at:d.at,start:d.start,end:d.end,articleCount:d.articleCount,totals:d.totals,selected:selected||null,related:matched,traffic:mode==="published"?d.traffic:[],limits:d.limits}),"選択記事の表示不足・PV/表示・スキの違いを切り分ける。本人の実績は適用・比較対象であり、他者の成功法則の根拠にしない。共同マガジンは本研究の要因に含めない。");
   }else extra.push("本人公式ダッシュボード：利用可能な確定観測なし");
  }catch{extra.push("本人公式ダッシュボード：取得未完了");}
  const prompt=[primary,...extra].join("\n\n");
