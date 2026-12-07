@@ -147,7 +147,7 @@ test("priority topic observations track latest cross-surface presence without se
  const {priorityStudy}=await import("../public/algorithm-research-local.mjs");
  const now="2026-12-07T04:00:00Z",id="a".repeat(32),id2="b".repeat(32);
  const r={id,author:id2,group:"peer",at:now,rank:1,likes:60,comments:16,price:590,age:0.7,tags:53,bodyChars:2287,explicitTag:false};
- const b=["有料note","アルゴリズム","noteアルゴリズム","収益化"].map(topic=>({topic,kind:"topic",at:now,depth:1,listingIds:[id],ownListed:0,httpFreshness:"recent_http_response",rows:[r]}));
+ const b=["有料note","アルゴリズム","noteアルゴリズム","収益化","note有料記事","有料記事"].map(topic=>({topic,kind:"topic",at:now,depth:1,listingIds:[id],ownListed:0,httpFreshness:"recent_http_response",rows:[r]}));
  const p=priorityStudy(b);assert.equal(p.allPriority,1);assert.equal(p.uniqueListed,1);assert.equal(p.multi[0].likes,60);
  assert.equal(priorityStudy([{...b[0],httpFreshness:"stale"}]).details.length,0);
  const html=await readFile(new URL("../public/algorithm-research.html",import.meta.url),"utf8");
@@ -156,4 +156,6 @@ test("priority topic observations track latest cross-surface presence without se
  assert.ok(server.includes('if(action==="observe")'));assert.doesNotMatch(server,/\.upload\(|\.update\(/);
 });
 
-test("all four priority surfaces are selectable with exact keyword values",async()=>{for(const topic of ["有料note","アルゴリズム","noteアルゴリズム","収益化","note有料記事"])assert.ok(validGenre("note運用",topic));assert.equal(inferGenre("note収益化").sub,"収益化");assert.equal(inferGenre("noteアルゴリズム").sub,"noteアルゴリズム");assert.equal(inferGenre("note有料記事の書き方").sub,"note有料記事");const ui=await readFile(new URL("../src/algorithm-article-studio.tsx",import.meta.url),"utf8");assert.ok(ui.includes("note収益化（#収益化）"));assert.ok(ui.includes("key={g} value={g}"));});
+test("all six priority surfaces are selectable with exact keyword values",async()=>{for(const topic of ["有料note","アルゴリズム","noteアルゴリズム","収益化","note有料記事","有料記事"])assert.ok(validGenre("note運用",topic));assert.equal(inferGenre("note収益化").sub,"収益化");assert.equal(inferGenre("noteアルゴリズム").sub,"noteアルゴリズム");assert.equal(inferGenre("note有料記事の書き方").sub,"note有料記事");const ui=await readFile(new URL("../src/algorithm-article-studio.tsx",import.meta.url),"utf8");assert.ok(ui.includes("note収益化（#収益化）"));assert.ok(ui.includes("key={g} value={g}"));});
+
+test("all six research topics are distinct and selectable",async()=>{const {PRIORITY_TOPICS}=await import("../public/algorithm-research-local.mjs");assert.equal(PRIORITY_TOPICS.length,6);assert.equal(new Set(PRIORITY_TOPICS).size,6);for(const t of PRIORITY_TOPICS)assert.ok(validGenre("note運用",t));});
