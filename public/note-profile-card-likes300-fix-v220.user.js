@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.104
+// @version      2.9.105
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -915,7 +915,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.104';
+const VERSION='2.9.105';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -3442,11 +3442,52 @@ function drawThinDecor(ctx,t){
 }
 // Prepared archives contain a manifest and the original PNG bytes. Only the
 // small row plan is checkpointed. Re-selecting the archive restores the Files.
+// External medium archives: verify the real public source, not equality with our extractive summary.
+function preparedExternalMedium(manifest){
+ return manifest?.schema==='note-medium-summary-v1'&&manifest?.mode==='medium_summary';
+}
+function preparedExternalSummaryReview(summary,body){
+ if(typeof summary!=='string'||!summary.trim()||Array.from(summary).length>220||/[\u0000-\u001f\u007f]/u.test(summary))return '要約の形式・文字数不正';
+ if(typeof body!=='string'||!body.trim())return '無料公開本文を確認できない';
+ const norm=v=>String(v).normalize('NFKC').toLowerCase();
+ const compact=v=>norm(v).replace(/[^\p{L}\p{N}]/gu,'');
+ const src=compact(body),candidate=compact(summary);
+ if(candidate.length<12)return '要約が短すぎる';
+ const numbers=norm(summary).match(/\d+(?:[.,]\d+)?/g)||[];
+ const sourceNumbers=new Set(norm(body).match(/\d+(?:[.,]\d+)?/g)||[]);
+ if(numbers.some(n=>!sourceNumbers.has(n)))return '要約内の数値を公開本文で確認できない';
+ if(src.includes(candidate))return '';
+ // Conservative lexical evidence screen; this is not a semantic entailment model.
+ const significant=v=>Array.from(new Set(norm(v).match(/[\p{Script=Han}]{2,}|[\p{Script=Katakana}ー]{3,}|[a-z0-9]{3,}/gu)||[]));
+ const matched=significant(summary).filter(t=>src.includes(t));
+ const chars=Array.from(candidate);
+ const grams=new Set(chars.slice(0,-2).map((_,i)=>chars.slice(i,i+3).join('')));
+ const coverage=[...grams].filter(g=>src.includes(g)).length/Math.max(1,grams.size);
+ if(matched.length<2||coverage<0.24)return '要約と公開本文の関連根拠が不足（要確認）';
+ for(const sentence of norm(summary).split(/[。！？!?]+/u).filter(v=>compact(v).length>=12)){
+  const terms=significant(sentence);
+  const local=Array.from(compact(sentence));
+  const tri=new Set(local.slice(0,-2).map((_,i)=>local.slice(i,i+3).join('')));
+  const rate=[...tri].filter(g=>src.includes(g)).length/Math.max(1,tri.size);
+  if(!terms.some(t=>src.includes(t))||rate<0.18)return '要約の一部の関連根拠が不足（要確認）';
+ }
+ return '';
+}
+function validatePreparedExternalSummary(row,note){
+ const free=contentApi?.freeBody?.(note);
+ if(free?.kind!=='note-free'||!free.text)throw Error('中薄：無料公開本文を確認できない');
+ const blocked=specialBlockedReason(row.preparedSummary);
+ if(blocked)throw Error('中薄要約の一般NG：'+blocked);
+ const reason=preparedExternalSummaryReview(row.preparedSummary,free.text);
+ if(reason)throw Error('中薄：'+reason);
+}
 function preparedArchiveShape(item,manifest,index,previousDesign){
  const key=item.article_id;
  const image=item.image;
  const design=typeof item.design_id==='string'?item.design_id.trim().toLowerCase():'';
- const size=item.size??manifest.size??'thin';
+ const external=preparedExternalMedium(manifest);
+ const size=item.size??manifest.size??(external?'medium':'thin');
+ if(external&&size!=='medium')throw Error('外部中薄ZIPの画像形式');
  const legacy='cards/'+String(index+1).padStart(3,'0')+'_'+key+'.png';
  if(item.no!==index+1||![`cards/${key}.png`,legacy].includes(image))throw Error('番号・ファイル名');
  if(!design||design===previousDesign)throw Error('デザインID未設定・連続重複');
@@ -3458,7 +3499,8 @@ function preparedArchiveShape(item,manifest,index,previousDesign){
 }
 function preparedArchiveDimensions(item,manifest,size,w,h){
  const declaredWidth=item.width??manifest.width,declaredHeight=item.height??manifest.height;
- return w===860&&Number.isInteger(h)&&h>=(size==='medium'?360:220)&&h<=1200&&
+ const external=preparedExternalMedium(manifest);
+ return (external&&size==='medium'?[860,1440].includes(w):w===860)&&Number.isInteger(h)&&h>=(size==='medium'?360:220)&&h<=1200&&
  (declaredWidth==null||declaredWidth===w)&&(declaredHeight==null||declaredHeight===h);
 }
 function parseExactZipUrls(text){
@@ -3724,6 +3766,7 @@ async function readPreparedArchive(file){
  const manifestBytes=await unpack('manifest.json'),manifest=JSON.parse(utf8.decode(manifestBytes));
  const digest=async data=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),v=>v.toString(16).padStart(2,'0')).join('');
  const items=manifest.items,files=new Map(),rows=[],authors=new Set(),keys=new Set(),hashes=new Set();
+ const externalMedium=preparedExternalMedium(manifest);
  let previousDesign='';
  if(!Array.isArray(items)||!items.length||items.length!==manifest.count||items.length!==[...entries.keys()].filter(n=>n.startsWith('cards/')&&n.endsWith('.png')).length)invalid('件数不一致');
  for(const [index,item] of items.entries()){
@@ -3752,14 +3795,22 @@ async function readPreparedArchive(file){
    }
    at=end+4;
   }
-  check(metadata.get('ArticleID')===key&&metadata.get('ArticleURL')===url&&metadata.get('Caption')===caption&&metadata.get('Title')===title,'画像内の記事ID・リンク・名前・タイトル');
+  if(externalMedium){
+   check(metadata.get('Source')===url&&metadata.get('Title')===title&&metadata.get('Description')===item.summary,'外部中薄画像内の記事URL・タイトル・要約');
+   if(metadata.has('ArticleID'))check(metadata.get('ArticleID')===key,'画像内記事ID');
+   if(metadata.has('ArticleURL'))check(metadata.get('ArticleURL')===url,'画像内記事URL');
+   if(metadata.has('Caption'))check(metadata.get('Caption')===caption,'画像内名前');
+   if(metadata.has('Summary'))check(metadata.get('Summary')===item.summary,'画像内要約');
+  }else{
+   check(metadata.get('ArticleID')===key&&metadata.get('ArticleURL')===url&&metadata.get('Caption')===caption&&metadata.get('Title')===title,'画像内の記事ID・リンク・名前・タイトル');
+   if(shape.size==='medium')check(metadata.get('Summary')===item.summary,'画像内要約');
+  }
   if(metadata.has('DesignID'))check(metadata.get('DesignID').trim().toLowerCase()===shape.design,'画像内デザインID');
-  if(shape.size==='medium')check(metadata.get('Summary')===item.summary,'画像内要約');
-  const row={index:index+1,key,urlname:author,url,title,creator,preparedCaption:caption,preparedSha256:sha256,preparedDesignId:shape.design,preparedSummary:shape.size==='medium'?item.summary:undefined,profileColor:manifest.requiredContent==='profile'&&/^#[0-9a-f]{6}$/i.test(item.profile_color||'')?item.profile_color:undefined,presentation:{size:shape.size,content:'name'}};
+  const row={index:index+1,key,urlname:author,url,title,creator,preparedCaption:caption,preparedSha256:sha256,preparedDesignId:shape.design,...(externalMedium?{preparedExternalMedium:true}:{}),preparedSummary:shape.size==='medium'?item.summary:undefined,profileColor:manifest.requiredContent==='profile'&&/^#[0-9a-f]{6}$/i.test(item.profile_color||'')?item.profile_color:undefined,presentation:{size:shape.size,content:'name'}};
   assertCreatorAllowed(row);
   rows.push(row);files.set(sha256,new File([png],image.slice(6),{type:'image/png'}));
  }
- return{rows,files,id:await digest(manifestBytes),requiredContent:manifest.requiredContent==='profile'?'profile':null};
+ return{rows,files,id:await digest(manifestBytes),requiredContent:externalMedium?'medium':manifest.requiredContent==='profile'?'profile':null};
 }
 function preparedRejection(row,error){
  return {index:row.preparedOriginalIndex??row.index,url:row.url,sha256:row.preparedSha256,creator:row.creator,reason:String(error?.message||error)};
@@ -3771,7 +3822,7 @@ function preparedResumeMatches(run,batch){
  const seen=new Set();let last=-1;
  for(const row of rows){
   const match=byUrl.get(row.url),src=match?.row;
-  if(!src||seen.has(row.url)||match.i<=last||row.preparedSha256!==src.preparedSha256||row.preparedDesignId!==src.preparedDesignId||row.preparedCaption!==src.preparedCaption||row.presentation?.size!==src.presentation.size)return false;
+  if(!src||seen.has(row.url)||match.i<=last||row.preparedSha256!==src.preparedSha256||row.preparedDesignId!==src.preparedDesignId||row.preparedCaption!==src.preparedCaption||row.presentation?.size!==src.presentation.size||Boolean(row.preparedExternalMedium)!==Boolean(src.preparedExternalMedium)||(src.preparedExternalMedium&&row.preparedSummary!==src.preparedSummary))return false;
   seen.add(row.url);last=match.i;
  }
  for(const row of excluded){
@@ -3971,7 +4022,8 @@ async function importPreparedArchive(file,anchor){
      if(value?.status!=='available'||!value.text||value.source?.account!==row.urlname.toLowerCase()||(['summary','medium'].includes(requested)&&(value.source?.key!==row.key||value.source?.kind!=='note-free')))throw new Error(row.index+'番 紹介文の取得元を確認できません');
      if(requested==='medium'){
       // A prepared image cannot be inspected semantically by the editor. Require the manifest text to match the tool's verified summary.
-      if(row.preparedSummary!==value.text)throw new Error(row.index+'番 中薄の要約が取得本文からの要約と一致しません');
+      if(row.preparedExternalMedium)validatePreparedExternalSummary(row,note);
+      else if(row.preparedSummary!==value.text)throw new Error(row.index+'番 中薄の要約が取得本文からの要約と一致しません');
      }
      if(requested==='profile')row.profileText=profile.profileText;
      row.presentation=value;
@@ -4030,8 +4082,11 @@ async function makeFile(row){
    const mode=row.presentation.content,profile=mode==='profile'?await creatorProfile(row.urlname):{};
    if(mode==='profile'&&profile?.presentationAccount!==row.urlname.toLowerCase())throw new Error(row.index+'番 プロフィールの作者が一致しません');
    const actual=contentApi?.compose?.(row,note,profile,{size:row.presentation.size,content:mode});
-   if(actual?.status!=='available'||actual.text!==row.presentation.text||actual.source?.account!==row.urlname.toLowerCase()||(mode==='summary'&&(actual.source?.key!==row.key||actual.source?.kind!=='note-free')))throw Object.assign(new Error(row.index+'番 紹介文が変化しました。元のZIPを確認してください'),{code:'PREPARED_ROW_MISMATCH'});
-   if(row.presentation.size==='medium'&&actual.text!==row.preparedSummary)throw new Error(row.index+'番 中薄要約が一致しません');
+   if(actual?.status!=='available'||(!row.preparedExternalMedium&&actual.text!==row.presentation.text)||actual.source?.account!==row.urlname.toLowerCase()||(mode==='summary'&&(actual.source?.key!==row.key||actual.source?.kind!=='note-free')))throw Object.assign(new Error(row.index+'番 紹介文が変化しました。元のZIPを確認してください'),{code:'PREPARED_ROW_MISMATCH'});
+   if(row.presentation.size==='medium'){
+    if(row.preparedExternalMedium){try{validatePreparedExternalSummary(row,note)}catch(error){throw Object.assign(error,{code:'PREPARED_ROW_MISMATCH'})}}
+    else if(actual.text!==row.preparedSummary)throw new Error(row.index+'番 中薄要約が一致しません');
+   }
   }
   const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer())),v=>v.toString(16).padStart(2,'0')).join('');
   if(hash!==row.preparedSha256)throw new Error(row.index+'番 貼付直前のSHA-256不一致');
@@ -7405,7 +7460,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.104';
+const VERSION='2.9.105';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
