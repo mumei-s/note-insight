@@ -66,7 +66,7 @@ export function chooseKnowledge(entries: Entry[], topic: string, source: string)
     const titleHit = focus.length >= 2 && norm(entry.title).includes(focus);
     const editing = ["F02","N01","N02","N03","N04","N05"].includes(entry.id);
     const legacy = canonical && /^(method-|seed-)/.test(entry.id);
-    return {entry,index,score:entry.id==="local-cross-v1" ? 1200 : entry.id==="local-topic-v1-"+topic.normalize("NFKC").trim() ? 1100 : entry.always ? 1000 : legacy ? 0 : relevance + Math.min(6,bodyHits*2) + (titleHit ? 10 : 0) + (editing ? 1 : 0)};
+    return {entry,index,score:entry.id==="local-priority-v1" && /有料|アルゴリズム|収益化|note運用/i.test(topic) ? 1250 : entry.id==="local-cross-v1" ? 1200 : entry.id==="local-topic-v1-"+topic.normalize("NFKC").trim() ? 1100 : entry.always ? 1000 : legacy ? 0 : relevance + Math.min(6,bodyHits*2) + (titleHit ? 10 : 0) + (editing ? 1 : 0)};
   }).filter(x => x.score > 0).sort((a,b) => b.score-a.score || a.index-b.index).slice(0,12).map(x => x.entry);
 }
 
