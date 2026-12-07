@@ -104,3 +104,13 @@ test("independent archive keeps data private, bounded, and connected to article 
  assert.ok(m.includes("researchArchive"));assert.ok(p.includes("次のテーマを自動調査"));
  assert.doesNotMatch(a+p,/hidehito_n/);assert.doesNotMatch(a+s,/api\.openai\.com/);
 });
+
+test("official dashboard research reads only confirmed owner snapshots and normalizes URL article keys",async()=>{
+ const read=p=>readFile(new URL("../"+p,import.meta.url),"utf8");
+ const server=await read("supabase/functions/insight-algorithm-research/index.ts"),ui=await read("src/algorithm-lab.tsx"),graph=await read("src/algorithm-lab-dashboard.tsx");
+ const helper=server.slice(server.indexOf("async function dashboardEvidence"),server.indexOf("async function collect():"));
+ assert.ok(helper.includes('.eq("member_id","owner")'));assert.ok(helper.includes('.eq("confirmed",true)'));assert.ok(helper.includes('s.raw_data?.noteId!=="ss_yr"'));
+ assert.ok(helper.includes('ids.flatMap(id=>[id,ROOT+"/ss_yr/n/"+id])'));assert.ok(helper.includes("v>0"));assert.ok(helper.includes("flag===false?null"));
+ assert.ok(server.includes("本人公式ダッシュボード・期間別の実測"));assert.ok(server.includes('if(b.action==="dashboard-evidence")'));assert.ok(ui.includes("DashboardResearch token={token}"));assert.ok(graph.includes('action:"dashboard-evidence"'));
+ assert.doesNotMatch(helper,/\.insert\(|\.upsert\(|\.update\(|\.delete\(/);
+});
