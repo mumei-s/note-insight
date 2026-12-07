@@ -129,8 +129,8 @@ test("local engine deduplicates matched pairs, preserves unknown values and auto
  const entries=makeEntries(report);assert.equal(entries.length,2);assert.equal(entries[0].always,true);
  assert.doesNotMatch(JSON.stringify(entries),/example1|https:\/\/note\.com/);
  assert.equal(mergeKnowledge([{id:"existing",body:"keep"}],entries).length,3);
- assert.equal(chooseKnowledge(entries,"AI活用","")[0].id,"local-cross-v1");
- assert.equal(chooseKnowledge(entries,"AI活用","")[1].id,"local-topic-v1-AI活用");
+ assert.equal(chooseKnowledge(entries,"AI活用","")[0].id,"local-topic-v1-AI活用");
+ assert.equal(chooseKnowledge(entries,"AI活用","")[1].id,"local-cross-v1");
 });
 
 test("research-first generation requires evidence beyond the owner, and syncs newly imported knowledge",async()=>{
@@ -159,3 +159,20 @@ test("priority topic observations track latest cross-surface presence without se
 test("all six priority surfaces are selectable with exact keyword values",async()=>{for(const topic of ["有料note","アルゴリズム","noteアルゴリズム","収益化","note有料記事","有料記事"])assert.ok(validGenre("note運用",topic));assert.equal(inferGenre("note収益化").sub,"収益化");assert.equal(inferGenre("noteアルゴリズム").sub,"noteアルゴリズム");assert.equal(inferGenre("note有料記事の書き方").sub,"note有料記事");const ui=await readFile(new URL("../src/algorithm-article-studio.tsx",import.meta.url),"utf8");assert.ok(ui.includes("note収益化（#収益化）"));assert.ok(ui.includes("key={g} value={g}"));});
 
 test("all six research topics are distinct and selectable",async()=>{const {PRIORITY_TOPICS}=await import("../public/algorithm-research-local.mjs");assert.equal(PRIORITY_TOPICS.length,6);assert.equal(new Set(PRIORITY_TOPICS).size,6);for(const t of PRIORITY_TOPICS)assert.ok(validGenre("note運用",t));});
+
+test("editorial contract turns actual comparison into a topic-specific writing and revision plan",()=>{
+ const sample={titleChars:20,bodyChars:1511,headings:3,introChars:50,likes:508,comments:22,ratings:null,price:100,tags:["有料note"]};
+ const report=evidenceSummary({keyword:"収益化",at:"2026-12-07T00:00:00Z",depth:48,top:Array(3).fill(sample),control:Array(3).fill({...sample,bodyChars:761,likes:177,comments:18,tags:["収益化"]})});
+ const e={id:"local-topic-v1-収益化",title:"収益化：比較",body:"観測のみ",tags:"収益化",level:"実測",source:"test"};
+ const p=attachKnowledge("元の指示",[e],{mode:"new",topic:"収益化",report});
+ assert.match(p.plan,/公開本文字数 1511（3件）対761（3件）/);
+ assert.match(p.plan,/公開スキ 508（3件）対177（3件）/);
+ assert.match(p.plan,/一般的な料理・生活の架空例を主役にしない/);
+ assert.match(p.text,/独立した記事タイトル必須/);assert.match(p.text,/不合格の項目があれば回答前に原稿を修正/);
+ assert.doesNotMatch(p.plan,/高評価 0/);
+ const other=attachKnowledge("本人原稿",[e],{mode:"draft",topic:"AIイラスト",report});
+ assert.doesNotMatch(other.plan,/1511|3000〜5000/);assert.match(other.plan,/既存の題材・体験・主張・有料境界を保持/);assert.match(other.plan,/標本不足または未取得/);
+ assert.match(attachKnowledge("本人原稿",[],{mode:"published",topic:"収益化",report:null}).plan,/同テーマの採用資料：なし/);
+ const direct={...e,id:"R-PRIORITY-REVENUE-20261207"};
+ assert.equal(chooseKnowledge([{...e,id:"always",always:true},direct],"収益化","")[0].id,direct.id);
+});
