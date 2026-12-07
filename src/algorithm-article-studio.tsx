@@ -29,6 +29,7 @@ function SampleView({data,label}:{data:Aggregate;label:string}){
 export function AlgorithmArticleStudio({library,initialArticle,prepare}:Props){
   const sourceSeed=useMemo(()=>library.knowledge.map(normalizeEntry).filter((e):e is Entry=>e!==null),[library]);
   const [entries,setEntries]=useState(()=>readEntries(sourceSeed));
+  useEffect(()=>{const sync=()=>setEntries(readEntries(sourceSeed));window.addEventListener("focus",sync);window.addEventListener("storage",sync);return()=>{window.removeEventListener("focus",sync);window.removeEventListener("storage",sync)}},[sourceSeed]);
   const [mode,setMode]=useState<StudioMode>(initialArticle?"published":"new"),[genre,setGenre]=useState("note運用"),[sub,setSub]=useState("アルゴリズム");
   const [article,setArticle]=useState(initialArticle),[search,setSearch]=useState(""),[draft,setDraft]=useState(""),[memo,setMemo]=useState("");
   const [result,setResult]=useState<Prepared|null>(null),[selected,setSelected]=useState<string[]>([]),[busy,setBusy]=useState(false),[status,setStatus]=useState("");
@@ -61,7 +62,7 @@ export function AlgorithmArticleStudio({library,initialArticle,prepare}:Props){
   }
   const inv=library.inventory;
   return <section className="alab alab-studio" aria-label="記事メーカー">
-    <header><h3>記事メーカー</h3><p>研究資料と同じテーマの記事を使い、無名S note用の執筆プロンプトを作ります。</p></header>
+    <header><h3>記事メーカー</h3><p>他者の横断研究・自記事の実測・テーマ別比較を使って執筆プロンプトを作ります。</p><a href={import.meta.env.BASE_URL+"algorithm-research.html"}>研究データを確認・更新する</a></header>
     <div className="alab-tabs" aria-label="記事の種類">{modes.map(([key,label])=><button key={key} disabled={busy} aria-pressed={mode===key} onClick={()=>{setMode(key);reset();}}>{label}</button>)}</div>
     {mode==="new"&&<div className="alab-form"><label>ジャンル<select disabled={busy} value={genre} onChange={e=>{setGenre(e.target.value);setSub(GENRES[e.target.value][0]);reset();}}>{Object.keys(GENRES).map(g=><option key={g}>{g}</option>)}</select></label>
       <label>テーマ<select disabled={busy} value={sub} onChange={e=>{setSub(e.target.value);reset();}}>{GENRES[genre].map(g=><option key={g}>{g}</option>)}</select></label></div>}
