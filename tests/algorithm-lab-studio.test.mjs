@@ -239,10 +239,16 @@ test("free-first research separates authors and time, keeps low-like samples and
  const recent=batch(91,"読書",t2,[row(3,1,30,1,{keywordInBody:true}),row(4,16,100,30),row(5,2,200,2,{price:500,ratings:20}),row(6,3,999,1,{group:"own"}),row(7,17,20,2,{author:id(3)})],"free-focused");
  const other=batch(92,"AIイラスト",t2,[row(8,1,60,1),row(9,16,100,30)]);
  const report=freeFirstStudy([old,recent,other],"読書");
- assert.equal(report.articles,5);assert.equal(report.low.le50,1);assert.equal(report.low.le200,2);assert.equal(report.low.sameTopic[0].likes,30);
+ assert.equal(report.articles,7);assert.equal(report.low.le50,2);assert.equal(report.low.le200,3);assert.equal(report.low.sameTopic[0].likes,30);
  assert.equal(report.selected.status,"insufficient");assert.equal(report.selected.coefficients,null);
  assert.equal(report.focused,1);assert.equal(report.heldout.folds,0);assert.equal(report.structure.sameTopic.length,11);
  assert.ok(report.pairs>0);assert.equal(report.heldout.adopted.n,0);assert.equal(RANK_MODEL.decay,.9);
+ const cohort=(start)=>Array.from({length:6},(_,i)=>row(start+i,i+1,100+i,5,{comments:6-i}));
+ const train=batch(93,"創作",t1,cohort(100)),testBatch=batch(94,"創作",t2,cohort(200));
+ const validated=freeFirstStudy([train,testBatch],"創作").selected;
+ assert.equal(validated.train,15);assert.equal(validated.test,15);assert.equal(validated.status,"validated_candidate");assert.equal(validated.validation.wins,15);assert.ok(validated.coefficients.commentWeight>1);
+ const leakage=freeFirstStudy([train,batch(95,"創作",t2,cohort(100))],"創作").selected;
+ assert.equal(leakage.train,0);assert.equal(leakage.coefficients,null);
  const m=rankModelEvidence([old,recent,other],"読書");const p=attachKnowledge("原稿",[],{mode:"new",topic:"読書",rankEvidence:{...m,freeStudy:report},intent:"free"});
  assert.match(p.plan,/無料記事専用・ジャンル横断検証/);assert.match(p.plan,/選択テーマの匿名事例：1番目、スキ 30/);assert.match(p.plan,/選択テーマの係数は保留/);
  assert.doesNotMatch(p.plan,/選択テーマの検証候補：/);
