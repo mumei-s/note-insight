@@ -20,10 +20,10 @@ export async function compactArchive(b){
   const m=a.metrics||{},at=validDate(a.observedAt)?a.observedAt:b.at;
   const rank=surface?surface.urls.indexOf(a.url)+1:0;
   const group=a.group==="reference"?"reference":a.group==="own"?"own":kind==="reference"?"same_author":"peer";
-  rows.push({id:await hash(a.url),author:await hash(a.url.split("/")[3]),group,at,rank:rank||null,explicitTag:Array.isArray(m.tags)?m.tags.some(t=>norm(t).toLowerCase()===topic.toLowerCase()):null,age:validDate(m.published)?n((Date.parse(at)-Date.parse(m.published))/86400000):null,price:n(m.price),ratings:n(m.ratings),...Object.fromEntries(metrics.map(k=>[k,k==="tags"?Array.isArray(m.tags)?m.tags.length:null:n(m[k])]))});
+  rows.push({id:await hash(a.url),author:await hash(a.url.split("/")[3]),group,at,rank:rank||null,explicitTag:Array.isArray(m.tags)?m.tags.some(t=>norm(t).toLowerCase()===topic.toLowerCase()):null,age:validDate(m.published)?n((Date.parse(at)-Date.parse(m.published))/86400000):null,price:n(m.price),ratings:n(m.ratings),introChars:n(m.introChars),images:n(m.images),keywordInTitle:typeof m.keywordInTitle==="boolean"?m.keywordInTitle:null,keywordInIntro:typeof m.keywordInIntro==="boolean"?m.keywordInIntro:null,keywordInBody:typeof m.keywordInBody==="boolean"?m.keywordInBody:null,...Object.fromEntries(metrics.map(k=>[k,k==="tags"?Array.isArray(m.tags)?m.tags.length:null:n(m[k])]))});
  }
  const listingIds=surface?await Promise.all(surface.urls.filter(u=>typeof u==="string"&&/^https:\/\/note\.com\/[a-z0-9_-]+\/n\/n[0-9a-f]{12}$/i.test(u)).slice(0,50).map(hash)):[];
- return {id:await hash(JSON.stringify([topic,b.at,rows])),at:b.at,topic,kind,depth:surface?surface.urls.length:0,listingIds,ownListed:surface?surface.urls.filter(u=>typeof u==="string"&&u.startsWith("https://note.com/ss_yr/n/")).length:null,httpFreshness:surface?.http?.freshness||"unverified",rows};
+ return {id:await hash(JSON.stringify([topic,b.at,rows])),at:b.at,topic,kind,sampling:b.sampling==="free-focused"?"free-focused":"balanced",depth:surface?surface.urls.length:0,listingIds,ownListed:surface?surface.urls.filter(u=>typeof u==="string"&&u.startsWith("https://note.com/ss_yr/n/")).length:null,httpFreshness:surface?.http?.freshness||"unverified",rows};
 }
 export function validCompact(b){
  return b&&typeof b.id==="string"&&/^[a-f0-9]{32}$/.test(b.id)&&validDate(b.at)&&typeof b.topic==="string"&&b.topic.length<=100&&["reference","topic"].includes(b.kind)&&Array.isArray(b.rows)&&b.rows.length<=100&&b.rows.every(r=>r&&/^[a-f0-9]{32}$/.test(r.id)&&/^[a-f0-9]{32}$/.test(r.author)&&["own","peer","reference","same_author"].includes(r.group)&&validDate(r.at)&&["rank","age","price","ratings",...metrics].every(k=>r[k]===null||n(r[k])!==null));
@@ -131,7 +131,7 @@ export function rankScore(row,coefficients=RANK_MODEL){
 }
 export function rankModelEvidence(batches,topic,selectedId=null,coefficients=RANK_MODEL){
  const latest=new Map();
- for(const b of batches.filter(validCompact).filter(b=>b.kind==="topic"&&b.depth>0&&b.httpFreshness!=="stale").sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)))latest.set(b.topic,b);
+ for(const b of batches.filter(validCompact).filter(b=>b.kind==="topic"&&b.depth>0&&b.httpFreshness!=="stale").sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)))latest.set(b.topic+":"+(b.sampling||"balanced"),b);
  const free=new Set(),paid=new Set(),unknown=new Set(),freePairs=new Map(),paidPairs=new Map(),mixedPairs=new Map(),matched=new Map();
  let selected=null;
  for(const b of latest.values()){
@@ -155,7 +155,7 @@ export function rankModelEvidence(batches,topic,selectedId=null,coefficients=RAN
  }
  const tally=vs=>{const a=[...vs];return {n:a.length,modelWins:a.filter(v=>v.model>0).length,modelTies:a.filter(v=>v.model===0).length,likesWins:a.filter(v=>v.likes>0).length,likesTies:a.filter(v=>v.likes===0).length,topics:new Set(a.map(v=>v.topic)).size};};
  const f=[...freePairs.values()],p=[...paidPairs.values()],m=[...matched.values()],mix=[...mixedPairs.values()];
- return {version:1,coefficients,at:[...latest.values()].sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)).at(-1)?.at||null,freeArticles:free.size,paidArticles:paid.size,paidRatingsMissing:unknown.size,free:tally(f),freeMatched:tally(m),paid:tally(p),mixed:tally(mix),byTopic:[...latest.keys()].map(topic=>({topic,free:tally(f.filter(v=>v.topic===topic)),paid:tally(p.filter(v=>v.topic===topic)),mixed:tally(mix.filter(v=>v.topic===topic))})),sameTopicFree:tally(f.filter(v=>v.topic===topic)),sameTopicPaid:tally(p.filter(v=>v.topic===topic)),selected};
+ return {version:1,coefficients,at:[...latest.values()].sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)).at(-1)?.at||null,freeArticles:free.size,paidArticles:paid.size,paidRatingsMissing:unknown.size,free:tally(f),freeMatched:tally(m),paid:tally(p),mixed:tally(mix),byTopic:[...new Set([...latest.values()].map(b=>b.topic))].map(topic=>({topic,free:tally(f.filter(v=>v.topic===topic)),paid:tally(p.filter(v=>v.topic===topic)),mixed:tally(mix.filter(v=>v.topic===topic))})),sameTopicFree:tally(f.filter(v=>v.topic===topic)),sameTopicPaid:tally(p.filter(v=>v.topic===topic)),selected};
 }
 export async function readLocalRankEvidence(topic,articleId,coefficients=RANK_MODEL){
  const raw=localStorage.getItem(DATA_KEY);if(!raw)return null;
@@ -169,5 +169,65 @@ export async function readLocalRankEvidence(topic,articleId,coefficients=RANK_MO
  if(!Array.isArray(pack.batches)||!pack.batches.every(validCompact))throw Error("端末の観測資料を確認してください");
  const key=String(articleId||"").match(/(?:^|\/)(n[0-9a-f]{12})\/?$/i)?.[1];
  const selectedId=key?await hash("https://note.com/ss_yr/n/"+key):null;
- return rankModelEvidence(pack.batches,topic,selectedId,coefficients);
+ const evidence=rankModelEvidence(pack.batches,topic,selectedId,coefficients);
+ return {...evidence,freeStudy:freeFirstStudy(pack.batches,topic)};
+}
+
+
+// Fit only on training observations, validate on different authors and later time/other topic.
+// A fitted value is never a ranking guarantee and never automatically replaces RANK_MODEL.
+export function freeFirstStudy(batches,topic=""){
+ const bs=batches.filter(validCompact).filter(b=>b.kind==="topic"&&b.depth>0&&b.httpFreshness!=="stale").sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
+ const latest=new Map();
+ for(const b of bs)latest.set(b.topic+":"+(b.sampling||"balanced"),b);
+ const all=[...latest.values()];
+ const freeRows=b=>b.rows.filter(r=>r.group==="peer"&&r.price===0&&r.rank>0&&n(r.likes)!==null&&n(r.comments)!==null&&n(r.age)!==null).sort((a,b)=>a.rank-b.rank).slice(0,24);
+ function pairsFor(list){
+  const out=new Map();
+  for(const b of list){const rows=freeRows(b);
+   for(let i=0;i<rows.length;i++)for(let j=i+1;j<rows.length;j++){const a=rows[i],z=rows[j];if(a.id===z.id||a.rank>=z.rank||a.author===z.author)continue;
+    const key=b.topic+":"+[a.id,z.id].sort().join(":");
+    out.set(key,{topic:b.topic,a,z,at:b.at});
+   }
+  }
+  return [...out.values()];
+ }
+ const pairs=pairsFor(all), topics=[...new Set(all.map(b=>b.topic))];
+ const candidates=[];
+ for(const commentWeight of [0,.1,.2,.5,1,2,5])for(const decay of [0,.25,.5,.75,.9,1,1.25])candidates.push({commentWeight,decay,ratingWeight:.05});
+ const base={commentWeight:0,decay:0,ratingWeight:.05};
+ const evaluate=(ps,c)=>{let wins=0,ties=0;for(const {a,z} of ps){const d=rankScore(a,c).score-rankScore(z,c).score;if(d>1e-10)wins++;else if(Math.abs(d)<=1e-10)ties++;}return {n:ps.length,wins,ties};};
+ const fit=ps=>candidates.map(c=>({c,...evaluate(ps,c)})).sort((a,b)=>(b.wins+.5*b.ties)-(a.wins+.5*a.ties)||Math.abs(a.c.decay-.9)-Math.abs(b.c.decay-.9)||Math.abs(a.c.commentWeight-.2)-Math.abs(b.c.commentWeight-.2))[0]?.c||RANK_MODEL;
+ const heldout=[];
+ for(const t of topics){
+  const test=pairs.filter(p=>p.topic===t),authors=new Set(test.flatMap(p=>[p.a.author,p.z.author]));
+  const train=pairs.filter(p=>p.topic!==t&&!authors.has(p.a.author)&&!authors.has(p.z.author));
+  if(!test.length||train.length<12)continue;
+  const c=fit(train);
+  heldout.push({topic:t,train:train.length,test:test.length,coefficients:c,baseline:evaluate(test,base),adopted:evaluate(test,RANK_MODEL),learned:evaluate(test,c)});
+ }
+ const combine=k=>heldout.reduce((s,f)=>({n:s.n+f[k].n,wins:s.wins+f[k].wins,ties:s.ties+f[k].ties}),{n:0,wins:0,ties:0});
+ const byTopic=topics.map(t=>{
+  const recent=all.filter(b=>b.topic===t).at(-1),test=pairsFor(recent?[recent]:[]);
+  const authors=new Set(test.flatMap(p=>[p.a.author,p.z.author]));
+  const old=bs.filter(b=>b.topic===t&&Date.parse(recent?.at||"")-Date.parse(b.at)>=86400000);
+  const train=pairsFor(old).filter(p=>!authors.has(p.a.author)&&!authors.has(p.z.author));
+  const enough=train.length>=12&&test.length>=12&&authors.size>=6&&new Set(train.flatMap(p=>[p.a.author,p.z.author])).size>=6;
+  const proposed=enough?fit(train):null,validation=proposed?evaluate(test,proposed):null,adopted=evaluate(test,RANK_MODEL),baseline=evaluate(test,base);
+  const validated=!!validation&&validation.wins>=Math.max(adopted.wins,baseline.wins)+Math.max(2,Math.ceil(.05*validation.n));
+  return {topic:t,train:train.length,test:test.length,authors:authors.size,coefficients:validated?proposed:null,trial:proposed,validation,adopted,baseline,status:validated?"validated_candidate":enough?"not_improved":"insufficient"};
+ });
+ const observed=new Map();
+ for(const b of all)for(const r of freeRows(b))observed.set(b.topic+":"+r.id,{...r,topic:b.topic});
+ const rows=[...observed.values()];
+ const candidatesLow=rows.filter(r=>r.rank<=8&&r.likes<=200).sort((a,b)=>a.likes-b.likes||a.rank-b.rank);
+ const publicExample=r=>({topic:r.topic,at:r.at,rank:r.rank,likes:r.likes,comments:r.comments,age:r.age,bodyChars:r.bodyChars,headings:r.headings,titleChars:r.titleChars,tags:r.tags,explicitTag:r.explicitTag??null,keywordInTitle:r.keywordInTitle??null,keywordInIntro:r.keywordInIntro??null,keywordInBody:r.keywordInBody??null,images:r.images??null});
+ const matched=pairs.filter(({a,z})=>a.rank<=8&&z.rank>=16&&z.rank<=23&&Math.abs(a.age-z.age)<=Math.max(3,.25*Math.max(a.age,z.age)));
+ const compare=ps=>["bodyChars","titleChars","headings","introChars","images","tags","linkedNotes","explicitTag","keywordInTitle","keywordInIntro","keywordInBody"].map(key=>{
+  const value=r=>typeof r[key]==="boolean"?Number(r[key]):n(r[key]);
+  const valid=ps.filter(p=>value(p.a)!==null&&value(p.z)!==null);
+  return {key,n:valid.length,higher:valid.filter(p=>value(p.a)>value(p.z)).length,ties:valid.filter(p=>value(p.a)===value(p.z)).length,lower:valid.filter(p=>value(p.a)<value(p.z)).length};
+ });
+ const selected=byTopic.find(x=>x.topic===topic)||null;
+ return {version:1,articles:new Set(rows.map(r=>r.id)).size,creators:new Set(rows.map(r=>r.author)).size,topics:topics.length,pairs:pairs.length,focused:all.filter(b=>b.sampling==="free-focused").length,baseline:evaluate(pairs,base),adopted:evaluate(pairs,RANK_MODEL),heldout:{folds:heldout.length,baseline:combine("baseline"),adopted:combine("adopted"),learned:combine("learned")},byTopic,selected,low:{upperSample:rows.filter(r=>r.rank<=8).length,le50:candidatesLow.filter(r=>r.likes<=50).length,le100:candidatesLow.filter(r=>r.likes<=100).length,le200:candidatesLow.length,examples:candidatesLow.slice(0,20).map(publicExample),sameTopic:candidatesLow.filter(r=>r.topic===topic).slice(0,8).map(publicExample)},structure:{all:compare(matched),sameTopic:compare(matched.filter(p=>p.topic===topic))}};
 }
