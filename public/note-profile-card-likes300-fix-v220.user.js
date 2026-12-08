@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.109
+// @version      2.9.110
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -930,7 +930,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.109';
+const VERSION='2.9.110';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -6068,6 +6068,12 @@ async function createImageList({special=false,workmom=false,parenting=false,fres
   if(!appendOnly&&textInsertion&&!magazineMembers&&!magazineArticles)writeJSONKey(tagScanKey,null);
   if(special)clearScan();
 
+  if(articleLikesAppend){
+   const last=scopeAccount(rows.at(-1)?.urlname);
+   const offset=articleLikesAppend.people.findIndex(person=>scopeAccount(person.urlname)===last);
+   if(offset<0)throw Error('採用順をスキ一覧と照合できません');
+   articleLikesAppend.nextCursor=articleLikesAppend.cursor+offset+1;
+  }
   if(articleLikesAppend&&readRun()?.createdAt!==previousRun?.createdAt)throw Error('取得中に貼り付けの記録が変わりました。本文は変更していません');
   // 指定件数は実績の算数を含まない。buildRows が最後に +1件する。
   const requestedCount=magazineMembers||magazineArticles?null:parenting?(input.parentingMode==='all'?null:input.parentingCount):workmom?(input.workmomMode==='all'?null:input.workmomCount):(input.mode==='all'?null:input.count);
@@ -6075,7 +6081,7 @@ async function createImageList({special=false,workmom=false,parenting=false,fres
   const shortage=requestedCount!==null&&acceptedPeople<requestedCount?{requested:requestedCount,accepted:acceptedPeople}:null;
   writeRun({
    version:VERSION,articleKey:editorArticleKey(),items:[],cardKeys:[],sectionHeadings:[],rows,
-   ...(appendOnly?{appendTagBatch:true}:{}),...(articleLikesAppend?{articleLikesAppend:true,previousLikesAppendRun:previousRun||null}:{}),contentBaselineNodes:originalTextBlocks(view),
+   ...(appendOnly?{appendTagBatch:true}:{}),...(articleLikesAppend?{articleLikesAppend:true,articleLikesCursor:{source:articleLikesAppend.key,listId:articleLikesAppend.listId,start:articleLikesAppend.cursor,next:articleLikesAppend.nextCursor},previousLikesAppendRun:previousRun||null}:{}),contentBaselineNodes:originalTextBlocks(view),
    cardBaselineKeys:embedNodes(view).map(cardKey).filter(Boolean),
    imageBaselineRecords:imageNodes(view).map(hit=>({id:String(hit.node.attrs?.id||''),src:String(hit.node.attrs?.src||''),link:String(hit.node.attrs?.link||'')})),
    createdAt:Date.now(),stage:'images_building',coreImageRun:true,paused:false,pauseStage:null,special:Boolean(special),workmom:Boolean(workmom),parenting:Boolean(parenting),
@@ -6172,12 +6178,35 @@ async function createImageList({special=false,workmom=false,parenting=false,fres
   else setStatus('停止：'+(e?.message||String(e))+'｜完成分は本文に保持。自動再開はしません',true);
  }finally{imageRunActive=false;await releaseAwake();busy=false;update()}
 }
-page.__MUMEI_PROFILE_CARD_APPEND_ARTICLE_LIKES__=(request)=>{
- const {url,key,people,count}=request||{},identity=scopeUrlIdentity(url);
+function articleLikesNextCursor(run,key,listId,peopleLength){
+ for(let step=run;step;step=step.previousLikesAppendRun){
+  const marker=step.articleLikesCursor;
+  if(marker?.source!==key||marker.listId!==listId||!['images_ready','cards_building','complete'].includes(step.stage))continue;
+  const next=marker.next;
+  if(!Number.isSafeInteger(next)||next<0||next>peopleLength)throw Error('保存した続き位置が一致しません');
+  return next;
+ }
+ return 0;
+}
+page.__MUMEI_PROFILE_CARD_APPEND_ARTICLE_LIKES__=async(request)=>{
+ const {url,key,people,count,listId}=request||{},identity=scopeUrlIdentity(url);
  if(identity.key!==key||!identity.account||!Array.isArray(people)||!people.length||people.length>5000||
     people.some(person=>!scopeAccount(person?.urlname)||person.likedArticleKey!==key)||
     !Number.isSafeInteger(count)||count<1||count>200)throw Error('スキ一覧または追加件数を確認できません');
- return createImageList({articleLikesAppend:{url,key,people,count}});
+ if(actionBlocked())return;
+ const draftKey=editorArticleKey();
+ await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.hydrate?.();
+ if(draftKey!==editorArticleKey()||actionBlocked())return;
+ const old=readRun();
+ if(old?.articleLikesAppend&&!['images_ready','complete'].includes(old.stage)){
+  if(scopeUrlIdentity(old.sources).key!==key)throw Error('別の記事の追加が途中です。先に「再開」で続けてください');
+  if(old.stage==='cards_building'||old.pendingCard)return page.__MUMEI_PROFILE_CARD_CREATE_CARDS_AT_TAP__({resume:true});
+  return pasteSavedSpecial();
+ }
+ const cursor=articleLikesNextCursor(old,key,listId,people.length);
+ if(cursor===people.length){setStatus('このスキ一覧は最後まで処理しました。追加はありません');return;}
+ setStatus('スキ一覧の '+(cursor+1)+' 人目から照合します');
+ return createImageList({articleLikesAppend:{url,key,people:people.slice(cursor),count,cursor,listId}});
 };
 async function pasteSavedSpecial(){
  if(actionBlocked())return;
@@ -7512,7 +7541,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.109';
+const VERSION='2.9.110';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
@@ -7845,6 +7874,23 @@ function historyFilterContains(filter,row){
 }
 // Read-only path: must not call restart/resume, load a saved batch or write editor/checkpoint data.
 const extractedArticleLikeLists=new WeakMap();
+function savedArticleLikesListKey(draft,article){return 'mumei_article_likes_append_list_v1:'+draft+':'+article}
+function showArticleLikesList(controls,saved){
+ const output=controls.querySelector('[data-article-likes-output]');
+ const result=controls.querySelector('[data-article-likes-result]');
+ extractedArticleLikeLists.set(controls,saved);
+ output.value=saved.people.map(p=>[p.creator,p.actorUrl,p.likedAt].map(value=>String(value||'').replace(/[\t\r\n]+/g,' ')).join('\t')).join('\n');
+ result.hidden=!saved.people.length;
+}
+async function restoreArticleLikesList(controls){
+ const draft=editorArticleKey(),filter=selectedHistoryFilter();
+ if(!draft||!filter?.articleKey||filter.fromDate||filter.toDate)return null;
+ const saved=await Promise.resolve(GM_getValue(savedArticleLikesListKey(draft,filter.articleKey),null));
+ if(draft!==editorArticleKey()||!sameHistoryFilter(filter,selectedHistoryFilter()))return null;
+ if(!saved?.listId||!sameHistoryFilter(saved.filter,filter)||!Array.isArray(saved.people)||!saved.people.length||saved.people.some(p=>p.likedArticleKey!==filter.articleKey))return null;
+ showArticleLikesList(controls,saved);
+ return saved;
+}
 async function extractArticleLikesOnly(controls){
  const button=controls.querySelector('[data-a="read-article-likes"]');
  const result=controls.querySelector('[data-article-likes-result]');
@@ -7861,14 +7907,20 @@ async function extractArticleLikesOnly(controls){
  const draftKey=editorArticleKey();
  busy=true;stopRequested=false;pauseRequested=false;button.disabled=true;notifyFixedState();
  try{
+  if(await restoreArticleLikesList(controls)){
+   setStatus('保存済みのスキ一覧を復元しました。追加の続きから進めます');return;
+  }
   const people=await collectArticleLikers({mode:'all',historyFilter:filter});
   if(stopRequested||pauseRequested)throw Error('取得を中断しました');
   if(draftKey!==editorArticleKey())throw Error('編集中の記事が変わりました');
   const current=selectedHistoryFilter();
   if(!sameHistoryFilter(filter,current))throw Error('取得中に記事または期間が変更されました');
-  output.value=people.map(p=>[p.creator,p.actorUrl,p.likedAt].map(value=>String(value||'').replace(/[\t\r\n]+/g,' ')).join('\t')).join('\n');
-  if(people.length)extractedArticleLikeLists.set(controls,{filter,people});
-  result.hidden=!people.length;
+  if(people.length){
+   const saved={filter,people,listId:String(Date.now())};
+   await Promise.resolve(GM_setValue(savedArticleLikesListKey(draftKey,filter.articleKey),saved));
+   if(draftKey!==editorArticleKey()||!sameHistoryFilter(filter,selectedHistoryFilter()))return;
+   showArticleLikesList(controls,saved);
+  }
   setStatus('スキ一覧 '+people.length+'人｜本文・貼り付け履歴は変更していません');
  }catch(error){setStatus('スキ一覧の取得停止：'+(error?.message||String(error)),true);}
  finally{button.disabled=false;busy=false;notifyFixedState();}
@@ -7885,11 +7937,11 @@ function patchHistoryFilterPanel(panel,detail){
   <div data-history-dates hidden><div style="display:flex;gap:6px"><label style="min-width:0;flex:1">日付<input data-history-from type="date" style="width:100%;min-width:0;box-sizing:border-box"></label><label data-history-until hidden style="min-width:0;flex:1">終了日<input data-history-to type="date" style="width:100%;min-width:0;box-sizing:border-box"></label></div></div>
   <button type="button" data-a="history-today">今日・全記事に設定</button>
   <button type="button" data-a="read-article-likes" hidden>記事URLからスキ一覧だけ取得</button>
+  <label data-article-likes-count-label hidden>追加する上限<input type="number" data-article-likes-count min="1" max="200" value="200" style="width:100%;box-sizing:border-box"></label>
+  <button type="button" data-a="append-article-likes" hidden>極薄を追加・続きから（名前のみ）</button>
   <div data-article-likes-result hidden><label>名前・クリエイターURL・スキ日時（取得できた場合）
    <textarea data-article-likes-output aria-label="記事のスキ一覧" readonly rows="5" style="width:100%;min-width:0;box-sizing:border-box"></textarea>
   </label>
-  <label>追加する上限<input type="number" data-article-likes-count min="1" max="200" value="200" style="width:100%;box-sizing:border-box"></label>
-  <button type="button" data-a="append-article-likes">この一覧から極薄を追加（名前のみ）</button>
   </div>`;
  (detail.querySelector('.special-actions')||detail.lastElementChild)?.before(controls);
  let saved={};try{saved=JSON.parse(localStorage.getItem(HISTORY_FILTER_PREF)||'{}')||{}}catch{}
@@ -7904,21 +7956,24 @@ function patchHistoryFilterPanel(panel,detail){
   event.preventDefault();
   if(appendButton.disabled)return;
   try{
-   const current=selectedHistoryFilter(),cached=extractedArticleLikeLists.get(controls),url=field('article').value.trim();
+   const current=selectedHistoryFilter(),fromMemory=extractedArticleLikeLists.get(controls);
+   appendButton.disabled=true;
+   const cached=fromMemory&&sameHistoryFilter(current,fromMemory.filter)?fromMemory:await restoreArticleLikesList(controls);
+   const url=field('article').value.trim();
    const count=Number(controls.querySelector('[data-article-likes-count]').value);
    if(!cached||!sameHistoryFilter(current,cached.filter)||summaryIdentity(url).key!==cached.filter.articleKey)throw Error('この記事URLのスキ一覧を先に取得してください');
    if(!Number.isSafeInteger(count)||count<1||count>200)throw Error('追加する上限を1〜200で指定してください');
    const append=page.__MUMEI_PROFILE_CARD_APPEND_ARTICLE_LIKES__;
    if(typeof append!=='function')throw Error('追加機能を読み込めませんでした');
    appendButton.disabled=true;
-   await append({url,key:cached.filter.articleKey,people:cached.people,count});
+   await append({url,key:cached.filter.articleKey,people:cached.people,count,listId:cached.listId});
   }catch(error){setStatus('極薄追加停止：'+(error?.message||String(error)),true);}
   finally{appendButton.disabled=false;}
  });
  bindPanelAction(readButton,'click:read-article-likes',event=>{event.preventDefault();void extractArticleLikesOnly(controls)});
  const update=()=>{
   const period=field('period').value,selected=field('articles').value==='selected';
-  readButton.hidden=!selected;
+  readButton.hidden=!selected;appendButton.hidden=!selected;controls.querySelector('[data-article-likes-count-label]').hidden=!selected;
   controls.querySelector('[data-history-dates]').hidden=!['date','range'].includes(period);
   controls.querySelector('[data-history-until]').hidden=period!=='range';controls.querySelector('[data-history-article-field]').hidden=!selected;
  };
@@ -9754,6 +9809,11 @@ async function resumeFixed300(){
  try{
   await Promise.all([hydrateRunBackup(),hydratePrepBackup()]);
   const zipRun=readRun();
+  if(zipRun?.articleLikesAppend&&!zipRun.clearSavePending){
+   if(hasCardProgress(zipRun))return page.__MUMEI_PROFILE_CARD_CREATE_CARDS_AT_TAP__({resume:true});
+   if(zipRun.stage==='images_ready'||zipRun.stage==='complete'){setStatus('今回分は貼付済みです。次の分は「極薄を追加・続きから」');return;}
+   return page.__MUMEI_PROFILE_CARD_RESUME_CORE_IMAGES__();
+  }
   if(zipRun?.preparedArchive&&!zipRun.awaitingInsertion&&!zipRun.clearSavePending){
    if(hasCardProgress(zipRun))return page.__MUMEI_PROFILE_CARD_CREATE_CARDS_AT_TAP__({resume:true});
    return page.__MUMEI_PROFILE_CARD_RESUME_CORE_IMAGES__();
