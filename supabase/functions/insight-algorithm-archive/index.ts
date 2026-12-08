@@ -101,7 +101,7 @@ async function scan(topic:string,kind:string){
    const $=await get(url),main=$("main");bodyHttp=checks.at(-1);if(main.length!==1)throw Error("MAIN_UNKNOWN");
    // Only the explicit public rating count, never absence of a button or likes.
    if(m.price!==null&&m.price>0&&bodyHttp?.freshness==="recent_http_response"){
-    const labels=main.find('button[aria-label="高評価したユーザー"]').toArray().map(a=>$(a).text().trim());
+    const labels=$('button[aria-label="高評価したユーザー"]').toArray().map(a=>$(a).text().trim());
     const count=parsePublicRatingCount(labels);
     if(count!==null){m.ratings=count;m.ratingSource="public_html";}
    }
