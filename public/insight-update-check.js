@@ -15,6 +15,7 @@
   const manifestUrl = new URL('insight-release.json', baseUrl);
 
   let checking = false;
+  let lastAttempt = 0;
   let published;
 
   function fingerprint(release) {
@@ -187,8 +188,9 @@
   }
 
   async function checkRelease() {
-    if (checking) return;
+    if (checking || (lastAttempt && Date.now() - lastAttempt < 10_000)) return;
     checking = true;
+    lastAttempt = Date.now();
     try {
       published = await loadRelease();
       paint();
@@ -202,9 +204,11 @@
   function boot() {
     window.addEventListener('mumei-insight-tool-ready', paint);
     void checkRelease();
-    setInterval(() => void checkRelease(), POLL_MS);
+    setInterval(() => {
+      if (document.visibilityState !== 'hidden' && navigator.onLine !== false) void checkRelease();
+    }, POLL_MS);
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') void checkRelease();
+      if (document.visibilityState === 'visible' && navigator.onLine !== false) void checkRelease();
     });
   }
 
