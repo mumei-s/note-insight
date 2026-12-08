@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.115
+// @version      2.9.116
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -55,8 +55,8 @@ function syncThumbnailPanelAccess(){
  }
  return active;
 }
-if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.115')return;
-owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.115';
+if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.116')return;
+owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.116';
 function parseLiker(item,mediaUrl){
  const u=item?.user||{},urlname=String(u.urlname||'').trim(),id=String(u.key??u.id??urlname).trim();
  if(!id||!urlname)return null;
@@ -80,7 +80,7 @@ const thumbnailTraffic=(function trafficFactory(env){
   if(entry){if(entry.expires>env.now()){add("hit");return entry.v}mem.delete(k);used-=entry.size}
   if(pending.has(k)){add("joined");return pending.get(k)}
   const start=env.now(),task=(async()=>{if(type==="blob"&&ttl){const stored=await diskRead(k);if(stored){add("hit");remember(k,stored.value,stored.expires-env.now());return stored.value}}
-   add("network");try{const v=await load();add(type==="blob"?"image":"api",bytes(v));remember(k,v,ttl);if(type==="blob"&&ttl)void diskWrite(k,v,ttl);return v}catch(e){add("unknown");throw e}finally{add("ms",Math.max(0,env.now()-start))}})();
+   add("network");try{const v=await load();add(type==="blob"?"image":"api",bytes(v));let safeTTL=ttl;if(type==="text"&&ttl){try{const payload=JSON.parse(v);if(!payload||typeof payload!=="object"||!payload.data||typeof payload.data!=="object")safeTTL=0}catch{safeTTL=0}}remember(k,v,safeTTL);if(type==="blob"&&safeTTL)void diskWrite(k,v,safeTTL);return v}catch(e){add("unknown");throw e}finally{add("ms",Math.max(0,env.now()-start))}})();
   pending.set(k,task);try{return await task}finally{if(pending.get(k)===task)pending.delete(k)}
  }
  function aggregate(prefix){const out=blank();for(const [d,v] of Object.entries(days))if(d.startsWith(prefix))for(const k of Object.keys(out))out[k]+=Number(v[k]||0);return out}
@@ -984,7 +984,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.115';
+const VERSION='2.9.116';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -4204,31 +4204,7 @@ async function makeFile(row){
   throw Object.assign(new Error('記事サムネイルを読み込めません'),{code:'ASSET_UNAVAILABLE'});
  }
  const c=document.createElement('canvas');c.width=W;c.height=H;const ctx=qualityCall('observeContext',[c.getContext('2d'),row,W,H],c.getContext('2d')),theme=randomThinTheme(row);
- const artworkOnly=false;
- const ax=50,ay=H/2,ar=34,ix=artworkOnly?104:546,iy=10,iw=W-10-ix,ih=H-20;
- if(row.presentation?.size!=='medium'){
- drawThinDecor(ctx,theme);
- drawDistinctThinDecor(ctx,row,theme,50);
- ctx.fillStyle=theme.soft;circle(ctx,ax,ay,ar+2);ctx.fill();
- ctx.strokeStyle=theme.accent;ctx.lineWidth=2;circle(ctx,ax,ay,ar+2);ctx.stroke();
- if(avatar){const iw=avatar.width||avatar.naturalWidth||1,ih=avatar.height||avatar.naturalHeight||1,scale=Math.max((ar*2)/iw,(ar*2)/ih),dw=iw*scale,dh=ih*scale;ctx.save();circle(ctx,ax,ay,ar);ctx.clip();ctx.drawImage(avatar,ax-dw/2,ay-dh/2,dw,dh);ctx.restore()}
- else{ctx.fillStyle=theme.muted;ctx.font='800 24px system-ui';ctx.textAlign='center';ctx.fillText('n',ax,ay-13);ctx.textAlign='start'}
- const tx=100,tw=418;ctx.textBaseline='top';
- if(row.presentation){drawThinArticleTitle(ctx,row,theme,{text:[tx,18,tw]})}
- else if(row.activityLabel){
-  ctx.fillStyle=theme.accent;ctx.font='800 12px system-ui,-apple-system,sans-serif';ctx.fillText(fit(ctx,'活動｜'+row.activityLabel,tw),tx,9);
-  ctx.fillStyle=theme.ink;ctx.font='700 17px system-ui,-apple-system,sans-serif';lines(ctx,row.title,tw,2).forEach((v,i)=>ctx.fillText(v,tx,31+i*22));
-  ctx.fillStyle=theme.muted;ctx.font='700 14px system-ui,-apple-system,sans-serif';ctx.fillText(fit(ctx,row.creator+'さん',tw),tx,84);
-  ctx.fillStyle=theme.accent;ctx.font='700 11px system-ui,-apple-system,sans-serif';ctx.fillText('note',tx,109)
- }else{
-  ctx.fillStyle=theme.ink;ctx.font='700 18px system-ui,-apple-system,sans-serif';lines(ctx,row.title,tw,2).forEach((v,i)=>ctx.fillText(v,tx,18+i*25));
-  ctx.fillStyle=theme.muted;ctx.font='700 14px system-ui,-apple-system,sans-serif';ctx.fillText(fit(ctx,row.creator+'さん',tw),tx,86);
-  ctx.fillStyle=theme.accent;ctx.font='700 12px system-ui,-apple-system,sans-serif';ctx.fillText('note',tx,110)
- }
- ctx.fillStyle=theme.panel;rounded(ctx,ix,iy,iw,ih,8);ctx.fill();ctx.strokeStyle=theme.line;ctx.lineWidth=1;rounded(ctx,ix,iy,iw,ih,8);ctx.stroke();
- if(!thumb){ctx.fillStyle=theme.muted;ctx.font='700 18px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('記事画像なし',ix+iw/2,iy+ih/2);ctx.textAlign='start'}
- }
- const frame=[ix,iy,iw,ih];
+ const ax=50,ay=H/2,ar=34,frame=[546,10,W-556,H-20];
  const outputCanvas=row.presentation?.size==='medium'?finishThinPresentation(c,row,avatar,thumb,theme,{avatar:[ax,ay,ar],thumb:frame,shape:'circle'}):officialThinCard(c,row,avatar,thumb,(Number(row.index)||1)-1);
  if(row.presentation?.size==='medium')renderArticleArtwork(outputCanvas,thumb,MEDIUM_ARTICLE_FRAME);
  try{avatar?.close?.()}catch{}try{thumb?.close?.()}catch{}
@@ -7689,7 +7665,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.115';
+const VERSION='2.9.116';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
@@ -9553,41 +9529,7 @@ async function makeFile(row){
  const canvas=document.createElement('canvas');
  canvas.width=W;canvas.height=row.gallery126===true?LEGACY_THUMBNAIL_HEIGHT:H;
  const ctx=qualityCall('observeContext',[canvas.getContext('2d'),row,canvas.width,canvas.height],canvas.getContext('2d'));
- if(row.presentation?.size==='medium'){
-  // The medium renderer composes its own frame, text and artwork.
- }else if(row.gallery126===true){drawGalleryCard(ctx,index,row,avatar,thumb)}else if(index%HISTORY_DESIGN_COUNT>=50){drawHistoryCard(ctx,index,row,avatar,thumb)}else{
- drawDecor(ctx,index,theme);
- drawDistinctThinDecor(ctx,row,theme,HISTORY_DESIGN_COUNT);
-
- const ax=50,ay=H/2,ar=34;
- ctx.fillStyle=theme.soft;circle(ctx,ax,ay,ar+3);ctx.fill();
- ctx.strokeStyle=theme.accent;ctx.lineWidth=2;circle(ctx,ax,ay,ar+3);ctx.stroke();
- if(avatar){
-  const iw=avatar.width||avatar.naturalWidth||1,ih=avatar.height||avatar.naturalHeight||1;
-  const scale=Math.max((ar*2)/iw,(ar*2)/ih),dw=iw*scale,dh=ih*scale;
-  ctx.save();circle(ctx,ax,ay,ar);ctx.clip();ctx.drawImage(avatar,ax-dw/2,ay-dh/2,dw,dh);ctx.restore()
- }else{
-  ctx.fillStyle=theme.muted;ctx.font='800 24px system-ui';ctx.textAlign='center';
-  ctx.fillText([...String(row.creator||'n')][0]||'n',ax,62);ctx.textAlign='start'
- }
-
- const tx=100,tw=455;
- if(row.presentation){drawThinArticleTitle(ctx,row,theme,{text:[tx,18,tw]})}else{
- ctx.textBaseline='top';ctx.fillStyle=theme.ink;ctx.font='700 18px system-ui,-apple-system,sans-serif';
- textLines(ctx,row.title,tw,2).forEach((line,i)=>ctx.fillText(line,tx,18+i*25));
- ctx.fillStyle=theme.muted;ctx.font='700 14px system-ui,-apple-system,sans-serif';
- ctx.fillText(fit(ctx,row.creator+'さん',tw),tx,86);
- ctx.fillStyle=theme.accent;ctx.font='700 12px system-ui,-apple-system,sans-serif';ctx.fillText('note',tx,110);
- }
-
- const [ix,iy,iw,ih]=historyLayouts[0].thumb;
- ctx.fillStyle=theme.panel;rounded(ctx,ix,iy,iw,ih,8);ctx.fill();
- ctx.strokeStyle=theme.line;ctx.lineWidth=1;rounded(ctx,ix,iy,iw,ih,8);ctx.stroke();
- if(!thumb){
-  ctx.fillStyle=theme.muted;ctx.font='700 18px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('記事画像なし',ix+iw/2,iy+ih/2);ctx.textAlign='start'
- }
-
- }
+ if(row.presentation?.size!=='medium'&&row.gallery126===true)drawGalleryCard(ctx,index,row,avatar,thumb);
  const contrastLayout=row.gallery126===true?{...galleryDesign(index).layout,profileOnly}:historyDesign(index).layout;
  const legacyArtwork=row.gallery126===true||row.presentation?.size==='medium';
  const outputCanvas=legacyArtwork?finishThinPresentation(canvas,row,avatar,thumb,theme,contrastLayout):officialThinCard(canvas,row,avatar,thumb,(Number(row.index)||1)-1);
