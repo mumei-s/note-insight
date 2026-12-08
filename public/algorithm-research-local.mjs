@@ -134,7 +134,7 @@ export function rankModelEvidence(batches,topic,selectedId=null,coefficients=RAN
  for(const b of batches.filter(validCompact).filter(b=>b.kind==="topic"&&b.depth>0&&b.httpFreshness!=="stale").sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)))latest.set(b.topic+":"+(b.sampling||"balanced"),b);
  const free=new Set(),paid=new Set(),unknown=new Set(),freePairs=new Map(),paidPairs=new Map(),mixedPairs=new Map(),matched=new Map();
  let selected=null;
- for(const b of latest.values()){
+ for(const b of [...latest.values()].sort((a,b)=>Date.parse(a.at)-Date.parse(b.at))){
   const peers=b.rows.filter(r=>r.group==="peer"&&r.rank!==null&&r.rank>0);
   for(const r of peers){
    if(r.price===0)free.add(r.id);
@@ -148,7 +148,7 @@ export function rankModelEvidence(batches,topic,selectedId=null,coefficients=RAN
    if(a.rank>=z.rank||a.id===z.id||a.price===null||z.price===null)continue;
    const sa=rankScore(a,coefficients),sz=rankScore(z,coefficients);if(!sa||!sz)continue;
    const v={topic:b.topic,model:Math.sign(sa.score-sz.score),likes:Math.sign(a.likes-z.likes)};
-   const key=b.topic+":"+a.id+":"+z.id;
+   const key=b.topic+":"+[a.id,z.id].sort().join(":");
    ((a.price===0)!==(z.price===0)?mixedPairs:a.price===0?freePairs:paidPairs).set(key,v);
    if(a.price===0&&z.price===0&&a.rank<=8&&z.rank>=16&&z.rank<=23&&Math.abs(a.age-z.age)<=Math.max(3,0.25*Math.max(a.age,z.age)))matched.set(key,v);
   }
