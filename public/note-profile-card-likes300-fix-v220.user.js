@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.114
+// @version      2.9.115
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -55,8 +55,8 @@ function syncThumbnailPanelAccess(){
  }
  return active;
 }
-if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.114')return;
-owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.114';
+if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.115')return;
+owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.115';
 function parseLiker(item,mediaUrl){
  const u=item?.user||{},urlname=String(u.urlname||'').trim(),id=String(u.key??u.id??urlname).trim();
  if(!id||!urlname)return null;
@@ -116,6 +116,35 @@ function resizedNoteArtwork(value,width,article=false){
  }catch{}
  return value;
 }
+const officialThinCard=function officialThinCard(canvas,row,avatar,thumb,index){
+ const colors=[["#f5effb","#9477b5","#2e2439"],["#fff0f4","#cf829a","#39252d"],["#edf8ff","#6599bd","#21374a"],["#f0f9ef","#80a875","#243b26"],["#fff5e7","#ba9968","#43321e"]];
+ const variant=((Number(index)||0)%50+50)%50,[bg,accent,ink]=colors[Math.floor(variant/10)],kind=variant%10;
+ const ctx=canvas.getContext("2d"),font="700 29px system-ui,-apple-system,sans-serif";
+ ctx.font=font;const lines=[];let line="";
+ for(const part of (typeof Intl.Segmenter==="function"?Array.from(new Intl.Segmenter("ja",{granularity:"grapheme"}).segment(String(row.title||"無題の記事")),p=>p.segment):Array.from(String(row.title||"無題の記事")))){
+  if(part==="\n"){lines.push(line);line="";continue}if(line&&ctx.measureText(line+part).width>432){lines.push(line);line=""}line+=part;
+ }if(line)lines.push(line);if(!lines.length)lines.push("無題の記事");
+ canvas.width=860;canvas.height=Math.max(220,lines.length*36+36);if(canvas.height>1200)throw Error("タイトルが長すぎるため表示確認が必要");
+ const h=canvas.height,ax=50,ay=h/2,ar=34;
+ function frame(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath()}
+ ctx.fillStyle=bg;ctx.fillRect(0,0,860,h);
+ ctx.save();ctx.strokeStyle=accent;ctx.fillStyle=accent;ctx.globalAlpha=.20;ctx.lineWidth=2;
+ for(let x=12;x<550;x+=28){ctx.beginPath();if(kind===0){ctx.moveTo(x,0);ctx.lineTo(x+60,h)}else if(kind===1){ctx.arc(x,16,5,0,Math.PI*2)}else if(kind===2){ctx.rect(x,8,14,14)}else if(kind===3){ctx.moveTo(x,10);ctx.lineTo(x+14,22);ctx.lineTo(x+28,10)}else if(kind===4){ctx.ellipse(x,15,13,6,0,0,Math.PI*2)}else if(kind===5){ctx.moveTo(x,0);ctx.lineTo(x,h)}else if(kind===6){ctx.moveTo(x,4);ctx.lineTo(x+12,4);ctx.lineTo(x+12,20)}else if(kind===7){ctx.moveTo(x,6);ctx.lineTo(x+14,20);ctx.lineTo(x+28,6);ctx.closePath()}else if(kind===8){ctx.moveTo(x,5);ctx.quadraticCurveTo(x+14,27,x+28,5)}else{ctx.arc(x,8,13,0,Math.PI)}ctx.stroke()}
+ ctx.globalAlpha=.65;ctx.beginPath();for(let x=100;x<=548;x+=14){const y=h-8-(x%28===16?5:0);if(x===100)ctx.moveTo(x,y);else ctx.lineTo(x,y)}ctx.stroke();ctx.restore();
+ ctx.fillStyle="#ffffff";ctx.beginPath();ctx.arc(ax,ay,ar+3,0,Math.PI*2);ctx.fill();
+ if(avatar){const w=avatar.width||avatar.naturalWidth,h0=avatar.height||avatar.naturalHeight,k=Math.min(ar*2/w,ar*2/h0);ctx.save();ctx.beginPath();ctx.arc(ax,ay,ar,0,Math.PI*2);ctx.clip();ctx.drawImage(avatar,ax-w*k/2,ay-h0*k/2,w*k,h0*k);ctx.restore()}
+ else{ctx.fillStyle=ink;ctx.font="700 25px system-ui";ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillText("n",ax,ay)}
+ ctx.strokeStyle="#666";ctx.lineWidth=2;ctx.beginPath();ctx.arc(ax,ay,ar+3,0,Math.PI*2);ctx.stroke();
+ ctx.fillStyle=bg;frame(94,(h-lines.length*36)/2-5,446,lines.length*36+10,5);ctx.fill();
+ ctx.font=font;ctx.fillStyle=ink;ctx.textAlign="left";ctx.textBaseline="top";lines.forEach((v,i)=>{if(ctx.measureText(v).width>432.01)throw Error("タイトル幅超過");ctx.fillText(v,100,(h-lines.length*36)/2+i*36)});
+ const rect=[546,9,304,h-18];ctx.fillStyle="#fff";frame(...rect,8);ctx.fill();ctx.strokeStyle="#666";ctx.lineWidth=2;ctx.stroke();
+ ctx.strokeStyle=accent;ctx.lineWidth=1;frame(550,13,296,h-26,6);ctx.stroke();
+ if(thumb){const w=thumb.width||thumb.naturalWidth,h0=thumb.height||thumb.naturalHeight,k=Math.min(288/w,(h-34)/h0);ctx.drawImage(thumb,698-w*k/2,h/2-h0*k/2,w*k,h0*k)}
+ else{ctx.fillStyle=ink;ctx.font="700 20px system-ui";ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillText("記事画像なし",698,h/2)}
+ ctx.lineWidth=3;ctx.strokeStyle="#686868";frame(2,2,856,h-4,10);ctx.stroke();ctx.lineWidth=1;ctx.strokeStyle="#fff";frame(5,5,850,h-10,8);ctx.stroke();ctx.strokeStyle=accent;frame(7,7,846,h-14,7);ctx.stroke();
+ if(row.presentation)row.presentationRender={width:860,height:h,fontSize:29,content:row.presentation.content,nameTruncated:false};
+ return canvas;
+};
 function expandedThumbnailLayout(layout){
  const extra=STANDARD_THUMBNAIL_HEIGHT-LEGACY_THUMBNAIL_HEIGHT,center=extra/2;
  const [x,y,w,h]=layout.thumb;
@@ -812,8 +841,8 @@ function presentationContext(view){
 function mount(panel){
  if(!panel||panel.querySelector('[data-presentation-size]'))return;
  const saved=readOptions(),row=document.createElement('div');row.className='amount presentation';row.style.gridTemplateColumns='1fr 1fr';
- row.innerHTML='<select data-presentation-size aria-label="サムネイルの大きさ"><option value="thin">標準（薄型）</option><option value="medium">中型</option></select><select data-presentation-content aria-label="紹介内容"><option value="name">選択なし（名前のみ）</option><option value="profile">プロフィール</option><option value="opening">読み始め</option><option value="summary">要約</option></select>';
- row.querySelector('[data-presentation-size]').value=saved.size;row.querySelector('[data-presentation-content]').value=saved.content;
+ row.innerHTML='<select data-presentation-size aria-label="サムネイルの大きさ"><option value="thin">標準（薄型）</option></select><select data-presentation-content aria-label="紹介内容"><option value="name">選択なし（名前のみ）</option><option value="profile">プロフィール</option><option value="opening">読み始め</option><option value="summary">要約</option></select>';
+ row.querySelector('[data-presentation-size]').value='thin';row.querySelector('[data-presentation-content]').value=saved.content;
  const amount=panel.querySelector('.amount');if(amount)amount.before(row);else panel.querySelector('.body')?.append(row);
  const hint=document.createElement('div');hint.className='hint';hint.dataset.presentationHint='';row.after(hint);
  const update=()=>{const selected=options({size:row.querySelector('[data-presentation-size]').value,content:row.querySelector('[data-presentation-content]').value});try{localStorage.setItem(PREF,JSON.stringify(selected))}catch{}hint.textContent=selected.content==='name'?'名前は画像のキャプションに表示':selected.size==='thin'?'紹介文は画像の上':'紹介文は画像の中';};
@@ -955,7 +984,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.114';
+const VERSION='2.9.115';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -3780,41 +3809,9 @@ async function createExactPreparedZip(file,plan=null){
     if(row.thumbUrl&&!thumb)throw Error('元サムネイル取得失敗');
     if(!avatar)throw Error('アイコン未確認');
     const t=randomThinTheme(row),canvas=document.createElement('canvas');canvas.width=860;canvas.height=220;
-    const ctx=canvas.getContext('2d'),font='700 38px system-ui, sans-serif';
-    ctx.font=font;let lines=[],line='';
-    const title=row.title;
-    for(const ch of Array.from(title)){if(ch==='\n'){lines.push(line);line='';continue}if(line&&ctx.measureText(line+ch).width>402){lines.push(line);line=''}line+=ch}
-    if(line)lines.push(line);
-    canvas.height=Math.max(220,36+lines.length*48);
-    if(canvas.height>1200)throw Error('タイトルが長すぎるため表示確認が必要');
-    const h=canvas.height;ctx.fillStyle=t.bg;ctx.fillRect(0,0,860,h);
-    ctx.save();ctx.strokeStyle=t.accent;ctx.globalAlpha=.35;ctx.lineWidth=3;
-    const variant=(row.index-1)%50,kind=variant%10,step=18+Math.floor(variant/10)*8;
-    for(let j=0;j<8;j++){
-     const x=10+j*step,y=10+j*step/3;
-     ctx.beginPath();
-     if(kind===0)ctx.moveTo(x,4),ctx.lineTo(x+70,55);
-     else if(kind===1)ctx.arc(x,y,9+j*3,0,Math.PI*2);
-     else if(kind===2)ctx.rect(x,y,12+j*2,12+j*2);
-     else if(kind===3)ctx.moveTo(x,y),ctx.lineTo(x+15,y-8),ctx.lineTo(x+30,y);
-     else if(kind===4)ctx.ellipse(x,y,18+j*2,7,0,0,Math.PI*2);
-     else if(kind===5)ctx.moveTo(x,4),ctx.lineTo(x,h-4);
-     else if(kind===6)ctx.moveTo(x,y),ctx.lineTo(x+20,y),ctx.lineTo(x+20,y+20);
-     else if(kind===7)ctx.moveTo(x,y),ctx.lineTo(x+20,y+10),ctx.lineTo(x,y+20),ctx.closePath();
-     else if(kind===8)ctx.moveTo(x,y),ctx.quadraticCurveTo(x+10,y+20,x+35,y);
-     else ctx.arc(x,y,12+j*2,0,Math.PI);
-     ctx.stroke();
-    }ctx.restore();
-    const contain=(img,x,y,w,h)=>{const ratio=Math.min(w/img.width,h/img.height),iw=img.width*ratio,ih=img.height*ratio;ctx.drawImage(img,x+(w-iw)/2,y+(h-ih)/2,iw,ih)};
-    ctx.fillStyle=t.panel;ctx.fillRect(10,10,108,h-20);contain(avatar,12,(h-104)/2,104,104);
-    ctx.fillStyle=t.panel;ctx.fillRect(128,10,414,h-20);ctx.fillStyle=t.ink;ctx.font=font;ctx.textBaseline='top';
-    lines.forEach((v,j)=>ctx.fillText(v,134,(h-lines.length*48)/2+j*48));
-    ctx.fillStyle=t.panel;ctx.fillRect(552,10,298,h-20);
-    if(thumb)contain(thumb,552,10,298,h-20);
-    else{ctx.fillStyle=t.muted;ctx.font='700 25px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('記事画像なし',701,h/2)}
-    ctx.strokeStyle='#777777';ctx.lineWidth=4;ctx.strokeRect(2,2,856,h-4);
-    ctx.strokeStyle=t.accent;ctx.lineWidth=2;ctx.strokeRect(6,6,848,h-12);
-    const caption=row.creator.endsWith('さん')?row.creator:row.creator+'さん',design_id='D'+String(variant+1).padStart(2,'0');
+    const variant=(row.index-1)%50;
+    officialThinCard(canvas,row,avatar,thumb,variant);
+    const h=canvas.height,caption=row.creator.endsWith('さん')?row.creator:row.creator+'さん',design_id='D'+String(variant+1).padStart(2,'0');
     const blob=await new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(Error('PNG生成失敗')),'image/png'));
     const bytes=preparedPngMetadata(new Uint8Array(await blob.arrayBuffer()),{ArticleID:row.key,ArticleURL:row.url,Caption:caption,Title:row.title,DesignID:design_id});
     const sha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
@@ -4101,6 +4098,7 @@ async function importPreparedArchive(file,anchor){
   if(anchor.resumeArchive&&(!previous||previous.preparedArchive!==anchor.resumeArchive||batch.id!==anchor.resumeArchive))throw Error('選んだZIPまたは下書きが前回と異なります。「再開」から同じZIPを選んでください');
   const sameArchive=previous?.preparedArchive===batch.id&&!previous.awaitingInsertion;
   const requested=batch.requiredContent||(sameArchive?previous.preparedContent||'profile':anchor.content)||(batch.rows.every(row=>row.presentation.size==='medium')?'medium':'profile');
+  if(requested==='medium'&&!sameArchive)throw new Error('中薄は現在休止中です。既存の再開記録は保持しています');
   if(batch.rows.some(row=>row.presentation.size!==(requested==='medium'?'medium':'thin')))throw new Error('ZIP画像形式と紹介形式が一致しません');
   if(stopRequested||view!==findView()||articleKey!==editorArticleKey()||!view.state.doc.eq(anchor.doc))throw new Error('本文が変わりました。貼る位置を選び直してください');
   if(previous?.articleKey&&previous.articleKey!==articleKey)throw new Error('下書きが一致しません');
@@ -4206,7 +4204,7 @@ async function makeFile(row){
   throw Object.assign(new Error('記事サムネイルを読み込めません'),{code:'ASSET_UNAVAILABLE'});
  }
  const c=document.createElement('canvas');c.width=W;c.height=H;const ctx=qualityCall('observeContext',[c.getContext('2d'),row,W,H],c.getContext('2d')),theme=randomThinTheme(row);
- const artworkOnly=row.presentation?.content==='name'&&!row.magazineProfileOmitted;
+ const artworkOnly=false;
  const ax=50,ay=H/2,ar=34,ix=artworkOnly?104:546,iy=10,iw=W-10-ix,ih=H-20;
  if(row.presentation?.size!=='medium'){
  drawThinDecor(ctx,theme);
@@ -4231,8 +4229,8 @@ async function makeFile(row){
  if(!thumb){ctx.fillStyle=theme.muted;ctx.font='700 18px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('記事画像なし',ix+iw/2,iy+ih/2);ctx.textAlign='start'}
  }
  const frame=[ix,iy,iw,ih];
- const outputCanvas=finishThinPresentation(c,row,avatar,thumb,theme,{avatar:[ax,ay,ar],thumb:frame,shape:'circle'});
- renderArticleArtwork(outputCanvas,thumb,outputCanvas.height===MEDIUM_THUMBNAIL_HEIGHT?MEDIUM_ARTICLE_FRAME:frame);
+ const outputCanvas=row.presentation?.size==='medium'?finishThinPresentation(c,row,avatar,thumb,theme,{avatar:[ax,ay,ar],thumb:frame,shape:'circle'}):officialThinCard(c,row,avatar,thumb,(Number(row.index)||1)-1);
+ if(row.presentation?.size==='medium')renderArticleArtwork(outputCanvas,thumb,MEDIUM_ARTICLE_FRAME);
  try{avatar?.close?.()}catch{}try{thumb?.close?.()}catch{}
  const blob=await new Promise((resolve,reject)=>outputCanvas.toBlob(b=>b?resolve(b):reject(new Error('画像生成失敗')),'image/png',1));
  return new page.File([blob],'mumei_profile_note_v17_'+String(row.index).padStart(3,'0')+'.png',{type:'image/png'})
@@ -7247,7 +7245,7 @@ function mount(){
  </style>
  <div class="head"><div class="title">極薄サム v${VERSION}</div><button data-ui="collapse">－</button><button data-ui="tiny">×</button></div>
  <div class="body">
-  <label>紹介文（ZIP用）</label><select data-zip-content aria-label="ZIPの紹介文"><option value="profile" selected>プロフィール（コード）</option><option value="name">名前のみ</option><option value="summary">本文要約（コード）</option><option value="medium">中薄（画像内要約）</option></select><label>コードの色</label><select data-zip-color aria-label="紹介コードの色"><option value="normal">ノーマル</option><option value="random">色付きランダム</option></select><input type="file" data-prepared-file accept=".zip,application/zip" hidden><button type="button" data-a="prepared-zip">ZIPを貼る／続き</button>
+  <label>紹介文（ZIP用）</label><select data-zip-content aria-label="ZIPの紹介文"><option value="profile" selected>プロフィール（コード）</option><option value="name">名前のみ</option><option value="summary">本文要約（コード）</option></select><label>コードの色</label><select data-zip-color aria-label="紹介コードの色"><option value="normal">ノーマル</option><option value="random">色付きランダム</option></select><input type="file" data-prepared-file accept=".zip,application/zip" hidden><button type="button" data-a="prepared-zip">ZIPを貼る／続き</button>
   <div class="hint" data-zip-guide>本文の位置を選択 → ZIPを選択。中断後は同じZIPを選択。</div><input type="file" data-exact-url-file accept=".txt,text/plain" hidden><details data-url-list><summary>＋ URL一覧</summary><button type="button" data-a="exact-zip" style="width:100%;min-height:30px;font-size:10px">URL一覧TXTから極薄ZIPを作成</button></details>
   <button type="button" data-ui="legacy" aria-expanded="${showLegacy}">${showLegacy?'従来の抽出・生成を閉じる':'＋ 従来の抽出・生成'}</button>
   <label data-legacy-label>#・記事のスキ・マガジン（複合可／上から優先）</label>
@@ -7370,7 +7368,7 @@ function mount(){
  zipColor.addEventListener('change',()=>{try{localStorage.setItem('mumei-thumbnail-zip-color',zipColor.value)}catch{}});
 
  try{zipContent.value=localStorage.getItem('mumei-thumbnail-zip-content')||'name'}catch{}
- if(!['name','profile','summary','medium'].includes(zipContent.value))zipContent.value='name';
+ if(!['name','profile','summary'].includes(zipContent.value))zipContent.value='name';
  zipContent.addEventListener('change',()=>{try{localStorage.setItem('mumei-thumbnail-zip-content',zipContent.value)}catch{}});
  let zipAnchor=null;
  const rememberZipAnchor=()=>{
@@ -7691,7 +7689,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.114';
+const VERSION='2.9.115';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
@@ -9591,8 +9589,9 @@ async function makeFile(row){
 
  }
  const contrastLayout=row.gallery126===true?{...galleryDesign(index).layout,profileOnly}:historyDesign(index).layout;
- const outputCanvas=finishThinPresentation(canvas,row,avatar,thumb,theme,contrastLayout);
- renderArticleArtwork(outputCanvas,thumb,outputCanvas.height===MEDIUM_THUMBNAIL_HEIGHT?MEDIUM_ARTICLE_FRAME:contrastLayout.thumb);
+ const legacyArtwork=row.gallery126===true||row.presentation?.size==='medium';
+ const outputCanvas=legacyArtwork?finishThinPresentation(canvas,row,avatar,thumb,theme,contrastLayout):officialThinCard(canvas,row,avatar,thumb,(Number(row.index)||1)-1);
+ if(legacyArtwork)renderArticleArtwork(outputCanvas,thumb,row.presentation?.size==='medium'?MEDIUM_ARTICLE_FRAME:contrastLayout.thumb);
  try{avatar?.close?.()}catch{}
  try{if(thumb!==avatar)thumb?.close?.()}catch{}
  const blob=await new Promise((resolve,reject)=>{let finished=false;const timer=setTimeout(()=>{if(!finished){finished=true;reject(new Error('画像PNG書き出しが停止しました。保存済みの続きから再開できます'))}},18000);try{outputCanvas.toBlob(value=>{if(finished)return;finished=true;clearTimeout(timer);value?resolve(value):reject(new Error('画像生成失敗'))},'image/png',1)}catch(error){if(!finished){finished=true;clearTimeout(timer);reject(error)}}});
