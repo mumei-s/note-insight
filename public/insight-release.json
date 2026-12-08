@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.08.1",
+  "appVersion": "2026.12.08.2",
   "notificationVersion": "3.6.79",
   "dashboardVersion": "1.7.9",
   "releasedAt": "2026-12-08",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ss_yr専用：記事メーカーに暫定順位モデル・無料記事優先の制作設計・端末観測による順位比較を追加。",
+  "note": "ss_yr専用：研究画面に暫定順位式・係数試算・無料有料混在比較を追加。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }
