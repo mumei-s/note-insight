@@ -88,15 +88,16 @@ function subscribe(id: string, listener: (image: string) => void) {
 export function CreatorAvatar({ person, name, image, noteId, className = "", style, eager = false }: {
   person?: Person; name?: string; image?: string | null; noteId?: string; className?: string; style?: CSSProperties; eager?: boolean;
 }) {
+  const lowData = typeof document !== "undefined" && document.documentElement.dataset.insightLowData === "1";
   const id = creatorNoteId({ ...person, noteId: noteId || person?.noteId }), supplied = creatorImage({ ...person, imageUrl: image || person?.imageUrl });
   const [lookup, setLookup] = useState({ id: "", image: "" }), [failed, setFailed] = useState<string[]>([]);
   const resolved = lookup.id === id ? lookup.image : "", src = supplied && !failed.includes(supplied) ? supplied : resolved && !failed.includes(resolved) ? resolved : "";
   const label = name || person?.actor_name || person?.nickname || person?.displayName || person?.peer_name || person?.sender_name || id || "noteユーザー";
   useEffect(() => {
-    if (!id || supplied && !failed.includes(supplied)) return;
+    if (lowData || !id || supplied && !failed.includes(supplied)) return;
     return subscribe(id, next => setLookup({ id, image: next }));
-  }, [id, supplied, failed]);
+  }, [id, supplied, failed, lowData]);
   const sizing = { objectFit: "cover", flexShrink: 0, ...style } as CSSProperties;
-  return src ? <img className={className} src={src} alt={`${label}のアイコン`} loading={eager ? "eager" : "lazy"} decoding="async" referrerPolicy="no-referrer" style={sizing} onError={() => setFailed(old => old.includes(src) ? old : [...old, src])} />
-    : <span className={`${className} fallback`} role="img" aria-label={`${label}のアイコン${id ? "を確認中" : ""}`} style={sizing}>{[...String(label)][0] || "人"}</span>;
+  return !lowData && src ? <img className={className} src={src} alt={`${label}のアイコン`} loading={eager ? "eager" : "lazy"} decoding="async" referrerPolicy="no-referrer" style={sizing} onError={() => setFailed(old => old.includes(src) ? old : [...old, src])} />
+    : <span className={`${className} fallback`} role="img" aria-label={`${label}のアイコン${lowData ? "（節約モード）" : id ? "を確認中" : ""}`} style={sizing}>{[...String(label)][0] || "人"}</span>;
 }
