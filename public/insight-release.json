@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.08.3",
+  "appVersion": "2026.12.09.1",
   "notificationVersion": "3.6.79",
   "dashboardVersion": "1.7.9",
-  "releasedAt": "2026-12-08",
+  "releasedAt": "2026-12-09",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ss_yr専用：無料優先抽出・作者と時点を分けた係数検証・低反応記事の構造比較を記事メーカーへ反映。",
+  "note": "通信量対策：本人通知アイコンの重複照会を削減、非表示中の更新確認を停止、静的ファイルの条件付き再検証。既存履歴と通知差分取得は維持。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }

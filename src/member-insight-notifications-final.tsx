@@ -1,4 +1,5 @@
 import { OwnerNoteActions } from "./owner-note-actions";
+import { createIconLookup } from "./insight-icon-lookup";
 import { MemberInsightOutgoingComments } from "./member-insight-outgoing-comments";
 import { CreatorAvatar, creatorNoteId } from "./creator-avatar";
 import { useEffect, useRef, useState } from "react";
@@ -130,7 +131,17 @@ function repairActorRows(rows:Row[]){
    const m=metaActor(r), actor=r.actor_url||m.url, operator=actor ? null : magazineOperatorProfile(r);
    return {...r,action_actor_url:actor||operator,actor_name:r.actor_name||m.name||(operator ? "追加先の運営者 @"+noteId(operator) : null),actor_url:actor||operator,actor_image_url:safeActorImage(r.actor_image_url)||m.image||null};
  });const alias=new Map<string,Row>();for(const r of work){const name=canonical(r.actor_name).toLowerCase();if(name&&r.actor_url){const prev=alias.get(name);if(!prev||richness(r)>richness(prev))alias.set(name,r)}}for(let i=0;i<work.length;i++){let r:Row=work[i];if(displayType(r)==="my_article_magazine_added")continue;const type=String(r.notification_type||"");if(["buzz","quote","image_used"].includes(type)&&!r.actor_url){const id=noteId(r.target_url);if(id)r={...r,actor_url:`https://note.com/${id}`,actor_name:r.actor_name||`@${id}`}}const name=canonical(r.actor_name).toLowerCase(),known=name?alias.get(name):null;if(known)r=mergeActorIdentity(r,known);const stem=actorStem(r),at=eventMs(r);if(stem){let best:Row|null=null,bestGap=Infinity;for(let j=0;j<work.length;j++){if(i===j)continue;const q=work[j];if(String(q.notification_type||"")!==type||actorStem(q)!==stem)continue;const gap=Math.abs(at-eventMs(q));if(gap<=180000&&gap<bestGap&&(q.actor_url||q.target_url||safeActorImage(q.actor_image_url))){best=q;bestGap=gap}}if(best)r=mergeActorIdentity(r,best)}if(["buzz","quote","image_used"].includes(type)&&!r.actor_url){const id=noteId(r.target_url);if(id)r={...r,actor_url:`https://note.com/${id}`,actor_name:r.actor_name||`@${id}`}}work[i]=r}return work}
-async function enrich(rows:Row[]):Promise<Row[]>{const ids=[...new Set(rows.filter(r=>!safeActorImage(r.actor_image_url)).map(r=>noteId(r.actor_url)).filter(Boolean))];if(!ids.length)return rows.map(r=>({...r,actor_image_url:safeActorImage(r.actor_image_url)||null}));try{const res=await fetchInsightResource(ICON,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({noteIds:ids}),cache:"no-store"}),p=await res.json(),m=new Map((p.items||[]).map((x:any)=>[String(x.noteId||"").toLowerCase(),x.image]));return rows.map(r=>({...r,actor_image_url:safeActorImage(r.actor_image_url)||String(m.get(noteId(r.actor_url))||"")||null}))}catch{return rows.map(r=>({...r,actor_image_url:safeActorImage(r.actor_image_url)||null}))}}
+const lookupNotificationIcons=createIconLookup(async ids=>{
+  const res=await fetchInsightResource(ICON,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({noteIds:ids}),cache:"no-store"});
+  if(!res.ok)throw new Error("ICON_LOOKUP_FAILED");
+  const p=await res.json();
+  return new Map<string,string>((p.items||[]).map((x:any)=>[String(x.noteId||"").toLowerCase(),safeActorImage(x.image)||""]));
+});
+async function enrich(rows:Row[]):Promise<Row[]>{
+  const ids=[...new Set(rows.filter(r=>!safeActorImage(r.actor_image_url)).map(r=>noteId(r.actor_url)).filter(Boolean))];
+  const m=await lookupNotificationIcons(ids);
+  return rows.map(r=>({...r,actor_image_url:safeActorImage(r.actor_image_url)||m.get(noteId(r.actor_url))||null}));
+}
 function actorName(r:Row){if(r.actor_name)return r.meta?.classification_status==="insufficient_evidence"?String(r.actor_name).replace(/(?:たった今|昨日|\d+\s*(?:秒|分|時間|日|週|か月|ヶ月|月|年)前)$/u,"").trim():String(r.actor_name);const m=canonical(r.raw_text).match(/^(.{1,120}?)\s*さん(?:他\d+名)?(?:が|の|から|より|に)/u);return m?.[1]?.trim()||"note通知"}
 function displayType(r:Row){return String(r.display_category||r.notification_type||"other")}
 function context(r:Row){if(r.context_label)return String(r.context_label);const u=String(r.target_url||r.source_url||"");const id=noteId(u);if(/\/n\//.test(u))return id?`@${id}の記事`:"記事";if(/\/m\//.test(u))return"マガジン";if(/\/membership/.test(u))return"メンシプ";return""}
