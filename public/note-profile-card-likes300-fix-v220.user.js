@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.112
+// @version      2.9.113
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -930,7 +930,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.112';
+const VERSION='2.9.113';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -4065,7 +4065,8 @@ async function importPreparedArchive(file,anchor){
   if(!articleKey||!view||view!==findView())throw new Error('本文の貼る位置をタップしてください');
   setStatus('作成済みZIPの画像・名前・URLを全件照合中…');
   await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.hydrate?.();
-  const batch=await readPreparedArchive(file),previous=readRun();
+  const batch=await readPreparedArchive(file);let previous=readRun();
+  if(previous?.appendCardDeleteSavePending){await finishAppendDeletion(view,previous,{manual:true});previous=readRun()}
   if(anchor.resumeArchive&&(!previous||previous.preparedArchive!==anchor.resumeArchive||batch.id!==anchor.resumeArchive))throw Error('選んだZIPまたは下書きが前回と異なります。「再開」から同じZIPを選んでください');
   const sameArchive=previous?.preparedArchive===batch.id&&!previous.awaitingInsertion;
   const requested=batch.requiredContent||(sameArchive?previous.preparedContent||'profile':anchor.content)||(batch.rows.every(row=>row.presentation.size==='medium')?'medium':'profile');
@@ -5408,6 +5409,8 @@ async function saveOnlyCurrentDraft(){
   if(stats.inlineImages)throw Error('アップロード未完了の画像 '+stats.inlineImages+'件があります。完了を確認してください');
   const result=await saveOnce('保存のみ実行｜画像 '+stats.images+'・カード '+stats.cards+'件');
   const confirmed=result===true||result?.confirmed===true;
+  const after=readRun();
+  if(confirmed&&after?.appendCardDeleteSavePending&&await finishAppendDeletion(view,after)){setStatus('カード削除・保存完了｜次のスキ履歴から追加できます');return}
   const paused=readRun()?.paused&&readRun()?.preparedArchive;
   const message=confirmed?'下書き保存済み｜画像 '+stats.images+'件・カード '+stats.cards+'件':'noteの保存完了は未確認です。本文は開いたままにしてください';
   setStatus(message+(paused?'｜貼付の続きは「再開」':''),!confirmed);
@@ -5415,7 +5418,7 @@ async function saveOnlyCurrentDraft(){
  finally{busy=false;update()}
 }
 
-async function saveOnce(label='貼り付け完了｜下書き保存を1回だけ実行中…'){
+async function saveOnce(label='貼り付け完了｜下書き保存を1回だけ実行中…',timeoutOverride=null){
  const articleKey=editorArticleKey(),run=readRun(),view=findView(),doc=view?.state.doc;
  const stats=view?draftLoadStats(view):null;
  const checkpoint=async(state,error=null)=>{
@@ -5426,7 +5429,7 @@ async function saveOnce(label='貼り付け完了｜下書き保存を1回だけ
  };
  await checkpoint('pending');
  try{
-  let result=await saveNativeDraftOnce(label,run?.preparedArchive?8000:90000);
+  let result=await saveNativeDraftOnce(label,timeoutOverride??(run?.preparedArchive?8000:90000));
   if(doc&&(!findView()||!findView().state.doc.eq(doc)))result={requested:true,confirmed:false};
   if(result===true||result?.confirmed===true)await checkpoint('confirmed');
   else await checkpoint('pending','保存完了未確認');
@@ -5684,6 +5687,44 @@ function observeMagazineNativeDispatch(view,run,row,work,tr,beforeKeys,cardStore
  if(live.length!==1||!magazineNativeTarget(live[0],row.url))return;
  cardStore.write({...current,pendingCard:{...pending,receiptKey:key,receiptNodeId:String(live[0].node.attrs?.id||'')},updatedAt:Date.now()});
 }
+// A deletion receipt is independent of a note save acknowledgement.
+function appendDeletionResidue(view,run){
+ const records=[...(run.cardKeys||[]),...(run.pendingCard?.receiptKey?[{key:run.pendingCard.receiptKey,url:run.pendingCard.url}]:[])];
+ const keys=new Set(records.map(record=>String(record.key||'')).filter(Boolean));
+ const urls=new Set(records.map(record=>norm(record.url)).filter(Boolean));
+ const baseline=notificationCardBaselinePositions(view,run);
+ const residual=embedNodes(view).filter(hit=>{
+  if(baseline.has(hit.pos))return false;
+  if(keys.has(cardKey(hit)))return true;
+  return [...urls].some(url=>genuineCard(hit,url));
+ });
+ const pending=run.pendingCard;
+ let raw=false,loading=false;
+ if(pending?.url){
+  raw=exactUrlParagraphs(view,pending.url).length>0;
+  view.state.doc.descendants(node=>{if(magazineCardLoading(node,pending.url))loading=true});
+ }
+ return {count:residual.length,raw,loading};
+}
+function appendDeletionClearPatch(run,verification){
+ return {...run,cardKeys:[],pendingCard:null,cardAnchorPos:null,cardsCompletedAt:null,stage:'images_ready',awaitingInsertion:false,appendCardDeleteSavePending:false,paused:false,pauseStage:null,preparedSavedCards:0,preparedSaveBarrier:null,draftSaveState:'confirmed',cardDeletionSaveVerification:verification,updatedAt:Date.now()};
+}
+async function finishAppendDeletion(view,run,{manual=false}={}){
+ if(!run?.appendTagBatch||!run.appendCardDeleteSavePending||run.contestEdition)return false;
+ const current=readRun();
+ if(!current||current.articleKey!==editorArticleKey()||current.createdAt!==run.createdAt||!current.appendCardDeleteSavePending||findView()!==view)
+  throw Error('削除記録と編集画面が変わりました。本文は保持しました');
+ const residue=appendDeletionResidue(view,current);
+ if(residue.count||residue.raw||residue.loading)throw Error('前回のカードまたは変換途中のURLが残っています。今回のカードだけ一括削除で確認してください');
+ if(manual){
+  if(nativeDraftInFlight?.articleKey===current.articleKey&&nativeDraftInFlight.pending)throw Error('noteの保存処理が実行中です。完了後に続けてください');
+  if(!page.confirm('今回の通知カードは本文に残っていません。\nnoteの「一時保存」または公開で、カード削除後の保存が成功したことを確認しましたか？\n確認済みならOKで続きへ。未確認ならキャンセルして一時保存してください。'))throw Error('削除は完了済みです。noteの一時保存を確認してから続けてください');
+  if(nativeDraftInFlight?.articleKey===current.articleKey)nativeDraftInFlight=null;
+ }
+ writeRun(appendDeletionClearPatch(current,manual?'user-confirmed':'native-confirmed'));
+ await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
+ return true;
+}
 async function deleteMagazineBatchCards(view,run,{confirm=true,save=true}={},cardStore=nativeCardStore){
  if(run.pendingCard&&!run.pendingCard.receiptKey)throw new Error('中断したカードの識別子を確認できません。下書きで該当カードを手動で確認してください。本文は変更していません');
  const append=Boolean(run.appendTagBatch);
@@ -5691,6 +5732,15 @@ async function deleteMagazineBatchCards(view,run,{confirm=true,save=true}={},car
  const hits=state.hits;
  const missing=append?Math.max(0,new Set([...(run.cardKeys||[]).map(record=>record.key),run.pendingCard?.receiptKey].filter(Boolean)).size-hits.length):state.missing;
  const saveFlag=append?'appendCardDeleteSavePending':'clearSavePending';
+ if(append&&!run.contestEdition&&run[saveFlag]&&!hits.length&&save){
+  const residue=appendDeletionResidue(view,run);
+  if(!residue.count&&!residue.raw&&!residue.loading){
+   const saved=await saveOnce('カード削除済み｜保存確認のみ',12000).catch(()=>null);
+   if(saved===true||saved?.confirmed===true){await finishAppendDeletion(view,readRun());return {removedCards:0,missing,saveRecovered:true}}
+   return {removedCards:0,missing,savePending:true,deletionComplete:true};
+  }
+  throw Error('前回のカードの識別情報または途中URLが残っています。本文を保持しました');
+ }
  if(!hits.length&&!missing&&!run[saveFlag])return{removedCards:0,missing:0};
  if(append&&run.pendingCard&&!hits.some(hit=>cardKey(hit)===run.pendingCard.receiptKey)&&!run[saveFlag])throw new Error('通知カードの変換完了を確認してからもう一度押してください');
  if(confirm&&hits.length&&!page.confirm('今回貼ったURLカード '+hits.length+'件だけ削除します。元のカード・本文・画像は残します。実行しますか？'))return null;
@@ -5698,10 +5748,11 @@ async function deleteMagazineBatchCards(view,run,{confirm=true,save=true}={},car
  if(save){
   cardStore.write({...run,[saveFlag]:true,updatedAt:Date.now()});
   await cardStore.flush();
-  let saved;try{saved=await (run.contestEdition?saveNativeDraftOnce:saveOnce)('今回のURLカードだけ一括削除｜下書き保存を確認中…')}catch(error){
-   return{removedCards,missing,savePending:true};
+  let saved;try{saved=await (run.contestEdition?saveNativeDraftOnce:saveOnce)('今回のURLカードだけ一括削除｜下書き保存を確認中…',run.contestEdition?90000:12000)}catch(error){
+   return{removedCards,missing,savePending:true,deletionComplete:append&&!run.contestEdition};
   }
-  if(saved!==true&&saved?.confirmed!==true)return{removedCards,missing,savePending:true};
+  if(saved!==true&&saved?.confirmed!==true)return{removedCards,missing,savePending:true,deletionComplete:append&&!run.contestEdition};
+  if(append&&!run.contestEdition){await finishAppendDeletion(view,readRun());return {removedCards,missing}}
  }
  cardStore.write({...cardStore.read()||run,cardKeys:[],pendingCard:null,cardAnchorPos:null,cardsCompletedAt:null,stage:append?'images_ready':'prepared',awaitingInsertion:!append,[saveFlag]:false,paused:false,pauseStage:null,updatedAt:Date.now()});
  await cardStore.flush();
@@ -6017,10 +6068,10 @@ async function createImageList({special=false,workmom=false,parenting=false,fres
   const currentView=textInsertion?findView():null;
   const selectedAnchor=currentView?(clickedAnchor?.view===currentView?clickedAnchor:{view:currentView,doc:currentView.state.doc,pos:cardAnchorFromSelection(currentView,true)}):null;
   if(appendOnly)await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.hydrate?.();
-  const previousRun=readRun();
+  let previousRun=readRun();
   if(appendOnly){
    if(!startArticleKey||startArticleKey!==editorArticleKey()||previousRun?.articleKey&&previousRun.articleKey!==startArticleKey)throw new Error('追加先の記事を確認できません。編集画面を開き直してください');
-   if(previousRun?.appendCardDeleteSavePending)throw new Error('前回のカード削除の保存が途中です。「今回のカードだけ一括削除」で保存を確認してください');
+   if(previousRun?.appendCardDeleteSavePending){await finishAppendDeletion(currentView,previousRun,{manual:true});previousRun=readRun()}
    if(previousRun?.clearSavePending)throw new Error('前回の削除の保存が途中です。「再開」で保存状態を確認してください');
    if(articleLikesAppend&&(previousRun?.pendingImage||previousRun?.pendingCard||previousRun?.pendingCoreDivider))throw new Error('前回の画像またはカードの処理結果が未確認です。二重貼り付け防止のため追加を停止しました');
    if(previousRun?.pendingCard?.sessionId===CARD_SESSION||previousRun?.pendingImage?.sessionId===CARD_SESSION)throw new Error('前回の変換結果を確認中です。下書き保存後、編集画面を開き直してください');
@@ -6255,7 +6306,8 @@ page.__MUMEI_PROFILE_CARD_APPEND_ARTICLE_LIKES__=async(request)=>{
  const draftKey=editorArticleKey();
  await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.hydrate?.();
  if(draftKey!==editorArticleKey()||actionBlocked())return;
- const old=readRun();
+ let old=readRun();
+ if(old?.appendCardDeleteSavePending){await finishAppendDeletion(findView(),old,{manual:true});old=readRun()}
  if(old?.articleLikesAppend&&!['images_ready','complete'].includes(old.stage)){
   if(scopeUrlIdentity(old.sources).key!==key)throw Error('別の記事の追加が途中です。先に「再開」で続けてください');
   if(old.stage==='cards_building'||old.pendingCard)return page.__MUMEI_PROFILE_CARD_CREATE_CARDS_AT_TAP__({resume:true});
@@ -6735,6 +6787,7 @@ async function createCardsAtTap({resume=false,magazineSource=null,clickedAnchor=
   const tappedAnchor=anchors.tappedAnchor;
   if(stopRequested)throw new Error('手動停止');
   let run=readRun(),rows=Array.isArray(run?.rows)?run.rows.filter(row=>!row.profileOnly):[];
+  if(run?.appendCardDeleteSavePending){throw Error('カード削除済みの場合は一時保存後、次の履歴から開始してください。②で前回のカードを再作成しません')}
   if(run?.preparedArchive){
    const imagePatch=preparedImageProgress(view,run);if(imagePatch){writeRun({...run,...imagePatch});await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();run=readRun()||run;}
    const hits=resolveOwnedImageHits(view).sort((a,b)=>a.pos-b.pos);
@@ -6829,7 +6882,9 @@ async function bulkDelete(){
   const removed=await deleteNotificationCards({confirm:true,save:true});
   if(removed&&typeof removed==='object'){
    const detail=removed.missing?'｜すでに見当たらない '+removed.missing+'件':'';
-   if(removed.savePending)setStatus('今回のURLカード削除｜noteの下書き保存が未確認です。確認後、必要ならもう一度「今回のカードだけ一括削除」'+detail,true);
+   if(removed.deletionComplete)setStatus('カード削除済み｜noteの一時保存を確認後、次の「履歴から開始」へ。再削除不要'+detail,true);
+   else if(removed.saveRecovered)setStatus('カード削除・保存確認完了｜次の追加へ進めます');
+   else if(removed.savePending)setStatus('今回のURLカード削除｜noteの下書き保存が未確認です。確認後、必要ならもう一度「今回のカードだけ一括削除」'+detail,true);
    else setStatus((removed.removedCards?'今回のURLカード '+removed.removedCards+'件を一括削除・下書き保存済み':'削除対象のURLカードはありません')+'｜元のカード・本文・画像は保持'+detail);
   }else if(removed!==null)setStatus(removed?'正規通知カード '+removed+'件を一括削除しました ✅ 紹介画像は保持':'この本文に削除対象の通知カードはありません｜画像・プロフィールは保持')
  }catch(e){setStatus('通知カード一括削除停止：'+(e?.message||String(e)),true)}
@@ -7600,7 +7655,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.112';
+const VERSION='2.9.113';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
