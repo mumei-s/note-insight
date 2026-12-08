@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.07.5",
+  "appVersion": "2026.12.08.1",
   "notificationVersion": "3.6.79",
   "dashboardVersion": "1.7.9",
-  "releasedAt": "2026-12-07",
+  "releasedAt": "2026-12-08",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ss_yr専用：実測を具体的な編集設計に変換し、全制作モードに完成稿の品質検閲を追加。",
+  "note": "ss_yr専用：記事メーカーに暫定順位モデル・無料記事優先の制作設計・端末観測による順位比較を追加。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }
