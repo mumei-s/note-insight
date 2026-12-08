@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.09.1",
+  "appVersion": "2026.12.09.2",
   "notificationVersion": "3.6.79",
   "dashboardVersion": "1.7.9",
   "releasedAt": "2026-12-09",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "通信量対策：本人通知アイコンの重複照会を削減、非表示中の更新確認を停止、静的ファイルの条件付き再検証。既存履歴と通知差分取得は維持。",
+  "note": "低速回線向け節約モード：アイコンと記事・マガジン表紙の画像取得を省略。履歴・通知・操作は維持。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }

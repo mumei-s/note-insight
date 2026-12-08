@@ -1,4 +1,4 @@
-INSIGHT 2026.12.09.1 / notification 3.6.79 / dashboard 1.7.9 / DM 1.4.20
+INSIGHT 2026.12.09.2 / notification 3.6.79 / dashboard 1.7.9 / DM 1.4.20
 Keep INSIGHT on the current screen at launch or resume; refresh saved data without opening the official note dashboard.
 Restore native bell context after article history navigation; preserve each tab's source entry and bounded scroll restoration.
 Suppress proven duplicate native notices and rearm a collapsed filtered page only on a downward gesture or explicit continuation.
@@ -83,3 +83,5 @@ Reduce the time to process and confirm owner likes and magazine edits during gal
 2026-12-08: Free-first sampling and independent validation for article maker.
 
 2026-12-09: Reduce duplicate notification avatar URL lookups, pause hidden release polling, and revalidate stable static resources; no saved history changes.
+
+2026-12-09: Opt-in ?lite=1 skips decorative creator avatars, notification image enrichment, article/magazine cover downloads and supplemental cover metadata. ?lite=0 restores normal mode. No history clearing or action disabling.

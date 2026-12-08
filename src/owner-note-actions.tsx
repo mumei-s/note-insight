@@ -38,13 +38,14 @@ function coverOf(source: Record<string,unknown>, magazine = false) {
 
 function Cover({src,kind,onFailure}: {src?: string; kind:"article"|"magazine"; onFailure?: () => void}) {
   const [failed,setFailed] = useState("");
+  const lowData = typeof document !== "undefined" && document.documentElement.dataset.insightLowData === "1";
   const size = kind === "magazine" ? 160 : 320;
   let srcSet: string | undefined;
   if (src?.startsWith("https://assets.st-note.com/production/uploads/images/") && !src.includes("?")) {
     srcSet = [size, size * 2].map(width => src + "?width=" + width + "&fit=bounds&format=jpeg&quality=82 " + width + "w").join(", ");
   }
   return <span className={"insight-owner-cover insight-owner-cover-" + kind} aria-hidden="true">
-    {src && src !== failed ? <img src={src} srcSet={srcSet} sizes={srcSet ? kind === "magazine" ? "64px" : "144px" : undefined} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"
+    {!lowData && src && src !== failed ? <img src={src} srcSet={srcSet} sizes={srcSet ? kind === "magazine" ? "64px" : "144px" : undefined} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"
       onError={() => { setFailed(src); onFailure?.(); }} /> : <i className="insight-owner-cover-symbol" />}
   </span>;
 }
@@ -763,7 +764,7 @@ function Gallery({ item, token }: { item: Target; token: string }) {
   },[token,item.creator,waitingPage,page]);
   useEffect(() => { if (item.hasActor) load(1); }, []);
   useEffect(() => {
-    if (!sameLogin(token)) return;
+    if (!sameLogin(token) || (typeof document !== "undefined" && document.documentElement.dataset.insightLowData === "1")) return;
     const keys = [...new Set([...rows.filter(r => !(r.thumbnail || r.key === item.key && item.thumbnail) || failedCovers[r.key]).map(r => r.key),
       ...(item.key && (!item.thumbnail || failedCovers[item.key]) ? [item.key] : [])])].filter(k => !attempted.current.has(k));
     if (!keys.length) return;
