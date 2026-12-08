@@ -176,3 +176,32 @@ test("editorial contract turns actual comparison into a topic-specific writing a
  const direct={...e,id:"R-PRIORITY-REVENUE-20261207"};
  assert.equal(chooseKnowledge([{...e,id:"always",always:true},direct],"収益化","")[0].id,direct.id);
 });
+
+test("experimental rank calculation handles comments, ratings, time and missing values",async()=>{
+ const {rankScore,RANK_MODEL,rankModelEvidence}=await import("../public/algorithm-research-local.mjs");
+ assert.deepEqual(RANK_MODEL,{commentWeight:0.2,ratingWeight:0.05,decay:0.9});
+ const free={likes:100,comments:10,price:0,ratings:null,age:0};
+ assert.equal(rankScore(free).score,102);
+ assert.equal(rankScore({...free,price:100,ratings:10}).score,153);
+ assert.equal(rankScore({...free,price:100,ratings:null}),null);
+ assert.equal(rankScore({...free,comments:null}),null);
+ assert.equal(rankScore({...free,age:-1}),null);
+ assert.ok(Math.abs(rankScore({...free,age:9}).score-102/Math.pow(10,.9))<1e-10);
+ // Anonymized four-article reproduction; only the ordering is fitted, not an official rule.
+ const rows=[{likes:2867,comments:27,ratings:343,price:100,age:27.43},{likes:580,comments:26,ratings:50,price:500,age:13.07},{likes:153,comments:29,ratings:32,price:590,age:1.414},{likes:972,comments:0,ratings:null,price:0,age:20.83}];
+ const scores=rows.map(rankScore).map(x=>x.score);
+ assert.ok(scores.every((v,i)=>i===0||scores[i-1]>v));
+ const at="2026-12-08T00:00:00Z",id=i=>String(i).padStart(32,"0");
+ const row=(i,r,rank,group="peer")=>({id:id(i),author:id(i),at,rank,group,tags:2,titleChars:20,bodyChars:500,headings:2,linkedNotes:0,...r});
+ const b={id:id(99),at,topic:"収益化",kind:"topic",depth:30,rows:[row(1,{...free,age:1},1),row(2,{...free,age:1,likes:80},16),row(3,{...free,price:100,ratings:null},2),row(4,{...free,price:100,ratings:5},17),row(5,free,3,"own")]};
+ const e=rankModelEvidence([b,b],"収益化",id(5));
+ assert.equal(e.freeArticles,2);assert.equal(e.paidArticles,2);assert.equal(e.paidRatingsMissing,1);
+ assert.equal(e.free.n,1);assert.equal(e.free.modelWins,1);assert.equal(e.freeMatched.n,1);assert.equal(e.paid.n,0);
+ assert.equal(e.sameTopicFree.n,1);assert.equal(e.selected.calculation.score,102);
+ const output=attachKnowledge("元の指示",[],{mode:"new",topic:"収益化",rankEvidence:e,intent:"free"});
+ assert.match(output.text,/暫定順位モデル/);assert.match(output.text,/無料記事を伸ばす/);assert.match(output.text,/高評価未取得 1記事/);assert.match(output.text,/無料・選択テーマ：1組/);
+ assert.match(output.text,/公式式・最適係数・順位保証ではない/);
+ assert.match(attachKnowledge("原稿",[],{mode:"published",topic:"収益化",rankEvidence:e}).plan,/暫定点 102.00/);
+ assert.match(attachKnowledge("原稿",[],{mode:"new",topic:"収益化",intent:"paid"}).plan,/今回の制作目的：有料記事/);
+ assert.doesNotMatch(attachKnowledge("原稿",[],{mode:"draft",topic:"収益化",intent:"paid"}).plan,/今回の制作目的：有料記事/);
+});

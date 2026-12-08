@@ -116,3 +116,57 @@ export async function syncSavedResearch({token,signal,valid=()=>true,onProgress=
  localStorage.setItem(DATA_KEY,stored);localStorage.setItem(REPORT_KEY,summary);localStorage.setItem(KNOWLEDGE_KEY,knowledge);
  return {report,entries,failures};
 }
+
+
+// Experimental, not note's official scoring formula. Free means a confirmed public price of 0.
+export const RANK_MODEL=Object.freeze({commentWeight:0.2,ratingWeight:0.05,decay:0.9});
+export function rankScore(row){
+ if(!row||[row.likes,row.comments,row.age,row.price].some(v=>n(v)===null))return null;
+ if(row.price>0&&n(row.ratings)===null)return null;
+ const base=row.likes+RANK_MODEL.commentWeight*row.comments;
+ const rating=row.price===0?1:1+RANK_MODEL.ratingWeight*row.ratings;
+ const time=Math.pow(1+row.age,-RANK_MODEL.decay),score=base*rating*time;
+ return Number.isFinite(score)?{base,rating,time,score}:null;
+}
+export function rankModelEvidence(batches,topic,selectedId=null){
+ const latest=new Map();
+ for(const b of batches.filter(validCompact).filter(b=>b.kind==="topic"&&b.depth>0&&b.httpFreshness!=="stale").sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)))latest.set(b.topic,b);
+ const free=new Set(),paid=new Set(),unknown=new Set(),freePairs=new Map(),paidPairs=new Map(),matched=new Map();
+ let selected=null;
+ for(const b of latest.values()){
+  const peers=b.rows.filter(r=>r.group==="peer"&&r.rank!==null&&r.rank>0);
+  for(const r of peers){
+   if(r.price===0)free.add(r.id);
+   else if(r.price>0){paid.add(r.id);if(r.ratings===null)unknown.add(r.id);}
+  }
+  const own=b.rows.find(r=>r.group==="own"&&r.id===selectedId);
+  if(own&&(!selected||Date.parse(own.at)>Date.parse(selected.at))){
+   selected={at:own.at,topic:b.topic,rank:own.rank,likes:own.likes,comments:own.comments,age:own.age,price:own.price,ratings:own.price===0?null:own.ratings,calculation:rankScore(own)};
+  }
+  for(const a of peers)for(const z of peers){
+   if(a.rank>=z.rank||a.id===z.id||a.price===null||z.price===null||(a.price===0)!==(z.price===0))continue;
+   const sa=rankScore(a),sz=rankScore(z);if(!sa||!sz)continue;
+   const v={topic:b.topic,model:Math.sign(sa.score-sz.score),likes:Math.sign(a.likes-z.likes)};
+   const key=b.topic+":"+a.id+":"+z.id;
+   (a.price===0?freePairs:paidPairs).set(key,v);
+   if(a.price===0&&a.rank<=8&&z.rank>=16&&z.rank<=23&&Math.abs(a.age-z.age)<=Math.max(3,0.25*Math.max(a.age,z.age)))matched.set(key,v);
+  }
+ }
+ const tally=vs=>{const a=[...vs];return {n:a.length,modelWins:a.filter(v=>v.model>0).length,modelTies:a.filter(v=>v.model===0).length,likesWins:a.filter(v=>v.likes>0).length,likesTies:a.filter(v=>v.likes===0).length,topics:new Set(a.map(v=>v.topic)).size};};
+ const f=[...freePairs.values()],p=[...paidPairs.values()],m=[...matched.values()];
+ return {version:1,coefficients:RANK_MODEL,at:[...latest.values()].sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)).at(-1)?.at||null,freeArticles:free.size,paidArticles:paid.size,paidRatingsMissing:unknown.size,free:tally(f),freeMatched:tally(m),paid:tally(p),sameTopicFree:tally(f.filter(v=>v.topic===topic)),sameTopicPaid:tally(p.filter(v=>v.topic===topic)),selected};
+}
+export async function readLocalRankEvidence(topic,articleId){
+ const raw=localStorage.getItem(DATA_KEY);if(!raw)return null;
+ let decoded=raw;
+ if(raw.startsWith("gz:")){
+  const bytes=Uint8Array.from(atob(raw.slice(3)),x=>x.charCodeAt(0)),reader=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")).getReader(),decoder=new TextDecoder();
+  let size=0;decoded="";
+  for(;;){const p=await reader.read();if(p.done)break;size+=p.value.byteLength;if(size>12000000){await reader.cancel();throw Error("端末研究の展開上限");}decoded+=decoder.decode(p.value,{stream:true});}decoded+=decoder.decode();
+ }
+ const pack=JSON.parse(decoded);
+ if(!Array.isArray(pack.batches)||!pack.batches.every(validCompact))throw Error("端末の観測資料を確認してください");
+ const key=String(articleId||"").match(/(?:^|\/)(n[0-9a-f]{12})\/?$/i)?.[1];
+ const selectedId=key?await hash("https://note.com/ss_yr/n/"+key):null;
+ return rankModelEvidence(pack.batches,topic,selectedId);
+}

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlgorithmKnowledge } from "./algorithm-lab-knowledge";
-import { attachKnowledge, chooseKnowledge, normalizeEntry, readEntries, type Entry } from "./algorithm-knowledge-model";
+import { attachKnowledge, chooseKnowledge, normalizeEntry, readEntries, type Entry, type RankEvidence } from "./algorithm-knowledge-model";
 import { GENRES, type StudioMode, type evidenceSummary } from "./algorithm-lab-studio";
 
 type Aggregate=ReturnType<typeof evidenceSummary>;
@@ -11,7 +11,7 @@ export type StudioLibrary={
 };
 export type Prepared={
   keyword:string; prompt:string; origin:string; report:Aggregate; archive:Aggregate; archiveAvailable:boolean;
-  sourceScope:string; related:{title:string;url:string}[];
+  rankEvidence?:RankEvidence|null; sourceScope:string; related:{title:string;url:string}[];
 };
 type Props={library:StudioLibrary;initialArticle:string;prepare:(input:Record<string,unknown>,signal:AbortSignal)=>Promise<Prepared>};
 const count=(n:number|null)=>n==null?"未取得":n.toLocaleString("ja-JP")+"件";
@@ -31,11 +31,12 @@ export function AlgorithmArticleStudio({library,initialArticle,prepare}:Props){
   const [entries,setEntries]=useState(()=>readEntries(sourceSeed));
   useEffect(()=>{const sync=()=>setEntries(readEntries(sourceSeed));window.addEventListener("focus",sync);window.addEventListener("storage",sync);return()=>{window.removeEventListener("focus",sync);window.removeEventListener("storage",sync)}},[sourceSeed]);
   const [mode,setMode]=useState<StudioMode>(initialArticle?"published":"new"),[genre,setGenre]=useState("note運用"),[sub,setSub]=useState("アルゴリズム");
+  const [intent,setIntent]=useState<"free"|"paid">("free");
   const [article,setArticle]=useState(initialArticle),[search,setSearch]=useState(""),[draft,setDraft]=useState(""),[memo,setMemo]=useState("");
   const [result,setResult]=useState<Prepared|null>(null),[selected,setSelected]=useState<string[]>([]),[busy,setBusy]=useState(false),[status,setStatus]=useState("");
   const request=useRef<AbortController|null>(null),outputRef=useRef<HTMLTextAreaElement>(null);
   useEffect(()=>()=>{request.current?.abort();},[]);
-  const output=useMemo(()=>result?attachKnowledge(result.prompt,selected.flatMap(id=>entries.filter(e=>e.id===id)),{mode,topic:result.keyword,report:result.report,archive:result.archive}):null,[result,entries,selected,mode]);
+  const output=useMemo(()=>result?attachKnowledge(result.prompt,selected.flatMap(id=>entries.filter(e=>e.id===id)),{mode,topic:result.keyword,report:result.report,archive:result.archive,rankEvidence:result.rankEvidence,intent}):null,[result,entries,selected,mode,intent]);
   const articleTitle=library.articles.find(a=>a.id===article)?.title||"";
   const ready=mode==="new"?!!sub:mode==="draft"?!!draft.trim():!!articleTitle;
   function reset(){setResult(null);setSelected([]);setStatus("");}
@@ -63,9 +64,9 @@ export function AlgorithmArticleStudio({library,initialArticle,prepare}:Props){
   }
   const inv=library.inventory;
   return <section className="alab alab-studio" aria-label="記事メーカー">
-    <header><h3>記事メーカー</h3><p>他者の研究結果を主軸に執筆プロンプトを作成。自記事は比較・改稿の対象です。</p></header>
+    <header><h3>記事メーカー</h3><p>無料記事の集客を優先し、他者の実測と暫定順位モデルを制作・改稿へ適用します。</p></header>
     <div className="alab-tabs" aria-label="記事の種類">{modes.map(([key,label])=><button key={key} disabled={busy} aria-pressed={mode===key} onClick={()=>{setMode(key);reset();}}>{label}</button>)}</div>
-    {mode==="new"&&<div className="alab-form"><label>ジャンル<select disabled={busy} value={genre} onChange={e=>{setGenre(e.target.value);setSub(GENRES[e.target.value][0]);reset();}}>{Object.keys(GENRES).map(g=><option key={g}>{g}</option>)}</select></label>
+    {mode==="new"&&<div className="alab-form"><label>制作目的<select value={intent} disabled={busy} onChange={e=>{setIntent(e.target.value==="paid"?"paid":"free");reset();}}><option value="free">無料記事を伸ばす（標準）</option><option value="paid">有料記事を作る</option></select></label><label>ジャンル<select disabled={busy} value={genre} onChange={e=>{setGenre(e.target.value);setSub(GENRES[e.target.value][0]);reset();}}>{Object.keys(GENRES).map(g=><option key={g}>{g}</option>)}</select></label>
       <label>テーマ<select disabled={busy} value={sub} onChange={e=>{setSub(e.target.value);reset();}}>{GENRES[genre].map(g=><option key={g} value={g}>{g==="収益化"&&genre==="note運用"?"note収益化（#収益化）":g}</option>)}</select></label></div>}
     {mode==="published"&&<><label>自分の記事を検索<input disabled={busy} type="search" value={search} onChange={e=>setSearch(e.target.value)} placeholder="タイトルの一部"/></label>
       <label>公開記事（{library.articles.length}件）<select disabled={busy} value={article} onChange={e=>{setArticle(e.target.value);reset();}}><option value="">記事を選ぶ</option>{library.articles.filter(a=>a.id===article||a.title?.includes(search)).map(a=><option value={a.id} key={a.id}>{a.title}</option>)}</select></label></>}
@@ -75,7 +76,7 @@ export function AlgorithmArticleStudio({library,initialArticle,prepare}:Props){
     {busy&&<p role="status">他者の研究結果を取り込み、選択テーマと照合しています。</p>}
     {output&&result&&<div className="alab-section alab-result">
       <h4>研究に基づく記事制作指示ができました</h4>
-      <p>テーマ「{result.keyword}」／ 他者横断研究 {output.used.some(e=>e.id==="local-cross-v1")?"適用済み":"同テーマ比較を参照"} ／ 研究資料{output.used.length}項目 ／ {result.report?"同テーマの上位側 "+result.report.top.n+"件・比較側 "+result.report.control.n+"件":"同テーマの比較は未取得"}</p>
+      <small>暫定モデル適用：スキ＋コメント、評価倍率、公開後の時間減衰。{result.rankEvidence?"端末観測で比較済み":"端末比較は未取得"}（公式順位式ではありません）</small><p>テーマ「{result.keyword}」／ 他者横断研究 {output.used.some(e=>e.id==="local-cross-v1")?"適用済み":"同テーマ比較を参照"} ／ 研究資料{output.used.length}項目 ／ {result.report?"同テーマの上位側 "+result.report.top.n+"件・比較側 "+result.report.control.n+"件":"同テーマの比較は未取得"}</p>
       <div className="alab-tabs"><button className="alab-primary" onClick={()=>void copy()}>最終プロンプトをコピー</button><a href="https://chatgpt.com/" target="_blank" rel="noreferrer">ChatGPTを開く</a></div>
       <details className="alab-drawer"><summary>今回の根拠を見る</summary><div className="alab-section">
         <small>原稿の範囲　{result.sourceScope}</small><details><summary>実測から生成した編集設計・検閲基準</summary><p className="alab-pre">{output.plan}</p><small>ChatGPTで完成稿を作る際の指示です。生成された記事そのものの検閲はChatGPTで実施します。</small></details>

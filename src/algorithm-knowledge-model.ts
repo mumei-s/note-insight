@@ -75,11 +75,32 @@ export function chooseKnowledge(entries: Entry[], topic: string, source: string)
 type EditorialMetric={median:number|null;n:number};
 type EditorialCohort={n:number;metrics:Record<string,EditorialMetric>;tagCount?:EditorialMetric};
 export type EditorialComparison={keyword:string;date:string;depth:number;top:EditorialCohort;control:EditorialCohort;commonTags?:{tag:string;n:number}[];limits?:string};
-export type EditorialContext={mode:"new"|"published"|"draft";topic:string;report?:EditorialComparison|null;archive?:EditorialComparison|null};
+type ModelPair={n:number;modelWins:number;modelTies:number;likesWins:number;likesTies:number;topics:number};
+export type RankEvidence={version:number;coefficients:{commentWeight:number;ratingWeight:number;decay:number};at:string|null;freeArticles:number;paidArticles:number;paidRatingsMissing:number;free:ModelPair;freeMatched:ModelPair;paid:ModelPair;sameTopicFree:ModelPair;sameTopicPaid:ModelPair;selected:null|{at:string;topic:string;rank:number|null;likes:number|null;comments:number|null;age:number|null;price:number|null;ratings:number|null;calculation:null|{base:number;rating:number;time:number;score:number}}};
+export type EditorialContext={mode:"new"|"published"|"draft";topic:string;report?:EditorialComparison|null;archive?:EditorialComparison|null;rankEvidence?:RankEvidence|null;intent?:"free"|"paid"};
 const numeric=(x:unknown):x is number=>typeof x==="number"&&Number.isFinite(x)&&x>=0;
 const metricNames:Record<string,string>={likes:"公開スキ",comments:"コメント",bodyChars:"公開本文字数",titleChars:"タイトル字数",headings:"見出し数",introChars:"導入字数",price:"販売価格",ratings:"高評価",linkedNotes:"記事内リンク",tagCount:"タグ数"};
+export function rankEditorialPlan(ctx:EditorialContext){
+ const m=ctx.rankEvidence,lines=[
+  "【暫定順位モデル・2026-12-08】S=(L+0.2C)×(1+0.05H)÷(1+D)^0.9。L=累計スキ、C=コメント、H=高評価、D=公開からの経過日数。無料記事では高評価は対象外なので倍率1。有料で高評価未取得なら計算不能。高評価1件ごとに基礎点の5%を加える仮定で、毎回1.05倍する複利ではない。",
+  "この係数は同じ掲載面の4記事の順序に適合した仮定例であり、公式式・最適係数・順位保証ではない。反応取得に時間差があり、購入・PV・関連性・推薦面は未計算。無料記事の初期露出はこの式だけでは説明できない。本文・タイトル・実際に設定するタグの関連性による掲載候補の選定を、掲載後の順位評価から分けて考える。",
+  "無料記事の集客を主研究、有料記事の購入と高評価は次段階。スキやコメントを要求・交換する施策、無関係タグ、反応を増やす目的だけの改稿・再投稿は採用しない。新規記事に将来の反応を仮入力して順位予測しない。時間は公開時刻から計算し、編集による時計のリセットを仮定しない。"
+ ];
+ if(m){
+  lines.push("端末保存観測（最終 "+(m.at||"未取得")+"）：無料 "+m.freeArticles+"記事、有料 "+m.paidArticles+"記事、うち高評価未取得 "+m.paidRatingsMissing+"記事。最新の同一面内の他者記事同士のペア。面をまたぐ同じ記事は別観測、順位はDOM抽出順。");
+  for(const [label,x] of [["無料全テーマ",m.free],["無料・経過日数を合わせた上位比較",m.freeMatched],["無料・選択テーマ",m.sameTopicFree],["有料・高評価取得済み",m.paid],["有料・選択テーマ",m.sameTopicPaid]] as const){
+   lines.push(label+"："+(x.n?x.n+"組で暫定式の順序一致 "+x.modelWins+"、同値 "+x.modelTies+"、スキのみの一致 "+x.likesWins+"、同値 "+x.likesTies+"。相関であり因果・将来予測ではない。":"比較可能な組なし。未検証。"));
+  }
+  if(m.selected){const x=m.selected;lines.push("選択した本人記事の保存観測（"+x.at+"、"+x.topic+"面）：抽出位置 "+(x.rank??"未取得")+"、スキ "+(x.likes??"未取得")+"、コメント "+(x.comments??"未取得")+"、高評価 "+(x.price===0?"対象外":x.ratings??"未取得")+"、公開後日数 "+(x.age===null?"未取得":x.age.toFixed(2))+"、暫定点 "+(x.calculation?x.calculation.score.toFixed(2):"計算不能")+"。本人の点数は改稿の参考であり、他者の成功法則ではない。");}
+ }else lines.push("今回の端末データによる順位再現テストは未取得。係数の正しさを主張しない。");
+ if(ctx.mode==="new"&&ctx.intent!=="paid")lines.push("今回の制作目的：無料記事を伸ばす。記事全体を無料公開できる完成稿にする。購入・高評価を前提にせず、選択テーマに直接答える独自の論点、具体的な検証例、反例、読者が使える情報を設計する。関連する有料記事は文脈に合えばリンク候補とし、無料記事そのものの価値を損なわない。");
+ else if(ctx.mode==="new")lines.push("今回の制作目的：有料記事。無料公開部分だけでも有益にし、有料側に追加の価値と具体的な提供内容がある場合だけ境界案を作る。本人の未提供の体験・数値・商品は創作しない。");
+ else lines.push("改稿：元の無料・有料区分と本文の主旨を維持する。表示不足ならタイトル・本文・タグの内容一致と掲載の有無を先に検討。露出があって閲覧が少なければタイトルや見出し画像との整合性、閲覧があって反応が少なければ本文の価値を検討。改稿は一条件ずつ検証する。");
+ lines.push("無料記事で高評価ゼロではなく対象外という区別を守る。キーワード6面を個別に扱い、関連する場合のみ実際の設定タグ候補を最大30個とする。30個を埋めることを目標にしない。研究式は編集の診断に使い、ユーザーがアルゴリズムをテーマとして選んだ場合以外は投稿本文へ持ち込まない。");
+ return lines.join("\n");
+}
 export function editorialPlan(ctx:EditorialContext,entries:Entry[]){
- const topic=ctx.topic,priority=/有料|収益化|アルゴリズム|note運用/i.test(topic),lines:string[]=[];
+ const topic=ctx.topic,priority=/有料|収益化|アルゴリズム|note運用/i.test(topic),lines:string[]=[rankEditorialPlan(ctx)];
  const samples=[["今回取得",ctx.report],["保存観測",ctx.archive]] as const;
  const qualified=samples.filter(([,v])=>v&&v.keyword===topic&&v.top.n>=3&&v.control.n>=3);
  lines.push("対象テーマ："+topic+"／"+(ctx.mode==="new"?"新規制作":ctx.mode==="published"?"公開記事の再編集":"下書きの再編集"));

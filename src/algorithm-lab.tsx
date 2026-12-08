@@ -73,6 +73,12 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
   if(!external&&!realPeer(p.report)&&!realPeer(p.archive))throw Error("他者の比較データが不足しています。本人の記事だけから成功法則を作ることはしません。研究資料を再取得してください。");
   await check();
   if(signal.aborted||seq!==generation.current||!active.current)throw Error("記事作成を中断しました");
+  try{
+   const url=new URL("algorithm-research-local.mjs",new URL(import.meta.env.BASE_URL,location.origin)).href;
+   const module=await import(/* @vite-ignore */ url);
+   p.rankEvidence=await module.readLocalRankEvidence(p.keyword,body.mode==="published"?body.articleId:null);
+  }catch{p.rankEvidence=null;}
+  if(signal.aborted||seq!==generation.current||!active.current||!current(token))throw Error("記事作成を中断しました");
   const local=cachedRuns();
   if(body.mode==="published"&&typeof body.articleId==="string"){
    const id=body.articleId;
