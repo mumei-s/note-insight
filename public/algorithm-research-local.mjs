@@ -180,7 +180,7 @@ export function freeFirstStudy(batches,topic=""){
  const bs=batches.filter(validCompact).filter(b=>b.kind==="topic"&&b.depth>0&&b.httpFreshness!=="stale").sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
  const latest=new Map();
  for(const b of bs)latest.set(b.topic+":"+(b.sampling||"balanced"),b);
- const all=[...latest.values()];
+ const all=[...latest.values()].sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
  const freeRows=b=>b.rows.filter(r=>r.group==="peer"&&r.price===0&&r.rank>0&&n(r.likes)!==null&&n(r.comments)!==null&&n(r.age)!==null).sort((a,b)=>a.rank-b.rank).slice(0,24);
  function pairsFor(list){
   const out=new Map();
