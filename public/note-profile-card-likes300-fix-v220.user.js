@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.111
+// @version      2.9.112
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -930,7 +930,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.111';
+const VERSION='2.9.112';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -2224,6 +2224,10 @@ async function collectUnified(raw,mode,count,choice,prepare=null,existingMagazin
   const attempted=new Set(),fresh=rows.filter(row=>{const id=creatorId(row);if(!id||creators.has(id)||attempted.has(id))return false;attempted.add(id);return true});
   if(articleLikesAppend){
    let checked=0,failedBatches=0;
+   const plan=articleLikesAppend.plan,retry=new Set();
+   let next=articleLikesAppend.cursor;
+   const indices=new Map();
+   for(const {index,person} of plan){const id=creatorId(person);if(!indices.has(id))indices.set(id,index);}
    const progress=()=>setStatus('記事を照合中 '+checked+'/'+fresh.length+'人｜採用 '+out.length+'/'+limit+'件｜照合後に貼り付け');
    progress();
    for(let offset=0;offset<fresh.length&&out.length<limit;){
@@ -2247,11 +2251,25 @@ async function collectUnified(raw,mode,count,choice,prepare=null,existingMagazin
     if(failedBatches>=2||errors.length===batch.length&&offset===fresh.length&&out.length===0)throw Error('noteの記事情報を連続して取得できません。今回は貼り付けずに停止しました');
     for(let i=0;i<results.length;i++){
      const r=results[i];
+     const index=indices.get(creatorId(batch[i]));
+     if(!Number.isSafeInteger(index))throw Error('照合位置とスキ一覧が一致しません');
+     next=Math.max(next,index+1);
      if(r.status==='fulfilled'&&r.value?.row)add(r.value.row);
-     else issue(batch[i],r.status==='rejected'?'記事照合の通信失敗':r.value?.reason||'記事を確認できない',source,r.value?.type||'scope-unavailable');
+     else{
+      if(r.status==='rejected'||r.value?.type==='scope-unavailable')retry.add(index);
+      issue(batch[i],r.status==='rejected'?'記事照合の通信失敗（次回再照合）':r.value?.reason||'記事を確認できない',source,r.value?.type||'scope-unavailable');
+     }
     }
     progress();
    }
+   if(checked===fresh.length)next=articleLikesAppend.peopleLength;
+   const scanned=new Set(fresh.slice(0,checked).map(creatorId));
+   const eligible=new Set(fresh.map(creatorId));
+   for(const {index,person} of plan){
+    const id=creatorId(person);
+    if(index<next&&eligible.has(id)&&!scanned.has(id))retry.add(index);
+   }
+   Object.assign(articleLikesAppend.result,{next,retry:[...retry].sort((a,b)=>a-b)});
    return;
   }
   for(let offset=0;offset<fresh.length&&out.length<limit;){
@@ -6091,7 +6109,10 @@ async function createImageList({special=false,workmom=false,parenting=false,fres
   const selection=magazine?.selection??(textInsertion?page.__MUMEI_PROFILE_CARD_SOURCE_SELECTION__||null:null);
   if(appendOnly&&(stopRequested||editorArticleKey()!==startArticleKey||findView()!==view))throw new Error('取得を中断しました。今回分はまだ貼り付けていません');
   if(!rows.length){
-   if(articleLikesAppend){setStatus('追加可能な記事は0件です。既存の本文・貼り付け記録は変更していません'+sourceSelectionNotice({sourceSelection:selection}));return;}
+   if(articleLikesAppend){
+    const retryCount=articleLikesAppend.result.retry?.length||0;
+    setStatus('追加可能な記事は0件です。既存の本文・貼り付け記録は変更していません'+(retryCount?'｜保留 '+retryCount+'人。時間をおいて同じボタンで再照合':'')+sourceSelectionNotice({sourceSelection:selection}));return;
+   }
    if(listedTags){
     writeJSONKey(tagScanKey,null);
     setStatus('新しく追加できる記事は0件です'+sourceSelectionNotice({sourceSelection:selection}));
@@ -6104,10 +6125,8 @@ async function createImageList({special=false,workmom=false,parenting=false,fres
   if(special)clearScan();
 
   if(articleLikesAppend){
-   const last=scopeAccount(rows.at(-1)?.urlname);
-   const offset=articleLikesAppend.people.findIndex(person=>scopeAccount(person.urlname)===last);
-   if(offset<0)throw Error('採用順をスキ一覧と照合できません');
-   articleLikesAppend.nextCursor=articleLikesAppend.cursor+offset+1;
+   const {next,retry}=articleLikesAppend.result;
+   if(!Number.isSafeInteger(next)||next<articleLikesAppend.cursor||next>articleLikesAppend.peopleLength||!Array.isArray(retry))throw Error('照合した続き位置を確認できません');
   }
   if(articleLikesAppend&&readRun()?.createdAt!==previousRun?.createdAt)throw Error('取得中に貼り付けの記録が変わりました。本文は変更していません');
   // 指定件数は実績の算数を含まない。buildRows が最後に +1件する。
@@ -6116,7 +6135,7 @@ async function createImageList({special=false,workmom=false,parenting=false,fres
   const shortage=requestedCount!==null&&acceptedPeople<requestedCount?{requested:requestedCount,accepted:acceptedPeople}:null;
   writeRun({
    version:VERSION,articleKey:editorArticleKey(),items:[],cardKeys:[],sectionHeadings:[],rows,
-   ...(appendOnly?{appendTagBatch:true}:{}),...(articleLikesAppend?{articleLikesAppend:true,articleLikesCursor:{source:articleLikesAppend.key,listId:articleLikesAppend.listId,start:articleLikesAppend.cursor,next:articleLikesAppend.nextCursor},previousLikesAppendRun:previousRun||null}:{}),contentBaselineNodes:originalTextBlocks(view),
+   ...(appendOnly?{appendTagBatch:true}:{}),...(articleLikesAppend?{articleLikesAppend:true,articleLikesCursor:{source:articleLikesAppend.key,listId:articleLikesAppend.listId,start:articleLikesAppend.cursor,next:articleLikesAppend.result.next,retry:articleLikesAppend.result.retry},previousLikesAppendRun:previousRun||null}:{}),contentBaselineNodes:originalTextBlocks(view),
    cardBaselineKeys:embedNodes(view).map(cardKey).filter(Boolean),
    imageBaselineRecords:imageNodes(view).map(hit=>({id:String(hit.node.attrs?.id||''),src:String(hit.node.attrs?.src||''),link:String(hit.node.attrs?.link||'')})),
    createdAt:Date.now(),stage:'images_building',coreImageRun:true,paused:false,pauseStage:null,special:Boolean(special),workmom:Boolean(workmom),parenting:Boolean(parenting),
@@ -6196,7 +6215,7 @@ async function createImageList({special=false,workmom=false,parenting=false,fres
    const autoAdded=commitSpecialLast({silent:true});
    setStatus('①初投稿者画像一覧 完了 ✅ '+rows.length+'件｜今回成功分 '+autoAdded+'件を次回重複除外へ自動登録｜カード位置をタップ →「②ここから通知カード」')
   }else if(articleLikesAppend){
-   setStatus('スキ一覧から極薄 '+rows.length+'件を追加｜'+(saved===true||saved?.confirmed?'下書き保存済み':'下書きの保存状態を確認してください')+'｜既存分は保持');
+   setStatus('スキ一覧から極薄 '+rows.length+'件を追加｜'+(saved===true||saved?.confirmed?'下書き保存済み':'下書きの保存状態を確認してください')+'｜既存分は保持'+(articleLikesAppend.result.retry.length?'｜保留 '+articleLikesAppend.result.retry.length+'人は次回再照合':''));
   }else if(explicitMagazine||listedTags){
    const savedLabel=saved===true||saved?.confirmed?'下書き保存済み':'下書きの保存状態を確認してください';
    setStatus('① 掲載記事 '+rows.length+'件を貼り付け完了｜'+savedLabel+(completedShortage?'｜指定'+completedShortage.requested+'件に対し貼付'+completedShortage.accepted+'件':'')+sourceSelectionNotice());
@@ -6219,9 +6238,13 @@ function articleLikesNextCursor(run,key,listId,peopleLength){
   if(marker?.source!==key||marker.listId!==listId||!['images_ready','cards_building','complete'].includes(step.stage))continue;
   const next=marker.next;
   if(!Number.isSafeInteger(next)||next<0||next>peopleLength)throw Error('保存した続き位置が一致しません');
-  return next;
+  // Older versions did not record failed candidates. Recover them by
+  // reconciling against existing images, not by assuming there were no gaps.
+  if(!Array.isArray(marker.retry))return {cursor:0,retry:[],reconcile:next>0};
+  if(marker.retry.some(index=>!Number.isSafeInteger(index)||index<0||index>=next))throw Error('再照合する位置がスキ一覧と一致しません');
+  return {cursor:next,retry:[...new Set(marker.retry)].sort((a,b)=>a-b)};
  }
- return 0;
+ return {cursor:0,retry:[]};
 }
 page.__MUMEI_PROFILE_CARD_APPEND_ARTICLE_LIKES__=async(request)=>{
  const {url,key,people,count,listId}=request||{},identity=scopeUrlIdentity(url);
@@ -6238,10 +6261,11 @@ page.__MUMEI_PROFILE_CARD_APPEND_ARTICLE_LIKES__=async(request)=>{
   if(old.stage==='cards_building'||old.pendingCard)return page.__MUMEI_PROFILE_CARD_CREATE_CARDS_AT_TAP__({resume:true});
   return pasteSavedSpecial();
  }
- const cursor=articleLikesNextCursor(old,key,listId,people.length);
- if(cursor===people.length){setStatus('このスキ一覧は最後まで処理しました。追加はありません');return;}
- setStatus('スキ一覧の '+(cursor+1)+' 人目から照合します');
- return createImageList({articleLikesAppend:{url,key,people:people.slice(cursor),count,cursor,listId}});
+ const {cursor,retry,reconcile}=articleLikesNextCursor(old,key,listId,people.length);
+ if(cursor===people.length&&!retry.length){setStatus('このスキ一覧は最後まで処理しました。追加はありません');return;}
+ const plan=[...retry,...Array.from({length:people.length-cursor},(_,i)=>cursor+i)].map(index=>({index,person:people[index]}));
+ setStatus(reconcile?'旧版の保留を拾うため、既存の貼り付けと照合します':retry.length?'通信等で保留した '+retry.length+' 人と保存した続きから照合します':'スキ一覧の '+(cursor+1)+' 人目から照合します');
+ return createImageList({articleLikesAppend:{url,key,people:plan.map(x=>x.person),plan,peopleLength:people.length,count,cursor,listId,result:{}}});
 };
 async function pasteSavedSpecial(){
  if(actionBlocked())return;
@@ -7576,7 +7600,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.111';
+const VERSION='2.9.112';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
