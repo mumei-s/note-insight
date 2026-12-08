@@ -119,13 +119,3 @@ test('offline navigation retains the saved shell fallback', async () => {
   assert.equal(await (await w.request('./', { mode: 'navigate' })).text(), 'offline shell');
   assert.equal(w.calls.length, 1);
 });
-
-
-test('versioned static assets use HTTP revalidation but update resources remain uncached', async () => {
-  const w = worker();
-  await w.request('insight-update-check.js?v=20261209-1');
-  await w.request('insight-update-return.js?v=20261026-1');
-  await w.request('insight-release.json?v=1');
-  await w.request('note-insight-dm.user.js?v=1');
-  assert.deepEqual(w.calls.map(call => call.options.cache), ['no-cache','no-cache','no-store','no-store']);
-});

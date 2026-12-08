@@ -1,5 +1,4 @@
 const CACHE_NAME = "mumei-note-insight-v103-no-recovery-panel-20261013";
-// Keep the existing fingerprinted bundle cache when only worker logic changes.
 const SCOPE = new URL(self.registration.scope);
 const APP_SHELL = ["./", "./index.html", "./manifest.webmanifest", "./favicon.svg", "./recovery.html", "./insight-editor-isolation.js"];
 const shellPaths = new Set(APP_SHELL.map(path => new URL(path, SCOPE).pathname));
@@ -57,10 +56,6 @@ self.addEventListener("fetch", event => {
   // HTML, release checks, readers and API responses still go to the network.
   const immutableAsset = /^assets\/[a-zA-Z0-9_-]+-[a-zA-Z0-9_-]{8}\.(?:js|css|woff2?|png|svg)$/.test(relative);
   const key = appNavigation ? indexUrl : url.origin + url.pathname;
-  // A stable, explicitly versioned public static asset can use conditional HTTP
-  // validation (304) instead of redownloading it. Update/install paths above,
-  // navigations, APIs and unversioned mutable resources keep their old policy.
-  const revalidateStatic = request.mode !== "navigate" && url.searchParams.has("v") && /\.(?:js|css|woff2?|png|svg)$/.test(relative);
 
   event.respondWith((async () => {
     if (immutableAsset) {
@@ -73,7 +68,7 @@ self.addEventListener("fetch", event => {
       }
     }
     try {
-      const response = await fetch(request, { cache: revalidateStatic ? "no-cache" : "no-store" });
+      const response = await fetch(request, { cache: "no-store" });
       if (response.ok && cacheable) {
         const copy = response.clone();
         event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.put(key, copy)).catch(() => {}));
