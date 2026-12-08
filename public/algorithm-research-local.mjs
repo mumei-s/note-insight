@@ -120,18 +120,19 @@ export async function syncSavedResearch({token,signal,valid=()=>true,onProgress=
 
 // Experimental, not note's official scoring formula. Free means a confirmed public price of 0.
 export const RANK_MODEL=Object.freeze({commentWeight:0.2,ratingWeight:0.05,decay:0.9});
-export function rankScore(row){
+export function rankScore(row,coefficients=RANK_MODEL){
  if(!row||[row.likes,row.comments,row.age,row.price].some(v=>n(v)===null))return null;
  if(row.price>0&&n(row.ratings)===null)return null;
- const base=row.likes+RANK_MODEL.commentWeight*row.comments;
- const rating=row.price===0?1:1+RANK_MODEL.ratingWeight*row.ratings;
- const time=Math.pow(1+row.age,-RANK_MODEL.decay),score=base*rating*time;
+ if([coefficients.commentWeight,coefficients.ratingWeight,coefficients.decay].some(v=>n(v)===null))return null;
+ const base=row.likes+coefficients.commentWeight*row.comments;
+ const rating=row.price===0?1:1+coefficients.ratingWeight*row.ratings;
+ const time=Math.pow(1+row.age,-coefficients.decay),score=base*rating*time;
  return Number.isFinite(score)?{base,rating,time,score}:null;
 }
-export function rankModelEvidence(batches,topic,selectedId=null){
+export function rankModelEvidence(batches,topic,selectedId=null,coefficients=RANK_MODEL){
  const latest=new Map();
  for(const b of batches.filter(validCompact).filter(b=>b.kind==="topic"&&b.depth>0&&b.httpFreshness!=="stale").sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)))latest.set(b.topic,b);
- const free=new Set(),paid=new Set(),unknown=new Set(),freePairs=new Map(),paidPairs=new Map(),matched=new Map();
+ const free=new Set(),paid=new Set(),unknown=new Set(),freePairs=new Map(),paidPairs=new Map(),mixedPairs=new Map(),matched=new Map();
  let selected=null;
  for(const b of latest.values()){
   const peers=b.rows.filter(r=>r.group==="peer"&&r.rank!==null&&r.rank>0);
@@ -141,22 +142,22 @@ export function rankModelEvidence(batches,topic,selectedId=null){
   }
   const own=b.rows.find(r=>r.group==="own"&&r.id===selectedId);
   if(own&&(!selected||Date.parse(own.at)>Date.parse(selected.at))){
-   selected={at:own.at,topic:b.topic,rank:own.rank,likes:own.likes,comments:own.comments,age:own.age,price:own.price,ratings:own.price===0?null:own.ratings,calculation:rankScore(own)};
+   selected={at:own.at,topic:b.topic,rank:own.rank,likes:own.likes,comments:own.comments,age:own.age,price:own.price,ratings:own.price===0?null:own.ratings,calculation:rankScore(own,coefficients)};
   }
   for(const a of peers)for(const z of peers){
-   if(a.rank>=z.rank||a.id===z.id||a.price===null||z.price===null||(a.price===0)!==(z.price===0))continue;
-   const sa=rankScore(a),sz=rankScore(z);if(!sa||!sz)continue;
+   if(a.rank>=z.rank||a.id===z.id||a.price===null||z.price===null)continue;
+   const sa=rankScore(a,coefficients),sz=rankScore(z,coefficients);if(!sa||!sz)continue;
    const v={topic:b.topic,model:Math.sign(sa.score-sz.score),likes:Math.sign(a.likes-z.likes)};
    const key=b.topic+":"+a.id+":"+z.id;
-   (a.price===0?freePairs:paidPairs).set(key,v);
-   if(a.price===0&&a.rank<=8&&z.rank>=16&&z.rank<=23&&Math.abs(a.age-z.age)<=Math.max(3,0.25*Math.max(a.age,z.age)))matched.set(key,v);
+   ((a.price===0)!==(z.price===0)?mixedPairs:a.price===0?freePairs:paidPairs).set(key,v);
+   if(a.price===0&&z.price===0&&a.rank<=8&&z.rank>=16&&z.rank<=23&&Math.abs(a.age-z.age)<=Math.max(3,0.25*Math.max(a.age,z.age)))matched.set(key,v);
   }
  }
  const tally=vs=>{const a=[...vs];return {n:a.length,modelWins:a.filter(v=>v.model>0).length,modelTies:a.filter(v=>v.model===0).length,likesWins:a.filter(v=>v.likes>0).length,likesTies:a.filter(v=>v.likes===0).length,topics:new Set(a.map(v=>v.topic)).size};};
- const f=[...freePairs.values()],p=[...paidPairs.values()],m=[...matched.values()];
- return {version:1,coefficients:RANK_MODEL,at:[...latest.values()].sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)).at(-1)?.at||null,freeArticles:free.size,paidArticles:paid.size,paidRatingsMissing:unknown.size,free:tally(f),freeMatched:tally(m),paid:tally(p),sameTopicFree:tally(f.filter(v=>v.topic===topic)),sameTopicPaid:tally(p.filter(v=>v.topic===topic)),selected};
+ const f=[...freePairs.values()],p=[...paidPairs.values()],m=[...matched.values()],mix=[...mixedPairs.values()];
+ return {version:1,coefficients,at:[...latest.values()].sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)).at(-1)?.at||null,freeArticles:free.size,paidArticles:paid.size,paidRatingsMissing:unknown.size,free:tally(f),freeMatched:tally(m),paid:tally(p),mixed:tally(mix),byTopic:[...latest.keys()].map(topic=>({topic,free:tally(f.filter(v=>v.topic===topic)),paid:tally(p.filter(v=>v.topic===topic)),mixed:tally(mix.filter(v=>v.topic===topic))})),sameTopicFree:tally(f.filter(v=>v.topic===topic)),sameTopicPaid:tally(p.filter(v=>v.topic===topic)),selected};
 }
-export async function readLocalRankEvidence(topic,articleId){
+export async function readLocalRankEvidence(topic,articleId,coefficients=RANK_MODEL){
  const raw=localStorage.getItem(DATA_KEY);if(!raw)return null;
  let decoded=raw;
  if(raw.startsWith("gz:")){
@@ -168,5 +169,5 @@ export async function readLocalRankEvidence(topic,articleId){
  if(!Array.isArray(pack.batches)||!pack.batches.every(validCompact))throw Error("端末の観測資料を確認してください");
  const key=String(articleId||"").match(/(?:^|\/)(n[0-9a-f]{12})\/?$/i)?.[1];
  const selectedId=key?await hash("https://note.com/ss_yr/n/"+key):null;
- return rankModelEvidence(pack.batches,topic,selectedId);
+ return rankModelEvidence(pack.batches,topic,selectedId,coefficients);
 }
