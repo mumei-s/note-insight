@@ -147,7 +147,7 @@ export function rankModelEvidence(batches,topic,selectedId=null){
    if(a.rank>=z.rank||a.id===z.id||a.price===null||z.price===null||(a.price===0)!==(z.price===0))continue;
    const sa=rankScore(a),sz=rankScore(z);if(!sa||!sz)continue;
    const v={topic:b.topic,model:Math.sign(sa.score-sz.score),likes:Math.sign(a.likes-z.likes)};
-   const key=a.id+":"+z.id;
+   const key=b.topic+":"+a.id+":"+z.id;
    (a.price===0?freePairs:paidPairs).set(key,v);
    if(a.price===0&&a.rank<=8&&z.rank>=16&&z.rank<=23&&Math.abs(a.age-z.age)<=Math.max(3,0.25*Math.max(a.age,z.age)))matched.set(key,v);
   }
