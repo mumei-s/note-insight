@@ -31,6 +31,18 @@
     <link rel="icon" href="./favicon.svg" />
     <link rel="apple-touch-icon" href="./icon-192.png" />
     <link rel="manifest" href="./manifest.webmanifest" />
+    <script id="insight-low-data-mode">
+      (() => {
+        const key = "mumei-insight-low-data-v1";
+        const value = new URL(location.href).searchParams.get("lite");
+        let enabled = value === "1";
+        try {
+          if (value === "1" || value === "0") localStorage.setItem(key, value);
+          else enabled = localStorage.getItem(key) === "1";
+        } catch {}
+        document.documentElement.dataset.insightLowData = enabled ? "1" : "0";
+      })();
+    </script>
     <script src="./insight-editor-isolation.js?v=20261013-1"></script>
     <script src="./insight-update-return.js?v=20261026-1"></script>
     <script defer src="./insight-update-check.js?v=20261209-1"></script>
