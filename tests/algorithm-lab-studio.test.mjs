@@ -189,7 +189,7 @@ test("experimental rank calculation handles comments, ratings, time and missing 
  assert.ok(Math.abs(rankScore({...free,age:9}).score-102/Math.pow(10,.9))<1e-10);
  // Anonymized four-article reproduction; only the ordering is fitted, not an official rule.
  const rows=[{likes:2867,comments:27,ratings:343,price:100,age:27.43},{likes:580,comments:26,ratings:50,price:500,age:13.07},{likes:153,comments:29,ratings:32,price:590,age:1.414},{likes:972,comments:0,ratings:null,price:0,age:20.83}];
- const scores=rows.map(rankScore).map(x=>x.score);
+ const scores=rows.map(r=>rankScore(r)).map(x=>x.score);
  assert.ok(scores.every((v,i)=>i===0||scores[i-1]>v));
  const at="2026-12-08T00:00:00Z",id=i=>String(i).padStart(32,"0");
  const row=(i,r,rank,group="peer")=>({id:id(i),author:id(i),at,rank,group,tags:2,titleChars:20,bodyChars:500,headings:2,linkedNotes:0,...r});
