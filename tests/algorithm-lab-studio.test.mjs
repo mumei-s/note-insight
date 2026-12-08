@@ -189,7 +189,7 @@ test("experimental rank calculation handles comments, ratings, time and missing 
  assert.ok(Math.abs(rankScore({...free,age:9}).score-102/Math.pow(10,.9))<1e-10);
  // Anonymized four-article reproduction; only the ordering is fitted, not an official rule.
  const rows=[{likes:2867,comments:27,ratings:343,price:100,age:27.43},{likes:580,comments:26,ratings:50,price:500,age:13.07},{likes:153,comments:29,ratings:32,price:590,age:1.414},{likes:972,comments:0,ratings:null,price:0,age:20.83}];
- const scores=rows.map(rankScore).map(x=>x.score);
+ const scores=rows.map(r=>rankScore(r)).map(x=>x.score);
  assert.ok(scores.every((v,i)=>i===0||scores[i-1]>v));
  const at="2026-12-08T00:00:00Z",id=i=>String(i).padStart(32,"0");
  const row=(i,r,rank,group="peer")=>({id:id(i),author:id(i),at,rank,group,tags:2,titleChars:20,bodyChars:500,headings:2,linkedNotes:0,...r});
@@ -204,4 +204,27 @@ test("experimental rank calculation handles comments, ratings, time and missing 
  assert.match(attachKnowledge("原稿",[],{mode:"published",topic:"収益化",rankEvidence:e}).plan,/暫定点 102.00/);
  assert.match(attachKnowledge("原稿",[],{mode:"new",topic:"収益化",intent:"paid"}).plan,/今回の制作目的：有料記事/);
  assert.doesNotMatch(attachKnowledge("原稿",[],{mode:"draft",topic:"収益化",intent:"paid"}).plan,/今回の制作目的：有料記事/);
+});
+
+test("research model trials compare mixed cohorts without changing the adopted coefficients",async()=>{
+ const {rankScore,rankModelEvidence,RANK_MODEL}=await import("../public/algorithm-research-local.mjs");
+ const at="2026-12-08T00:00:00Z",id=i=>String(i).padStart(32,"0");
+ const row=(i,rank,price,ratings,likes,comments=0)=>({id:id(i),author:id(i),at,rank,group:"peer",age:5,price,ratings,likes,comments,tags:2,titleChars:20,bodyChars:100,headings:1,linkedNotes:0});
+ const b={id:id(99),at,topic:"noteアルゴリズム",kind:"topic",depth:30,rows:[row(1,1,100,10,80,10),row(2,2,0,null,100),row(3,3,100,null,200),row(4,16,0,null,70)]};
+ const model=rankModelEvidence([b],"noteアルゴリズム");
+ assert.equal(model.mixed.n,2);assert.equal(model.mixed.modelWins,2);assert.equal(model.paid.n,0);assert.equal(model.paidRatingsMissing,1);
+ assert.equal(model.byTopic[0].mixed.n,2);
+ const trial=rankModelEvidence([b],"noteアルゴリズム",null,{commentWeight:0,ratingWeight:0,decay:0});
+ assert.equal(trial.mixed.modelWins,1);assert.equal(RANK_MODEL.ratingWeight,.05);assert.equal(rankScore(b.rows[0]).rating,1.5);
+ assert.equal(rankModelEvidence([b],"noteアルゴリズム").mixed.modelWins,2);
+ const read=p=>readFile(new URL("../"+p,import.meta.url),"utf8");
+ const ui=await read("src/algorithm-lab-archive.tsx"),html=await read("public/algorithm-research.html"),server=await read("supabase/functions/insight-algorithm-archive/index.ts");
+ assert.ok(ui.includes("<RankResearch/>"));assert.ok(ui.includes("readLocalRankEvidence"));assert.ok(html.includes("rankModelEvidence(rows,"));
+ assert.ok(server.includes('button[aria-label="高評価したユーザー"]'));assert.ok(server.includes('m.ratingSource="public_html"'));
+ assert.ok(html.includes('a.metrics?.ratingSource==="public_html"?null'));
+ const start=server.indexOf("function parsePublicRatingCount("),end=server.indexOf("async function scan(",start);
+ const source=server.slice(start,end).replace("labels:string[]):number|null","labels)").replace("new Set<number>()","new Set()");
+ const parse=Function(source+";return parsePublicRatingCount;")();
+ assert.equal(parse(["32人が高評価"]),32);assert.equal(parse(["1,234人が高評価"]),1234);assert.equal(parse(["0人が高評価"]),0);
+ assert.equal(parse([]),null);assert.equal(parse(["153スキ"]),null);assert.equal(parse(["32人が高評価","33人が高評価"]),null);
 });
