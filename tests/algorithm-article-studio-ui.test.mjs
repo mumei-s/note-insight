@@ -26,7 +26,7 @@ test("新規・改稿・下書きの各入口は1回でコピー用の全文と�
   }
   const make=button("記事用プロンプトを作る");assert.equal(make.disabled,false);
   await h.click(make);await h.click(button("最終プロンプトをコピー"));
-  assert.equal(calls.at(-1).mode,mode);assert.match(copied,/独自の研究本文/);assert.match(copied,/実測から生成した編集設計/);assert.match(copied,/納品・検閲（最終指示）/);
+  assert.equal(calls.at(-1).mode,mode);assert.match(copied,/独自の研究本文/);assert.match(copied,/実測から生成した編集設計/);assert.match(copied,/納品・検閲（最終指示）/);assert.match(copied,/暫定順位モデル/);if(mode==="new")assert.match(copied,/今回の制作目的：無料記事を伸ばす/);else assert.match(copied,/元の無料・有料区分/);
   assert.equal(doc.querySelector('[aria-label="最終プロンプト"]').value,copied);
  }
  assert.equal(calls.length,3);assert.match(copied,/福祉の相談の下書き/);
