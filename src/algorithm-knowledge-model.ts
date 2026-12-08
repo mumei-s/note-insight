@@ -76,7 +76,14 @@ type EditorialMetric={median:number|null;n:number};
 type EditorialCohort={n:number;metrics:Record<string,EditorialMetric>;tagCount?:EditorialMetric};
 export type EditorialComparison={keyword:string;date:string;depth:number;top:EditorialCohort;control:EditorialCohort;commonTags?:{tag:string;n:number}[];limits?:string};
 type ModelPair={n:number;modelWins:number;modelTies:number;likesWins:number;likesTies:number;topics:number};
-export type RankEvidence={version:number;coefficients:{commentWeight:number;ratingWeight:number;decay:number};at:string|null;freeArticles:number;paidArticles:number;paidRatingsMissing:number;free:ModelPair;freeMatched:ModelPair;paid:ModelPair;mixed?:ModelPair;byTopic?:{topic:string;free:ModelPair;paid:ModelPair;mixed:ModelPair}[];sameTopicFree:ModelPair;sameTopicPaid:ModelPair;selected:null|{at:string;topic:string;rank:number|null;likes:number|null;comments:number|null;age:number|null;price:number|null;ratings:number|null;calculation:null|{base:number;rating:number;time:number;score:number}}};
+type FreeFit={n:number;wins:number;ties:number};
+type FreeCoefficient={commentWeight:number;ratingWeight:number;decay:number};
+type FreeTopicFit={topic:string;train:number;test:number;authors:number;coefficients:FreeCoefficient|null;trial:FreeCoefficient|null;validation:FreeFit|null;adopted:FreeFit;baseline:FreeFit;status:"validated_candidate"|"not_improved"|"insufficient"};
+type FreeStructure={key:string;n:number;higher:number;ties:number;lower:number};
+type FreeExample={topic:string;at:string;rank:number;likes:number;comments:number;age:number;bodyChars:number|null;titleChars:number|null;headings:number|null;tags:number|null;explicitTag:boolean|null;keywordInTitle:boolean|null;keywordInIntro:boolean|null;keywordInBody:boolean|null;images:number|null};
+export type FreeStudy={version:number;articles:number;creators:number;topics:number;pairs:number;focused:number;baseline:FreeFit;adopted:FreeFit;heldout:{folds:number;baseline:FreeFit;adopted:FreeFit;learned:FreeFit};byTopic:FreeTopicFit[];selected:FreeTopicFit|null;low:{upperSample:number;le50:number;le100:number;le200:number;examples:FreeExample[];sameTopic:FreeExample[]};structure:{all:FreeStructure[];sameTopic:FreeStructure[]}};
+export const FREE_FEATURES:Record<string,string>={bodyChars:"公開本文字数",titleChars:"タイトル字数",headings:"見出し数",introChars:"導入字数",images:"画像数",tags:"タグ数",linkedNotes:"記事内リンク数",explicitTag:"明示タグ",keywordInTitle:"タイトル内の文字列一致",keywordInIntro:"導入内の文字列一致",keywordInBody:"本文内の文字列一致"};
+export type RankEvidence={version:number;freeStudy?:FreeStudy;coefficients:{commentWeight:number;ratingWeight:number;decay:number};at:string|null;freeArticles:number;paidArticles:number;paidRatingsMissing:number;free:ModelPair;freeMatched:ModelPair;paid:ModelPair;mixed?:ModelPair;byTopic?:{topic:string;free:ModelPair;paid:ModelPair;mixed:ModelPair}[];sameTopicFree:ModelPair;sameTopicPaid:ModelPair;selected:null|{at:string;topic:string;rank:number|null;likes:number|null;comments:number|null;age:number|null;price:number|null;ratings:number|null;calculation:null|{base:number;rating:number;time:number;score:number}}};
 export type EditorialContext={mode:"new"|"published"|"draft";topic:string;report?:EditorialComparison|null;archive?:EditorialComparison|null;rankEvidence?:RankEvidence|null;intent?:"free"|"paid"};
 const numeric=(x:unknown):x is number=>typeof x==="number"&&Number.isFinite(x)&&x>=0;
 const metricNames:Record<string,string>={likes:"公開スキ",comments:"コメント",bodyChars:"公開本文字数",titleChars:"タイトル字数",headings:"見出し数",introChars:"導入字数",price:"販売価格",ratings:"高評価",linkedNotes:"記事内リンク",tagCount:"タグ数"};
@@ -94,6 +101,20 @@ export function rankEditorialPlan(ctx:EditorialContext){
   }
   if(m.selected){const x=m.selected;lines.push("選択した本人記事の保存観測（"+x.at+"、"+x.topic+"面）：抽出位置 "+(x.rank??"未取得")+"、スキ "+(x.likes??"未取得")+"、コメント "+(x.comments??"未取得")+"、高評価 "+(x.price===0?"対象外":x.ratings??"未取得")+"、公開後日数 "+(x.age===null?"未取得":x.age.toFixed(2))+"、暫定点 "+(x.calculation?x.calculation.score.toFixed(2):"計算不能")+"。本人の点数は改稿の参考であり、他者の成功法則ではない。");}
  }else lines.push("今回の端末データによる順位再現テストは未取得。係数の正しさを主張しない。");
+ const f=m?.freeStudy;
+ if(f){
+  lines.push("【無料記事専用・ジャンル横断検証】無料 "+f.articles+"記事、他者 "+f.creators+"人、"+f.topics+"テーマ、"+f.pairs+"比較組（無料優先抽出 "+f.focused+"面）。低反応記事を含め、価格0の確認済み記事に限定する。");
+  const cv=f.heldout;lines.push("テーマ・作者を分けた検証："+cv.folds+"面／"+cv.adopted.n+"組。スキのみ "+cv.baseline.wins+"組、共通暫定式 "+cv.adopted.wins+"組、訓練標本で係数を選んだ式 "+cv.learned.wins+"組が一致。順位再現であり初期露出の因果ではない。");
+  const t=f.selected;
+  if(t?.coefficients&&t.validation)lines.push("選択テーマの検証候補：コメント係数 "+t.coefficients.commentWeight+"、時間減衰 "+t.coefficients.decay+"。24時間以上前の別作者の訓練 "+t.train+"組、後の別作者 "+t.test+"組で検証、一致 "+t.validation.wins+"組（共通式 "+t.adopted.wins+"、スキのみ "+t.baseline.wins+"）。共通採用式を自動変更せず、このテーマの比較診断にだけ使う。");
+  else lines.push("選択テーマの係数は保留："+(t?.status==="not_improved"?"独立検証で共通式を十分に上回らなかった。":"時点・作者を分離した比較標本不足。")+"ジャンル固有の係数を断定しない。");
+  lines.push("低反応の無料上位事例（抽出1〜8番目、スキ200以下を研究上の目安に使用）：全テーマ "+f.low.le200+"件／上位観測 "+f.low.upperSample+"件、うち50以下 "+f.low.le50+"件、100以下 "+f.low.le100+"件。数は成功確率ではなく、抽出範囲内での事例数。");
+  for(const x of f.low.sameTopic)lines.push("選択テーマの匿名事例："+x.rank+"番目、スキ "+x.likes+"、コメント "+x.comments+"、公開後 "+x.age.toFixed(1)+"日、本文 "+(x.bodyChars??"未取得")+"字、見出し "+(x.headings??"未取得")+"、タグ "+(x.tags??"未取得")+"。本文内文字列一致 "+(x.keywordInBody===null?"未取得":x.keywordInBody?"あり":"なし")+"。");
+  if(!f.low.sameTopic.length)lines.push("選択テーマで低反応の上位無料記事はまだ抽出できていない。存在しないとは判定しない。初心者の初期露出を説明できたとはしない。");
+  for(const x of f.structure.sameTopic.filter(x=>x.n>=3))lines.push("無料・公開後日数が近い上位と比較側の構造差："+(FREE_FEATURES[x.key]||x.key)+"、"+x.n+"組中 上位大 "+x.higher+"／同値 "+x.ties+"／比較側大 "+x.lower+"。");
+  if(!f.structure.sameTopic.some(x=>x.n>=3))lines.push("同テーマの構造比較は標本不足。別ジャンルの特徴をそのまま強制しない。");
+  lines.push("記事設計は無料記事の需要と内容の一致を第一にし、同テーマの構造差・低反応上位事例から判断材料を選ぶ。タイトル・導入・本文の文字列一致はAIの意味分類と別物。無関係語・タグの挿入、文字数や反応数の目標化はしない。");
+ }
  if(ctx.mode==="new"&&ctx.intent!=="paid")lines.push("今回の制作目的：無料記事を伸ばす。記事全体を無料公開できる完成稿にする。購入・高評価を前提にせず、選択テーマに直接答える独自の論点、具体的な検証例、反例、読者が使える情報を設計する。関連する有料記事は文脈に合えばリンク候補とし、無料記事そのものの価値を損なわない。");
  else if(ctx.mode==="new")lines.push("今回の制作目的：有料記事。無料公開部分だけでも有益にし、有料側に追加の価値と具体的な提供内容がある場合だけ境界案を作る。本人の未提供の体験・数値・商品は創作しない。");
  else lines.push("改稿：元の無料・有料区分と本文の主旨を維持する。表示不足ならタイトル・本文・タグの内容一致と掲載の有無を先に検討。露出があって閲覧が少なければタイトルや見出し画像との整合性、閲覧があって反応が少なければ本文の価値を検討。改稿は一条件ずつ検証する。");

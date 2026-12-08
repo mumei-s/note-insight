@@ -40,7 +40,7 @@ function parsePublicRatingCount(labels:string[]):number|null{
  for(const label of labels){const m=label.normalize("NFKC").match(/^\s*([0-9][0-9,]*)\s*人が高評価\s*$/u);if(!m)continue;const v=Number(m[1].replace(/,/g,""));if(Number.isSafeInteger(v)&&v>=0)counts.add(v);}
  return counts.size===1?[...counts][0]:null;
 }
-async function scan(topic:string,kind:string){
+async function scan(topic:string,kind:string,focus="balanced"){
  let stopped="",requests=0;const start=Date.now(),at=iso();const checks:any[]=[];
  const cfg=checked(await db.from("insight_algorithm_lab_config").select("comparator_url").eq("owner_id","ss_yr").maybeSingle()),reference=canonical(cfg?.comparator_url||"");
  async function get(url:string,json=false){
@@ -83,21 +83,48 @@ async function scan(topic:string,kind:string){
   const peers=(xs:string[])=>xs.filter(u=>u!==reference&&!u.startsWith(ROOT+"/ss_yr/")).slice(0,3);const picks=kind==="reference"?s.urls.slice(0,7):[...peers(s.urls.slice(0,8)),...peers(s.urls.slice(15,23)),...s.urls.filter((u:string)=>u===reference||u.startsWith(ROOT+"/ss_yr/")).slice(0,3)];
   for(const u of picks)if(!urls.has(u)&&urls.size<10)urls.set(u,u===reference?"reference":u.startsWith(ROOT+"/ss_yr/")?"own":kind==="reference"?"same_author":"peer");
  }
+ const prefetched=new Map<string,{data:any;http:any}>();
+ let bodyTargets:Set<string>|null=null;
+ if(focus==="free"&&kind==="topic"){
+  urls.clear();
+  const surface=surfaces.find(s=>s.kind==="keyword"&&s.status==="ok");
+  if(surface){
+   const ranked=surface.urls as string[];
+   // Fixed, bounded windows. First verify public price; prioritize low-reaction free examples for body analysis.
+   const candidates=[...ranked.slice(0,10),...ranked.slice(15,21)].filter(u=>u!==reference&&!u.startsWith(ROOT+"/ss_yr/")).slice(0,16);
+   for(const url of candidates){
+    if(stopped||requests>=18||Date.now()-start>65000)break;
+    try{
+     const res=await get(ROOT+"/api/v3/notes/"+url.split("/").pop(),true),data=res?.data?.note??res?.data;
+     if(data?.key!==url.split("/").pop()||num(data.price)!==0||num(data.likeCount??data.like_count)===null)continue;
+     prefetched.set(url,{data,http:checks.at(-1)});urls.set(url,"peer");
+    }catch{/* Unknown price is not free; do not include failed metadata. */}
+   }
+   const lowFirst=(a:string,b:string)=>(num(prefetched.get(a)?.data?.likeCount??prefetched.get(a)?.data?.like_count)??Infinity)-(num(prefetched.get(b)?.data?.likeCount??prefetched.get(b)?.data?.like_count)??Infinity);
+   const top=[...urls.keys()].filter(u=>ranked.indexOf(u)<10).sort(lowFirst),lower=[...urls.keys()].filter(u=>ranked.indexOf(u)>=15).sort(lowFirst);
+   const slots=Math.max(0,Math.min(7,24-requests));
+   bodyTargets=new Set([...top.slice(0,Math.ceil(slots/2)),...lower.slice(0,Math.floor(slots/2)),...top,...lower].filter((u,i,a)=>a.indexOf(u)===i).slice(0,slots));
+  }else bodyTargets=new Set();
+ }
+ const mentions=(value:string)=>kind==="topic"&&value.normalize("NFKC").toLowerCase().includes(topic.normalize("NFKC").toLowerCase());
  const articles:any[]=[];
  for(const [url,group] of urls){
-  if(stopped||requests>=24||Date.now()-start>90000)break;
+  const cached=prefetched.get(url);
+  if(!cached&&(stopped||requests>=24||Date.now()-start>90000))break;
   const m:any={titleChars:null,published:null,modified:null,likes:null,comments:null,ratings:null,price:null,tags:null,bodyChars:null,headings:null,introChars:null,linkedNotes:null,externalLinks:null,images:null,publicScope:"public HTML only"};
-  const errors:string[]=[],observedAt=iso();let metaHttp:any=null,bodyHttp:any=null;
+  const errors:string[]=[],observedAt=cached?.http?.receivedAt||iso();let metaHttp:any=null,bodyHttp:any=null;
   try{
-   const res=await get(ROOT+"/api/v3/notes/"+url.split("/").pop(),true),d=res?.data?.note??res?.data;metaHttp=checks.at(-1);
+   let d:any;
+   if(cached){d=cached.data;metaHttp=cached.http;}
+   else{const res=await get(ROOT+"/api/v3/notes/"+url.split("/").pop(),true);d=res?.data?.note??res?.data;metaHttp=checks.at(-1);}
    if(!d||d.key!==url.split("/").pop())throw Error("METADATA_UNKNOWN");
-   const title=d.name??d.title;if(typeof title==="string")m.titleChars=[...title].length;
+   const title=d.name??d.title;if(typeof title==="string"){m.titleChars=[...title].length;m.keywordInTitle=kind==="topic"?mentions(title):null;}
    m.likes=num(d.likeCount??d.like_count);m.comments=num(d.commentCount??d.comment_count);m.ratings=num(d.ratingCount??d.rating_count??d.highRatingCount??d.high_rating_count);m.price=num(d.price);
    for(const [k,v] of [["published",d.publishAt??d.publish_at],["modified",d.updatedAt??d.updated_at]])if(typeof v==="string"&&Number.isFinite(Date.parse(v)))m[k]=new Date(v).toISOString();
    const t=d.hashtag_notes??d.hashtagNotes??d.hashtags??d.hash_tags??d.tags;
    if(Array.isArray(t)){const values=t.map((v:any)=>typeof v==="string"?v:v?.name??v?.hashtag?.name??v?.hashtag?.hashtag??(typeof v?.hashtag==="string"?v.hashtag:undefined)??v?.tag?.name);if(values.every((v:unknown)=>typeof v==="string"&&v.length<=150&&v.trim()))m.tags=[...new Set(values.map((v:string)=>v.trim().replace(/^[#＃]/,"")))].slice(0,100);}
   }catch(e){errors.push("meta:"+((e as Error).message));}
-  if(!stopped)try{
+  if(!stopped&&(!bodyTargets||bodyTargets.has(url))&&requests<24&&Date.now()-start<90000)try{
    const $=await get(url),main=$("main");bodyHttp=checks.at(-1);if(main.length!==1)throw Error("MAIN_UNKNOWN");
    // Only the explicit public rating count, never absence of a button or likes.
    if(m.price!==null&&m.price>0&&bodyHttp?.freshness==="recent_http_response"){
@@ -106,14 +133,14 @@ async function scan(topic:string,kind:string){
     if(count!==null){m.ratings=count;m.ratingSource="public_html";}
    }
    const body=main.find('[data-name="body"].note-common-styles__textnote-body,.note-common-styles__textnote-body').first();
-   if(body.length){body.find("script,style,iframe,button,svg,noscript,[hidden],[aria-hidden=true]").remove();const t=body.text().trim();if(t){m.bodyChars=[...t].length;m.headings=body.find("h1,h2,h3,h4,h5,h6").length;m.introChars=[...body.find("p").first().text().trim()].length;m.images=body.find("img").length;const links=body.find("a[href]").toArray().map(a=>$(a).attr("href")||"");m.linkedNotes=new Set(links.map(canonical).filter(Boolean)).size;m.externalLinks=new Set(links.filter(h=>/^https?:\/\//i.test(h)&&!h.startsWith(ROOT+"/"))).size;}}
+   if(body.length){body.find("script,style,iframe,button,svg,noscript,[hidden],[aria-hidden=true]").remove();const t=body.text().trim();if(t){m.bodyChars=[...t].length;m.headings=body.find("h1,h2,h3,h4,h5,h6").length;const intro=body.find("p").first().text().trim();m.introChars=[...intro].length;m.keywordInBody=kind==="topic"?mentions(t):null;m.keywordInIntro=kind==="topic"&&intro?mentions(intro):null;m.images=body.find("img").length;const links=body.find("a[href]").toArray().map(a=>$(a).attr("href")||"");m.linkedNotes=new Set(links.map(canonical).filter(Boolean)).size;m.externalLinks=new Set(links.filter(h=>/^https?:\/\//i.test(h)&&!h.startsWith(ROOT+"/"))).size;}}
    if(m.tags===null){const tags=new Set<string>();for(const a of main.find('[data-name="hashtags"] a[href],[data-name="hashtag"] a[href],a[href^="/hashtag/"][data-name="hashtag"],a[href^="https://note.com/hashtag/"][data-name="hashtag"]').toArray()){if($(a).parents(".note-common-styles__textnote-body").length)continue;const v=$(a).text().trim().replace(/^[#＃]/,"");if(v&&v.length<=150)tags.add(v);}if(tags.size)m.tags=[...tags].slice(0,100);}
-   if(m.titleChars===null){const t=main.find("h1").first().text().trim();if(t)m.titleChars=[...t].length;}
+   if(m.titleChars===null){const t=main.find("h1").first().text().trim();if(t){m.titleChars=[...t].length;m.keywordInTitle=kind==="topic"?mentions(t):null;}}
   }catch(e){errors.push("html:"+((e as Error).message));}
   const ok=Object.entries(m).some(([k,v])=>k!=="publicScope"&&v!==null);
   articles.push({url,group,observedAt,status:ok?"ok":"failed",metrics:m,metaHttp,bodyHttp,errors});
  }
- return {version:1,at,topic:kind==="reference"?"研究対象A":topic,kind,surfaces,articles,stopped:stopped||null,requests,checks,limits:"公開ページのみ。抽出順と公式人気順位を混同しない。PV・インプレッション・流入経路・非公開本文は未取得。第三者のURLは非公開アーカイブに限る。"};
+ return {version:1,at,topic:kind==="reference"?"研究対象A":topic,kind,sampling:focus==="free"?"free-focused":"balanced",surfaces,articles,stopped:stopped||null,requests,checks,limits:"公開ページのみ。抽出順と公式人気順位を混同しない。PV・インプレッション・流入経路・非公開本文は未取得。第三者のURLは非公開アーカイブに限る。"};
 }
 
 /** Revalidate a fixed previously observed cohort; read only, no new archive objects. */
@@ -187,7 +214,7 @@ Deno.serve(async req=>{
   if(action==="observe"){
    const topic=typeof b.topic==="string"?b.topic.normalize("NFKC").trim():"";
    if(!topic||topic.length>80||/[\p{Cc}/?#]/u.test(topic))return out({ok:false,error:"TOPIC"},400);
-   return out({ok:true,archive:await scan(topic,"topic")});
+   return out({ok:true,archive:await scan(topic,"topic",b.focus==="free"?"free":"balanced")});
   }
   if(action==="reobserve")return out(await reobserve(String(b.name)));
   if(action==="collect"||action==="auto")return out({ok:false,error:"LOCAL_RESEARCH_ONLY"},409);
