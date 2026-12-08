@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.108
+// @version      2.9.109
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -930,7 +930,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.108';
+const VERSION='2.9.109';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -2100,7 +2100,7 @@ async function mapMagazineReadsInOrder(rows,mapper,width=4){
  return results;
 }
 
-async function collectUnified(raw,mode,count,choice,prepare=null,existingMagazineKeys=new Set()){
+async function collectUnified(raw,mode,count,choice,prepare=null,existingMagazineKeys=new Set(),articleLikesAppend=null){
  resetSourceScopeNotes();
  page.__MUMEI_PROFILE_CARD_MIXED_SCAN_STATS__=null;
  const sources=parseUnifiedSources(raw),magazineArticles=choice==='magazine-articles',listedTags=choice==='listed-tags';
@@ -2108,6 +2108,7 @@ async function collectUnified(raw,mode,count,choice,prepare=null,existingMagazin
  if(magazineArticles&&(!sources.length||sources.some(source=>source.type!=='mag')))throw new Error('マガジンURLを入力してください');
  if(listedTags&&(!sources.length||sources.some(source=>source.type!=='tag')))throw new Error('掲載記事そのままではハッシュタグだけを入力してください');
  const limit=targetLimit(mode,count),out=[],seenUrls=new Set(),creators=new Set(magazineArticles?[]:['fuku444']),creatorKeys=new Set(),choices=new Map(),issues=[],issueKeys=new Set(),cappedSources=[];
+ if(articleLikesAppend)for(const account of articleLikesAppend.existingAccounts)creators.add(account);
  const magazineSeen=new Set(),magazineAlready=new Set(),magazineAcceptedKeys=new Set();
  let unavailable=0,scopeUnavailable=0,scopeRejected=0,fixedSkipped=0;
  const firstPostAudits=new Map();
@@ -2363,6 +2364,7 @@ async function collectUnified(raw,mode,count,choice,prepare=null,existingMagazin
   };
   if(source.type==='note'){
    const key=noteKey(source.value);if(!key)continue;
+   if(articleLikesAppend){if(key!==articleLikesAppend.key)throw Error('取得したスキ一覧と記事が一致しません');await acceptLikers(articleLikesAppend.people,source);continue;}
    for(let page=1;page<=200&&out.length<limit;page++){
     if(stopRequested)throw new Error('停止しました');status('記事のスキ');
     const payload=await xhrJSON('https://note.com/api/v3/notes/'+encodeURIComponent(key)+'/likes?page='+page+'&per=50'),list=Array.isArray(payload?.data?.likes)?payload.data.likes:[];
@@ -3065,6 +3067,15 @@ async function buildRows(input,special=false,workmom=false,parenting=false){
  };
  const prepare=async row=>{
   if(excludedCreator(row))return null;
+  if(input.articleLikesAppend){
+   const identity=scopeUrlIdentity(row.url);
+   if(!identity.key||identity.key!==scopeArticleKey(row.key)||!identity.account||identity.account!==scopeAccount(row.urlname))return null;
+   const response=await scopeNote(row.key),note=response?.data||response||{},author=note.user||note.author||{};
+   if(scopeArticleKey(note.key)!==identity.key||scopeAccount(author.urlname||author.urlName)!==identity.account||note.is_draft===true||note.is_published===false)return null;
+   const options={size:'thin',content:'name'};
+   const result=await enrich({...row,sourceArticleExact:true,presentation:options},{preparedProfile:{},requested:options});
+   return result?.thumbUrl?result:null;
+  }
   if(!magazineArticles&&!listedTags)return enrich(row);
   const account=row.urlname;
   if((input.explicitListedArticles||listedTags)&&requested.content!=='profile'){
@@ -3081,13 +3092,13 @@ async function buildRows(input,special=false,workmom=false,parenting=false){
  };
  if(magazineArticles)prepare.preloadMagazineProfile=row=>requested.content==='profile'&&row?.urlname&&!excludedCreator(row)?loadMagazineProfile(row.urlname):null;
  if(input.magazineCreator===true)prepare.magazineCreator=true;
- const raw=parenting?await collectParenting(input.mode,input.count):workmom?await collectWorkmom(input.mode,input.count):special?await collectFirstNoteSpecial(input.mode,input.count,input.specialTags):await collectUnified(input.sources,input.mode,input.count,input.choice,prepare,input.existingMagazineKeys);
+ const raw=parenting?await collectParenting(input.mode,input.count):workmom?await collectWorkmom(input.mode,input.count):special?await collectFirstNoteSpecial(input.mode,input.count,input.specialTags):await collectUnified(input.sources,input.mode,input.count,input.choice,prepare,input.existingMagazineKeys,input.articleLikesAppend);
  const seen=new Set(),rows=[];
  for(const row of raw){
   const u=norm(row?.url);if(!u||excludedCreator(row)||u===norm(FINAL_URL)||seen.has(u))continue;
   seen.add(u);rows.push({...row,url:u,specialFirstNote:special||Boolean(row.specialFirstNote)})
  }
- if(magazineArticles||listedTags)return rows.map((row,index)=>({...row,index:index+1}));
+ if(magazineArticles||listedTags||input.articleLikesAppend)return rows.map((row,index)=>({...row,index:index+1}));
  if(!rows.length)return [];
  const final={
   likerKey:'final-performance-math',urlname:'fuku444',creator:'実績の算数',
@@ -5938,27 +5949,30 @@ function canBeginTagBatch(run){
  const completed=new Set(records.map(record=>norm(record.url)));
  return rows.every(row=>(run.stage==='cards_building'&&row.profileOnly)||completed.has(norm(row.url)));
 }
-async function createImageList({special=false,workmom=false,parenting=false,freshAnchor=null,resumeMagazineMembers=false,clickedAnchor=null,recoverSelection=null,useListedArticles=false,resumeTagScan=null}={}){
+async function createImageList({special=false,workmom=false,parenting=false,freshAnchor=null,resumeMagazineMembers=false,clickedAnchor=null,recoverSelection=null,useListedArticles=false,resumeTagScan=null,articleLikesAppend=null}={}){
  if(actionBlocked())return;busy=true;stopRequested=false;imagePauseRequested=false;imageRunActive=true;update();
  try{
   leaveContestMode();
   const input=inputValues(),startArticleKey=editorArticleKey();
+  if(articleLikesAppend)Object.assign(input,{sources:articleLikesAppend.url,mode:'number',count:articleLikesAppend.count,choice:['latest','oldest','pinned','fixed'].includes(input.choice)?input.choice:'latest',listedMode:false});
   const savedSelection=resumeTagScan||recoverSelection;
   if(savedSelection)Object.assign(input,{sources:savedSelection.sources,mode:savedSelection.mode,count:savedSelection.count,choice:savedSelection.choice,...(savedSelection.choice==='listed-tags'||savedSelection.explicitListedArticles?{listedMode:true,listedSelectionSource:exactArticleInputKey(savedSelection.sources)}:{})});
   const textInsertion=!special&&!workmom&&!parenting;
   const route=textInsertion?resolveArticleSelection(input.sources,input,useListedArticles||input.choice==='magazine-articles'):{};
-  const {listedTags,explicitMagazine,magazineCreator,magazineChoice}=route;
+  const {listedTags,explicitMagazine,magazineCreator}=route,magazineChoice=articleLikesAppend?null:route.magazineChoice;
+  const appendOnly=Boolean(listedTags||articleLikesAppend);
   const magazineMembers=textInsertion&&(resumeMagazineMembers||magazineChoice==='magazine-members');
   const magazineArticles=!magazineMembers&&magazineChoice==='magazine-articles';
   if(magazineArticles||listedTags)setStatus(magazineArticles?'マガジンの掲載記事を確認中…':'ハッシュタグの掲載記事を確認中…');
   const currentView=textInsertion?findView():null;
   const selectedAnchor=currentView?(clickedAnchor?.view===currentView?clickedAnchor:{view:currentView,doc:currentView.state.doc,pos:cardAnchorFromSelection(currentView,true)}):null;
-  if(listedTags)await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.hydrate?.();
+  if(appendOnly)await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.hydrate?.();
   const previousRun=readRun();
-  if(listedTags){
+  if(appendOnly){
    if(!startArticleKey||startArticleKey!==editorArticleKey()||previousRun?.articleKey&&previousRun.articleKey!==startArticleKey)throw new Error('追加先の記事を確認できません。編集画面を開き直してください');
    if(previousRun?.appendCardDeleteSavePending)throw new Error('前回のカード削除の保存が途中です。「今回のカードだけ一括削除」で保存を確認してください');
    if(previousRun?.clearSavePending)throw new Error('前回の削除の保存が途中です。「再開」で保存状態を確認してください');
+   if(articleLikesAppend&&(previousRun?.pendingImage||previousRun?.pendingCard||previousRun?.pendingCoreDivider))throw new Error('前回の画像またはカードの処理結果が未確認です。二重貼り付け防止のため追加を停止しました');
    if(previousRun?.pendingCard?.sessionId===CARD_SESSION||previousRun?.pendingImage?.sessionId===CARD_SESSION)throw new Error('前回の変換結果を確認中です。下書き保存後、編集画面を開き直してください');
    if(!previousRun?.pendingTagAppend&&!canBeginTagBatch(previousRun)){
     let uploading=false;currentView?.state.doc.descendants(node=>{if(node.type?.name==='imageUploading')uploading=true});
@@ -5966,12 +5980,12 @@ async function createImageList({special=false,workmom=false,parenting=false,fres
     if(!page.confirm('前回の貼り付けには続きがあります。本文にある画像・カードを残して、今回の追加を始めますか？')){setStatus('前回の続きは「再開」から貼れます');return}
    }
   }
-  const heldPlan=listedTags||previousRun?.awaitingInsertion?null:await qualityMigrateKnown(previousRun);
+  const heldPlan=appendOnly||previousRun?.awaitingInsertion?null:await qualityMigrateKnown(previousRun);
   if(qualityHoldApplies(heldPlan))await qualityBlock(heldPlan.qualityHold);
   const diagnosed=heldPlan?.rows?.find(row=>qualityRecordedReasons(row).length);
   if(diagnosed)await qualityGate(diagnosed,null,'images');
   const recoveredPresentation=resumeTagScan?.presentation||recoverSelection?.rows?.find(row=>row.presentation)?.presentation;
-  contentOptions=recoveredPresentation?{size:recoveredPresentation.size,content:recoveredPresentation.content}:contentApi?.readOptions?.()||contentOptions;
+  contentOptions=articleLikesAppend?{size:'thin',content:'name'}:recoveredPresentation?{size:recoveredPresentation.size,content:recoveredPresentation.content}:contentApi?.readOptions?.()||contentOptions;
   await keepAwake();
   if(textInsertion&&!magazineChoice&&!magazineMembers){
    const sources=parseUnifiedSources(input.sources);
@@ -5979,7 +5993,7 @@ async function createImageList({special=false,workmom=false,parenting=false,fres
    if(input.mode==='number'&&input.count<=0)throw new Error('件数を1以上にするか「全数」を選んでください');
   }
   const view=findView();if(!view)throw new Error('note本文編集欄を取得できません');
-  if(listedTags&&(editorArticleKey()!==startArticleKey||view!==currentView))throw new Error('編集画面が変わりました。追加先の位置をタップして①を押してください');
+  if(appendOnly&&(editorArticleKey()!==startArticleKey||view!==currentView))throw new Error('編集画面が変わりました。追加先の位置をタップして①を押してください');
   nativeImageCommand();noteUrlCommandFactory();selectionApi();
 
   // ①画像一覧も、開始ボタンを押した瞬間の本文タップ位置を固定して使う。
@@ -5996,7 +6010,7 @@ async function createImageList({special=false,workmom=false,parenting=false,fres
    else writeScan({...savedScan,version:1,anchorPos:imageInsertPos,active:true,updatedAt:Date.now()})
   }
 
-  if(!listedTags&&Object.values(trackedContentCount(view)).some(Boolean)){
+  if(!appendOnly&&Object.values(trackedContentCount(view)).some(Boolean)){
    throw new Error('このページに今回作成分が残っています。「今回分を全削除」か「再開」を選んでください')
   }
 
@@ -6028,10 +6042,21 @@ async function createImageList({special=false,workmom=false,parenting=false,fres
     await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
    }
   }
+  if(articleLikesAppend){
+   const urls=[...imageNodes(view).map(hit=>hit.node.attrs?.link),...embedNodes(view).map(hit=>hit.node.attrs?.src)];
+   const existingAccounts=new Set(urls.map(value=>scopeUrlIdentity(value).account).filter(Boolean));
+   const byKey=new Map((previousRun?.rows||[]).map(row=>[scopeArticleKey(row.key||noteKey(row.url)),scopeAccount(row.urlname)]));
+   for(const url of urls){
+    const key=scopeArticleKey(noteKey(url)||String(url||'').match(/\/embed\/notes\/(n[a-f0-9]{12})(?:[/?#]|$)/i)?.[1]);
+    if(key&&byKey.get(key))existingAccounts.add(byKey.get(key));
+   }
+   effective.articleLikesAppend={...articleLikesAppend,existingAccounts};
+  }
   let rows=magazine?.rows??await buildRows(effective,special,workmom,parenting);
   const selection=magazine?.selection??(textInsertion?page.__MUMEI_PROFILE_CARD_SOURCE_SELECTION__||null:null);
-  if(listedTags&&(stopRequested||editorArticleKey()!==startArticleKey||findView()!==view))throw new Error('取得を中断しました。今回分はまだ貼り付けていません');
+  if(appendOnly&&(stopRequested||editorArticleKey()!==startArticleKey||findView()!==view))throw new Error('取得を中断しました。今回分はまだ貼り付けていません');
   if(!rows.length){
+   if(articleLikesAppend){setStatus('追加可能な記事は0件です。既存の本文・貼り付け記録は変更していません'+sourceSelectionNotice({sourceSelection:selection}));return;}
    if(listedTags){
     writeJSONKey(tagScanKey,null);
     setStatus('新しく追加できる記事は0件です'+sourceSelectionNotice({sourceSelection:selection}));
@@ -6040,16 +6065,17 @@ async function createImageList({special=false,workmom=false,parenting=false,fres
    throw new Error('貼り付け対象が0件です'+sourceSelectionNotice({sourceSelection:selection}));
   }
   if(selectedAnchor&&(selectedAnchor.view!==view||!view.state.doc.eq(selectedAnchor.doc)))throw new Error('読み込み中に本文が変わりました。挿入位置をタップして①を押してください');
-  if(!listedTags&&textInsertion&&!magazineMembers&&!magazineArticles)writeJSONKey(tagScanKey,null);
+  if(!appendOnly&&textInsertion&&!magazineMembers&&!magazineArticles)writeJSONKey(tagScanKey,null);
   if(special)clearScan();
 
+  if(articleLikesAppend&&readRun()?.createdAt!==previousRun?.createdAt)throw Error('取得中に貼り付けの記録が変わりました。本文は変更していません');
   // 指定件数は実績の算数を含まない。buildRows が最後に +1件する。
   const requestedCount=magazineMembers||magazineArticles?null:parenting?(input.parentingMode==='all'?null:input.parentingCount):workmom?(input.workmomMode==='all'?null:input.workmomCount):(input.mode==='all'?null:input.count);
   const acceptedPeople=magazine?.selection.accepted??rows.filter(row=>!row.finalMarker).length;
   const shortage=requestedCount!==null&&acceptedPeople<requestedCount?{requested:requestedCount,accepted:acceptedPeople}:null;
   writeRun({
    version:VERSION,articleKey:editorArticleKey(),items:[],cardKeys:[],sectionHeadings:[],rows,
-   ...(listedTags?{appendTagBatch:true}:{}),contentBaselineNodes:originalTextBlocks(view),
+   ...(appendOnly?{appendTagBatch:true}:{}),...(articleLikesAppend?{articleLikesAppend:true,previousLikesAppendRun:previousRun||null}:{}),contentBaselineNodes:originalTextBlocks(view),
    cardBaselineKeys:embedNodes(view).map(cardKey).filter(Boolean),
    imageBaselineRecords:imageNodes(view).map(hit=>({id:String(hit.node.attrs?.id||''),src:String(hit.node.attrs?.src||''),link:String(hit.node.attrs?.link||'')})),
    createdAt:Date.now(),stage:'images_building',coreImageRun:true,paused:false,pauseStage:null,special:Boolean(special),workmom:Boolean(workmom),parenting:Boolean(parenting),
@@ -6059,9 +6085,9 @@ async function createImageList({special=false,workmom=false,parenting=false,fres
    ...(effective.explicitListedArticles?{explicitListedArticles:true}:{}),sourceSelection:selection
   });
 
-  if(listedTags){
+  if(appendOnly){
    await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
-   writeJSONKey(tagScanKey,null);
+   if(listedTags)writeJSONKey(tagScanKey,null);
   }
   if(magazineMembers||magazineArticles)writeMagazineMemberScan(null);
   setStatus(explicitMagazine||listedTags?(explicitMagazine?'マガジン':'ハッシュタグ')+'掲載記事 '+acceptedPeople+'件｜選択した紹介形式で貼り付け中':magazineMembers?'共同運営メンバー '+acceptedPeople+'人｜極薄を貼り付け中':magazineArticles?'マガジン掲載記事 '+acceptedPeople+'件｜プロフィールとサムネを貼り付け中':(parenting?'#育児日記案件':workmom?'#ワーママ案件':special?'特別案件':'通常')+'｜ランダム極薄50種｜①画像一覧をタップ位置から '+rows.length+'件（指定'+(requestedCount??'全数')+'＋実績の算数1件）作成'+(shortage?'｜注意：採用'+acceptedPeople+'/'+requestedCount+'人・取得条件/除外を確認':''));
@@ -6128,6 +6154,8 @@ async function createImageList({special=false,workmom=false,parenting=false,fres
   if(special){
    const autoAdded=commitSpecialLast({silent:true});
    setStatus('①初投稿者画像一覧 完了 ✅ '+rows.length+'件｜今回成功分 '+autoAdded+'件を次回重複除外へ自動登録｜カード位置をタップ →「②ここから通知カード」')
+  }else if(articleLikesAppend){
+   setStatus('スキ一覧から極薄 '+rows.length+'件を追加｜'+(saved===true||saved?.confirmed?'下書き保存済み':'下書きの保存状態を確認してください')+'｜既存分は保持');
   }else if(explicitMagazine||listedTags){
    const savedLabel=saved===true||saved?.confirmed?'下書き保存済み':'下書きの保存状態を確認してください';
    setStatus('① 掲載記事 '+rows.length+'件を貼り付け完了｜'+savedLabel+(completedShortage?'｜指定'+completedShortage.requested+'件に対し貼付'+completedShortage.accepted+'件':'')+sourceSelectionNotice());
@@ -6144,6 +6172,13 @@ async function createImageList({special=false,workmom=false,parenting=false,fres
   else setStatus('停止：'+(e?.message||String(e))+'｜完成分は本文に保持。自動再開はしません',true);
  }finally{imageRunActive=false;await releaseAwake();busy=false;update()}
 }
+page.__MUMEI_PROFILE_CARD_APPEND_ARTICLE_LIKES__=(request)=>{
+ const {url,key,people,count}=request||{},identity=scopeUrlIdentity(url);
+ if(identity.key!==key||!identity.account||!Array.isArray(people)||!people.length||people.length>5000||
+    people.some(person=>!scopeAccount(person?.urlname)||person.likedArticleKey!==key)||
+    !Number.isSafeInteger(count)||count<1||count>200)throw Error('スキ一覧または追加件数を確認できません');
+ return createImageList({articleLikesAppend:{url,key,people,count}});
+};
 async function pasteSavedSpecial(){
  if(actionBlocked())return;
  await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.hydrate?.();
@@ -7477,7 +7512,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.108';
+const VERSION='2.9.109';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
@@ -7809,13 +7844,14 @@ function historyFilterContains(filter,row){
  return Number.isFinite(at)&&at>=from&&at<until;
 }
 // Read-only path: must not call restart/resume, load a saved batch or write editor/checkpoint data.
+const extractedArticleLikeLists=new WeakMap();
 async function extractArticleLikesOnly(controls){
  const button=controls.querySelector('[data-a="read-article-likes"]');
  const result=controls.querySelector('[data-article-likes-result]');
  const output=controls.querySelector('[data-article-likes-output]');
  if(busy||exportWaiter||coreBusy()){setStatus('別の処理を実行中です。終了後に取得してください',true);return;}
  if(!thumbnailEditorAvailable())return;
- result.hidden=true;output.value='';
+ extractedArticleLikeLists.delete(controls);result.hidden=true;output.value='';
  let filter;
  try{
   filter=selectedHistoryFilter();
@@ -7831,6 +7867,7 @@ async function extractArticleLikesOnly(controls){
   const current=selectedHistoryFilter();
   if(!sameHistoryFilter(filter,current))throw Error('取得中に記事または期間が変更されました');
   output.value=people.map(p=>[p.creator,p.actorUrl,p.likedAt].map(value=>String(value||'').replace(/[\t\r\n]+/g,' ')).join('\t')).join('\n');
+  if(people.length)extractedArticleLikeLists.set(controls,{filter,people});
   result.hidden=!people.length;
   setStatus('スキ一覧 '+people.length+'人｜本文・貼り付け履歴は変更していません');
  }catch(error){setStatus('スキ一覧の取得停止：'+(error?.message||String(error)),true);}
@@ -7848,9 +7885,12 @@ function patchHistoryFilterPanel(panel,detail){
   <div data-history-dates hidden><div style="display:flex;gap:6px"><label style="min-width:0;flex:1">日付<input data-history-from type="date" style="width:100%;min-width:0;box-sizing:border-box"></label><label data-history-until hidden style="min-width:0;flex:1">終了日<input data-history-to type="date" style="width:100%;min-width:0;box-sizing:border-box"></label></div></div>
   <button type="button" data-a="history-today">今日・全記事に設定</button>
   <button type="button" data-a="read-article-likes" hidden>記事URLからスキ一覧だけ取得</button>
-  <label data-article-likes-result hidden>名前・クリエイターURL・スキ日時（取得できた場合）
+  <div data-article-likes-result hidden><label>名前・クリエイターURL・スキ日時（取得できた場合）
    <textarea data-article-likes-output aria-label="記事のスキ一覧" readonly rows="5" style="width:100%;min-width:0;box-sizing:border-box"></textarea>
-  </label>`;
+  </label>
+  <label>追加する上限<input type="number" data-article-likes-count min="1" max="200" value="200" style="width:100%;box-sizing:border-box"></label>
+  <button type="button" data-a="append-article-likes">この一覧から極薄を追加（名前のみ）</button>
+  </div>`;
  (detail.querySelector('.special-actions')||detail.lastElementChild)?.before(controls);
  let saved={};try{saved=JSON.parse(localStorage.getItem(HISTORY_FILTER_PREF)||'{}')||{}}catch{}
  const field=name=>controls.querySelector('[data-history-'+name+']');
@@ -7859,6 +7899,22 @@ function patchHistoryFilterPanel(panel,detail){
  field('to').value=saved.toDate===''||validHistoryDate(saved.toDate||'')?saved.toDate:historyToday();
  field('articles').value=saved.articles==='selected'?'selected':'all';field('article').value=String(saved.article||'');
  const readButton=controls.querySelector('[data-a="read-article-likes"]');
+ const appendButton=controls.querySelector('[data-a="append-article-likes"]');
+ bindPanelAction(appendButton,'click:append-article-likes',async event=>{
+  event.preventDefault();
+  if(appendButton.disabled)return;
+  try{
+   const current=selectedHistoryFilter(),cached=extractedArticleLikeLists.get(controls),url=field('article').value.trim();
+   const count=Number(controls.querySelector('[data-article-likes-count]').value);
+   if(!cached||!sameHistoryFilter(current,cached.filter)||summaryIdentity(url).key!==cached.filter.articleKey)throw Error('この記事URLのスキ一覧を先に取得してください');
+   if(!Number.isSafeInteger(count)||count<1||count>200)throw Error('追加する上限を1〜200で指定してください');
+   const append=page.__MUMEI_PROFILE_CARD_APPEND_ARTICLE_LIKES__;
+   if(typeof append!=='function')throw Error('追加機能を読み込めませんでした');
+   appendButton.disabled=true;
+   await append({url,key:cached.filter.articleKey,people:cached.people,count});
+  }catch(error){setStatus('極薄追加停止：'+(error?.message||String(error)),true);}
+  finally{appendButton.disabled=false;}
+ });
  bindPanelAction(readButton,'click:read-article-likes',event=>{event.preventDefault();void extractArticleLikesOnly(controls)});
  const update=()=>{
   const period=field('period').value,selected=field('articles').value==='selected';
