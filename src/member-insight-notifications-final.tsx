@@ -138,6 +138,7 @@ const lookupNotificationIcons=createIconLookup(async ids=>{
   return new Map<string,string>((p.items||[]).map((x:any)=>[String(x.noteId||"").toLowerCase(),safeActorImage(x.image)||""]));
 });
 async function enrich(rows:Row[]):Promise<Row[]>{
+  if(typeof document!=="undefined"&&document.documentElement.dataset.insightLowData==="1")return rows;
   const ids=[...new Set(rows.filter(r=>!safeActorImage(r.actor_image_url)).map(r=>noteId(r.actor_url)).filter(Boolean))];
   const m=await lookupNotificationIcons(ids);
   return rows.map(r=>({...r,actor_image_url:safeActorImage(r.actor_image_url)||m.get(noteId(r.actor_url))||null}));
