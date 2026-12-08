@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.113
+// @version      2.9.114
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -55,13 +55,38 @@ function syncThumbnailPanelAccess(){
  }
  return active;
 }
-if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.96')return;
-owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.96';
+if(owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__==='2.9.114')return;
+owner.__MUMEI_PROFILE_CARD_STANDALONE_VERSION__='2.9.114';
 function parseLiker(item,mediaUrl){
  const u=item?.user||{},urlname=String(u.urlname||'').trim(),id=String(u.key??u.id??urlname).trim();
  if(!id||!urlname)return null;
  return{likerKey:id,urlname,creator:String(u.nickname||u.name||urlname).trim(),actorUrl:'https://note.com/'+urlname,actorImageUrl:mediaUrl(u.user_profile_image_url||u.profileImageUrl||u.profile_image_url||u.user_profile_image_path||u.profile_image_path||u.profileImagePath||u.icon_url||u.image_url||'')}
 }
+const thumbnailTraffic=(function trafficFactory(env){
+ const mem=new Map(),pending=new Map(),cap=16*1024*1024;let used=0,dbp,scheduled=false;
+ const blank=()=>({api:0,image:0,upload:0,network:0,hit:0,joined:0,unknown:0,generated:0,uploads:0,ms:0,zipMs:0,verifyMs:0});
+ let current=blank(),days={};const key="mumei_thumbnail_traffic_v1";
+ try{days=JSON.parse(env.storage?.getItem(key)||"{}")||{}}catch{}
+ const day=()=>new Date(env.now()+9*3600000).toISOString().slice(0,10);
+ function flush(){scheduled=false;try{for(const k of Object.keys(days))if(k<new Date(env.now()-100*86400000).toISOString().slice(0,10))delete days[k];env.storage?.setItem(key,JSON.stringify(days))}catch{}}
+ function add(k,v=1){const d=day();if(!days[d])days[d]=blank();days[d][k]=(days[d][k]||0)+v;current[k]=(current[k]||0)+v;if(!scheduled&&env.timer){scheduled=true;env.timer(flush,1000)}}
+ function policy(url,type){if(type==="blob"&&/^https:\/\/assets\.st-note\.com\/production\/uploads\/images\/\d+\//i.test(url))return 7*86400000;if(type==="text"&&/^https:\/\/note\.com\/api\/v[23]\/(?:notes\/n[a-f0-9]{12}|creators\/[a-z0-9_-]+)$/i.test(url))return 120000;return 0}
+ function bytes(v){if(typeof v!=="string")return Number(v?.size||v?.byteLength||0);let n=0;for(const c of v){const p=c.codePointAt(0);n+=p<128?1:p<2048?2:p<65536?3:4}return n}
+ function open(){if(!env.idb)return Promise.resolve(null);if(!dbp)dbp=new Promise(resolve=>{try{const r=env.idb.open("mumei_thumbnail_asset_cache_v1",1);r.onupgradeneeded=()=>{r.result.createObjectStore("assets");r.result.createObjectStore("meta")};r.onsuccess=()=>resolve(r.result);r.onerror=r.onblocked=()=>resolve(null)}catch{resolve(null)}});return dbp}
+ async function diskRead(k){try{const db=await open();if(!db)return null;return await new Promise(resolve=>{const r=db.transaction("assets").objectStore("assets").get(k);r.onsuccess=()=>resolve(r.result&&r.result.expires>env.now()?r.result:null);r.onerror=()=>resolve(null)})}catch{return null}}
+ async function diskWrite(k,v,ttl){try{const size=bytes(v);if(!size||size>4*1024*1024)return;const db=await open();if(!db)return;const tx=db.transaction(["assets","meta"],"readwrite"),a=tx.objectStore("assets"),m=tx.objectStore("meta"),r=m.getAll();r.onsuccess=()=>{const rows=r.result.filter(x=>x.key!==k).sort((a,b)=>b.time-a.time);let total=size;for(const x of rows){if(x.expires<=env.now()||total+x.size>48*1024*1024){a.delete(x.key);m.delete(x.key)}else total+=x.size}const expires=env.now()+ttl;a.put({value:v,expires},k);m.put({key:k,size,time:env.now(),expires},k)}}catch{}}
+ function remember(k,v,ttl){const size=bytes(v);if(!ttl||!size||size>cap)return;const old=mem.get(k);if(old){used-=old.size;mem.delete(k)}while(used+size>cap&&mem.size){const first=mem.keys().next().value;used-=mem.get(first).size;mem.delete(first)}mem.set(k,{v,size,expires:env.now()+ttl});used+=size}
+ async function read(url,type,load){const k=type+" "+url,ttl=policy(url,type),entry=mem.get(k);
+  if(entry){if(entry.expires>env.now()){add("hit");return entry.v}mem.delete(k);used-=entry.size}
+  if(pending.has(k)){add("joined");return pending.get(k)}
+  const start=env.now(),task=(async()=>{if(type==="blob"&&ttl){const stored=await diskRead(k);if(stored){add("hit");remember(k,stored.value,stored.expires-env.now());return stored.value}}
+   add("network");try{const v=await load();add(type==="blob"?"image":"api",bytes(v));remember(k,v,ttl);if(type==="blob"&&ttl)void diskWrite(k,v,ttl);return v}catch(e){add("unknown");throw e}finally{add("ms",Math.max(0,env.now()-start))}})();
+  pending.set(k,task);try{return await task}finally{if(pending.get(k)===task)pending.delete(k)}
+ }
+ function aggregate(prefix){const out=blank();for(const [d,v] of Object.entries(days))if(d.startsWith(prefix))for(const k of Object.keys(out))out[k]+=Number(v[k]||0);return out}
+ return{read,report:()=>({today:aggregate(day()),month:aggregate(day().slice(0,7)),current:{...current}}),add,start(){current=blank()},policy,flush};
+})({now:()=>Date.now(),storage:localStorage,idb:window.indexedDB,timer:(f,n)=>setTimeout(f,n)});
+window.addEventListener('pagehide',thumbnailTraffic.flush);
 const THUMBNAIL_WIDTH=860,STANDARD_THUMBNAIL_HEIGHT=220,MEDIUM_THUMBNAIL_HEIGHT=360,LEGACY_THUMBNAIL_HEIGHT=140;
 const MEDIUM_ARTICLE_FRAME=[20,65,410,230];
 function renderArticleArtwork(canvas,bitmap,[left,top,width,height]){
@@ -930,7 +955,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.113';
+const VERSION='2.9.114';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -1494,6 +1519,10 @@ function getPrefs(){try{return JSON.parse(localStorage.getItem(PREF)||'{}')||{}}
 function setPrefs(v){try{localStorage.setItem(PREF,JSON.stringify(v))}catch{}}
 function setStatus(t,bad=false){const e=document.getElementById(STATUS);if(e){e.textContent=t;e.dataset.bad=bad?'1':'0'}}
 function xhr(url,responseType='text',timeout=60000){
+ if(stopRequested)return Promise.reject(new Error('停止しました'));
+ return thumbnailTraffic.read(url,responseType,()=>xhrNetwork(url,responseType,timeout)).then(value=>{if(stopRequested)throw new Error('停止しました');return value});
+}
+function xhrNetwork(url,responseType='text',timeout=60000){
  return new Promise((resolve,reject)=>{
   let req=null,settled=false;
   const finish=(callback,value)=>{
@@ -2055,7 +2084,7 @@ function targetLimit(mode,count){return mode==='all'?Infinity:Math.max(0,Number(
 let sourceScopeNotes=new Map();
 function resetSourceScopeNotes(){sourceScopeNotes=new Map()}
 function scopeNote(key,timeout=20000){
- if(!sourceScopeNotes.has(key))sourceScopeNotes.set(key,xhrJSON('https://note.com/api/v3/notes/'+encodeURIComponent(key),timeout));
+ if(!sourceScopeNotes.has(key)){const request=xhrJSON('https://note.com/api/v3/notes/'+encodeURIComponent(key),timeout);sourceScopeNotes.set(key,request);request.catch(()=>{if(sourceScopeNotes.get(key)===request)sourceScopeNotes.delete(key)})}
  return sourceScopeNotes.get(key);
 }
 function normalizeAssignedTag(value){return String(value||'').trim().replace(/^[#＃]+/,'').normalize('NFC')}
@@ -3589,7 +3618,7 @@ function parseExactZipUrls(text){
   if(seen.has(m[1].toLowerCase())||keys.has(m[2]))throw Error('作者または記事の重複：'+line);
   seen.add(m[1].toLowerCase());keys.add(m[2]);rows.push({url:line,urlname:m[1],key:m[2],tag,index:rows.length+1});
  }
- if(!rows.length||rows.length>500)throw Error('URLは1～500件で指定してください');
+ if(!rows.length)throw Error('URLを1件以上指定してください');
  return rows;
 }
 function preparedCrc32(bytes){
@@ -3713,6 +3742,7 @@ async function startSameDayZip(source){
 
 async function createExactPreparedZip(file,plan=null){
  if(!plan&&actionBlocked())return;
+ thumbnailTraffic.start();const trafficStarted=Date.now();
  busy=true;stopRequested=false;update();
  try{
   await keepAwake();
@@ -3745,7 +3775,7 @@ async function createExactPreparedZip(file,plan=null){
     if(profile?.presentationAccount===row.urlname.toLowerCase()&&/無断.{0,12}(転載|転用|引用|使用|複製|利用).{0,12}(禁止|不可|お断り)|(?:転載|転用|引用|複製|二次利用|画像使用).{0,8}(禁止|不可|お断り)/.test(profile.profileText||''))throw Error('プロフィールの転載等制限');
     if(!row.actorImageUrl&&profile?.presentationAccount===row.urlname.toLowerCase())row.actorImageUrl=profile.avatar||'';
     if(!row.thumbUrl&&typeof note.eyecatch==='string')row.thumbUrl=mediaUrl(note.eyecatch);
-    [avatar,thumb]=await Promise.all([bitmapFromUrl(row.actorImageUrl),bitmapFromUrl(row.thumbUrl)]);
+    [avatar,thumb]=await Promise.all([bitmapFromUrl(speedAssetUrl(row.actorImageUrl,160)),bitmapFromUrl(speedAssetUrl(row.thumbUrl,720))]);
     if(row.actorImageUrl&&!avatar)throw Error('アイコン取得失敗');
     if(row.thumbUrl&&!thumb)throw Error('元サムネイル取得失敗');
     if(!avatar)throw Error('アイコン未確認');
@@ -3789,7 +3819,7 @@ async function createExactPreparedZip(file,plan=null){
     const bytes=preparedPngMetadata(new Uint8Array(await blob.arrayBuffer()),{ArticleID:row.key,ArticleURL:row.url,Caption:caption,Title:row.title,DesignID:design_id});
     const sha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
     const image='cards/'+String(row.index).padStart(3,'0')+'_'+row.key+'.png';
-    entries.push([image,bytes]);items.push({no:row.index,article_id:row.key,author_id:row.urlname,url:row.url,display_name:row.creator,caption,title:row.title,design_id,image,sha256,size:'thin',width:860,height:h,tag:source.tag,...(plan?{selection:source.selection,publishAt:source.publishAt,profile_color:contentApi.profileColorOrder().find(color=>color!==items.at(-1)?.profile_color)}:{} )});
+    thumbnailTraffic.add('generated');entries.push([image,bytes]);items.push({no:row.index,article_id:row.key,author_id:row.urlname,url:row.url,display_name:row.creator,caption,title:row.title,design_id,image,sha256,size:'thin',width:860,height:h,tag:source.tag,...(plan?{selection:source.selection,publishAt:source.publishAt,profile_color:contentApi.profileColorOrder().find(color=>color!==items.at(-1)?.profile_color)}:{} )});
    }catch(error){rejected.push({input_no:i+1,url:source.url,tag:source.tag,reason:String(error?.message||error)})}
    finally{avatar?.close?.();thumb?.close?.()}
   }
@@ -3804,7 +3834,7 @@ async function createExactPreparedZip(file,plan=null){
   const url=URL.createObjectURL(archive),a=document.createElement('a');a.href=url;a.download='note-極薄-'+items.length+'件.zip';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
   setStatus('ZIP作成・照合完了 '+items.length+'件｜除外・未確認 '+rejected.length+'件'+(plan?'｜同日 '+items.filter(x=>x.selection==='same-day').length+'・最新 '+items.filter(x=>x.selection==='latest').length+'｜プロフィール必須'+(plan.warnings.length?'｜取得元警告あり（review.json）':''):'')+'｜保存されたZIPを選択してください');
  }catch(error){setStatus('ZIP作成停止：'+String(error?.message||error),true)}
- finally{busy=false;imagePauseRequested=false;await releaseAwake();update()}
+ finally{thumbnailTraffic.add('zipMs',Date.now()-trafficStarted);busy=false;imagePauseRequested=false;await releaseAwake();update()}
 }
 
 let preparedFiles=new Map();
@@ -4059,6 +4089,7 @@ async function reconcilePreparedProgress(view,phase){
 }
 async function importPreparedArchive(file,anchor){
  if(actionBlocked())return;
+ if(!anchor?.resumeArchive)thumbnailTraffic.start();const trafficStarted=Date.now();
  busy=true;stopRequested=false;update();
  try{
   const view=anchor?.view,articleKey=editorArticleKey();
@@ -4129,7 +4160,7 @@ async function importPreparedArchive(file,anchor){
   }
   preparedFiles=batch.files;
  }catch(error){setStatus(error.message,true);return}
- finally{busy=false;update()}
+ finally{thumbnailTraffic.add('verifyMs',Date.now()-trafficStarted);busy=false;update()}
  return pasteSavedSpecial();
 }
 
@@ -5320,6 +5351,7 @@ async function uploadOne(view,row,file,insertPos){
  try{
   const dt=new page.DataTransfer();dt.items.add(file);
   if(nativeImageCommand()(view,dt.files,Math.max(0,selected-1),'image')!==true)throw new Error(row.index+'番 画像アップロードを開始できません');
+  thumbnailTraffic.add('upload',file.size);thumbnailTraffic.add('uploads');
  }catch(error){
   if(view.state.doc.eq(anchorDoc))await clearUnsentUpload();
   else cleanupCoreImageAnchor(view,anchor);
@@ -7188,7 +7220,7 @@ function mount(){
  #${PANEL} .dragbar{position:absolute;left:0;right:0;top:-15px;height:15px;border:1px solid #365b70;border-bottom:0;border-radius:7px 7px 0 0;background:#0a2938;color:#c9f4ff;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:6.4px;letter-spacing:.05em;touch-action:none;user-select:none;cursor:grab;z-index:2}\n #${PANEL} .head{display:grid;grid-template-columns:1fr 20px 20px;gap:1px;align-items:center;touch-action:none;user-select:none}
  #${PANEL} .title{font-weight:950;font-size:7.6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:grab}
  #${PANEL} .body{max-height:calc(52vh - 23px);overflow:auto;padding-right:1px}
- #${PANEL}.zip-first [data-a="exact-zip"],#${PANEL}.zip-first [data-a="same-day-zip"],#${PANEL}.zip-first [data-same-day-source],#${PANEL}.zip-first [data-legacy-label],#${PANEL}.zip-first [data-sources],#${PANEL}.zip-first .amount,#${PANEL}.zip-first .choices,#${PANEL}.zip-first [data-article-selection],#${PANEL}.zip-first [data-amount-hint],#${PANEL}.zip-first [data-presentation-hint],#${PANEL}.zip-first [data-a="images"],#${PANEL}.zip-first [data-a="magazine-articles"],#${PANEL}.zip-first [data-a="magazine-cards-only"],#${PANEL}.zip-first details[data-like300]{display:none!important}
+ #${PANEL}.zip-first [data-legacy-label],#${PANEL}.zip-first [data-sources],#${PANEL}.zip-first .amount,#${PANEL}.zip-first .choices,#${PANEL}.zip-first [data-article-selection],#${PANEL}.zip-first [data-amount-hint],#${PANEL}.zip-first [data-presentation-hint],#${PANEL}.zip-first [data-a="images"],#${PANEL}.zip-first [data-a="magazine-articles"],#${PANEL}.zip-first [data-a="magazine-cards-only"],#${PANEL}.zip-first details[data-like300]{display:none!important}
  #${PANEL}.zip-first .image-phase{grid-template-columns:1fr}
  #${PANEL}.zip-first [data-a="prepared-zip"]{width:100%;min-height:30px;font-size:10px;background:#0b6176;border-color:#64d8ef}
  #${PANEL}.zip-first [data-a="cards"],#${PANEL}.zip-first [data-a="delete"],#${PANEL}.zip-first [data-a="resume"],#${PANEL}.zip-first [data-a="pause"],#${PANEL}.zip-first [data-a="stop"]{min-height:26px;font-size:8px}
@@ -7216,7 +7248,7 @@ function mount(){
  <div class="head"><div class="title">極薄サム v${VERSION}</div><button data-ui="collapse">－</button><button data-ui="tiny">×</button></div>
  <div class="body">
   <label>紹介文（ZIP用）</label><select data-zip-content aria-label="ZIPの紹介文"><option value="profile" selected>プロフィール（コード）</option><option value="name">名前のみ</option><option value="summary">本文要約（コード）</option><option value="medium">中薄（画像内要約）</option></select><label>コードの色</label><select data-zip-color aria-label="紹介コードの色"><option value="normal">ノーマル</option><option value="random">色付きランダム</option></select><input type="file" data-prepared-file accept=".zip,application/zip" hidden><button type="button" data-a="prepared-zip">ZIPを貼る／続き</button>
-  <div class="hint" data-zip-guide>本文の位置を選択 → ZIPを選択。中断後は同じZIPを選択。</div><input type="file" data-exact-url-file accept=".txt,text/plain" hidden><button type="button" data-a="exact-zip" style="width:100%;min-height:30px;font-size:10px">URL一覧TXTから極薄ZIPを作成</button>
+  <div class="hint" data-zip-guide>本文の位置を選択 → ZIPを選択。中断後は同じZIPを選択。</div><input type="file" data-exact-url-file accept=".txt,text/plain" hidden><details data-url-list><summary>＋ URL一覧</summary><button type="button" data-a="exact-zip" style="width:100%;min-height:30px;font-size:10px">URL一覧TXTから極薄ZIPを作成</button></details>
   <button type="button" data-ui="legacy" aria-expanded="${showLegacy}">${showLegacy?'従来の抽出・生成を閉じる':'＋ 従来の抽出・生成'}</button>
   <label data-legacy-label>#・記事のスキ・マガジン（複合可／上から優先）</label>
   <textarea data-sources placeholder="記事URL&#10;マガジンURL&#10;#タグ">${escAttr(g.sources||'')}</textarea>
@@ -7236,10 +7268,11 @@ function mount(){
   </details>
   <div class="tools"><button type="button" data-a="stop">停止</button></div>
   <details data-maintenance><summary>＋ 全削除（2回確認）</summary><div class="tools"><button data-a="reset" style="grid-column:1/-1">今回分を全削除</button><button type="button" data-a="reset-records" style="grid-column:1/-1">貼り付け記録だけ初期化</button></div></details>
-  <input data-same-day-source type="text" value="https://note.com/ss_yr/n/n5b97463ecf03" aria-label="同日優先の対象記事URL"><button type="button" data-a="same-day-zip" style="width:100%;min-height:28px">スキした人｜同日優先・プロフィールZIP</button>
+  <details data-url-likes><summary>＋ URL記事スキ一覧</summary><input data-same-day-source type="text" value="https://note.com/ss_yr/n/n5b97463ecf03" aria-label="同日優先の対象記事URL"><button type="button" data-a="same-day-zip" style="width:100%;min-height:28px">スキした人｜同日優先・プロフィールZIP</button></details>
   <button type="button" data-a="save-only" style="width:100%;min-height:28px;background:#176b54;border-color:#5bd7a7">保存だけ実行</button><button type="button" data-a="draft-load" style="width:100%;min-height:24px">本文負荷を確認</button>
   <button type="button" data-a="prepared-report" style="width:100%;min-height:24px">ZIP除外・未確認一覧</button>
-  <div id="${STATUS}">本文の位置を選択し、ZIPを貼る。通知カード・削除は別操作。</div>
+  <details data-traffic><summary>＋ 通信量（推定・端末内）</summary><div data-traffic-report style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:10px"></div><button type="button" data-traffic-refresh>計測表示を更新</button></details>
+ <div id="${STATUS}">本文の位置を選択し、ZIPを貼る。通知カード・削除は別操作。</div>
  </div>`;
  document.getElementById(PANEL+'-mini')?.remove();
  const mini=document.createElement('button');mini.id=PANEL+'-mini';mini.type='button';mini.textContent='極薄';mini.title='極薄サムを開く（再開）';mini.setAttribute('aria-label',mini.title);
@@ -7247,6 +7280,9 @@ function mount(){
  document.body.append(p,mini);
  bindPanelInputEvents(p);
  contentApi?.mount?.(p);
+ const report=p.querySelector('[data-traffic-report]'),trafficDetails=p.querySelector('[data-traffic]');
+ const refreshTraffic=()=>{const r=thumbnailTraffic.report(),fmt=n=>(n/1048576).toFixed(2)+' MiB',line=(name,x)=>name+' '+fmt(x.api+x.image+x.upload)+'｜API '+fmt(x.api)+'／画像 '+fmt(x.image)+'／送信予定 '+fmt(x.upload);const x=r.current;report.textContent=[line('本日',r.today),line('当月',r.month),line('今回',x),'再利用 '+(x.hit+x.joined)+'件／同時重複 '+x.joined+'件｜再利用率 '+((x.hit+x.joined)*100/Math.max(1,x.hit+x.joined+x.network)).toFixed(1)+'%','生成 '+x.generated+'件／送信開始 '+x.uploads+'件｜平均 '+(x.generated||x.uploads?fmt((x.api+x.image+x.upload)/Math.max(x.generated,x.uploads)):'未計測'),'取得累計 '+(x.ms/1000).toFixed(1)+'秒／ZIP '+(x.zipMs/1000).toFixed(1)+'秒／照合 '+(x.verifyMs/1000).toFixed(1)+'秒','失敗・計測不能 '+x.unknown+'件。本文デコード後・ファイル容量の推定値。note標準カード・保存・通信ヘッダー・再試行の転送量は計測不能。'].join('\n')};
+ trafficDetails.addEventListener('toggle',()=>{if(trafficDetails.open)refreshTraffic()});p.querySelector('[data-traffic-refresh]').addEventListener('click',refreshTraffic);
  const legacyToggle=p.querySelector('[data-ui="legacy"]');
  legacyToggle.addEventListener("click",event=>{
   event.preventDefault();showLegacy=!showLegacy;p.classList.toggle("zip-first",!showLegacy);
@@ -7655,7 +7691,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.113';
+const VERSION='2.9.114';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
@@ -8289,6 +8325,10 @@ function mediaUrl(value){
  return raw
 }
 async function xhr(url,responseType='text',timeout=60000){
+ if(stopRequested)throw new Error('停止しました');
+ return thumbnailTraffic.read(url,responseType,()=>xhrNetwork(url,responseType,timeout)).then(value=>{if(stopRequested)throw new Error('停止しました');return value});
+}
+async function xhrNetwork(url,responseType='text',timeout=60000){
  // Retry only this read request, once. Native uploads and editor transactions
  // are never repeated, and a deliberate stop always takes precedence.
  for(let attempt=0;attempt<2;attempt++){
@@ -8551,6 +8591,7 @@ async function uploadOne(view,row,file,insertPos){
  nativeImageUploadActive=true;
  try{
   if(nativeImageCommand()(view,dt.files,Math.max(0,selected-1),'image')!==true)throw new Error(row.index+'番 画像アップロードを開始できません');
+  thumbnailTraffic.add('upload',file.size);thumbnailTraffic.add('uploads');
   const hit=await waitNewNoteImage(view,before);
   const linked=relinkCaption(view,hit,row);
   const actual=imageNodes(view).find(x=>{
