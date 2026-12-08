@@ -35,6 +35,11 @@ function summary(b:any){
  const rows=b.articles.filter((a:any)=>a.status==="ok").map((a:any,i:number)=>({label:a.group==="reference"?"研究対象A":a.group==="own"?"自記事 "+(i+1):a.group==="same_author"||b.kind==="reference"?"同一作者の別記事 "+(i+1):"匿名比較 "+(i+1),group:a.group,positions:b.surfaces.map((s:any)=>({kind:s.kind,position:s.urls.includes(a.url)?s.urls.indexOf(a.url)+1:null})),likes:num(a.metrics?.likes),comments:num(a.metrics?.comments),ratings:num(a.metrics?.ratings),price:num(a.metrics?.price),bodyChars:num(a.metrics?.bodyChars),titleChars:num(a.metrics?.titleChars),headings:num(a.metrics?.headings),linkedNotes:num(a.metrics?.linkedNotes),tags:Array.isArray(a.metrics?.tags)?a.metrics.tags.length:null,ageDays:typeof a.metrics?.published==="string"&&Number.isFinite(Date.parse(a.metrics.published))?Math.max(0,(Date.parse(a.observedAt)-Date.parse(a.metrics.published))/86400000):null}));
  return {at:b.at,topic:b.topic,kind:b.kind,surfaces:b.surfaces.map((s:any)=>({kind:s.kind,status:s.status,depth:s.urls.length,referenceRank:s.referenceRank??null})),articles:b.articles.length,observed:rows.length,coverage:Object.fromEntries(fields.map(k=>[k,b.articles.filter((x:any)=>x.metrics?.[k]!=null).length])),rows,stopped:b.stopped};
 }
+function parsePublicRatingCount(labels:string[]):number|null{
+ const counts=new Set<number>();
+ for(const label of labels){const m=label.normalize("NFKC").match(/^\s*([0-9][0-9,]*)\s*人が高評価\s*$/u);if(!m)continue;const v=Number(m[1].replace(/,/g,""));if(Number.isSafeInteger(v)&&v>=0)counts.add(v);}
+ return counts.size===1?[...counts][0]:null;
+}
 async function scan(topic:string,kind:string){
  let stopped="",requests=0;const start=Date.now(),at=iso();const checks:any[]=[];
  const cfg=checked(await db.from("insight_algorithm_lab_config").select("comparator_url").eq("owner_id","ss_yr").maybeSingle()),reference=canonical(cfg?.comparator_url||"");
@@ -94,6 +99,12 @@ async function scan(topic:string,kind:string){
   }catch(e){errors.push("meta:"+((e as Error).message));}
   if(!stopped)try{
    const $=await get(url),main=$("main");bodyHttp=checks.at(-1);if(main.length!==1)throw Error("MAIN_UNKNOWN");
+   // Only the explicit public rating count, never absence of a button or likes.
+   if(m.price!==null&&m.price>0&&bodyHttp?.freshness==="recent_http_response"){
+    const labels=main.find('button[aria-label="高評価したユーザー"]').toArray().map(a=>$(a).text().trim());
+    const count=parsePublicRatingCount(labels);
+    if(count!==null){m.ratings=count;m.ratingSource="public_html";}
+   }
    const body=main.find('[data-name="body"].note-common-styles__textnote-body,.note-common-styles__textnote-body').first();
    if(body.length){body.find("script,style,iframe,button,svg,noscript,[hidden],[aria-hidden=true]").remove();const t=body.text().trim();if(t){m.bodyChars=[...t].length;m.headings=body.find("h1,h2,h3,h4,h5,h6").length;m.introChars=[...body.find("p").first().text().trim()].length;m.images=body.find("img").length;const links=body.find("a[href]").toArray().map(a=>$(a).attr("href")||"");m.linkedNotes=new Set(links.map(canonical).filter(Boolean)).size;m.externalLinks=new Set(links.filter(h=>/^https?:\/\//i.test(h)&&!h.startsWith(ROOT+"/"))).size;}}
    if(m.tags===null){const tags=new Set<string>();for(const a of main.find('[data-name="hashtags"] a[href],[data-name="hashtag"] a[href],a[href^="/hashtag/"][data-name="hashtag"],a[href^="https://note.com/hashtag/"][data-name="hashtag"]').toArray()){if($(a).parents(".note-common-styles__textnote-body").length)continue;const v=$(a).text().trim().replace(/^[#＃]/,"");if(v&&v.length<=150)tags.add(v);}if(tags.size)m.tags=[...tags].slice(0,100);}
