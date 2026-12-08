@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
-const src = readFileSync(new URL('../src/insight-notification-ui-icon-lookup.ts',import.meta.url),'utf8');
+const whole = readFileSync(new URL('../src/member-insight-notifications-final.tsx',import.meta.url),'utf8');
+const src = whole.split('// BEGIN NOTIFICATION ICON LOOKUP')[1].split('// END NOTIFICATION ICON LOOKUP')[0]+'\nexport {createIconLookup};';
 const js = ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
 const {createIconLookup}=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
 test('repeat and overlapping lookups reuse results; fresh IDs alone are fetched',async()=>{
