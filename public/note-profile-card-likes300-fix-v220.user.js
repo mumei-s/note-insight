@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.107
+// @version      2.9.108
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -930,7 +930,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.107';
+const VERSION='2.9.108';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -7477,7 +7477,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.107';
+const VERSION='2.9.108';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
@@ -7808,6 +7808,34 @@ function historyFilterContains(filter,row){
  const at=Date.parse(row.likedAt),from=Date.parse(filter.fromDate+'T00:00:00+09:00'),until=Date.parse(filter.toDate+'T00:00:00+09:00')+86400000;
  return Number.isFinite(at)&&at>=from&&at<until;
 }
+// Read-only path: must not call restart/resume, load a saved batch or write editor/checkpoint data.
+async function extractArticleLikesOnly(controls){
+ const button=controls.querySelector('[data-a="read-article-likes"]');
+ const result=controls.querySelector('[data-article-likes-result]');
+ const output=controls.querySelector('[data-article-likes-output]');
+ if(busy||exportWaiter||coreBusy()){setStatus('別の処理を実行中です。終了後に取得してください',true);return;}
+ if(!thumbnailEditorAvailable())return;
+ result.hidden=true;output.value='';
+ let filter;
+ try{
+  filter=selectedHistoryFilter();
+  if(!filter?.articleKey)throw Error('「記事を指定」でスキを受け取った記事URLを入力してください');
+  if(filter.fromDate||filter.toDate)throw Error('一覧だけ取得するには「指定なし（全期間）」を選んでください');
+ }catch(error){setStatus('スキ一覧の取得停止：'+error.message,true);return;}
+ const draftKey=editorArticleKey();
+ busy=true;stopRequested=false;pauseRequested=false;button.disabled=true;notifyFixedState();
+ try{
+  const people=await collectArticleLikers({mode:'all',historyFilter:filter});
+  if(stopRequested||pauseRequested)throw Error('取得を中断しました');
+  if(draftKey!==editorArticleKey())throw Error('編集中の記事が変わりました');
+  const current=selectedHistoryFilter();
+  if(!sameHistoryFilter(filter,current))throw Error('取得中に記事または期間が変更されました');
+  output.value=people.map(p=>[p.creator,p.actorUrl,p.likedAt].map(value=>String(value||'').replace(/[\t\r\n]+/g,' ')).join('\t')).join('\n');
+  result.hidden=!people.length;
+  setStatus('スキ一覧 '+people.length+'人｜本文・貼り付け履歴は変更していません');
+ }catch(error){setStatus('スキ一覧の取得停止：'+(error?.message||String(error)),true);}
+ finally{button.disabled=false;busy=false;notifyFixedState();}
+}
 function patchHistoryFilterPanel(panel,detail){
  let controls=detail.querySelector('[data-history-filter]');
  if(controls)return;
@@ -7818,7 +7846,11 @@ function patchHistoryFilterPanel(panel,detail){
   <label data-history-article-field hidden>記事URL<input data-history-article type="url" placeholder="https://note.com/…/n/…" style="width:100%;min-width:0;box-sizing:border-box"></label>
   <label>スキされた日（日本時間）<select data-history-period style="width:100%;min-width:0"><option value="all">指定なし（全期間）</option><option value="today">今日</option><option value="date">指定日</option><option value="range">期間指定</option></select></label>
   <div data-history-dates hidden><div style="display:flex;gap:6px"><label style="min-width:0;flex:1">日付<input data-history-from type="date" style="width:100%;min-width:0;box-sizing:border-box"></label><label data-history-until hidden style="min-width:0;flex:1">終了日<input data-history-to type="date" style="width:100%;min-width:0;box-sizing:border-box"></label></div></div>
-  <button type="button" data-a="history-today">今日・全記事に設定</button>`;
+  <button type="button" data-a="history-today">今日・全記事に設定</button>
+  <button type="button" data-a="read-article-likes" hidden>記事URLからスキ一覧だけ取得</button>
+  <label data-article-likes-result hidden>名前・クリエイターURL・スキ日時（取得できた場合）
+   <textarea data-article-likes-output aria-label="記事のスキ一覧" readonly rows="5" style="width:100%;min-width:0;box-sizing:border-box"></textarea>
+  </label>`;
  (detail.querySelector('.special-actions')||detail.lastElementChild)?.before(controls);
  let saved={};try{saved=JSON.parse(localStorage.getItem(HISTORY_FILTER_PREF)||'{}')||{}}catch{}
  const field=name=>controls.querySelector('[data-history-'+name+']');
@@ -7826,8 +7858,11 @@ function patchHistoryFilterPanel(panel,detail){
  field('from').value=saved.fromDate===''||validHistoryDate(saved.fromDate||'')?saved.fromDate:historyToday();
  field('to').value=saved.toDate===''||validHistoryDate(saved.toDate||'')?saved.toDate:historyToday();
  field('articles').value=saved.articles==='selected'?'selected':'all';field('article').value=String(saved.article||'');
+ const readButton=controls.querySelector('[data-a="read-article-likes"]');
+ bindPanelAction(readButton,'click:read-article-likes',event=>{event.preventDefault();void extractArticleLikesOnly(controls)});
  const update=()=>{
   const period=field('period').value,selected=field('articles').value==='selected';
+  readButton.hidden=!selected;
   controls.querySelector('[data-history-dates]').hidden=!['date','range'].includes(period);
   controls.querySelector('[data-history-until]').hidden=period!=='range';controls.querySelector('[data-history-article-field]').hidden=!selected;
  };
