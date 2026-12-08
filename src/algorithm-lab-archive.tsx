@@ -1,5 +1,5 @@
 import {useEffect,useState,useRef} from "react";
-import type {RankEvidence} from "./algorithm-knowledge-model";
+import {FREE_FEATURES,type RankEvidence,type FreeStudy} from "./algorithm-knowledge-model";
 const ENDPOINT="https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-algorithm-archive";
 type Row={label:string;group:string;likes:number|null;tags:number|null;bodyChars:number|null;comments:number|null;linkedNotes:number|null;price:number|null;ageDays:number|null};
 type Summary={topic:string;at:string;observed:number;articles:number;rows:Row[];surfaces:{kind:string;status:string;depth:number;referenceRank:number|null}[]};
@@ -18,6 +18,21 @@ function LocalResearchComparison(){
  <small>上位側の値が比較側より大きい割合。因果関係・公式の採点比率ではありません。24時間以上の再観測 {d.repeat.day}件。</small>
  {t&&<><label>テーマ別比較<select value={t.topic} onChange={e=>setTopic(e.target.value)}>{d.topics.map(t=><option key={t.topic}>{t.topic}</option>)}</select></label><small>自記事抽出位置 {fmt(t.ownBest)} ／ 研究対象A {fmt(t.referenceBest)}</small><div className="alab-table-scroll"><table><thead><tr><th>中央値</th><th>上位 {t.top.n}件</th><th>比較 {t.control.n}件</th></tr></thead><tbody>{d.comparisons.map(m=><tr key={m.key}><th>{m.label}</th><td>{fmt(t.top.metrics[m.key]?.median??null)}</td><td>{fmt(t.control.metrics[m.key]?.median??null)}</td></tr>)}</tbody></table></div><small>テーマ別は年齢・価格未調整の記述比較です。</small></>}
  </div>
+}
+
+function FreeResearch({study,topic}:{study:FreeStudy;topic:string}){
+ const t=study.byTopic.find(x=>x.topic===topic),examples=topic?study.low.examples.filter(x=>x.topic===topic):study.low.examples;
+ const metric=(x:{n:number;wins:number})=>x.n?x.wins+"/"+x.n+"（"+(100*x.wins/x.n).toFixed(1)+"%）":"未検証";
+ return <section className="alab-section"><h4>無料記事専用・ジャンル横断検証</h4>
+ <p>無料 {study.articles}記事 ／ {study.creators}人 ／ {study.topics}テーマ ／ {study.pairs}比較組</p><small>無料優先の取得面 {study.focused}。作者の重複を除いた比較。</small>
+ <p>テーマ・作者を分けた検証：{study.heldout.folds}面</p><div className="alab-table-scroll"><table><thead><tr><th>スキのみ</th><th>共通暫定式</th><th>訓練側で係数選択</th></tr></thead><tbody><tr><td>{metric(study.heldout.baseline)}</td><td>{metric(study.heldout.adopted)}</td><td>{metric(study.heldout.learned)}</td></tr></tbody></table></div>
+ <small>訓練と検証を分離。再現率は将来の順位予測精度ではありません。</small>
+ {t&&<div className="alab-highlight"><b>{t.topic}・独立検証</b><p>訓練 {t.train}組／検証 {t.test}組／検証作者 {t.authors}人</p><p>{t.coefficients?"候補：コメント "+t.coefficients.commentWeight+"／時間減衰 "+t.coefficients.decay:t.status==="not_improved"?"共通式より十分に改善せず、採用保留":"24時間以上の別作者による比較標本不足・採用保留"}</p>{t.validation&&<small>試算 {metric(t.validation)} ／ 共通式 {metric(t.adopted)}</small>}</div>}
+ <p><b>低反応の無料上位事例</b>　上位観測 {study.low.upperSample}件中、スキ50以下 {study.low.le50}、100以下 {study.low.le100}、200以下 {study.low.le200}件</p>
+ {examples.length?<div className="alab-table-scroll"><table><thead><tr><th>テーマ</th><th>位置</th><th>スキ</th><th>経過日</th><th>本文字数</th><th>タグ</th></tr></thead><tbody>{examples.map((x,i)=><tr key={i}><td>{x.topic}</td><td>{x.rank}</td><td>{x.likes}</td><td>{fmt(x.age)}</td><td>{fmt(x.bodyChars)}</td><td>{fmt(x.tags)}</td></tr>)}</tbody></table></div>:<p>表示対象の低反応上位例は未抽出。不存在とは判定しません。</p>}
+ {!topic&&<details><summary>無料記事の構造比較（公開後日数を合わせた観測）</summary><div className="alab-table-scroll"><table><thead><tr><th>指標</th><th>上位が大</th><th>同値</th><th>比較側が大</th></tr></thead><tbody>{study.structure.all.filter(x=>x.n>0).map(x=><tr key={x.key}><th>{FREE_FEATURES[x.key]||x.key}</th><td>{x.higher}/{x.n}</td><td>{x.ties}</td><td>{x.lower}</td></tr>)}</tbody></table></div><small>文字列一致は意味分類とは異なります。構造差は因果ではありません。</small></details>}
+ <a href={import.meta.env.BASE_URL+"algorithm-research.html#free-research"}>無料記事を優先して追加取得</a>
+ </section>
 }
 
 export function RankResearch(){
@@ -52,6 +67,7 @@ export function RankResearch(){
   <p>他者の無料 {current.freeArticles}記事 ／ 有料 {current.paidArticles}記事（高評価未取得 {current.paidRatingsMissing}記事）</p>
   <label>テーマ別検証<select value={topic} onChange={e=>setTopic(e.target.value)}><option value="">全体</option>{current.byTopic?.map(x=><option key={x.topic}>{x.topic}</option>)}</select></label>
   <div className="alab-table-scroll"><table><thead><tr><th>比較対象</th><th>暫定式 一致／組数</th><th>スキのみ 一致／組数</th></tr></thead><tbody>{groups.map(([label,value])=>{const x=value as RankEvidence["free"]|undefined;return <tr key={String(label)}><th>{String(label)}</th><td>{x?.n?x.modelWins+"/"+x.n+"（"+(100*x.modelWins/x.n).toFixed(1)+"%）":"未検証"}</td><td>{x?.n?x.likesWins+"/"+x.n+"（"+(100*x.likesWins/x.n).toFixed(1)+"%）":"未検証"}</td></tr>})}</tbody></table></div>
+  {current.freeStudy&&<FreeResearch study={current.freeStudy} topic={topic}/>}
   <small>最新の各面内の他者記事ペア。同値は一致に含めません。抽出順の再現であり、初期露出・因果・将来の順位は保証しません。テーマをまたぐ同じ記事は別観測です。</small></>}
  </section>
 }
