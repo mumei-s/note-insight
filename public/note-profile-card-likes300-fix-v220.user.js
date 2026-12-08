@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.110
+// @version      2.9.111
 // @description  作成済みZIPの検閲・画像リンク貼付・通知カード・削除・再開を優先。従来の抽出・生成は折りたたみで利用可能。
 // @match        https://editor.note.com/*
 // @noframes
@@ -930,7 +930,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.110';
+const VERSION='2.9.111';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -1524,7 +1524,7 @@ function abortActiveRequests(){
  for(const req of [...activeRequests]){try{req.abort?.()}catch{}}
  activeRequests.clear()
 }
-async function xhrJSON(url){const raw=await xhr(url,'text',20000);try{return JSON.parse(String(raw||''))}catch{throw new Error('JSON解析失敗 '+url)}}
+async function xhrJSON(url,timeout=20000){const raw=await xhr(url,'text',timeout);try{return JSON.parse(String(raw||''))}catch{throw new Error('JSON解析失敗 '+url)}}
 
 function webpackRequire(){const chunks=page.webpackChunk_N_E;if(!chunks||typeof chunks.push!=='function')return null;let req=null;const id=996000000+Math.floor(Math.random()*900000);try{chunks.push([[id],{},r=>{req=r}])}catch{}return req}
 function nativeEditorFunction(kind){
@@ -1958,28 +1958,28 @@ function articleFromRaw(raw,creator={}){
   thumbUrl:mediaUrl(note.eyecatch_url||note.image_url||note.imageUrl||note.thumbnail_url||note.thumbnailUrl||note.eyecatch?.url||note.eyecatch_image?.url||note.eyecatchImage?.url||note.image?.url||note.thumbnail?.url||'')
  }
 }
-async function creatorContents(id,pageNo=1,disabledPinned=true){return xhrJSON('https://note.com/api/v2/creators/'+encodeURIComponent(id)+'/contents?kind=note&page='+pageNo+'&disabled_pinned='+(disabledPinned?'true':'false')+'&with_notes=false')}
-async function chooseCreatorArticle(creator,choice){
+async function creatorContents(id,pageNo=1,disabledPinned=true,timeout=20000){return xhrJSON('https://note.com/api/v2/creators/'+encodeURIComponent(id)+'/contents?kind=note&page='+pageNo+'&disabled_pinned='+(disabledPinned?'true':'false')+'&with_notes=false',timeout)}
+async function chooseCreatorArticle(creator,choice,fast=false){
  try{
   if(choice==='fixed'||choice==='pinned'){
-   const payload=await creatorContents(creator.urlname,1,false),list=contentList(payload);
+   const payload=await creatorContents(creator.urlname,1,false,fast?9000:20000),list=contentList(payload);
    const fixed=list.find(raw=>{const note=raw?.note||raw;return note?.isPinned===true||note?.is_pinned===true});
    // A strict fixed request must never quietly use the newest article.
    if(choice==='pinned')return fixed?articleFromRaw(fixed,creator):null;
    return articleFromRaw(fixed||list[0],creator);
   }
   if(choice==='oldest'){
-   const first=await creatorContents(creator.urlname,1,true),list=contentList(first);if(!list.length)return null;
+   const first=await creatorContents(creator.urlname,1,true,fast?9000:20000),list=contentList(first);if(!list.length)return null;
    const data=first?.data&&typeof first.data==='object'?first.data:{};
    const total=Number(data.totalCount||data.total_count||0),per=Math.max(1,list.length),lastPage=Math.min(500,total>0?Math.max(1,Math.ceil(total/per)):1);
-   const last=lastPage===1?first:await creatorContents(creator.urlname,lastPage,true);
+   const last=lastPage===1?first:await creatorContents(creator.urlname,lastPage,true,fast?9000:20000);
    const candidates=contentList(last).map(raw=>articleFromRaw(raw,creator)).filter(Boolean);
    candidates.sort((a,b)=>{const at=Date.parse(a.publishAt||''),bt=Date.parse(b.publishAt||'');return Number.isFinite(at)&&Number.isFinite(bt)?at-bt:0});
    return candidates[0]||null;
   }
-  const payload=await creatorContents(creator.urlname,1,true);
+  const payload=await creatorContents(creator.urlname,1,true,fast?9000:20000);
   return articleFromRaw(contentList(payload)[0],creator);
- }catch(error){if(stopRequested)throw error;return null}
+ }catch(error){if(stopRequested||fast)throw error;return null}
 }
 function parseUnifiedSources(raw){
  const out=[],seen=new Set();
@@ -2054,8 +2054,8 @@ function targetLimit(mode,count){return mode==='all'?Infinity:Math.max(0,Number(
 
 let sourceScopeNotes=new Map();
 function resetSourceScopeNotes(){sourceScopeNotes=new Map()}
-function scopeNote(key){
- if(!sourceScopeNotes.has(key))sourceScopeNotes.set(key,xhrJSON('https://note.com/api/v3/notes/'+encodeURIComponent(key)));
+function scopeNote(key,timeout=20000){
+ if(!sourceScopeNotes.has(key))sourceScopeNotes.set(key,xhrJSON('https://note.com/api/v3/notes/'+encodeURIComponent(key),timeout));
  return sourceScopeNotes.get(key);
 }
 function normalizeAssignedTag(value){return String(value||'').trim().replace(/^[#＃]+/,'').normalize('NFC')}
@@ -2222,6 +2222,38 @@ async function collectUnified(raw,mode,count,choice,prepare=null,existingMagazin
  };
  const acceptLikers=async(rows,source)=>{
   const attempted=new Set(),fresh=rows.filter(row=>{const id=creatorId(row);if(!id||creators.has(id)||attempted.has(id))return false;attempted.add(id);return true});
+  if(articleLikesAppend){
+   let checked=0,failedBatches=0;
+   const progress=()=>setStatus('記事を照合中 '+checked+'/'+fresh.length+'人｜採用 '+out.length+'/'+limit+'件｜照合後に貼り付け');
+   progress();
+   for(let offset=0;offset<fresh.length&&out.length<limit;){
+    if(stopRequested)throw Error('停止しました');
+    if(imagePauseRequested)throw Object.assign(Error('照合を一時停止しました。貼り付け前のため本文は変更していません。追加ボタンから再試行してください'),{code:'LIKES_CHECK_PAUSED'});
+    const batch=fresh.slice(offset,offset+Math.min(6,limit-out.length));offset+=batch.length;
+    const results=await Promise.allSettled(batch.map(async person=>{
+     try{
+      const row=await chooseCreatorArticle(person,choice,true);
+      if(!row)return {row:null,reason:'公開記事なし・未確認'};
+      const detail=await scopeNote(row.key,9000),note=detail?.data||detail||{};
+      const audit=articleSafetyCheck(row,note);
+      return audit.ok?await prepareResult({row}):{row:null,reason:audit.reason,type:'scope-rejected'};
+     }finally{checked++;progress();}
+    }));
+    if(stopRequested)throw Error('停止しました');
+    if(imagePauseRequested)throw Object.assign(Error('照合を一時停止しました。本文は変更していません。追加ボタンから再試行してください'),{code:'LIKES_CHECK_PAUSED'});
+    const errors=results.filter(r=>r.status==='rejected');
+    if(errors.some(r=>/\b429\b/.test(String(r.reason?.message||r.reason))))throw Error('noteが取得を制限しました。今回は貼り付けずに停止しました');
+    failedBatches=errors.length===batch.length?failedBatches+1:0;
+    if(failedBatches>=2||errors.length===batch.length&&offset===fresh.length&&out.length===0)throw Error('noteの記事情報を連続して取得できません。今回は貼り付けずに停止しました');
+    for(let i=0;i<results.length;i++){
+     const r=results[i];
+     if(r.status==='fulfilled'&&r.value?.row)add(r.value.row);
+     else issue(batch[i],r.status==='rejected'?'記事照合の通信失敗':r.value?.reason||'記事を確認できない',source,r.value?.type||'scope-unavailable');
+    }
+    progress();
+   }
+   return;
+  }
   for(let offset=0;offset<fresh.length&&out.length<limit;){
    if(stopRequested)throw new Error('停止しました');const size=Math.min(6,Number.isFinite(limit)?Math.max(1,limit-out.length):6),batch=fresh.slice(offset,offset+size);offset+=batch.length;
    const selectedRows=await Promise.all(batch.map(row=>selected(row,choice)));
@@ -2918,9 +2950,9 @@ function updateExcludedCount(){
  const e=document.querySelector('[data-excluded-count]');if(e)e.textContent='除外 '+specialExcluded().length+'件'
 }
 
-async function articleMetaImage(url){
+async function articleMetaImage(url,timeout=45000){
  try{
-  const html=await xhr(url,'text',45000),doc=new DOMParser().parseFromString(String(html||''),'text/html');
+  const html=await xhr(url,'text',timeout),doc=new DOMParser().parseFromString(String(html||''),'text/html');
   return mediaUrl(doc.querySelector('meta[property="og:image"]')?.content||doc.querySelector('meta[name="twitter:image"]')?.content||'')
  }catch{return''}
 }
@@ -2975,7 +3007,7 @@ async function creatorActivity(row){
   return activityLabelFromText(dump)
  }catch{return activityLabelFromText(row?.title||'')}
 }
-async function enrich(row,{preparedProfile,requested=contentOptions}={}){
+async function enrich(row,{preparedProfile,requested=contentOptions,artworkTimeout=45000}={}){
  let note={},user={},profile=null;
  const notePromise=scopeNote(row.key).catch(()=>({}));
  const profilePromise=preparedProfile?Promise.resolve(preparedProfile):row.urlname?creatorProfile(row.urlname).catch(()=>null):Promise.resolve(null);
@@ -2992,7 +3024,7 @@ async function enrich(row,{preparedProfile,requested=contentOptions}={}){
  let thumb=mediaUrl(note.eyecatch_url||note.image_url||note.imageUrl||note.thumbnail_url||note.thumbnailUrl||note.eyecatch?.url||note.eyecatch_image?.url||note.eyecatchImage?.url||note.image?.url||note.thumbnail?.url||row.thumbUrl||'');
  if(row.magazineListedArticle&&typeof note.eyecatch==='string'&&note.eyecatch.trim())thumb=mediaUrl(note.eyecatch)||thumb;
  // The selected article's own official OGP is the existing fallback for an unset eyecatch.
- if(!thumb)thumb=await articleMetaImage(row.url);
+ if(!thumb)thumb=await articleMetaImage(row.url,artworkTimeout);
  let avatar=mediaUrl(user.user_profile_image_url||user.profileImageUrl||user.profile_image_url||user.user_profile_image_path||user.profile_image_path||user.profileImagePath||profile?.avatar||row.actorImageUrl||'');
  const result={
   ...row,profileText:String(profile?.profileText||''),presentation:composePresentation(row,note,profile,requested),
@@ -3073,7 +3105,7 @@ async function buildRows(input,special=false,workmom=false,parenting=false){
    const response=await scopeNote(row.key),note=response?.data||response||{},author=note.user||note.author||{};
    if(scopeArticleKey(note.key)!==identity.key||scopeAccount(author.urlname||author.urlName)!==identity.account||note.is_draft===true||note.is_published===false)return null;
    const options={size:'thin',content:'name'};
-   const result=await enrich({...row,sourceArticleExact:true,presentation:options},{preparedProfile:{},requested:options});
+   const result=await enrich({...row,sourceArticleExact:true,presentation:options},{preparedProfile:{},requested:options,artworkTimeout:9000});
    return result?.thumbUrl?result:null;
   }
   if(!magazineArticles&&!listedTags)return enrich(row);
@@ -5986,7 +6018,10 @@ async function createImageList({special=false,workmom=false,parenting=false,fres
   if(diagnosed)await qualityGate(diagnosed,null,'images');
   const recoveredPresentation=resumeTagScan?.presentation||recoverSelection?.rows?.find(row=>row.presentation)?.presentation;
   contentOptions=articleLikesAppend?{size:'thin',content:'name'}:recoveredPresentation?{size:recoveredPresentation.size,content:recoveredPresentation.content}:contentApi?.readOptions?.()||contentOptions;
-  await keepAwake();
+  if(articleLikesAppend){
+   setStatus('既存の貼り付けを照合中｜本文はまだ変更していません');
+   void keepAwake().catch(()=>{});
+  }else await keepAwake();
   if(textInsertion&&!magazineChoice&&!magazineMembers){
    const sources=parseUnifiedSources(input.sources);
    if(!sources.length)throw new Error('記事URL・マガジンURL・#タグを1つ以上入れてください');
@@ -6173,7 +6208,7 @@ async function createImageList({special=false,workmom=false,parenting=false,fres
    setStatus('①画像一覧 '+rows.length+'件｜'+savedLabel+(completedShortage?'｜指定'+completedShortage.requested+'人に対し貼付'+completedShortage.accepted+'人':'')+'｜カードを置く位置を本文でタップ →「②通知カード」'+sourceSelectionNotice())
   }
  }catch(e){
-  if(e?.code==='MAGAZINE_MEMBERS_PAUSED'||e?.code==='TAG_FEED_PAUSED')setStatus('一時停止中｜'+e.message);
+  if(e?.code==='MAGAZINE_MEMBERS_PAUSED'||e?.code==='TAG_FEED_PAUSED'||e?.code==='LIKES_CHECK_PAUSED')setStatus('一時停止中｜'+e.message);
   else if(e?.code==='PAUSED')setStatus('一時停止中｜タグ混合取得を記録。「再開」で続けられます');
   else setStatus('停止：'+(e?.message||String(e))+'｜完成分は本文に保持。自動再開はしません',true);
  }finally{imageRunActive=false;await releaseAwake();busy=false;update()}
@@ -7541,7 +7576,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.110';
+const VERSION='2.9.111';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
