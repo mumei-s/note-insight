@@ -228,3 +228,24 @@ test("research model trials compare mixed cohorts without changing the adopted c
  assert.equal(parse(["32人が高評価"]),32);assert.equal(parse(["1,234人が高評価"]),1234);assert.equal(parse(["0人が高評価"]),0);
  assert.equal(parse([]),null);assert.equal(parse(["153スキ"]),null);assert.equal(parse(["32人が高評価","33人が高評価"]),null);
 });
+
+test("free-first research separates authors and time, keeps low-like samples and makes no unsupported coefficient adoption",async()=>{
+ const {freeFirstStudy,rankModelEvidence,RANK_MODEL}=await import("../public/algorithm-research-local.mjs");
+ const id=i=>String(i).padStart(32,"0");
+ const batch=(i,topic,at,rows,sampling="balanced")=>({id:id(i),topic,kind:"topic",at,depth:40,httpFreshness:"recent_http_response",sampling,rows:rows.map(r=>({...r,at}))});
+ const row=(i,rank,likes,age,extra={})=>({id:id(i),author:id(i),group:"peer",rank,likes,age,price:0,comments:0,ratings:null,tags:2,titleChars:20,bodyChars:100,headings:1,linkedNotes:0,...extra});
+ const t1="2026-12-06T00:00:00Z",t2="2026-12-08T00:00:00Z";
+ const old=batch(90,"読書",t1,[row(1,1,50,1),row(2,16,80,30)]);
+ const recent=batch(91,"読書",t2,[row(3,1,30,1,{keywordInBody:true}),row(4,16,100,30),row(5,2,200,2,{price:500,ratings:20}),row(6,3,999,1,{group:"own"}),row(7,17,20,2,{author:id(3)})],"free-focused");
+ const other=batch(92,"AIイラスト",t2,[row(8,1,60,1),row(9,16,100,30)]);
+ const report=freeFirstStudy([old,recent,other],"読書");
+ assert.equal(report.articles,5);assert.equal(report.low.le50,1);assert.equal(report.low.le200,2);assert.equal(report.low.sameTopic[0].likes,30);
+ assert.equal(report.selected.status,"insufficient");assert.equal(report.selected.coefficients,null);
+ assert.equal(report.focused,1);assert.equal(report.heldout.folds,0);assert.equal(report.structure.sameTopic.length,11);
+ assert.ok(report.pairs>0);assert.equal(report.heldout.adopted.n,0);assert.equal(RANK_MODEL.decay,.9);
+ const m=rankModelEvidence([old,recent,other],"読書");const p=attachKnowledge("原稿",[],{mode:"new",topic:"読書",rankEvidence:{...m,freeStudy:report},intent:"free"});
+ assert.match(p.plan,/無料記事専用・ジャンル横断検証/);assert.match(p.plan,/選択テーマの匿名事例：1番目、スキ 30/);assert.match(p.plan,/選択テーマの係数は保留/);
+ assert.doesNotMatch(p.plan,/選択テーマの検証候補：/);
+ const html=await readFile(new URL("../public/algorithm-research.html",import.meta.url),"utf8"),server=await readFile(new URL("../supabase/functions/insight-algorithm-archive/index.ts",import.meta.url),"utf8");
+ assert.ok(html.includes('action:"observe",topic,focus:"free"'));assert.ok(server.includes('num(data.price)!==0'));assert.ok(server.includes('m.keywordInBody'));assert.ok(server.includes('requests>=18'));assert.doesNotMatch(server,/\.upload\(|\.update\(/);
+});
