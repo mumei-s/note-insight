@@ -76,7 +76,7 @@ type EditorialMetric={median:number|null;n:number};
 type EditorialCohort={n:number;metrics:Record<string,EditorialMetric>;tagCount?:EditorialMetric};
 export type EditorialComparison={keyword:string;date:string;depth:number;top:EditorialCohort;control:EditorialCohort;commonTags?:{tag:string;n:number}[];limits?:string};
 type ModelPair={n:number;modelWins:number;modelTies:number;likesWins:number;likesTies:number;topics:number};
-export type RankEvidence={version:number;coefficients:{commentWeight:number;ratingWeight:number;decay:number};at:string|null;freeArticles:number;paidArticles:number;paidRatingsMissing:number;free:ModelPair;freeMatched:ModelPair;paid:ModelPair;sameTopicFree:ModelPair;sameTopicPaid:ModelPair;selected:null|{at:string;topic:string;rank:number|null;likes:number|null;comments:number|null;age:number|null;price:number|null;ratings:number|null;calculation:null|{base:number;rating:number;time:number;score:number}}};
+export type RankEvidence={version:number;coefficients:{commentWeight:number;ratingWeight:number;decay:number};at:string|null;freeArticles:number;paidArticles:number;paidRatingsMissing:number;free:ModelPair;freeMatched:ModelPair;paid:ModelPair;mixed?:ModelPair;byTopic?:{topic:string;free:ModelPair;paid:ModelPair;mixed:ModelPair}[];sameTopicFree:ModelPair;sameTopicPaid:ModelPair;selected:null|{at:string;topic:string;rank:number|null;likes:number|null;comments:number|null;age:number|null;price:number|null;ratings:number|null;calculation:null|{base:number;rating:number;time:number;score:number}}};
 export type EditorialContext={mode:"new"|"published"|"draft";topic:string;report?:EditorialComparison|null;archive?:EditorialComparison|null;rankEvidence?:RankEvidence|null;intent?:"free"|"paid"};
 const numeric=(x:unknown):x is number=>typeof x==="number"&&Number.isFinite(x)&&x>=0;
 const metricNames:Record<string,string>={likes:"公開スキ",comments:"コメント",bodyChars:"公開本文字数",titleChars:"タイトル字数",headings:"見出し数",introChars:"導入字数",price:"販売価格",ratings:"高評価",linkedNotes:"記事内リンク",tagCount:"タグ数"};
@@ -88,7 +88,8 @@ export function rankEditorialPlan(ctx:EditorialContext){
  ];
  if(m){
   lines.push("端末保存観測（最終 "+(m.at||"未取得")+"）：無料 "+m.freeArticles+"記事、有料 "+m.paidArticles+"記事、うち高評価未取得 "+m.paidRatingsMissing+"記事。最新の同一面内の他者記事同士のペア。面をまたぐ同じ記事は別観測、順位はDOM抽出順。");
-  for(const [label,x] of [["無料全テーマ",m.free],["無料・経過日数を合わせた上位比較",m.freeMatched],["無料・選択テーマ",m.sameTopicFree],["有料・高評価取得済み",m.paid],["有料・選択テーマ",m.sameTopicPaid]] as const){
+  for(const [label,x] of [["無料全テーマ",m.free],["無料・経過日数を合わせた上位比較",m.freeMatched],["無料・選択テーマ",m.sameTopicFree],["有料・高評価取得済み",m.paid],["有料・選択テーマ",m.sameTopicPaid],["無料・有料混在",m.mixed]] as const){
+   if(!x)continue;
    lines.push(label+"："+(x.n?x.n+"組で暫定式の順序一致 "+x.modelWins+"、同値 "+x.modelTies+"、スキのみの一致 "+x.likesWins+"、同値 "+x.likesTies+"。相関であり因果・将来予測ではない。":"比較可能な組なし。未検証。"));
   }
   if(m.selected){const x=m.selected;lines.push("選択した本人記事の保存観測（"+x.at+"、"+x.topic+"面）：抽出位置 "+(x.rank??"未取得")+"、スキ "+(x.likes??"未取得")+"、コメント "+(x.comments??"未取得")+"、高評価 "+(x.price===0?"対象外":x.ratings??"未取得")+"、公開後日数 "+(x.age===null?"未取得":x.age.toFixed(2))+"、暫定点 "+(x.calculation?x.calculation.score.toFixed(2):"計算不能")+"。本人の点数は改稿の参考であり、他者の成功法則ではない。");}
