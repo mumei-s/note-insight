@@ -105,7 +105,7 @@ test('開いている同じ通知の本文は、明示更新で確認した最�
 test('遅いアイコン補完が、新着で更新した実本文をboard/cacheへ逆戻りさせない',async t=>{
  const waits=[];const before=row(1,'membership_board_reply',{actor_url:'https://note.com/peer',meta:{reply_body:'以前の返信'}}),after={...before,meta:{reply_body:'新しい返信'}};
  const h=await fixture(t,{override:()=>Response.json({ok:true,noteId:'tester',rows:[before],total:1,categoryCounts:{all:1}}),recent:()=>[after],icons:()=>new Promise(resolve=>waits.push(resolve))});
- await settle(()=>h.w.dispatchEvent(new h.w.Event('focus')));assert.ok(waits.length>=2);
+ await settle(()=>h.w.dispatchEvent(new h.w.Event('focus')));assert.equal(waits.length,1,'同一人物の並行アイコン取得は一本化する');
  await settle(()=>waits[0](Response.json({items:[{noteId:'peer',image:'https://images.test/avatar.png'}]})));
  const stored=JSON.parse(h.w.localStorage.getItem('mumei-notification-board:tester'));assert.equal(stored[0].meta.reply_body,'新しい返信');
  await React.act(async()=>{h.root.render(null);await pause()});await h.start();await settle();assert.match(h.w.document.querySelector('.minf-comment-context').textContent,/新しい返信/);
