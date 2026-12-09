@@ -2,7 +2,7 @@
 'use strict';
 if(location.hostname!=='note.com')return;
 if(window.__mumeiNotificationFilterV4Loaded)return;window.__mumeiNotificationFilterV4Loaded=true;
-const VERSION='4.2.20';
+const VERSION='4.2.21';
 const featureOn=()=>window.__mumeiNotificationFeatureV1?.isEnabled?.()!==false;
 const EVT='mumei-insight-filter-refresh-v2939';
 const LEGACY='mumei-muted-v2933';
@@ -208,13 +208,13 @@ function restoreScrollGuards(){for(const [el,{value,priority}]of scrollGuards){v
 function nativeScrollGuard(surface,list){if(!surface)return;const wanted=new Map([[surface,'contain']]);for(let el=list.at(-1)?.parentElement;el&&el!==surface&&el!==document.body;el=el.parentElement)if(/auto|scroll/.test(getComputedStyle(el).overflowY)&&el.scrollHeight<=el.clientHeight+1)wanted.set(el,'auto');for(const [el,old]of scrollGuards)if(!wanted.has(el)){old.value?el.style.setProperty('overscroll-behavior-y',old.value,old.priority):el.style.removeProperty('overscroll-behavior-y');scrollGuards.delete(el);rememberOwnAttributes(el)}for(const [el,value]of wanted){if(!scrollGuards.has(el))scrollGuards.set(el,{value:el.style.getPropertyValue('overscroll-behavior-y'),priority:el.style.getPropertyPriority('overscroll-behavior-y')});if(el.style.getPropertyValue('overscroll-behavior-y')!==value||el.style.getPropertyPriority('overscroll-behavior-y')!=='important')el.style.setProperty('overscroll-behavior-y',value,'important');rememberOwnAttributes(el)}}
 function clearContinuation(){clearTimeout(continuationWait);cancelAnimationFrame(continuationFrame);continuationWait=0;continuationFrame=0;continuationAttempt=null;continuationSurface=null;continuation?.remove();continuation=null;restoreScrollGuards();for(const el of document.querySelectorAll(`[${EDGE}]`))pageEdge(el,false);if(scrollFallback){const {el,styles}=scrollFallback;for(const [name,value,priority]of styles){if(value)el.style.setProperty(name,value,priority);else el.style.removeProperty(name)}rememberOwnAttributes(el);scrollFallback=null}}
 function provideScroll(parent,surface){
- if(surface)return surface;
+ if(surface&&surface!==document.scrollingElement&&surface!==document.body&&surface!==document.documentElement)return surface;
  if(parent===document.body||parent===document.documentElement)return null;
  if(scrollFallback?.el!==parent){if(scrollFallback)clearContinuation();const names=['overflow-y','max-height','touch-action','overscroll-behavior-y'];scrollFallback={el:parent,styles:names.map(name=>[name,parent.style.getPropertyValue(name),parent.style.getPropertyPriority(name)])};}
  const top=Math.max(0,parent.getBoundingClientRect().top||0),height=Math.max(160,innerHeight-top-90);
  for(const [name,value,priority]of [['overflow-y','auto','important'],['max-height',height+'px','important'],['touch-action','pan-y','important'],['overscroll-behavior-y','contain','']])if(parent.style.getPropertyValue(name)!==value||parent.style.getPropertyPriority(name)!==priority)parent.style.setProperty(name,value,priority);rememberOwnAttributes(parent);return parent;
 }
-function scrollSurface(r,list=rows(r)){const last=list.at(-1),target=last&&nativePaginationTarget(last);if(target&&target!==last)for(let el=target.parentElement;el&&el!==document.body;el=el.parentElement)if(el.tagName==='UL'&&el.contains(last)&&/auto|scroll/.test(getComputedStyle(el).overflowY))return el;let fallback=null;for(let el=last?.parentElement||r;el&&el!==document.body&&el!==document.documentElement;el=el.parentElement){if(!/(?:auto|scroll)/.test(getComputedStyle(el).overflowY))continue;if(el.clientHeight>0&&el.scrollHeight>el.clientHeight+1)return el;fallback=el}const doc=document.scrollingElement;if(doc&&doc.scrollHeight>innerHeight+1&&!/hidden|clip/.test(getComputedStyle(document.body).overflowY)&&!/hidden|clip/.test(getComputedStyle(document.documentElement).overflowY))return doc;return fallback}
+function scrollSurface(r,list=rows(r)){const last=list.at(-1),target=last&&nativePaginationTarget(last);if(target&&target!==last)for(let el=target.parentElement;el&&el!==document.body;el=el.parentElement)if(el.tagName==='UL'&&el.contains(last)&&/auto|scroll/.test(getComputedStyle(el).overflowY))return el;let fallback=null;for(let el=last?.parentElement||r;el&&el!==document.body&&el!==document.documentElement;el=el.parentElement){if(!/(?:auto|scroll)/.test(getComputedStyle(el).overflowY))continue;if(el.clientHeight>0&&el.scrollHeight>el.clientHeight+1)return el;fallback=el}return fallback}
 function retainedSurface(list){const last=list.at(-1);return continuationSurface?.isConnected&&last&&continuationSurface.contains(last)?continuationSurface:null}
 function nativePaginationTarget(last){for(let el=last.nextElementSibling,n=0;el&&n<5;el=el.nextElementSibling,n++){if(el.matches('div.h-px'))return el;if(el.getBoundingClientRect().height>64)break}return last}
 function nativeViewport(surface){const top=surface===document.scrollingElement?0:surface.getBoundingClientRect().top+(surface.clientTop||0);return{top,bottom:top+(surface===document.scrollingElement?innerHeight:surface.clientHeight)}}
@@ -243,7 +243,7 @@ function advanceContinuation(){
 function continueFilteredPage(st,list,surface){
  const muted=list.filter(el=>el.classList.contains(OWN)),allHidden=muted.length===list.length;
  const ended=[...root.querySelectorAll('li,p')].some(el=>clean(el.textContent)==='最新の通知は以上です');
- if(!st.enabled||!muted.length||ended){clearContinuation();return}
+ if(!st.enabled||!muted.length||ended){clearContinuation();if(surface)nativeScrollGuard(surface,list);return}
  const last=list.at(-1),parent=last?.parentElement;if(!parent)return;
  if(!continuation?.isConnected||continuation.parentElement!==parent){clearContinuation();continuation=document.createElement(/^(UL|OL)$/.test(parent.tagName)?'li':'div');continuation.id='mumei-notification-filter-continuation-v4';continuation.style.cssText='box-sizing:border-box;display:block;padding:24px 16px;color:inherit;font:600 13px/1.7 system-ui;list-style:none';continuation.innerHTML='<span role="status"></span><button type="button" style="display:block;margin-top:12px;min-height:36px;padding:4px 16px;border:1px solid #496a80;border-radius:6px;background:#102534;color:#e9f8ff;font:700 12px system-ui">続きへ</button>';continuation.querySelector('button').onclick=e=>{e.preventDefault();e.stopPropagation();advanceContinuation()};parent.insertBefore(continuation,last)}
  if(continuation.nextElementSibling!==last)parent.insertBefore(continuation,last);
@@ -348,7 +348,7 @@ function attach(r){if(root===r)return;clearNativeLayout();const previous=root,sa
 let gestureFrame=0,touchY=null,touchContinued=false;
 function continueFromGesture(target){
  if(gestureFrame||!continuation?.isConnected||continuationAttempt||!root||!shown(root)||!root.contains(target)&&!continuationSurface?.contains(target))return;
- gestureFrame=requestAnimationFrame(()=>{gestureFrame=0;if(!continuation?.isConnected||continuationAttempt||!featureOn()||!root||!shown(root))return;const list=rows(root),surface=retainedSurface(list)||scrollSurface(root,list)||scrollFallback?.el;if(!surface)return;const max=Math.max(0,surface.scrollHeight-(surface.clientHeight||innerHeight));if(max>1&&surface.scrollTop>=max-48){touchContinued=true;advanceContinuation()}});
+ gestureFrame=requestAnimationFrame(()=>{gestureFrame=0;if(!continuation?.isConnected||continuationAttempt||!featureOn()||!root||!shown(root))return;const list=rows(root),surface=retainedSurface(list)||scrollSurface(root,list)||scrollFallback?.el;if(!surface)return;const max=Math.max(0,surface.scrollHeight-(surface.clientHeight||innerHeight));const edge=continuation.getBoundingClientRect(),viewport=nativeViewport(surface);if(max>1&&(surface.scrollTop>=max-48||edge.top>=viewport.top&&edge.top<=viewport.bottom-48&&edge.bottom<=viewport.bottom+NATIVE_LOAD_MARGIN)){touchContinued=true;advanceContinuation()}});
 }
 document.addEventListener('wheel',event=>{if(event.deltaY>0)continueFromGesture(event.target)},{passive:true,capture:true});
 document.addEventListener('touchstart',event=>{touchY=event.touches?.length===1?event.touches[0].clientY:null;touchContinued=false},{passive:true,capture:true});
