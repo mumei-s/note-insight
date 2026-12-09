@@ -160,3 +160,14 @@ test('return attempt with no bell is bounded and leaves page visibility untouche
  let now=Date.now();f.w.Date.now=()=>now;f.evaluate();now+=15000;await wait(160);
  f.mount();await wait(200);assert.equal(f.w.__mumeiNotificationReturnDone,undefined);assert.equal(f.w.document.documentElement.style.visibility,'');
 });
+
+
+test('ordinary screen change and subsequent bell open retain the position; explicit bell close resets it',async t=>{
+ const f=fixture(t);f.mount();f.scroll().scrollTop=640;
+ f.scroll().dispatchEvent(new f.w.Event('scroll'));await wait(160);
+ f.navigate('/creator');f.w.document.querySelector('#shell').remove();
+ f.click('bell');await until(()=>f.scroll()?.scrollTop===640,'manual bell open resumes last position');
+ await wait(400);
+ f.click('bell');f.w.document.querySelector('#shell').remove();
+ f.click('bell');await wait(450);assert.equal(f.scroll().scrollTop,0);
+});
