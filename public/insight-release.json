@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.09.3",
-  "notificationVersion": "3.6.80",
+  "appVersion": "2026.12.09.4",
+  "notificationVersion": "3.6.81",
   "dashboardVersion": "1.7.9",
   "releasedAt": "2026-12-09",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "通信節約モード・通知の背景スクロール防止・フィルター継続操作・通知位置復元を改善。",
+  "note": "本人通知の末尾監視対象を再発火させ、フィルター時の続き読み込みと低速回線の応答待ちを改善。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }

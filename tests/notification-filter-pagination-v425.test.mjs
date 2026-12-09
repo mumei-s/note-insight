@@ -244,3 +244,19 @@ for(const mode of ['modern','legacy'])test(`短い公式ulが最初はrangeな�
  assert.equal(f.observer.options.root,f.root);assert.equal(f.w.document.getElementById('official-sentinel'),f.sentinel);
  assert.equal(f.root.querySelectorAll('.native-notice.mumei-muted-v2939').length,28);assert.equal(f.accountCalls(),1);
 });
+
+
+test('already intersecting final native row exits the observer margin before re-entering',async t=>{
+ const f=fixture(t,'modern');await f.ready();
+ f.host.scrollTop=f.host.scrollHeight;
+ const frames=new Map();let id=0;
+ f.w.requestAnimationFrame=callback=>{frames.set(++id,callback);return id};f.w.cancelAnimationFrame=key=>frames.delete(key);
+ let lastInside=f.ratio(f.target)>=.5,exits=0,enters=0;
+ assert.equal(lastInside,true,'the last native row is already intersecting');
+ const sample=()=>{const inside=f.ratio(f.target)>=.5;if(lastInside&&!inside)exits++;if(!lastInside&&inside)enters++;lastInside=inside};
+ const button=f.panel.querySelector('#mumei-notification-filter-continuation-v4 button');
+ button.click();sample();
+ for(let i=0;i<4;i++){const pending=[...frames.values()];frames.clear();for(const callback of pending)callback(Date.now());sample();}
+ assert.ok(exits>=1,'observer target must exit before a new request');assert.ok(enters>=1,'observer target must re-enter');assert.equal(f.requests(),1,'no duplicate account lookup');
+ await f.disable();
+});

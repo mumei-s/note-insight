@@ -2,7 +2,7 @@
 'use strict';
 if(location.hostname!=='note.com')return;
 if(window.__mumeiNotificationFilterV4Loaded)return;window.__mumeiNotificationFilterV4Loaded=true;
-const VERSION='4.2.21';
+const VERSION='4.2.22';
 const featureOn=()=>window.__mumeiNotificationFeatureV1?.isEnabled?.()!==false;
 const EVT='mumei-insight-filter-refresh-v2939';
 const LEGACY='mumei-muted-v2933';
@@ -202,7 +202,7 @@ function clearHides(){clearContinuation();for(const el of document.querySelector
 // Preserve both pagination targets without exposing a muted row
 // or moving the viewport. The next page is still loaded by note itself.
 // note's public InfiniteLoader uses a 200px root margin and a 1px sentinel.
-const NATIVE_LOAD_MARGIN=200;
+const NATIVE_LOAD_MARGIN=200, NATIVE_LOAD_WAIT=12000;
 let continuation=null,scrollFallback=null,continuationSurface=null,continuationWait=0,continuationFrame=0,continuationAttempt=null;const scrollGuards=new Map();
 function restoreScrollGuards(){for(const [el,{value,priority}]of scrollGuards){value?el.style.setProperty('overscroll-behavior-y',value,priority):el.style.removeProperty('overscroll-behavior-y');rememberOwnAttributes(el)}scrollGuards.clear()}
 function nativeScrollGuard(surface,list){if(!surface)return;const wanted=new Map([[surface,'contain']]);for(let el=list.at(-1)?.parentElement;el&&el!==surface&&el!==document.body;el=el.parentElement)if(/auto|scroll/.test(getComputedStyle(el).overflowY)&&el.scrollHeight<=el.clientHeight+1)wanted.set(el,'auto');for(const [el,old]of scrollGuards)if(!wanted.has(el)){old.value?el.style.setProperty('overscroll-behavior-y',old.value,old.priority):el.style.removeProperty('overscroll-behavior-y');scrollGuards.delete(el);rememberOwnAttributes(el)}for(const [el,value]of wanted){if(!scrollGuards.has(el))scrollGuards.set(el,{value:el.style.getPropertyValue('overscroll-behavior-y'),priority:el.style.getPropertyPriority('overscroll-behavior-y')});if(el.style.getPropertyValue('overscroll-behavior-y')!==value||el.style.getPropertyPriority('overscroll-behavior-y')!=='important')el.style.setProperty('overscroll-behavior-y',value,'important');rememberOwnAttributes(el)}}
@@ -216,7 +216,7 @@ function provideScroll(parent,surface){
 }
 function scrollSurface(r,list=rows(r)){const last=list.at(-1),target=last&&nativePaginationTarget(last);if(target&&target!==last)for(let el=target.parentElement;el&&el!==document.body;el=el.parentElement)if(el.tagName==='UL'&&el.contains(last)&&/auto|scroll/.test(getComputedStyle(el).overflowY))return el;let fallback=null;for(let el=last?.parentElement||r;el&&el!==document.body&&el!==document.documentElement;el=el.parentElement){if(!/(?:auto|scroll)/.test(getComputedStyle(el).overflowY))continue;if(el.clientHeight>0&&el.scrollHeight>el.clientHeight+1)return el;fallback=el}return fallback}
 function retainedSurface(list){const last=list.at(-1);return continuationSurface?.isConnected&&last&&continuationSurface.contains(last)?continuationSurface:null}
-function nativePaginationTarget(last){for(let el=last.nextElementSibling,n=0;el&&n<5;el=el.nextElementSibling,n++){if(el.matches('div.h-px'))return el;if(el.getBoundingClientRect().height>64)break}return last}
+function nativePaginationTarget(last){for(let el=last.nextElementSibling,n=0;el&&n<5;el=el.nextElementSibling,n++){if(el.matches('div.h-px'))return el;const nested=el.querySelector?.('div.h-px');if(nested&&el.getBoundingClientRect().height<=64)return nested;if(el.getBoundingClientRect().height>64)break}return last}
 function nativeViewport(surface){const top=surface===document.scrollingElement?0:surface.getBoundingClientRect().top+(surface.clientTop||0);return{top,bottom:top+(surface===document.scrollingElement?innerHeight:surface.clientHeight)}}
 function positionNativeEnd(surface,last){
  const target=nativePaginationTarget(last).getBoundingClientRect(),next=last.nextElementSibling,after=next?.getBoundingClientRect(),bottom=after&&after.height<=64&&after.bottom>=target.bottom?after.bottom:target.bottom;
@@ -232,13 +232,22 @@ function advanceContinuation(){
  // note's original scroll root, and reveal the native target through inner clips.
  const reveal=()=>{continuationFrame=0;if(continuation!==current||continuationAttempt!==attempt||!featureOn()||!root||!shown(root))return;for(let el=last.parentElement;el&&el!==surface&&el!==document.body;el=el.parentElement)if(/auto|scroll/.test(getComputedStyle(el).overflowY)&&el.scrollHeight>el.clientHeight+1)positionNativeEnd(el,last);positionNativeEnd(surface,last);surface.dispatchEvent(new Event('scroll',{bubbles:false}));if(surface===document.scrollingElement)window.dispatchEvent(new Event('scroll'))};
  const nativeTarget=nativePaginationTarget(last),rect=nativeTarget.getBoundingClientRect(),viewport=nativeViewport(surface);
- if(nativeTarget!==last&&rect.bottom>=viewport.top-NATIVE_LOAD_MARGIN&&rect.top<=viewport.bottom+NATIVE_LOAD_MARGIN){
-  // Synthetic scroll does not retrigger IntersectionObserver while its target
-  // stays inside the root margin. Give note one rendered frame outside first.
-  surface.scrollTop=Math.max(0,surface.scrollTop+rect.top-viewport.bottom-NATIVE_LOAD_MARGIN-32);
+ if((nativeTarget!==last||surface.scrollTop>1)&&rect.bottom>=viewport.top-NATIVE_LOAD_MARGIN&&rect.top<=viewport.bottom+NATIVE_LOAD_MARGIN){
+  // The final native row can itself be the IO target. Moving within the same
+  // intersection is not a new observer event. Exit the complete margin first.
+  const exit=()=>{const box=nativeTarget.getBoundingClientRect(),view=nativeViewport(surface);surface.scrollTop=Math.max(0,surface.scrollTop+box.top-view.bottom-NATIVE_LOAD_MARGIN-40);};
+  exit();
+  const outside=nativeTarget.getBoundingClientRect(),bounds=nativeViewport(surface);
+  if(outside.top<=bounds.bottom+NATIVE_LOAD_MARGIN){
+   // Collapsed rows may leave too little real scroll range to exit the margin.
+   // Enlarge only the existing local runway for this attempt, never the page.
+   const extra=Math.max(0,bounds.bottom+NATIVE_LOAD_MARGIN+40-outside.top);
+   const height=Math.max(current.getBoundingClientRect().height,parseFloat(current.style.minHeight)||0);
+   current.style.minHeight=(height+extra)+'px';exit();
+  }
   continuationFrame=requestAnimationFrame(()=>{continuationFrame=requestAnimationFrame(reveal)});
  }else reveal();
- continuationWait=setTimeout(()=>{continuationWait=0;if(continuation!==current||!current.isConnected)return;continuationAttempt=null;current.querySelector('button').disabled=false;current.querySelector('span').textContent='追加の通知はまだ表示されていません。もう一度「続きへ」で確認できます。'},2500);
+ continuationWait=setTimeout(()=>{continuationWait=0;if(continuation!==current||!current.isConnected)return;continuationAttempt=null;current.querySelector('button').disabled=false;current.querySelector('span').textContent='追加の通知はまだ表示されていません。もう一度「続きへ」で確認できます。'},NATIVE_LOAD_WAIT);
 }
 function continueFilteredPage(st,list,surface){
  const muted=list.filter(el=>el.classList.contains(OWN)),allHidden=muted.length===list.length;
