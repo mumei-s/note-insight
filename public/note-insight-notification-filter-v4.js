@@ -257,7 +257,7 @@ function continueFilteredPage(st,list,surface){
  if(!continuation?.isConnected||continuation.parentElement!==parent){clearContinuation();continuation=document.createElement(/^(UL|OL)$/.test(parent.tagName)?'li':'div');continuation.id='mumei-notification-filter-continuation-v4';continuation.style.cssText='box-sizing:border-box;display:block;padding:24px 16px;color:inherit;font:600 13px/1.7 system-ui;list-style:none';continuation.innerHTML='<span role="status"></span><button type="button" style="display:block;margin-top:12px;min-height:36px;padding:4px 16px;border:1px solid #496a80;border-radius:6px;background:#102534;color:#e9f8ff;font:700 12px system-ui">続きへ</button>';continuation.querySelector('button').onclick=e=>{e.preventDefault();e.stopPropagation();advanceContinuation()};parent.insertBefore(continuation,last)}
  if(continuation.nextElementSibling!==last)parent.insertBefore(continuation,last);
  const viewport=Math.min(innerHeight,surface?.clientHeight||innerHeight),visibleHeight=list.filter(el=>!el.classList.contains(OWN)).reduce((sum,el)=>sum+el.getBoundingClientRect().height,0),height=Math.max(allHidden?160:96,viewport+NATIVE_LOAD_MARGIN+96-visibleHeight)+'px';
- if(continuation.style.minHeight!==height)continuation.style.minHeight=height;
+ if(!continuationAttempt&&continuation.style.minHeight!==height)continuation.style.minHeight=height;
  surface=provideScroll(parent,surface);continuationSurface=surface;
  nativeScrollGuard(surface,list);
  // note may observe the final notification itself, rather than a separate loader.
@@ -269,7 +269,7 @@ function continueFilteredPage(st,list,surface){
  // is inserted. Size against that final viewport too, so the sentinel can
  // actually leave note's 200px margin before the next manual re-entry.
  const finalViewport=Math.min(innerHeight,surface?.clientHeight||innerHeight);
- if(finalViewport>viewport)continuation.style.minHeight=Math.max(allHidden?160:96,finalViewport+NATIVE_LOAD_MARGIN+96-visibleHeight)+'px';
+ if(!continuationAttempt&&finalViewport>viewport)continuation.style.minHeight=Math.max(allHidden?160:96,finalViewport+NATIVE_LOAD_MARGIN+96-visibleHeight)+'px';
  const message=allHidden?`${muted.length}件をフィルターで非表示にしています。下へスクロールして続きを表示できます。`:'下へスクロールして続きを表示';
  if(continuationAttempt&&(continuationAttempt.last!==last||continuationAttempt.text!==last.textContent||list.length>continuationAttempt.total)){clearTimeout(continuationWait);cancelAnimationFrame(continuationFrame);continuationWait=0;continuationFrame=0;continuationAttempt=null;continuation.querySelector('button').disabled=false}
  const label=continuation.querySelector('span');if(!continuationAttempt&&label.textContent!==message)label.textContent=message;
