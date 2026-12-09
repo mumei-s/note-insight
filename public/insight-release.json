@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.09.2",
-  "notificationVersion": "3.6.79",
+  "appVersion": "2026.12.09.3",
+  "notificationVersion": "3.6.80",
   "dashboardVersion": "1.7.9",
   "releasedAt": "2026-12-09",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "低速回線向け節約モード：アイコンと記事・マガジン表紙の画像取得を省略。履歴・通知・操作は維持。",
+  "note": "通信節約モード・通知の背景スクロール防止・フィルター継続操作・通知位置復元を改善。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }

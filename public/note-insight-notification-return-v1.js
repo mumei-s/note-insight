@@ -2,7 +2,7 @@
 'use strict';
 if(location.hostname!=='note.com')return;
 if(window.__mumeiNotificationReturnV1Loaded)return;window.__mumeiNotificationReturnV1Loaded=true;
-const VERSION='1.3.1',RETURN='mumei_insight_return_bell_tab_v2',ENTRY='__mumeiNotificationReturnV2',MAX_AGE=6*60*60*1000;
+const VERSION='1.3.2',RETURN='mumei_insight_return_bell_tab_v2',ENTRY='__mumeiNotificationReturnV2',MAX_AGE=6*60*60*1000;
 const featureOn=()=>window.__mumeiNotificationFeatureV1?.isEnabled?.()!==false;
 const dm=()=>/^\/messages\/rooms(?:\/|$)/i.test(location.pathname);
 const query=()=>new URLSearchParams(location.search);
@@ -42,6 +42,11 @@ function notificationBellElement(){
  return null
 }
 let ownClick=false;
+const POSITION='mumei_insight_bell_position_v1';
+let manualTimer=0,positionTimer=0;
+function savePosition(){const panel=noticePanel();if(!panel)return;const scroll=scrollNodes(panel).map(node=>({path:pathFor(panel,node),top:node.scrollTop,left:node.scrollLeft})).filter(x=>Array.isArray(x.path));if(!scroll.length)return;try{sessionStorage.setItem(POSITION,JSON.stringify({at:Date.now(),scroll}))}catch{}}
+function clearPosition(){clearTimeout(manualTimer);clearTimeout(positionTimer);try{sessionStorage.removeItem(POSITION)}catch{}}
+function restoreManualPosition(){clearTimeout(manualTimer);let saved;try{saved=JSON.parse(sessionStorage.getItem(POSITION)||'null')}catch{}if(!saved||!Array.isArray(saved.scroll)||Date.now()-saved.at>MAX_AGE)return;const started=Date.now();let stable=0;const step=()=>{manualTimer=0;if(!featureOn()||dm())return;const panel=noticePanel();let ready=Boolean(panel&&filterReady(panel));if(panel)for(const item of saved.scroll){const node=nodeAt(panel,item.path);if(!node?.isConnected||!Number.isFinite(item.top)){ready=false;continue}if(node.scrollHeight-node.clientHeight+1<item.top)ready=false;node.scrollTop=Math.max(0,item.top);node.scrollLeft=Math.max(0,Number(item.left)||0)}stable=ready?stable+1:0;if(stable<3&&Date.now()-started<6000)manualTimer=setTimeout(step,120)};manualTimer=setTimeout(step,120)}
 function clickBell(){const hit=notificationBellElement();if(!hit)return false;try{ownClick=true;hit.click();return true}catch{return false}finally{ownClick=false}}
 function readRecords(){try{const records=JSON.parse(sessionStorage.getItem(RETURN)||'[]');return Array.isArray(records)?records.filter(r=>r&&typeof r.id==='string'&&typeof r.source==='string'&&Number.isFinite(r.at)&&Date.now()-r.at<MAX_AGE&&Date.now()>=r.at).slice(-12).map(r=>({...r,scroll:Array.isArray(r.scroll)?r.scroll.filter(s=>s&&Array.isArray(s.path)&&s.path.length<=24&&s.path.every(n=>Number.isInteger(n)&&n>=-24&&n<=10000)&&Number.isFinite(s.top)&&Number.isFinite(s.left)).slice(0,24):[],page:Array.isArray(r.page)&&r.page.length===2&&r.page.every(n=>Number.isFinite(n)&&n>=0)?r.page:[0,0]})):[]}catch{return[]}}
 function writeRecords(records){try{sessionStorage.setItem(RETURN,JSON.stringify(records.slice(-12)))}catch{}}
@@ -89,7 +94,11 @@ function restore(){
  step();
 }
 window.addEventListener('click',remember,true);
-function interaction(event){if(ownClick)return;cancel();if(event.type==='wheel'||event.type==='keydown'&&event.key!=='Escape'||!currentRecord())return;const panel=noticePanel(),target=event.target instanceof Element?event.target:null;if(panel&&(event.key==='Escape'||target&&!panel.contains(target)&&!target.closest('[id^="mumei-"],[data-mumei-notification-controls]')))forget()}
+// Tab-local position for ordinary navigation, separate from automatic history Back.
+window.addEventListener('scroll',event=>{const panel=noticePanel();if(!panel||manualTimer||timer)return;const node=event.target;if(node instanceof Element&&(panel.contains(node)||node.contains(panel))){clearTimeout(positionTimer);positionTimer=setTimeout(savePosition,100)}},{capture:true,passive:true});
+window.addEventListener('click',event=>{if(ownClick||!featureOn()||event.button!==0)return;const target=event.target instanceof Element?event.target:null,bell=notificationBellElement(),panel=noticePanel();if(bell&&target&&(bell===target||bell.contains(target))){if(panel){clearPosition();forget()}else restoreManualPosition();return}if(panel)savePosition()},{capture:true});
+window.addEventListener('pagehide',savePosition);
+function interaction(event){if(ownClick)return;if(event.type!=='click'){clearTimeout(manualTimer);manualTimer=0}cancel();if(event.type==='wheel'||event.type==='keydown'&&event.key!=='Escape'||!currentRecord())return;const panel=noticePanel(),target=event.target instanceof Element?event.target:null;if(panel&&(event.key==='Escape'||target&&!panel.contains(target)&&!target.closest('[id^="mumei-"],[data-mumei-notification-controls]')))forget()}
 for(const type of ['pointerdown','touchstart','wheel','keydown','click'])window.addEventListener(type,interaction,{capture:true,passive:true});
 window.addEventListener('mumei-notification-feature-changed',()=>{if(!featureOn()){cancel();forget()}});
 window.addEventListener('popstate',restore);
