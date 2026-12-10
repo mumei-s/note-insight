@@ -1,6 +1,6 @@
 import { OwnerNoteActions } from "./owner-note-actions";
 import { MemberInsightOutgoingComments } from "./member-insight-outgoing-comments";
-import { CreatorAvatar, creatorNoteId } from "./creator-avatar";
+import { CreatorAvatar, creatorNoteId, resolveCreatorIcons } from "./creator-avatar";
 import { useEffect, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { canRetainInsightView, fetchInsightResource, isFreshInsightView } from "./insight-view-lifecycle";
@@ -10,7 +10,6 @@ import { INSIGHT_TOKEN_KEY, currentStoredInsightAccount } from "./insight-accoun
 import "./member-insight-notifications-final.css";
 
 const FEED="https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-notification-feed-final";
-const ICON="https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/creator-icons";
 const PAGE=100;
 const CLASSIFIER_VERSION="action-v28-context:evidence-v2-articles";
 type Row=Record<string,any>;
@@ -130,58 +129,10 @@ function repairActorRows(rows:Row[]){
    const m=metaActor(r), actor=r.actor_url||m.url, operator=actor ? null : magazineOperatorProfile(r);
    return {...r,action_actor_url:actor||operator,actor_name:r.actor_name||m.name||(operator ? "追加先の運営者 @"+noteId(operator) : null),actor_url:actor||operator,actor_image_url:safeActorImage(r.actor_image_url)||m.image||null};
  });const alias=new Map<string,Row>();for(const r of work){const name=canonical(r.actor_name).toLowerCase();if(name&&r.actor_url){const prev=alias.get(name);if(!prev||richness(r)>richness(prev))alias.set(name,r)}}for(let i=0;i<work.length;i++){let r:Row=work[i];if(displayType(r)==="my_article_magazine_added")continue;const type=String(r.notification_type||"");if(["buzz","quote","image_used"].includes(type)&&!r.actor_url){const id=noteId(r.target_url);if(id)r={...r,actor_url:`https://note.com/${id}`,actor_name:r.actor_name||`@${id}`}}const name=canonical(r.actor_name).toLowerCase(),known=name?alias.get(name):null;if(known)r=mergeActorIdentity(r,known);const stem=actorStem(r),at=eventMs(r);if(stem){let best:Row|null=null,bestGap=Infinity;for(let j=0;j<work.length;j++){if(i===j)continue;const q=work[j];if(String(q.notification_type||"")!==type||actorStem(q)!==stem)continue;const gap=Math.abs(at-eventMs(q));if(gap<=180000&&gap<bestGap&&(q.actor_url||q.target_url||safeActorImage(q.actor_image_url))){best=q;bestGap=gap}}if(best)r=mergeActorIdentity(r,best)}if(["buzz","quote","image_used"].includes(type)&&!r.actor_url){const id=noteId(r.target_url);if(id)r={...r,actor_url:`https://note.com/${id}`,actor_name:r.actor_name||`@${id}`}}work[i]=r}return work}
-// BEGIN NOTIFICATION ICON LOOKUP
-// Cache public profile image URLs only; never cache notification records or credentials.
-function createIconLookup(fetchBatch: (ids: string[]) => Promise<Map<string, string>>, now = Date.now) {
-  const cache = new Map<string, {value: string; expires: number}>();
-  const flights = new Map<string, Promise<string>>();
-  const remember = (id: string, value: string, ttl: number) => {
-    cache.delete(id);
-    cache.set(id, {value, expires: now() + ttl});
-    while (cache.size > 2000) {
-      const oldest = cache.keys().next().value;
-      if (oldest === undefined) break;
-      cache.delete(oldest);
-    }
-    return value;
-  };
-  return async (requested: string[]) => {
-    const ids = [...new Set(requested.filter(Boolean))];
-    const pending = new Map<string, Promise<string>>();
-    const missing: string[] = [];
-    for (const id of ids) {
-      const cached = cache.get(id);
-      if (cached && cached.expires > now()) pending.set(id, Promise.resolve(cached.value));
-      else if (flights.has(id)) pending.set(id, flights.get(id)!);
-      else missing.push(id);
-    }
-    for (let i = 0; i < missing.length; i += 100) {
-      const batch = missing.slice(i, i + 100);
-      const response = Promise.resolve().then(() => fetchBatch(batch));
-      for (const id of batch) {
-        const flight = response.then(items => {
-          const value = items.get(id) || "";
-          return remember(id, value, value ? 5 * 60_000 : 60_000);
-        }, () => remember(id, "", 15_000)).finally(() => { flights.delete(id); });
-        flights.set(id, flight);
-        pending.set(id, flight);
-      }
-    }
-    return new Map(await Promise.all(ids.map(async id => [id, await pending.get(id)!] as const)));
-  };
-}
-
-// END NOTIFICATION ICON LOOKUP
-const lookupNotificationIcons=createIconLookup(async ids=>{
-  const res=await fetchInsightResource(ICON,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({noteIds:ids}),cache:"no-store"});
-  if(!res.ok)throw new Error("ICON_LOOKUP_FAILED");
-  const p=await res.json();
-  return new Map<string,string>((p.items||[]).map((x:any)=>[String(x.noteId||"").toLowerCase(),safeActorImage(x.image)||""]));
-});
 async function enrich(rows:Row[]):Promise<Row[]>{
   if(typeof document!=="undefined"&&document.documentElement.dataset.insightLowData==="1")return rows;
   const ids=[...new Set(rows.filter(r=>!safeActorImage(r.actor_image_url)).map(r=>noteId(r.actor_url)).filter(Boolean))];
-  const m=await lookupNotificationIcons(ids);
+  const m=await resolveCreatorIcons(ids);
   return rows.map(r=>({...r,actor_image_url:safeActorImage(r.actor_image_url)||m.get(noteId(r.actor_url))||null}));
 }
 function actorName(r:Row){if(r.actor_name)return r.meta?.classification_status==="insufficient_evidence"?String(r.actor_name).replace(/(?:たった今|昨日|\d+\s*(?:秒|分|時間|日|週|か月|ヶ月|月|年)前)$/u,"").trim():String(r.actor_name);const m=canonical(r.raw_text).match(/^(.{1,120}?)\s*さん(?:他\d+名)?(?:が|の|から|より|に)/u);return m?.[1]?.trim()||"note通知"}

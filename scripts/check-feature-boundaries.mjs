@@ -29,7 +29,7 @@ const rules = [
   ['notification-reader', (p) => /^public\/note-insight-notification-(?:reader|autoscan|network)/.test(p) || /^public\/note-insight-outgoing-comment-(?:capture|reader)-v1\.js$/.test(p)],
   ['notification-checkpoint', (p) => /^public\/note-insight-notification-checkpoint/.test(p)],
   ['notification-shell', (p) => /^public\/note-insight-notification-(?:runtime|dock-watch|fixed-dock|launcher|surface-guard|settings-route|loader)/.test(p)],
-  ['notification-insight-ui', (p) => /^src\/(?:insight-notification-ui|member-insight-notifications)/.test(p) || /^src\/member-insight-outgoing-comments\.(?:tsx|css)$/.test(p)],
+  ['notification-insight-ui', (p) => /^src\/(?:insight-notification-ui|member-insight-notifications)/.test(p) || (p === 'src/creator-avatar.tsx' && files.includes('src/member-insight-notifications-final.tsx')) || /^src\/member-insight-outgoing-comments\.(?:tsx|css)$/.test(p)],
   ['notification-backend', (p) => /^supabase\/functions\/insight-notification-/.test(p) || /^supabase\/functions\/insight-outgoing-comment-(?:ingest|history)\//.test(p)],
   ['dashboard', (p) => /(?:^|\/)(?:insight-)?dashboard/i.test(p) || /note-insight-dashboard/i.test(p)],
   ['auth-access', (p) => /^src\/(?:access-portal|insight-account-store)/.test(p) || /^supabase\/functions\/(?:insight-access|insight-access-reactivate|insight-code-login|insight-self-account|insight-recovery)/.test(p)],

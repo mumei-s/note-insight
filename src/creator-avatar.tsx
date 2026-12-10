@@ -84,6 +84,17 @@ function subscribe(id: string, listener: (image: string) => void) {
   return () => { waiting.get(id)?.delete(listener); };
 }
 
+// Share pending requests and cache entries with notification list enrichment.
+export async function resolveCreatorIcons(requested: string[]): Promise<Map<string, string>> {
+  const ids = [...new Set(requested.map(id => creatorNoteId(id)).filter(Boolean))];
+  const entries = ids.map(id => new Promise<[string, string]>(resolve => {
+    subscribe(id, image => resolve([id, image]));
+  }));
+  // The list already has a batch; start it without waiting for another render.
+  if (pending.size && timer) { clearTimeout(timer); void flush(); }
+  return new Map(await Promise.all(entries));
+}
+
 /** A real creator image when identity is known; one batched lookup serves every panel. */
 export function CreatorAvatar({ person, name, image, noteId, className = "", style, eager = false }: {
   person?: Person; name?: string; image?: string | null; noteId?: string; className?: string; style?: CSSProperties; eager?: boolean;
