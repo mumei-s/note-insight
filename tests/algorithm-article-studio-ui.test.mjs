@@ -32,3 +32,14 @@ test("新規・改稿・下書きの各入口は1回でコピー用の全文と�
  assert.equal(calls.length,3);assert.match(copied,/福祉の相談の下書き/);
  assert.match(doc.querySelector(".alab-inventory").textContent,/記事観測 3件/);
 });
+
+
+test("stalled article preparation can be cancelled and retried",async t=>{
+ const h=await sceneFixture(t);const {AlgorithmArticleStudio}=h.load("src/algorithm-article-studio.tsx");let calls=0,firstSignal;
+ const prepare=(body,signal)=>{calls++;if(calls===1){firstSignal=signal;return new Promise(()=>{});}return Promise.resolve({prompt:"retry ok",keyword:"福祉",related:[],sourceScope:"入力",archive:null,archiveAvailable:true,report:null,origin:"未取得"});};
+ await h.render(AlgorithmArticleStudio,{library,initialArticle:"",prepare});
+ const doc=h.w.document,button=name=>[...doc.querySelectorAll("button")].find(n=>n.textContent===name);
+ await h.click(button("記事用プロンプトを作る"));assert.equal(button("同じテーマの記事を照合中…").disabled,true);
+ await h.click(button("中断して原稿に戻る"));assert.equal(firstSignal.aborted,true);assert.equal(button("記事用プロンプトを作る").disabled,false);
+ await h.click(button("記事用プロンプトを作る"));assert.equal(calls,2);assert.ok(button("最終プロンプトをコピー"));
+});

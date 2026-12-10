@@ -65,18 +65,19 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
   const seq=generation.current;
   await check();
   if(signal.aborted||seq!==generation.current)throw Error("記事作成を中断しました");
-  let external=false;
-  try{external=await ensureExternalResearch(signal);}catch{/* A real same-topic peer comparison is the only fallback. */}
+  let external=!!readEntries([]).find(e=>e.id==="local-cross-v1"&&e.body.includes("他者"));
+  // Unlike the former unbounded ensureExternalResearch(signal), limit archive import here.
+  if(!external){const c=new AbortController(),abort=()=>c.abort(),timer=window.setTimeout(abort,8000);signal.addEventListener("abort",abort,{once:true});try{external=await Promise.race([ensureExternalResearch(c.signal),new Promise<boolean>(resolve=>c.signal.addEventListener("abort",()=>resolve(false),{once:true}))]);}catch{/* A real same-topic peer comparison is the only fallback. */}finally{window.clearTimeout(timer);signal.removeEventListener("abort",abort);c.abort();}}
   if(signal.aborted||seq!==generation.current||!current(token))throw Error("記事作成を中断しました");
-  const p=await api(body,signal,145000);
+  const p=await api(body,signal,50000);
   const realPeer=(x:any)=>x&&x.top?.n>=3&&x.control?.n>=3;
-  if(!external&&!realPeer(p.report)&&!realPeer(p.archive))throw Error("他者の比較データが不足しています。本人の記事だけから成功法則を作ることはしません。研究資料を再取得してください。");
+  if(!external&&!realPeer(p.report)&&!realPeer(p.archive))p.prompt+="\n【標本不足】他者比較の根拠不足。本人記事を成功法則とせず、ChatGPTで現在の他者公開面を追加確認し、未確認なら仮説として制作する。";
   await check();
   if(signal.aborted||seq!==generation.current||!active.current)throw Error("記事作成を中断しました");
   try{
    const url=new URL("algorithm-research-local.mjs",new URL(import.meta.env.BASE_URL,location.origin)).href;
    const module=await import(/* @vite-ignore */ url);
-   p.rankEvidence=await module.readLocalRankEvidence(p.keyword,body.mode==="published"?body.articleId:null);
+   p.rankEvidence=await module.readLocalRankEvidence(p.keyword,body.mode==="published"?body.articleId:null,undefined,signal);
   }catch{p.rankEvidence=null;}
   if(signal.aborted||seq!==generation.current||!active.current||!current(token))throw Error("記事作成を中断しました");
   const local=cachedRuns();

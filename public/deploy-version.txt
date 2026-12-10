@@ -1,4 +1,4 @@
-INSIGHT 2026.12.10.1 / notification 3.6.81 / dashboard 1.7.9 / DM 1.4.20
+INSIGHT 2026.12.10.2 / notification 3.6.81 / dashboard 1.7.9 / DM 1.4.20
 Keep INSIGHT on the current screen at launch or resume; refresh saved data without opening the official note dashboard.
 Restore native bell context after article history navigation; preserve each tab's source entry and bounded scroll restoration.
 Suppress proven duplicate native notices and rearm a collapsed filtered page only on a downward gesture or explicit continuation.
@@ -89,3 +89,5 @@ Reduce the time to process and confirm owner likes and magazine edits during gal
 2026-12-09: Rearm already intersecting native final rows as well as standalone sentinels, extend the local runway only when needed, and allow 12 seconds for native response without additional requests.
 
 2026-12-10: Article studio exposure discovery, paid boundary and fixed title controls; preserve existing tools and data.
+
+2026-12-10: Bound article studio evidence collection, allow cancellation, move rank fitting to a worker; preserve draft and stored research.

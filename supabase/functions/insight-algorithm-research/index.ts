@@ -259,6 +259,12 @@ async function archivedTopic(keyword:string){
  return evidenceSummary(evidence);
 }
 
+// Optional evidence cannot hold up the entire drafting request.
+async function studioWithin<T>(work:Promise<T>,ms:number,fallback:T):Promise<T>{
+ let timer:ReturnType<typeof setTimeout>|undefined;
+ try{return await Promise.race([work.catch(()=>fallback),new Promise<T>(resolve=>{timer=setTimeout(()=>resolve(fallback),ms);})]);}
+ finally{if(timer!==undefined)clearTimeout(timer);}
+}
 async function officialTrends(){
  const at=new Date().toISOString();
  try{
@@ -296,21 +302,24 @@ async function studio(b:any){
   keyword=inferGenre((row.title||"")+" "+body,row.title||"")?.sub||(own.tags||[]).find(t=>t.length<=80&&!/[\p{Cc}\s]/u.test(t)&&t!=="."&&t!=="..")||"";
   sourceScope=body&&body.length<=28000?"取得できた公開本文のみ（有料・限定部分は変更しない）":"本文未同梱・公開URL参照";
  }
- const trends=await officialTrends();
+ const trendsPending=officialTrends();
  const l=keyword?await listing(keyword):null;
+ const trends=await trendsPending;
  let report:ReturnType<typeof evidenceSummary>=null;
  let origin="同テーマの掲載面を未取得";
  if(l?.surface.ok){
   const cfg=await db.from("insight_algorithm_lab_config").select("comparator_url").eq("owner_id","ss_yr").maybeSingle();
   const reference=canonical(cfg.data?.comparator_url);
   const peers=(urls:string[])=>urls.filter(u=>!u.startsWith(ROOT+"/ss_yr/")&&u!==reference);
-  const top=await parallel(peers(l.urls.slice(0,8)),4,u=>details(u,"top"));
-  const control=await parallel(peers(l.urls.slice(15,23)),4,u=>details(u,"control"));
+  const tasks=[...peers(l.urls.slice(0,8)).map((url,i)=>({url,group:"top" as const,metadataOnly:i>=3})),...peers(l.urls.slice(15,23)).map((url,i)=>({url,group:"control" as const,metadataOnly:i>=3}))];
+  const partial:Feature[]=[];
+  const collected=await studioWithin(parallel(tasks,6,async x=>{const v=await details(x.url,x.group,undefined,x.metadataOnly);partial.push(v);return v;}),14000,partial);
+  const top=collected.filter(x=>x.group==="top"),control=collected.filter(x=>x.group==="control");
   const observed=(x:Feature)=>x.metadataAt!==null||x.bodyChars!==null||x.tags!==null;
   report=evidenceSummary({keyword,at:l.surface.at,depth:l.surface.depth,top:top.filter(observed),control:control.filter(observed)});
   origin="今回取得したキーワード面";
  }
- const runs=await history();
+ const runs=await studioWithin(history(),2500,[]);
  const sameTopic=runs.find(r=>r.snapshot.surfaces.some(s=>s.ok&&s.keyword===keyword));
  if((!report||report.top.n<3)&&sameTopic){
   const s=sameTopic.snapshot, surface=s.surfaces.find(v=>v.ok&&v.keyword===keyword)!;
@@ -319,7 +328,7 @@ async function studio(b:any){
   if(cached&&cached.top.n>(report?.top.n??0)){report=cached;origin="保存済みの比較グラフ";}
  }
  let archive=null,archiveAvailable=true;
- try{if(keyword)archive=await archivedTopic(keyword);}catch{archiveAvailable=false;}
+ try{if(keyword){const v=await studioWithin(archivedTopic(keyword).then(value=>({value,ok:true})),2500,{value:null,ok:false});archive=v.value;archiveAvailable=v.ok;}}catch{archiveAvailable=false;}
  const related=relatedArticles(ownRows,keyword,source+" "+text(b.memo),mode==="published"?b.articleId:"");
  // Use the selected article only. A different article's graph never becomes this article's evidence.
  const graphRun=mode==="published"?runs.find(r=>r.snapshot.own.some(x=>x.id===b.articleId)):null;
@@ -330,7 +339,8 @@ async function studio(b:any){
  // Bounded extra traffic: six listings, at most three top peer metadata reads each. No body/image downloads.
  const peerConfig=await db.from("insight_algorithm_lab_config").select("comparator_url").eq("owner_id","ss_yr").maybeSingle();
  const referenceUrl=canonical(peerConfig.data?.comparator_url);
- const opportunities=await parallel(candidates,2,async k=>{
+ const partialOpportunities:{keyword:string;at:string;ok:boolean;depth:number;topSample:unknown[];pairedCount:number;limits:string}[]=[];
+ const opportunities=await studioWithin(parallel(candidates,3,async k=>{
   const list=await listing(k);
   const selected=list.urls.slice(0,8).map((url,i)=>({url,rank:i+1})).filter(x=>!x.url.startsWith(ROOT+"/ss_yr/")&&x.url!==referenceUrl).slice(0,3);
   const observations=await parallel(selected,3,async x=>{
@@ -347,9 +357,9 @@ async function studio(b:any){
    const pairedGrowth=previous&&a.likes!==null?{from:previous.at,hours:Math.round(previous.hours*10)/10,deltaLikes:a.likes-previous.likes}:null;
    return {position:x.rank,likes:a.likes,comments:a.comments,price:a.price,ageDays:age!==null&&age>=0?Math.round(age*10)/10:null,pairedGrowth};
   });
-  return {keyword:k,at:list.surface.at,ok:list.surface.ok,depth:list.surface.depth,topSample:observations,pairedCount:observations.filter(x=>x.pairedGrowth!==null).length,limits:"抽出順・最大3件の他者公開反応。同じ面の同一記事で24時間以上の保存観測がある場合のみ増減を表示。面全体の需要・PV・検索人数・公式人気順位ではない"};
- });
- const exposure={official:trends,candidates:opportunities,limits:"急上昇欄の取得時点とキャッシュ情報を確認。公式急上昇と隣接面の現況、将来の予測は別。本文に出ない有料語や無関係語は公開タグにしない。"};
+  const item={keyword:k,at:list.surface.at,ok:list.surface.ok,depth:list.surface.depth,topSample:observations,pairedCount:observations.filter(x=>x.pairedGrowth!==null).length,limits:"抽出順・最大3件の他者公開反応。同じ面の同一記事で24時間以上の保存観測がある場合のみ増減を表示。面全体の需要・PV・検索人数・公式人気順位ではない"};partialOpportunities.push(item);return item;
+ }),10000,partialOpportunities);
+ const exposure={official:trends,candidates:opportunities,limits:(opportunities.length<candidates.length?"関連面の取得が時間切れ。未取得の候補はChatGPTで再確認。":"")+"急上昇欄の取得時点とキャッシュ情報を確認。公式急上昇と隣接面の現況、将来の予測は別。本文に出ない有料語や無関係語は公開タグにしない。"};
 
  const primary=studioPrompt(mode,topic,report,source,own,related,text(b.memo).slice(0,2000));
  const boundary=mode==="draft"?{intent:b.draftAccess==="paid"?"paid":b.draftAccess==="free"?"free":"unknown",marked:publicDraft(source)!==source}:mode==="published"?{intent:own?.price===0?"free":typeof own?.price==="number"&&own.price>0?"paid":"unknown",marked:false}:{intent:b.intent==="paid"?"paid":"free",marked:false};
@@ -359,7 +369,7 @@ async function studio(b:any){
  const usesCampaign=latest?.campaign&&/タイミー|コンテスト|スキのお釣り/.test([keyword,text(b.memo),source].join(" "));
  if(usesCampaign)extra.push("【企画に関する保存グラフ・観測 "+latest.at+"】",JSON.stringify(campaignWritingContext(latest.own,latest.benchmark,latest.surfaces,latest.campaign)));
  try{
-  const d=await dashboardEvidence([],true);
+  const d=await studioWithin(dashboardEvidence([],true),2500,null);
   if(d){
    const selected=mode==="published"?d.rows.find(x=>x.id===b.articleId):null;
    const relatedIds=new Set(related.map(x=>canonical(x.url).split("/").pop()));
