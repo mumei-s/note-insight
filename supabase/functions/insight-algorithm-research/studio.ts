@@ -6,17 +6,50 @@ export const validGenre=(genre:string,sub:string)=>Object.prototype.hasOwnProper
 const normal=(s:string)=>s.normalize("NFKC").toLowerCase();
 const relatedWords:Record<string,string[]>={
  "福祉":["福祉","相談支援","生活支援","障害福祉","医療ソーシャルワーカー"],
- "医療":["医療","看護","病院","入院","通院"],"介護":["介護","ケアマネ","訪問介護"],
+ "医療":["医療","看護","病院","入院","通院"],
+ "入院生活":["入院生活","長期入院","入院","再手術","採血","病室"],
+ "健康":["健康","体調","療養","闘病"],"介護":["介護","ケアマネ","訪問介護"],
  "収益化":["note収益化","収益化","利益化","収益"],"個人事業主":["個人事業主","開業"]
 };
-export function inferGenre(value:string){
- const t=normal(value);
+// Preserve source bytes for editing; only the classification copy is cleaned.
+export const PAID_MARKER="【ここから有料】";
+export function publicDraft(value:string){
+ return value.split(/^\s*(?:【ここから有料】|【有料部分】|---\s*有料ライン\s*---)\s*$/m)[0];
+}
+function thematicText(value:string){
+ return publicDraft(value).replace(/\$\$[\s\S]*?\$\$/g," ").replace(/https?:\/\/[^\s)]+/g," ").split(/\r?\n/).filter(l=>!/(メインコンテンツへスキップ|これは公開前の下書きです|フォロワー4桁|メンバー紹介|参加者募集中|コラボ企画|有料マガジン|メンシプ|メンバーシップ|スキのお釣り|無名S noteのツール|INSIGHTもデモ)/i.test(l)).join("\n");
+}
+export function inferGenre(value:string,title=""){
+ const t=normal(thematicText(value)),h=normal(title||thematicText(value).split(/\n/).find(l=>l.trim().length>=8)||"");
  const hits=Object.entries(GENRES).flatMap(([genre,subs])=>subs.flatMap(sub=>{
-  const terms=[sub,...(relatedWords[sub]||[])].filter(w=>t.includes(normal(w)));
-  return terms.length?[{genre,sub,weight:Math.max(...terms.map(w=>w.length))}]:[];
+  const terms=[...new Set([sub,...(relatedWords[sub]||[])])].filter(w=>t.includes(normal(w))||h.includes(normal(w)));
+  if(!terms.length)return [];
+  const direct=h.includes(normal(sub))?20:0;
+  const weight=direct+terms.reduce((n,w)=>n+Math.min(3,t.split(normal(w)).length-1)*(w===sub?4:1)+(h.includes(normal(w))?3:0),0)+Math.max(...terms.map(w=>w.length))/10;
+  return [{genre,sub,weight}];
  })).sort((a,b)=>b.weight-a.weight);
  return hits[0]||null;
 }
+const adjacentTopics:Record<string,string[]>={
+ "入院生活":["入院日記","闘病記","看護師","医療","長期入院","闘病日記"],
+ "医療":["看護師","入院生活","健康","闘病記"],
+ "タイミー":["スキマバイト","働き方","仕事","副業"],
+ "AIイラスト":["AI画像生成","イラスト","プロンプト"],
+ "収益化":["有料note","note有料記事","副業"],
+ "有料note":["note有料記事","収益化","有料記事"]
+};
+export function discoveryTopics(primary:string,value:string,official:string[]=[]){
+ const pub=normal(publicDraft(value)),out:string[]=[];
+ const add=(s:string)=>{if(s&&s!==primary&&!out.includes(s))out.push(s);};
+ // Official trends qualify as candidates only when they actually appear in the public text.
+ for(const k of official)if(k.length>=2&&pub.includes(normal(k)))add(k);
+ for(const k of adjacentTopics[primary]||[])add(k);
+ if(primary!=="タイミー"&&/タイミー/.test(pub))add("タイミー");
+ for(const k of ["スキマバイト","看護師","医療","入院生活","AI活用","クリスマス","年末年始","大晦日","お正月"])if(pub.includes(normal(k)))add(k);
+ return out.slice(0,6);
+}
+export const discoveryInstruction="【露出先の発掘・タグ選定（執筆前に必須）】現在のnote公式急上昇・カテゴリトピック・開催中のお題/企画を日付付きで確認する。次に関連面の直近記事の公開日、反応、上位に入る低反応事例、無料有料区分を他者データで比べる。時系列がない場合は急上昇率・検索需要・流入を推定値で埋めない。季節需要、イベント日、企画締切、最近の新着から今後1〜2週間の上昇予備軍を仮説として別枠にする。記事シリーズでは次回以降に温存できる題材を区別する。候補ごとに現時点の根拠・競合・参入余地・本文との適合性を比較し、掲載面を優先順位付きで選ぶ。タグは原則28個以下（予備2枠、本人指定の上限を優先）、関連性がなければ減らす。単なる本文語、同義語の水増し、投稿数の多さだけで採用しない。企画紹介は副次的な入口とし主題やタイトルを乗っ取らせない。タグ一覧は重複なしで一括コピー可能な1行にする。公式急上昇・最新観測・保存観測・予測・未取得を混同しない。取得不能なら現在確認できていないと明記し、必要ならChatGPTのWeb検索で再確認する。";
+
 type RelatedRow={article_key:string;title:string;url:string};
 export function relatedArticles(rows:RelatedRow[],topic:string,source:string,exclude=""){
  if(!topic)return [];
@@ -41,10 +74,11 @@ export function evidenceSummary(e:StudioEvidence|null){
 export function studioPrompt(mode:StudioMode,keyword:string,report:ReturnType<typeof evidenceSummary>,source:string,own:Sample|null,history:{title:string;url?:string;tags?:string[]|null}[],memo=""){
  const task=mode==="new"?"新規記事を執筆する。本人の体験が提供されていない場合は、具体例を一般例として書く。":mode==="published"?"本人の公開記事を改稿する。元の立場・事実・リンク・有料境界を守る。本文未取得なら本人の原文の確認が必要な部分を示す。":"下書きを改稿する。本人の言い回し・経験・数字・リンクを残し、原稿にない本人の体験を足さない。";
  return ["無名S noteの記事編集者として"+task,"選択・推定テーマ："+keyword,
+ discoveryInstruction,
  "誰がどんな場面で何を知りたくなるかを一つに絞る。検索語・掲載面・反応から読み取れる需要と編集上の仮説を区別する。需要を実測できないときは仮説として扱う。",
  "読者が使う言葉をタイトルと導入に自然に置く。本文の形式は研究と選択ジャンルに応じて決める。全ジャンルに同じメモ・チェックリスト・体験談の型を押し付けない。実話と記入例は明確に区別する。制度や医療の具体的な説明には、確認できる最新の一次資料を使う。",
  "他者の同テーマ比較と横断研究を優先して、想定する入口と題材を選ぶ。本人記事は文体・既存内容・改善対象の参照とする。タグ、検索、個人向け推薦、企画、SNSを同じ指標として扱わない。読後に次の疑問が生まれる箇所があれば、候補の中から本人の記事を一つ選び、文脈に合う一文とリンクを置く。該当記事がない場合は省く。第三者の氏名・タイトル・URL・独自表現を記事に転用しない。",
- "タイトル、#・##の見出しを使った完成本文、関連タグの順に、そのままコピーできる形で仕上げる。タグは内容に合うものだけで最大30個。無名Sの自然な口調を守り、同じ言い回しを3回繰り返さない。",
+ "タイトル、#・##の見出しを使った完成本文、関連タグの順に、そのままコピーできる形で仕上げる。タグは原則28個以下、最大30個。無名Sの自然な口調を守り、同じ言い回しを3回繰り返さない。",
  "投稿用原稿のあとに短い編集メモを添える。今回の読者、入口、題材を選んだ他者研究の根拠、関連記事を選んだ理由、採用した資料IDまたは比較件数と対応する変更を記す。判断に使えた根拠がなければ編集仮説と明記する。公開後は一度に一条件を変え、同じ掲載面・経過日数で3日・7日・14日の変化を確認する。クリック数、PV、表示数が不明なら代用した指標と限界を書く。noteに投稿しない。",
  "【他記事の匿名集計】"+(report?JSON.stringify(report):"同テーマで比較できる標本は未取得。人気・流入・伸びを断定しない。"),
  "【選択した本人記事の構造・反応】"+JSON.stringify(own),"【本人の関連記事候補】"+JSON.stringify(history),

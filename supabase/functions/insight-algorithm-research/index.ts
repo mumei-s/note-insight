@@ -1,7 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.112.4";
 import { load } from "npm:cheerio@1.0.0/slim";
 import { count, publicReport, type Feature, type Snapshot, type Surface } from "./diagnosis.ts";
-import { validGenre, inferGenre, evidenceSummary, studioPrompt, relatedArticles, type Sample, type StudioMode, type StudioEvidence } from "./studio.ts";
+import { validGenre, inferGenre, publicDraft, discoveryTopics, evidenceSummary, studioPrompt, relatedArticles, type Sample, type StudioMode, type StudioEvidence } from "./studio.ts";
 import { CAMPAIGN_KEYWORDS, CAMPAIGN_ARTICLES, campaignWritingContext, overlapCount, type CampaignDaily, type CampaignSnapshot } from "./campaign.ts";
 const db=createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,{auth:{persistSession:false}});
 const headers={"Access-Control-Allow-Origin":"https://mumei-s.github.io","Access-Control-Allow-Headers":"content-type,x-insight-token","Access-Control-Allow-Methods":"POST,OPTIONS","Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","Vary":"Origin"};
@@ -54,7 +54,7 @@ async function publicBody(url:string){
  }
  return {tags:tags.length?tags:null,bodyChars:clean?[...clean].length:null,headings:clean?headings:null,introChars:first?[...first].length:null,linkedNotes,markdown:body.text().trim()};
 }
-async function details(url:string,group:Feature["group"],saved?:any):Promise<Feature>{
+async function details(url:string,group:Feature["group"],saved?:any,metadataOnly=false):Promise<Feature>{
  const key=url.split("/").pop()!,id=group==="own"?key:(await sha(url)).slice(0,24);
  const result:Feature={id,group,...(group==="own"?{url,title:text(saved?.title)}:{}),published:date(saved?.publish_at),likes:null,comments:null,ratings:null,price:null,tags:null,titleChars:null,bodyChars:null,headings:null,introChars:null,metadataAt:null,positions:{},...(group==="own"?{archiveAt:date(saved?.last_seen_at),archiveLikes:count(saved?.like_count),archiveComments:count(saved?.comment_count)}:{})};
  try{
@@ -72,7 +72,7 @@ async function details(url:string,group:Feature["group"],saved?:any):Promise<Fea
   result.tags=tagsOf(d);
   result.metadataAt=new Date().toISOString();
  }catch{/* Keep missing fields null rather than inventing values. */}
- try{const p=await publicBody(url);result.tags=result.tags??p.tags;result.bodyChars=p.bodyChars;result.headings=p.headings;result.introChars=p.introChars;result.linkedNotes=p.linkedNotes;}catch{}
+ if(!metadataOnly)try{const p=await publicBody(url);result.tags=result.tags??p.tags;result.bodyChars=p.bodyChars;result.headings=p.headings;result.introChars=p.introChars;result.linkedNotes=p.linkedNotes;}catch{}
  return result;
 }
 async function listing(keyword:string,hashtag=false):Promise<{surface:Surface;urls:string[]}>{
@@ -259,6 +259,22 @@ async function archivedTopic(keyword:string){
  return evidenceSummary(evidence);
 }
 
+async function officialTrends(){
+ const at=new Date().toISOString();
+ try{
+  const res=await fetchPublic(ROOT+"/trend","text/html");if(!res.ok)throw Error("HTTP");
+  const ageHeader=res.headers.get("age"),age=ageHeader===null?null:Number(ageHeader);
+  const $=load(await res.text()),terms:string[]=[];
+  for(const a of $("a[href]").toArray()){
+   const href=$(a).attr("href")||"",label=$(a).text().trim();
+   if(!/^\d{1,2}\s*\S/.test(label))continue;
+   const u=new URL(href,ROOT);if(u.origin!==ROOT||!u.pathname.startsWith("/tag/"))continue;
+   const k=decodeURIComponent(u.pathname.slice(5));if(k&&k.length<=80&&!terms.includes(k))terms.push(k);
+   if(terms.length>=20)break;
+  }
+  return {at,status:terms.length?(age!==null&&age>3600?"cache_old":"observed"):"unparsed",cacheAgeSeconds:age,terms,source:ROOT+"/trend"};
+ }catch{return {at,status:"unavailable",cacheAgeSeconds:null,terms:[] as string[],source:ROOT+"/trend"};}
+}
 async function studio(b:any){
  const mode:StudioMode|null=["new","published","draft"].includes(b.mode)?b.mode:null;
  if(!mode)return out({ok:false,error:"INVALID_MODE"},400);
@@ -269,7 +285,7 @@ async function studio(b:any){
   keyword=sub;
  }else if(mode==="draft"){
   source=text(b.draft);if(!source||source.length>30000)return out({ok:false,error:"INVALID_DRAFT"},400);
-  keyword=inferGenre(source)?.sub||"";sourceScope="本人の下書き";
+  keyword=inferGenre(source,text(b.draftTitle))?.sub||"";sourceScope="本人の下書き";
  }else{
   const row=ownRows.find(x=>x.article_key===b.articleId);
   if(!row)return out({ok:false,error:"ARTICLE_NOT_FOUND"},404);
@@ -277,9 +293,10 @@ async function studio(b:any){
   own=await details(url,"own",row);
   let body="";try{body=(await publicBody(url)).markdown;}catch{}
   source=(row.title||"")+"\n本人の公開記事URL："+url+"\n\n"+(body&&body.length<=28000?body:"公開本文は未取得または長文のため未同梱。ChatGPTで本人記事の公開範囲を確認してから改稿し、取得できない部分は創作しない。");
-  keyword=inferGenre((row.title||"")+" "+(own.tags||[]).join(" ")+" "+body)?.sub||(own.tags||[]).find(t=>t.length<=80&&!/[\p{Cc}\s]/u.test(t)&&t!=="."&&t!=="..")||"";
+  keyword=inferGenre((row.title||"")+" "+body,row.title||"")?.sub||(own.tags||[]).find(t=>t.length<=80&&!/[\p{Cc}\s]/u.test(t)&&t!=="."&&t!=="..")||"";
   sourceScope=body&&body.length<=28000?"取得できた公開本文のみ（有料・限定部分は変更しない）":"本文未同梱・公開URL参照";
  }
+ const trends=await officialTrends();
  const l=keyword?await listing(keyword):null;
  let report:ReturnType<typeof evidenceSummary>=null;
  let origin="同テーマの掲載面を未取得";
@@ -308,8 +325,24 @@ async function studio(b:any){
  const graphRun=mode==="published"?runs.find(r=>r.snapshot.own.some(x=>x.id===b.articleId)):null;
  const graph=graphRun?publicReport(graphRun.snapshot,b.articleId):null;
  const topic=keyword||"テーマ未特定";
+ const publicSource=mode==="new"?topic:publicDraft(source);
+ const candidates=discoveryTopics(topic,publicSource,trends.status==="observed"?trends.terms:[]);
+ // Bounded extra traffic: six listings, at most three top peer metadata reads each. No body/image downloads.
+ const opportunities=await parallel(candidates,2,async k=>{
+  const list=await listing(k);
+  const selected=list.urls.slice(0,8).map((url,i)=>({url,rank:i+1})).filter(x=>!x.url.startsWith(ROOT+"/ss_yr/")).slice(0,3);
+  const observations=await parallel(selected,3,async x=>{
+   const a=await details(x.url,"top",undefined,true);
+   const age=a.published?(Date.parse(list.surface.at)-Date.parse(a.published))/86400000:null;
+   return {position:x.rank,likes:a.likes,comments:a.comments,price:a.price,ageDays:age!==null&&age>=0?Math.round(age*10)/10:null};
+  });
+  return {keyword:k,at:list.surface.at,ok:list.surface.ok,depth:list.surface.depth,topSample:observations,limits:"抽出順・最大3件の他者公開反応、日次増加率・PV・検索人数・公式人気順位は未取得"};
+ });
+ const exposure={official:trends,candidates:opportunities,limits:"急上昇欄の取得時点とキャッシュ情報を確認。公式急上昇と隣接面の現況、将来の予測は別。本文に出ない有料語や無関係語は公開タグにしない。"};
+
  const primary=studioPrompt(mode,topic,report,source,own,related,text(b.memo).slice(0,2000));
- const extra=[origin,"【同テーマの収集台帳】",archive?JSON.stringify(archive)+"（同じキーワード面の保存観測。圧縮ファイルまたは従来の台帳。取得日時の違いに注意し、今回取得分と合算しない）":archiveAvailable?"該当する保存観測なし":"保存観測の読み込み未完了"];
+ const boundary=mode==="draft"?{intent:b.draftAccess==="paid"?"paid":b.draftAccess==="free"?"free":"unknown",marked:publicDraft(source)!==source}:mode==="published"?{intent:own?.price===0?"free":typeof own?.price==="number"&&own.price>0?"paid":"unknown",marked:false}:{intent:b.intent==="paid"?"paid":"free",marked:false};
+ const extra=["【露出候補の最新観測】",JSON.stringify(exposure),"【無料・有料区分】",JSON.stringify(boundary),"有料下書きで境界未指定の場合は無料稿へ機密・結末を移さない。境界を推測で確定せず確認対象にする。",origin,"【同テーマの収集台帳】",archive?JSON.stringify(archive)+"（同じキーワード面の保存観測。圧縮ファイルまたは従来の台帳。取得日時の違いに注意し、今回取得分と合算しない）":archiveAvailable?"該当する保存観測なし":"保存観測の読み込み未完了"];
  if(graph)extra.push("【選択した本人記事の保存診断】",JSON.stringify(graph));
  const latest=runs[0]?.snapshot;
  const usesCampaign=latest?.campaign&&/タイミー|コンテスト|スキのお釣り/.test([keyword,text(b.memo),source].join(" "));
@@ -325,7 +358,7 @@ async function studio(b:any){
   }else extra.push("本人公式ダッシュボード：利用可能な確定観測なし");
  }catch{extra.push("本人公式ダッシュボード：取得未完了");}
  const prompt=[primary,...extra].join("\n\n");
- return out({ok:true,status:"prepared",keyword:topic,report,archive,archiveAvailable,origin,related,prompt,campaignAt:usesCampaign?latest.at:null,graphAt:graphRun?.at??null,sourceScope,aiAvailable:false});
+ return out({ok:true,status:"prepared",keyword:topic,report,archive,archiveAvailable,origin,related,prompt,campaignAt:usesCampaign?latest.at:null,graphAt:graphRun?.at??null,sourceScope,exposure,aiAvailable:false});
 }
 
 Deno.serve(async req=>{
