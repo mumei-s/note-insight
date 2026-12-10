@@ -157,8 +157,11 @@ export function rankModelEvidence(batches,topic,selectedId=null,coefficients=RAN
  const f=[...freePairs.values()],p=[...paidPairs.values()],m=[...matched.values()],mix=[...mixedPairs.values()];
  return {version:1,coefficients,at:[...latest.values()].sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)).at(-1)?.at||null,freeArticles:free.size,paidArticles:paid.size,paidRatingsMissing:unknown.size,free:tally(f),freeMatched:tally(m),paid:tally(p),mixed:tally(mix),byTopic:[...new Set([...latest.values()].map(b=>b.topic))].map(topic=>({topic,free:tally(f.filter(v=>v.topic===topic)),paid:tally(p.filter(v=>v.topic===topic)),mixed:tally(mix.filter(v=>v.topic===topic))})),sameTopicFree:tally(f.filter(v=>v.topic===topic)),sameTopicPaid:tally(p.filter(v=>v.topic===topic)),selected};
 }
-export async function readLocalRankEvidence(topic,articleId,coefficients=RANK_MODEL){
- const raw=localStorage.getItem(DATA_KEY);if(!raw)return null;
+export async function readLocalRankEvidence(topic,articleId,coefficients=RANK_MODEL,signal){
+ const raw=localStorage.getItem(DATA_KEY);if(!raw||signal?.aborted||typeof Worker==="undefined")return null;
+ return await new Promise(resolve=>{let worker,timer;const finish=value=>{clearTimeout(timer);signal?.removeEventListener("abort",abort);worker?.terminate();resolve(value);};const abort=()=>finish(null);try{worker=new Worker(new URL(import.meta.url),{type:"module"});worker.onmessage=e=>finish(e.data?.result??null);worker.onerror=()=>finish(null);signal?.addEventListener("abort",abort,{once:true});timer=setTimeout(abort,8000);worker.postMessage({raw,topic,articleId,coefficients});}catch{finish(null);}});
+}
+async function computeLocalRankEvidence(raw,topic,articleId,coefficients=RANK_MODEL){
  let decoded=raw;
  if(raw.startsWith("gz:")){
   const bytes=Uint8Array.from(atob(raw.slice(3)),x=>x.charCodeAt(0)),reader=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")).getReader(),decoder=new TextDecoder();
@@ -172,6 +175,7 @@ export async function readLocalRankEvidence(topic,articleId,coefficients=RANK_MO
  const evidence=rankModelEvidence(pack.batches,topic,selectedId,coefficients);
  return {...evidence,freeStudy:freeFirstStudy(pack.batches,topic)};
 }
+if(typeof WorkerGlobalScope!=="undefined"&&self instanceof WorkerGlobalScope){self.onmessage=async e=>{try{const {raw,topic,articleId,coefficients}=e.data;self.postMessage({result:await computeLocalRankEvidence(raw,topic,articleId,coefficients)});}catch{self.postMessage({result:null});}};}
 
 
 // Fit only on training observations, validate on different authors and later time/other topic.

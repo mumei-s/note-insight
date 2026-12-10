@@ -36,14 +36,16 @@ export function AlgorithmArticleStudio({library,initialArticle,prepare}:Props){
   const [article,setArticle]=useState(initialArticle),[search,setSearch]=useState(""),[draft,setDraft]=useState(""),[memo,setMemo]=useState("");
   const [result,setResult]=useState<Prepared|null>(null),[selected,setSelected]=useState<string[]>([]),[busy,setBusy]=useState(false),[status,setStatus]=useState("");
   const request=useRef<AbortController|null>(null),outputRef=useRef<HTMLTextAreaElement>(null);
-  useEffect(()=>()=>{request.current?.abort();},[]);
+  useEffect(()=>()=>{const c=request.current;request.current=null;c?.abort();},[]);
   const output=useMemo(()=>result?attachKnowledge(result.prompt,selected.flatMap(id=>entries.filter(e=>e.id===id)),{mode,topic:result.keyword,report:result.report,archive:result.archive,rankEvidence:result.rankEvidence,intent}):null,[result,entries,selected,mode,intent]);
   const articleTitle=library.articles.find(a=>a.id===article)?.title||"";
   const ready=mode==="new"?!!sub:mode==="draft"?!!draft.trim()&&(draftAccess!=="paid"||/^\s*【ここから有料】\s*$/m.test(draft)):!!articleTitle;
   function reset(){setResult(null);setSelected([]);setStatus("");}
+  function stop(message="調査を中断しました。原稿は保持しています。再試行できます。"){const c=request.current;request.current=null;c?.abort();setBusy(false);setStatus(message);}
   async function make(){
     if(!ready||request.current)return;
     const controller=new AbortController();request.current=controller;setBusy(true);reset();
+    const timeout=window.setTimeout(()=>{if(request.current===controller)stop("調査が時間切れになりました。原稿は保持しています。再試行できます。");},75000);
     try{
       const response=await prepare({action:"studio",mode,genre,sub,intent,articleId:article,draft:mode==="draft"?draft:"",draftAccess,draftTitle,memo},controller.signal);
       if(controller.signal.aborted)return;
@@ -52,8 +54,8 @@ export function AlgorithmArticleStudio({library,initialArticle,prepare}:Props){
       const latest=readEntries(sourceSeed);setEntries(latest);
       const picked=chooseKnowledge(latest,response.keyword,material);
       setSelected(picked.map(e=>e.id));setResult(response);
-    }catch(e){if(!controller.signal.aborted)setStatus(String((e as Error).message));}
-    finally{if(!controller.signal.aborted){request.current=null;setBusy(false);}}
+    }catch(e){if(request.current===controller&&!controller.signal.aborted)setStatus(String((e as Error).message));}
+    finally{window.clearTimeout(timeout);if(request.current===controller){request.current=null;setBusy(false);}}
   }
   async function copy(){
     if(!output)return;
@@ -74,7 +76,7 @@ export function AlgorithmArticleStudio({library,initialArticle,prepare}:Props){
     {mode==="draft"&&<><label>タイトル（任意・固定する場合）<input disabled={busy} value={draftTitle} onChange={e=>{setDraftTitle(e.target.value);reset();}}/></label><label>公開区分<select value={draftAccess} disabled={busy} onChange={e=>{setDraftAccess(e.target.value as typeof draftAccess);reset();}}><option value="unknown">原稿の区分を維持（未指定）</option><option value="free">無料記事</option><option value="paid">有料記事</option></select></label>{draftAccess==="paid"&&<small>有料ラインに【ここから有料】を1行挿入してください。見出し・紹介コードは維持します。</small>}<label>下書き<textarea rows={9} maxLength={30000} disabled={busy} value={draft} onChange={e=>{setDraft(e.target.value);reset();}} placeholder="タイトルと本文をそのまま貼り付け"/></label></>}
     <details className="alab-drawer"><summary>本人メモを添える（任意）</summary><label>残したい言葉や事実<textarea rows={3} maxLength={2000} disabled={busy} value={memo} onChange={e=>{setMemo(e.target.value);reset();}}/></label></details>
     <button className="alab-primary" disabled={busy||!ready} onClick={()=>void make()}>{busy?"同じテーマの記事を照合中…":"記事用プロンプトを作る"}</button>
-    {busy&&<p role="status">他者の研究結果・公式急上昇・関連掲載面を照合しています。</p>}
+    {busy&&<><p role="status">他者の研究結果・公式急上昇・関連掲載面を照合しています。原稿は保持されています。</p><button onClick={()=>stop()}>中断して原稿に戻る</button></>}
     {output&&result&&<div className="alab-section alab-result">
       <h4>研究に基づく記事制作指示ができました</h4>
       <small>暫定モデル適用：スキ＋コメント、評価倍率、公開後の時間減衰。{result.rankEvidence?"端末観測で比較済み":"端末比較は未取得"}（公式順位式ではありません）</small><p>テーマ「{result.keyword}」／ 他者横断研究 {output.used.some(e=>e.id==="local-cross-v1")?"適用済み":"同テーマ比較を参照"} ／ 研究資料{output.used.length}項目 ／ {result.report?"同テーマの上位側 "+result.report.top.n+"件・比較側 "+result.report.control.n+"件":"同テーマの比較は未取得"}</p>
