@@ -7,7 +7,7 @@ test("hospital article remains the main theme despite a Timee campaign and priva
  assert.equal(inferGenre(draft,title).sub,"入院生活");
  assert.doesNotMatch(publicDraft(draft),/クリスマス|薬の話/);
  const topics=discoveryTopics("入院生活",draft,["クリスマス","看護師","無関係"]);
- assert.ok(topics.includes("看護師"));assert.ok(!topics.includes("クリスマス"));assert.ok(!topics.includes("無関係"));
+ assert.ok(topics.includes("看護師"));assert.ok(topics.includes("タイミー"));assert.ok(topics.includes("スキマバイト"));assert.ok(!topics.includes("クリスマス"));assert.ok(!topics.includes("無関係"));
 });
 test("prompt calls for exposure research, forecast distinction and reserve tags",()=>{
  const p=studioPrompt("draft","入院生活",null,"本文",null,[]);

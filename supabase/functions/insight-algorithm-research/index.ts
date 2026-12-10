@@ -325,24 +325,35 @@ async function studio(b:any){
  const graphRun=mode==="published"?runs.find(r=>r.snapshot.own.some(x=>x.id===b.articleId)):null;
  const graph=graphRun?publicReport(graphRun.snapshot,b.articleId):null;
  const topic=keyword||"テーマ未特定";
- const publicSource=mode==="new"?topic:publicDraft(source);
+ const publicSource=mode==="new"?topic:mode==="draft"&&b.draftAccess!=="free"&&publicDraft(source)===source?text(b.draftTitle):publicDraft(source);
  const candidates=discoveryTopics(topic,publicSource,trends.status==="observed"?trends.terms:[]);
  // Bounded extra traffic: six listings, at most three top peer metadata reads each. No body/image downloads.
+ const peerConfig=await db.from("insight_algorithm_lab_config").select("comparator_url").eq("owner_id","ss_yr").maybeSingle();
+ const referenceUrl=canonical(peerConfig.data?.comparator_url);
  const opportunities=await parallel(candidates,2,async k=>{
   const list=await listing(k);
-  const selected=list.urls.slice(0,8).map((url,i)=>({url,rank:i+1})).filter(x=>!x.url.startsWith(ROOT+"/ss_yr/")).slice(0,3);
+  const selected=list.urls.slice(0,8).map((url,i)=>({url,rank:i+1})).filter(x=>!x.url.startsWith(ROOT+"/ss_yr/")&&x.url!==referenceUrl).slice(0,3);
   const observations=await parallel(selected,3,async x=>{
    const a=await details(x.url,"top",undefined,true);
    const age=a.published?(Date.parse(list.surface.at)-Date.parse(a.published))/86400000:null;
-   return {position:x.rank,likes:a.likes,comments:a.comments,price:a.price,ageDays:age!==null&&age>=0?Math.round(age*10)/10:null};
+   const previous=runs.flatMap(r=>{
+    const surface=r.snapshot.surfaces.find(z=>z.ok&&z.keyword===k);
+    const old=r.snapshot.benchmark.find(z=>z.id===a.id&&z.group!=="reference"&&typeof z.positions[k]==="number"&&z.metadataAt!==null&&z.likes!==null);
+    if(!surface||!old||!a.metadataAt||!old.metadataAt||a.likes===null)return [];
+    const hours=(Date.parse(a.metadataAt)-Date.parse(old.metadataAt))/3600000;
+    if(hours<24||!Number.isFinite(hours))return [];
+    return [{at:old.metadataAt,hours,likes:old.likes as number}];
+   }).sort((x,y)=>x.hours-y.hours)[0];
+   const pairedGrowth=previous&&a.likes!==null?{from:previous.at,hours:Math.round(previous.hours*10)/10,deltaLikes:a.likes-previous.likes}:null;
+   return {position:x.rank,likes:a.likes,comments:a.comments,price:a.price,ageDays:age!==null&&age>=0?Math.round(age*10)/10:null,pairedGrowth};
   });
-  return {keyword:k,at:list.surface.at,ok:list.surface.ok,depth:list.surface.depth,topSample:observations,limits:"抽出順・最大3件の他者公開反応、日次増加率・PV・検索人数・公式人気順位は未取得"};
+  return {keyword:k,at:list.surface.at,ok:list.surface.ok,depth:list.surface.depth,topSample:observations,pairedCount:observations.filter(x=>x.pairedGrowth!==null).length,limits:"抽出順・最大3件の他者公開反応。同じ面の同一記事で24時間以上の保存観測がある場合のみ増減を表示。面全体の需要・PV・検索人数・公式人気順位ではない"};
  });
  const exposure={official:trends,candidates:opportunities,limits:"急上昇欄の取得時点とキャッシュ情報を確認。公式急上昇と隣接面の現況、将来の予測は別。本文に出ない有料語や無関係語は公開タグにしない。"};
 
  const primary=studioPrompt(mode,topic,report,source,own,related,text(b.memo).slice(0,2000));
  const boundary=mode==="draft"?{intent:b.draftAccess==="paid"?"paid":b.draftAccess==="free"?"free":"unknown",marked:publicDraft(source)!==source}:mode==="published"?{intent:own?.price===0?"free":typeof own?.price==="number"&&own.price>0?"paid":"unknown",marked:false}:{intent:b.intent==="paid"?"paid":"free",marked:false};
- const extra=["【露出候補の最新観測】",JSON.stringify(exposure),"【無料・有料区分】",JSON.stringify(boundary),"有料下書きで境界未指定の場合は無料稿へ機密・結末を移さない。境界を推測で確定せず確認対象にする。",origin,"【同テーマの収集台帳】",archive?JSON.stringify(archive)+"（同じキーワード面の保存観測。圧縮ファイルまたは従来の台帳。取得日時の違いに注意し、今回取得分と合算しない）":archiveAvailable?"該当する保存観測なし":"保存観測の読み込み未完了"];
+ const extra=[...(mode==="draft"&&text(b.draftTitle)?["【固定タイトル】",text(b.draftTitle),"本人指定タイトルは変更しない。"]:[]),"【露出候補の最新観測】",JSON.stringify(exposure),"【無料・有料区分】",JSON.stringify(boundary),"有料下書きで境界未指定の場合は無料稿へ機密・結末を移さない。境界を推測で確定せず確認対象にする。",origin,"【同テーマの収集台帳】",archive?JSON.stringify(archive)+"（同じキーワード面の保存観測。圧縮ファイルまたは従来の台帳。取得日時の違いに注意し、今回取得分と合算しない）":archiveAvailable?"該当する保存観測なし":"保存観測の読み込み未完了"];
  if(graph)extra.push("【選択した本人記事の保存診断】",JSON.stringify(graph));
  const latest=runs[0]?.snapshot;
  const usesCampaign=latest?.campaign&&/タイミー|コンテスト|スキのお釣り/.test([keyword,text(b.memo),source].join(" "));

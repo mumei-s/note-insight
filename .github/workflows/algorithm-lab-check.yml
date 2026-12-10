@@ -1,7 +1,7 @@
 name: Algorithm Lab preflight
 on:
   push:
-    branches: [feature/ssyr-algorithm-lab-v1, feature/ssyr-algorithm-auto-v2, feature/ssyr-algorithm-diagnosis-v3, feature/ssyr-algorithm-studio-v4, feature/ssyr-algorithm-card-research-v5, feature/ssyr-algorithm-knowledge-v6, feature/ssyr-article-studio-v7, feature/ssyr-algorithm-research-archive-v8, feature/ssyr-algorithm-dashboard-v9, feature/ssyr-research-first-v10, feature/ssyr-fresh-observation-v11, feature/ssyr-priority-genres-v12, feature/ssyr-editorial-contract-v13, feature/ssyr-rank-model-v14, feature/ssyr-rank-research-v15, feature/ssyr-free-first-research-v16]
+    branches: [feature/ssyr-algorithm-lab-v1, feature/ssyr-algorithm-auto-v2, feature/ssyr-algorithm-diagnosis-v3, feature/ssyr-algorithm-studio-v4, feature/ssyr-algorithm-card-research-v5, feature/ssyr-algorithm-knowledge-v6, feature/ssyr-article-studio-v7, feature/ssyr-algorithm-research-archive-v8, feature/ssyr-algorithm-dashboard-v9, feature/ssyr-research-first-v10, feature/ssyr-fresh-observation-v11, feature/ssyr-priority-genres-v12, feature/ssyr-editorial-contract-v13, feature/ssyr-rank-model-v14, feature/ssyr-rank-research-v15, feature/ssyr-free-first-research-v16, fix/article-studio-discovery-20261210]
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,7 +16,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --prefer-offline --no-audit --no-fund
-      - run: node --experimental-strip-types --test tests/algorithm-lab.test.mjs tests/algorithm-lab-diagnosis.test.mjs tests/algorithm-lab-studio.test.mjs
+      - run: node --experimental-strip-types --test tests/algorithm-lab.test.mjs tests/algorithm-lab-diagnosis.test.mjs tests/algorithm-lab-studio.test.mjs tests/algorithm-studio-discovery.test.mjs
       - name: Check article studio controls and copy flow
         run: node --test tests/algorithm-article-studio-ui.test.mjs
       - run: npm run build

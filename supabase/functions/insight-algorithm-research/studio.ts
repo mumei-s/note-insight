@@ -24,7 +24,7 @@ export function inferGenre(value:string,title=""){
  const hits=Object.entries(GENRES).flatMap(([genre,subs])=>subs.flatMap(sub=>{
   const terms=[...new Set([sub,...(relatedWords[sub]||[])])].filter(w=>t.includes(normal(w))||h.includes(normal(w)));
   if(!terms.length)return [];
-  const direct=h.includes(normal(sub))?20:0;
+  const index=h.indexOf(normal(sub)),direct=index>=0?20+8/(1+index):0;
   const weight=direct+terms.reduce((n,w)=>n+Math.min(3,t.split(normal(w)).length-1)*(w===sub?4:1)+(h.includes(normal(w))?3:0),0)+Math.max(...terms.map(w=>w.length))/10;
   return [{genre,sub,weight}];
  })).sort((a,b)=>b.weight-a.weight);
@@ -43,9 +43,10 @@ export function discoveryTopics(primary:string,value:string,official:string[]=[]
  const add=(s:string)=>{if(s&&s!==primary&&!out.includes(s))out.push(s);};
  // Official trends qualify as candidates only when they actually appear in the public text.
  for(const k of official)if(k.length>=2&&pub.includes(normal(k)))add(k);
- for(const k of adjacentTopics[primary]||[])add(k);
+ for(const k of (adjacentTopics[primary]||[]).slice(0,3))add(k);
  if(primary!=="タイミー"&&/タイミー/.test(pub))add("タイミー");
  for(const k of ["スキマバイト","看護師","医療","入院生活","AI活用","クリスマス","年末年始","大晦日","お正月"])if(pub.includes(normal(k)))add(k);
+ for(const k of adjacentTopics[primary]||[])add(k);
  return out.slice(0,6);
 }
 export const discoveryInstruction="【露出先の発掘・タグ選定（執筆前に必須）】現在のnote公式急上昇・カテゴリトピック・開催中のお題/企画を日付付きで確認する。次に関連面の直近記事の公開日、反応、上位に入る低反応事例、無料有料区分を他者データで比べる。時系列がない場合は急上昇率・検索需要・流入を推定値で埋めない。季節需要、イベント日、企画締切、最近の新着から今後1〜2週間の上昇予備軍を仮説として別枠にする。記事シリーズでは次回以降に温存できる題材を区別する。候補ごとに現時点の根拠・競合・参入余地・本文との適合性を比較し、掲載面を優先順位付きで選ぶ。タグは原則28個以下（予備2枠、本人指定の上限を優先）、関連性がなければ減らす。単なる本文語、同義語の水増し、投稿数の多さだけで採用しない。企画紹介は副次的な入口とし主題やタイトルを乗っ取らせない。タグ一覧は重複なしで一括コピー可能な1行にする。公式急上昇・最新観測・保存観測・予測・未取得を混同しない。取得不能なら現在確認できていないと明記し、必要ならChatGPTのWeb検索で再確認する。";
