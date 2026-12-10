@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.09.4",
+  "appVersion": "2026.12.10.1",
   "notificationVersion": "3.6.81",
   "dashboardVersion": "1.7.9",
-  "releasedAt": "2026-12-09",
+  "releasedAt": "2026-12-10",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "本人通知の末尾監視対象を再発火させ、フィルター時の続き読み込みと低速回線の応答待ちを改善。",
+  "note": "記事メーカーの主題判定、最新露出候補、有料境界、タグ選定を改善。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }
