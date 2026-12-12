@@ -270,3 +270,13 @@ test('旧アカウントの補完応答待ちに別アカウントが追加し�
  completeFirst(Response.json({data:{nickname:fictionalName,urlname:'actor'}}));await until(()=>f.hidden('other-collapsed'));
  assert.deepEqual(calls,['actor','actor_b']);assert.equal(f.w.__mumeiNotificationReaderV4.findPanel(),next);assert.equal(f.values.get(PROFILES+'tester').find(profile=>profile.id==='actor').name,fictionalName);assert.equal(f.values.get(PROFILES+'tester').some(profile=>profile.id==='actor_b'),false);assert.equal(f.values.get(PROFILES+'other').find(profile=>profile.id==='actor_b').name,secondName);assert.equal(f.values.get(PROFILES+'other').some(profile=>profile.id==='actor'),false);assert.deepEqual(f.values.get(GROUPS+'tester'),firstGroups);assert.deepEqual(f.values.get(GROUPS+'other'),otherGroups);onlyProfileLookups(f,2);
 });
+
+for(const mode of ['modern','legacy'])test(`toolbar OFF → ON reclassifies existing and newly appended rows (${mode})`,async t=>{
+ const f=fixture(t,{mode,initial:row('target')+row('keep',{muted:false})});await f.ready();
+ const api=f.w.__mumeiNotificationFilterV4,k='mumei_insight_magazine_filter_enabled_v3:tester',before=f.measure.requests;
+ for(const enabled of [false,true,false,true]){
+  f.set(k,enabled);assert.equal(await api.applySetting(enabled),true);
+  assert.equal(api.getState().enabled,enabled);assert.equal(f.hidden('target'),enabled);assert.equal(f.hidden('keep'),false);
+ }
+ f.append(2);await until(()=>f.hidden('new-0')&&f.hidden('new-1'));assert.equal(f.measure.requests,before);
+});
