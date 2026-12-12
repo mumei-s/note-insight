@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.89
+// @version      2.9.90
 // @description  極薄・中型サムネイル単独版。#・記事のスキ・マガジンを複合指定。名前・プロフィール・無料本文の抜粋、手直し対応・画面点灯維持・連続貼付・通知カードに対応。
 // @match        https://editor.note.com/*
 // @noframes
@@ -100,7 +100,9 @@ function expandedThumbnailLayout(layout){
 function originalTextBlocks(view){
  const blocks=[];
  view.state.doc.forEach((node,pos)=>{
-  if(node.type?.name==='heading'||node.type?.name==='paragraph'&&/^\$\$|^プロフィール｜|^◇/.test(node.textContent)){
+  let divider=['horizontal_rule','horizontalRule','horizontal-rule','divider','separator','hr'].includes(node.type?.name)||node.type?.name==='paragraph'&&node.textContent==='────────────';
+   if(!divider)try{const dom=node.type?.spec?.toDOM?.(node);divider=Array.isArray(dom)&&dom[0]==='hr'}catch{}
+   if(divider||node.type?.name==='heading'||node.type?.name==='paragraph'&&/^\$\$|^プロフィール｜|^◇/.test(node.textContent)){
    blocks.push({pos,json:node.toJSON()});
   }
  });
@@ -894,7 +896,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.89';
+const VERSION='2.9.90';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -3505,7 +3507,7 @@ async function importPreparedArchive(file,anchor){
    leaveContestMode();
    writeRun({version:VERSION,articleKey,createdAt:Date.now(),preparedArchive:batch.id,rows:batch.rows,count:batch.rows.length,
     items:[],cardKeys:[],coreImageRun:true,appendTagBatch:true,textInsertion:true,stage:'images_building',imageAnchorPos:anchor.pos,
-    contentBaselineNodes:originalTextBlocks(view),cardBaselineKeys:embedNodes(view).map(cardKey).filter(Boolean),
+    dividerBaselineRecorded:true,contentBaselineNodes:originalTextBlocks(view),cardBaselineKeys:embedNodes(view).map(cardKey).filter(Boolean),
     imageBaselineRecords:imageNodes(view).map(hit=>({id:String(hit.node.attrs?.id||''),src:String(hit.node.attrs?.src||''),link:String(hit.node.attrs?.link||'')}))});
    await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
   }else{
@@ -3820,7 +3822,7 @@ function coreOwnedDividerNodes(view,run,images){
    }
   }
   if(matches.length===1){owned.set(matches[0].pos,matches[0]);continue;}
-  if(matches.length>1||coreProvenDividerKeys.has(key)||coreDividerStableId(record.node))continue;
+  if(matches.length>1)continue;
   const owners=images.filter(image=>sameCoreDividerImage(record.image,coreDividerImage(image)));
   if(owners.length!==1)continue;
   const image=owners[0],adjacent=ownedCoreDivider(view,image,run);
@@ -3837,7 +3839,7 @@ function coreDividerType(view){
 function isCoreDivider(view,node){
  if(!node)return false;
  const type=coreDividerType(view);
- return type?node.type===type:node.type?.name==='paragraph'&&node.textContent===CORE_DIVIDER_FALLBACK;
+ return Boolean(type&&node.type===type||node.type?.name==='paragraph'&&node.textContent===CORE_DIVIDER_FALLBACK);
 }
 function createCoreDivider(view){
  const type=coreDividerType(view);
@@ -4839,8 +4841,9 @@ async function auditGeneratedDuplicates(){
 }
 page.__MUMEI_PROFILE_CARD_AUDIT_DUPLICATES__=auditGeneratedDuplicates;
 function trackedContentCount(view){
- if(!readRun())return{images:0,cards:0,headings:0,activities:0};
- return{images:resolveOwnedImageHits(view).length,cards:resolveOwnedCardHits(view).length,headings:resolveOwnedHeadingHits(view).length,activities:resolveOwnedActivityHits(view).length}
+ if(!readRun())return{images:0,cards:0,headings:0,activities:0,dividers:0};
+ const images=resolveOwnedImageHits(view);
+ return{images:images.length,cards:resolveOwnedCardHits(view).length,headings:resolveOwnedHeadingHits(view).length,activities:resolveOwnedActivityHits(view).length,dividers:resolveOwnedDividerHits(view,images).length}
 }
 function recoverNotificationCardHits(view,run){
  if(run.appendTagBatch)return appendBatchCardHits(view,run,run.rows||[]);
@@ -5063,7 +5066,7 @@ function resolveOwnedDividerHits(view,images){
   if(!node)continue;
   let native=['horizontal_rule','horizontalRule','horizontal-rule','divider','separator','hr'].includes(node.type?.name);
   if(!native){try{const dom=node.type?.spec?.toDOM?.(node);native=Array.isArray(dom)&&dom[0]==='hr'}catch{}}
-  if(native)out.push({node,pos})
+  if(native||isCoreDivider(view,node))out.push({node,pos})
  }
  return out
 }
@@ -5189,6 +5192,23 @@ async function deleteAllGenerated({save=true}={}){
  const pending=run.pendingCard;
  if(pending?.sessionId===CARD_SESSION&&exactUrlParagraphs(view,pending.url).some(hit=>hit.pos===pending.pos)&&!cards.some(hit=>genuineCard(hit,pending.url)))throw new Error('通知カードの変換中です。noteの処理完了後にもう一度押してください');
  const dividers=resolveOwnedDividerHits(view,images).filter(hit=>!baseline.has(hit.pos));
+ const dividerPositions=new Set(dividers.map(hit=>hit.pos)),unrecordedDividers=[];
+ // The old insertion path could leave an actual rule without a durable proof.
+ // Recover only a rule immediately after a verified generated image, never all
+ // rules in the document. Old snapshots did not include original rules.
+ for(const image of images){
+  const pos=image.pos+image.node.nodeSize,node=view.state.doc.nodeAt(pos);
+  if(!isCoreDivider(view,node)||baseline.has(pos)||dividerPositions.has(pos))continue;
+  const hit={node,pos};
+  if(run.dividerBaselineRecorded===true){dividers.push(hit);dividerPositions.add(pos)}
+  else unrecordedDividers.push(hit);
+ }
+ if(save||unrecordedDividers.length){
+  const warning=unrecordedDividers.length?'\n旧版で記録が欠けた画像直後の区切り線 '+unrecordedDividers.length+' 本も削除します。そこに手動の線がある場合はキャンセルしてください。':'';
+  if(!page.confirm('最終確認：今回分の画像 '+images.length+' 件・通知カード '+cards.length+' 件・区切り線 '+(dividers.length+unrecordedDividers.length)+' 本を削除します。元の記事は保持します。'+warning))
+   return {...empty,cancelled:true};
+ }
+ dividers.push(...unrecordedDividers);
  const result={removedCards:cards.length,removedImages:images.length,removedHeadings:headings.length,removedActivities:activities.length,removedDividers:dividers.length,uncertain:unknownImages.length+uncertainTexts};
  const removed=deleteVerifiedGeneratedHits(view,[...cards,...images,...headings,...activities,...dividers]);
  if(save&&(removed||records.length||run.cardKeys?.length||headingCounts.size||activityCounts.size||run.clearSavePending)){
@@ -5380,7 +5400,7 @@ async function createImageList({special=false,workmom=false,parenting=false,fres
   const shortage=requestedCount!==null&&acceptedPeople<requestedCount?{requested:requestedCount,accepted:acceptedPeople}:null;
   writeRun({
    version:VERSION,articleKey:editorArticleKey(),items:[],cardKeys:[],sectionHeadings:[],rows,
-   ...(listedTags?{appendTagBatch:true}:{}),contentBaselineNodes:originalTextBlocks(view),
+   ...(listedTags?{appendTagBatch:true}:{}),dividerBaselineRecorded:true,contentBaselineNodes:originalTextBlocks(view),
    cardBaselineKeys:embedNodes(view).map(cardKey).filter(Boolean),
    imageBaselineRecords:imageNodes(view).map(hit=>({id:String(hit.node.attrs?.id||''),src:String(hit.node.attrs?.src||''),link:String(hit.node.attrs?.link||'')})),
    createdAt:Date.now(),stage:'images_building',coreImageRun:true,paused:false,pauseStage:null,special:Boolean(special),workmom:Boolean(workmom),parenting:Boolean(parenting),
@@ -5500,7 +5520,7 @@ async function pasteSavedSpecial(){
   const cleared=readRun();
   if(cleared?.awaitingInsertion){
    const textInsertion=!cleared.special&&!cleared.workmom&&!cleared.parenting;
-   writeRun({...cleared,awaitingInsertion:false,textInsertion,imageAnchorPos:cardAnchorFromSelection(view,textInsertion),contentBaselineNodes:originalTextBlocks(view),
+   writeRun({...cleared,awaitingInsertion:false,textInsertion,imageAnchorPos:cardAnchorFromSelection(view,textInsertion),dividerBaselineRecorded:true,contentBaselineNodes:originalTextBlocks(view),
     imageBaselineRecords:imageNodes(view).map(hit=>({id:String(hit.node.attrs?.id||''),src:String(hit.node.attrs?.src||''),link:String(hit.node.attrs?.link||'')})),
     cardBaselineKeys:embedNodes(view).map(cardKey).filter(Boolean)});
   }
@@ -5903,7 +5923,7 @@ async function createCardsAtTap({resume=false,magazineSource=null,clickedAnchor=
     if(rows.some(row=>existingArticleKeys.has(row.key)))throw new Error('この下書きには同じ記事のカードがすでにあります。既存のカードは保持しています');
     const now=Date.now();
     writeRun({version:VERSION,articleKey,items:[],cardKeys:[],sectionHeadings:[],rows,
-     contentBaselineNodes:originalTextBlocks(view),cardBaselineKeys:existing.map(cardKey).filter(Boolean),
+     dividerBaselineRecorded:true,contentBaselineNodes:originalTextBlocks(view),cardBaselineKeys:existing.map(cardKey).filter(Boolean),
      cardBaselineNodes:existing.map(hit=>({key:cardKey(hit),json:hit.node.toJSON?.()})),
      imageBaselineRecords:imageNodes(view).map(hit=>({id:String(hit.node.attrs?.id||''),src:String(hit.node.attrs?.src||''),link:String(hit.node.attrs?.link||'')})),
      magazineCardsOnly:true,magazineCardProof:1,magazineSkipped:skipped,sources:magazineSource,mode:'all',count:rows.length,createdAt:now,updatedAt:now,
@@ -6063,6 +6083,7 @@ async function startFreshFromScratch(){
    ].filter(value=>Number.isFinite(value)&&value>=0&&value<=view.state.doc.content.size);
    freshAnchor=candidates.length?Math.min(...candidates):cardAnchorFromSelection(view);
    cleared=await deleteAllGenerated({save:false});
+   if(cleared.cancelled)return;
    if(readRun()!==null)throw new Error('前回の作成記録が残っています。二重作成防止のため中止しました');
   }else freshAnchor=cardAnchorFromSelection(view);
   // Old hashtag scan checkpoints must not influence the new source ordering.
@@ -6092,7 +6113,8 @@ async function resetAll(){
  busy=true;stopRequested=true;update();
  try{
   const result=await deleteAllGenerated();
-  if(result.savePending)setStatus('削除を本文に反映しました｜noteの下書き保存を確認してください',true);
+  if(result.cancelled){setStatus('全削除をキャンセルしました｜本文・記録は保持');return result}
+   if(result.savePending)setStatus('削除を本文に反映しました｜noteの下書き保存を確認してください',true);
   else if(result.magazineCardsOnly)setStatus('今回のURLカード '+result.removedCards+'件を整理｜元のカード・本文・画像は保持');
   else{
    const detail='画像 '+result.removedImages+'・通知 '+result.removedCards+'・紹介文 '+result.removedActivities+'・見出し '+result.removedHeadings+'・区切り線 '+result.removedDividers;
@@ -6736,7 +6758,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.89';
+const VERSION='2.9.90';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
@@ -9341,7 +9363,7 @@ async function createFixed300(options=null){
    if(gallery&&view.state.doc!==initialDoc&&!view.state.doc.eq?.(initialDoc))throw new Error('読み込み中に本文が変更されました。本文位置を選んで「126人の続き」を押してください');
    run={
     version:VERSION,articleKey:editorArticleKey(),items:[],cardKeys:[],sectionHeadings:[],activityTexts:[],rows,
-    contentBaselineNodes:originalTextBlocks(view),
+    dividerBaselineRecorded:true,contentBaselineNodes:originalTextBlocks(view),
     cardBaselineKeys:embedNodes(view).map(cardKey).filter(Boolean),
     cardBaselineNodes:gallery?embedNodes(view).map(hit=>({key:cardKey(hit),src:String(hit.node.attrs?.src||''),json:hit.node.toJSON?.()||null})):[],
     imageBaselineRecords:imageNodes(view).map(hit=>({id:String(hit.node.attrs?.id||''),src:String(hit.node.attrs?.src||''),link:String(hit.node.attrs?.link||'')})),
@@ -9351,7 +9373,7 @@ async function createFixed300(options=null){
    writeRun(run)
   }else{
    if(run.awaitingInsertion){
-    run={...run,awaitingInsertion:false,imageAnchorPos:cardAnchorFromSelection(view),contentBaselineNodes:originalTextBlocks(view),
+    run={...run,awaitingInsertion:false,imageAnchorPos:cardAnchorFromSelection(view),dividerBaselineRecorded:true,contentBaselineNodes:originalTextBlocks(view),
      cardBaselineKeys:embedNodes(view).map(cardKey).filter(Boolean),
      imageBaselineRecords:imageNodes(view).map(hit=>({id:String(hit.node.attrs?.id||''),src:String(hit.node.attrs?.src||''),link:String(hit.node.attrs?.link||'')}))};
    }
