@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.88
+// @version      2.9.89
 // @description  極薄・中型サムネイル単独版。#・記事のスキ・マガジンを複合指定。名前・プロフィール・無料本文の抜粋、手直し対応・画面点灯維持・連続貼付・通知カードに対応。
 // @match        https://editor.note.com/*
 // @noframes
@@ -894,7 +894,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.88';
+const VERSION='2.9.89';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -3508,8 +3508,18 @@ async function importPreparedArchive(file,anchor){
     contentBaselineNodes:originalTextBlocks(view),cardBaselineKeys:embedNodes(view).map(cardKey).filter(Boolean),
     imageBaselineRecords:imageNodes(view).map(hit=>({id:String(hit.node.attrs?.id||''),src:String(hit.node.attrs?.src||''),link:String(hit.node.attrs?.link||'')}))});
    await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
-  }else if(!previous.awaitingInsertion&&['complete','cards_building','images_ready'].includes(previous.stage)){
-   setStatus('画像は貼付済みです。カードを置く位置をタップして②通知カードを押してください');return;
+  }else{
+   if(goldenArchiveIds.has(batch.id)&&!goldenArchiveRun(previous)){
+    const incoming=new Map(batch.rows.map(row=>[row.url,row]));
+    if(previous.rows?.length!==batch.rows.length||previous.rows.some(row=>incoming.get(row.url)?.preparedSha256!==row.preparedSha256))
+     throw new Error('前回の記録と今回のZIPの内容が一致しません。既存本文は保持します');
+    const {qualityHold,...retained}=previous;
+    writeRun({...retained,version:VERSION,rows:previous.rows.map(row=>({...row,goldenArchiveId:batch.id})),updatedAt:Date.now()});
+    await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
+   }
+   if(!previous.awaitingInsertion&&['complete','cards_building','images_ready'].includes(previous.stage)){
+    setStatus('画像は貼付済みです。カードを置く位置をタップして②通知カードを押してください');return;
+   }
   }
   preparedFiles=batch.files;
  }catch(error){setStatus(error.message,true);return}
@@ -6726,7 +6736,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.88';
+const VERSION='2.9.89';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
