@@ -2,7 +2,7 @@
 'use strict';
 if(location.hostname!=='note.com')return;
 if(window.__mumeiNotificationFilterV4Loaded)return;window.__mumeiNotificationFilterV4Loaded=true;
-const VERSION='4.2.22';
+const VERSION='4.2.23';
 const featureOn=()=>window.__mumeiNotificationFeatureV1?.isEnabled?.()!==false;
 const EVT='mumei-insight-filter-refresh-v2939';
 const LEGACY='mumei-muted-v2933';
@@ -364,7 +364,11 @@ document.addEventListener('touchstart',event=>{touchY=event.touches?.length===1?
 document.addEventListener('touchmove',event=>{const y=event.touches?.length===1?event.touches[0].clientY:null;if(y!==null&&touchY!==null&&y<touchY-4&&!touchContinued)continueFromGesture(event.target);touchY=y},{passive:true,capture:true});
 document.addEventListener('touchend',()=>{touchY=null},{passive:true,capture:true});
 function discover(){nativeLayoutValidation=null;retries=0;schedule(40,true)}
-window.addEventListener(EVT,()=>{for(const[k,attempt]of profileAttempt)if(accountId&&k.startsWith(key(PROFILE,accountId)+'|')&&attempt.count<2&&!attempt.pending)attempt.manualReady=true;invalidate();schedule(0,true)});
+function invalidateSetting(){for(const[k,attempt]of profileAttempt)if(accountId&&k.startsWith(key(PROFILE,accountId)+'|')&&attempt.count<2&&!attempt.pending)attempt.manualReady=true;invalidate();retries=0}
+ window.addEventListener(EVT,()=>{invalidateSetting();schedule(0,true)});
+ // A toolbar write must be followed by a completed fresh classification, not
+ // merely a queued event. Native mutations can supersede an asynchronous pass.
+ async function applySetting(enabled){invalidateSetting();for(let i=0;i<3;i++){clearTimeout(timer);timer=0;pendingForce=false;if(!featureOn())return false;const applied=await refresh(true);if(applied&&lastResult?.enabled===enabled)return true;if(i<2)await new Promise(resolve=>setTimeout(resolve,80*(i+1)))}schedule(0,true);return false}
 window.addEventListener('mumei-notification-feature-changed',()=>{invalidate();clearTimeout(timer);timer=0;pendingForce=false;if(featureOn())schedule(0,true);else{attach(null);clearHides()}});
 document.addEventListener('click',()=>schedule(80),true);
 addEventListener('focus',discover);addEventListener('pageshow',discover);addEventListener('popstate',discover);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')discover()});
@@ -373,7 +377,7 @@ addEventListener('resize',()=>{const width=document.documentElement?.clientWidth
 // Catch a panel mounted after the bell click, including a reused hidden panel.
 // Observe only relevant mutations; no background polling or repeated API scan.
 const discovery=new MutationObserver(ms=>{if(!featureOn())return;if(root&&(!root.isConnected||root.hidden)){schedule(0);return}for(const m of ms){const target=m.target,panel=root||watchedPanel;if(m.type==='attributes'){if(owned(target))continue;if((panel&&(target===panel||target.contains(panel)))||target.matches?.(PANEL_HINT)){if(changed(m)){nativeLayoutValidation=null;schedule();return}}}else{if(root?.contains(target))continue;if([...m.addedNodes].some(n=>n.nodeType===1&&!owned(n)&&(n.matches(PANEL_HINT)||n.querySelector(PANEL_HINT)||n.matches(FALLBACK_ITEM)&&fallbackRow(n)||[...n.querySelectorAll(FALLBACK_ITEM)].some(fallbackRow)))){schedule();return}}}});
-window.__mumeiNotificationFilterV4={version:VERSION,refresh,getState:()=>lastResult,findPanel:()=>featureOn()&&root?.isConnected?(shown(root)?root:commonShell(exact('通知'),exact('お知らせ'))):null};
+window.__mumeiNotificationFilterV4={version:VERSION,refresh,applySetting,getState:()=>lastResult,findPanel:()=>featureOn()&&root?.isConnected?(shown(root)?root:commonShell(exact('通知'),exact('お知らせ'))):null};
 // @run-at document-start can precede <html>. Publish the API immediately,
 // then attach DOM work once a root exists so later @require modules still run.
 function start(){

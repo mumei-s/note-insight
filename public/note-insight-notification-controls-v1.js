@@ -2,7 +2,7 @@
 'use strict';
 if(location.hostname!=='note.com')return;
 if(window.__mumeiNotificationControlsV1Loaded)return;window.__mumeiNotificationControlsV1Loaded=true;
-const VERSION='1.5.11';
+const VERSION='1.5.12';
 const featureOn=()=>window.__mumeiNotificationFeatureV1?.isEnabled?.()!==false;
 const TOOLBAR='mumei-inline-notification-controls-v1',STYLE=TOOLBAR+'-style';
 const FILTER_STATE=TOOLBAR+'-filter-state',FILTER_STATE_STYLE=FILTER_STATE+'-style';
@@ -16,7 +16,7 @@ const modern=()=>(typeof GM!=='undefined'&&Boolean(GM)),key=(p,id)=>p+String(id|
 async function get(k,d){try{if(modern()&&typeof GM.getValue==='function')return await GM.getValue(k,d);if(typeof GM_getValue==='function')return GM_getValue(k,d)}catch{}return d}
 async function set(k,v){try{if(modern()&&typeof GM.setValue==='function')return await GM.setValue(k,v);if(typeof GM_setValue==='function')return GM_setValue(k,v)}catch{}}
 async function refreshPanel(){panelVisible=Boolean(await get(PANEL,true));if(panelVisible)schedule(0);else{closeFilterStateDialog();for(const el of document.querySelectorAll('#'+TOOLBAR+',[data-mumei-notification-controls="1"],#mumei-inline-notification-tools-v339'))el.remove()}return panelVisible}
-let knownAccount=null,accountRequest=null,panelVisible=null;
+let knownAccount=null,accountRequest=null,panelVisible=null,filterToggleBusy=false,filterError='';
 async function account(){if(accountRequest)return accountRequest;accountRequest=(async()=>{const c=new AbortController(),timer=setTimeout(()=>c.abort(),8000);try{const r=await fetch('/api/v2/current_user',{credentials:'include',cache:'no-store',signal:c.signal});if(!r.ok)return null;const j=await r.json(),u=(j.data??j).user||(j.data??j),id=String(u.urlname||u.url_name||u.username||'').toLowerCase();knownAccount=/^[a-z0-9_-]+$/.test(id)?{id}:null;return knownAccount}catch{return null}finally{clearTimeout(timer);accountRequest=null}})();return accountRequest}
 function text(el,value){if(el&&el.textContent!==value)el.textContent=value}
 function shown(el){if(!(el instanceof Element))return false;const r=el.getBoundingClientRect();if(r.width<1||r.height<1)return false;for(let p=el;p&&p!==document.body;p=p.parentElement){const s=getComputedStyle(p);if(p.hidden||p.getAttribute('aria-hidden')==='true'||s.display==='none'||s.visibility==='hidden')return false}return true}
@@ -33,7 +33,10 @@ function findPanel(){
  return null
 }
 function installStyle(){let s=document.getElementById(STYLE);if(s?.dataset.version===VERSION)return;if(!s){s=document.createElement('style');s.id=STYLE;document.documentElement.append(s)}s.dataset.version=VERSION;s.textContent=`#${TOOLBAR}{overflow:hidden;box-sizing:border-box;min-width:0;position:fixed;left:8px;right:8px;bottom:calc(var(--mumei-notification-viewport-bottom,0px) + max(8px,env(safe-area-inset-bottom,0px)));z-index:2147483000;display:grid;grid-template-columns:minmax(0,.95fr) minmax(0,1fr) minmax(0,.65fr) minmax(0,.45fr) minmax(0,1.1fr) minmax(0,.45fr);gap:3px;padding:3px;margin:0;background:rgba(8,20,29,.94);border:1px solid #35576d;border-radius:8px;box-shadow:0 3px 12px rgba(0,0,0,.28);backdrop-filter:blur(5px)}#${TOOLBAR} button{appearance:none;-webkit-appearance:none;box-sizing:border-box;min-height:32px!important;height:32px!important;min-width:0;border:1px solid #496a80;border-radius:6px;background:#102534;color:#e9f8ff;font:800 11px/1.2 system-ui;padding:0 3px!important;white-space:nowrap;touch-action:manipulation;cursor:pointer}#${TOOLBAR} button[data-action=insight]{display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:10px}#${TOOLBAR} button[data-action=insight] small{font-size:9px}#${TOOLBAR} button[data-action=filter]{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;overflow:hidden;white-space:normal;font-size:10px;line-height:1.05}#${TOOLBAR} button[data-action=filter] small{font-size:9px;line-height:1.1}#${TOOLBAR} .panel-meta{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}#${TOOLBAR} .read-status{min-width:0;flex:1;margin:0 3px;color:#bedce9;font:600 10px/1.3 system-ui;white-space:normal;overflow-wrap:anywhere}#${TOOLBAR} button[data-on="1"]{background:#163421;border-color:#57b878;color:#d9ffe5}#${TOOLBAR} button[data-state="done"]{background:#123d26;border-color:#63cf85;color:#dfffea}#${TOOLBAR} button[data-state="error"]{background:#3a171d;border-color:#a95b68;color:#ffdbe0}#${TOOLBAR} .panel-settings{flex:0 0 auto;white-space:nowrap;text-align:right;color:#bedce9;font:9px/1.3 system-ui;text-decoration:none}#${TOOLBAR} button[data-paused="1"]{background:#77dff7;color:#07151a;border-color:#c5f5ff}#${TOOLBAR} button:disabled{opacity:.55}#${TOOLBAR} button:active{transform:scale(.98)}#${TOOLBAR}[aria-busy="true"]::after{content:"";position:absolute;bottom:0;left:2%;width:24%;height:2px;background:#8aebff;border-radius:3px;pointer-events:none;animation:mumei-notification-progress 1s ease-in-out infinite}@keyframes mumei-notification-progress{0%{transform:translateX(0);opacity:.4}50%{opacity:1}100%{transform:translateX(300%);opacity:.4}}@media(prefers-reduced-motion:reduce){#${TOOLBAR}[aria-busy="true"]::after{animation:none;width:96%}}`}
-async function sync(bar){if(!bar?.isConnected)return;const a=await account();if(!a)return;const enabled=Boolean(await get(key(FIL,a.id),false)),b=bar.querySelector('[data-action="filter"]');if(b){b.dataset.on=enabled?'1':'0';b.setAttribute('aria-label',enabled?'フィルター ON':'フィルター OFF');if(!b.querySelector('span'))b.innerHTML='<span>フィルター </span><small></small>';text(b.querySelector('small'),enabled?'ON':'OFF')}}
+function paintFilter(bar,enabled){const b=bar?.querySelector('[data-action="filter"]');if(b){b.dataset.on=enabled?'1':'0';b.setAttribute('aria-label',enabled?'フィルター ON':'フィルター OFF');if(!b.querySelector('span'))b.innerHTML='<span>フィルター </span><small></small>';text(b.querySelector('small'),enabled?'ON':'OFF')}}
+async function sync(bar){if(!bar?.isConnected||filterToggleBusy)return;const a=await account();if(!a)return;const enabled=Boolean(await get(key(FIL,a.id),false));if(!filterToggleBusy)paintFilter(bar,enabled)}
+async function strictFilterRead(k){if(modern()&&typeof GM.getValue==='function')return Boolean(await GM.getValue(k,false));if(typeof GM_getValue==='function')return Boolean(await GM_getValue(k,false));throw new Error('フィルター設定を読み込めません')}
+async function strictFilterWrite(k,v){if(modern()&&typeof GM.setValue==='function')await GM.setValue(k,v);else if(typeof GM_setValue==='function')await GM_setValue(k,v);else throw new Error('フィルター設定を保存できません');if(await strictFilterRead(k)!==v)throw new Error('フィルター設定の保存を確認できません')}
 let filterStateDialog=null,filterCountFormat=null,filterStatePaintPending=false;
 function liveFilterState(){const api=window.__mumeiNotificationFilterV4;let data=null;try{data=api&&typeof api.getState==='function'?api.getState():null}catch{}return{api,data}}
 function connectedFilterStateDialog(){if(filterStateDialog&&!filterStateDialog.overlay.isConnected)closeFilterStateDialog(false);return filterStateDialog}
@@ -100,7 +103,16 @@ async function act(action,bar){
  }
  if(action==='off'){const b=bar.querySelector('[data-action=off]');b.disabled=true;try{const feature=window.__mumeiNotificationFeatureV1;if(typeof feature?.setEnabled!=='function')throw new Error('本人通知ツールを更新してください');await feature.setEnabled(false)}catch(e){b.disabled=false;renderStatus({state:'error',message:String(e?.message||'OFFを保存できませんでした')})}return}
  if(action==='panel-settings'){const a=knownAccount||await account(),u=new URL(CONNECTION);if(a)u.searchParams.set('notificationAccount',a.id);leave(u.href,'🔔本人設定を開いています…');return}
- if(action==='filter'){const a=await account();if(!a){renderStatus({state:'error',message:'noteログインの確認に失敗しました'});return}const next=!Boolean(await get(key(FIL,a.id),false));await set(key(FIL,a.id),next);window.dispatchEvent(new Event('mumei-insight-filter-refresh-v2939'));await sync(bar);return}
+ if(action==='filter'){
+  if(filterToggleBusy)return;filterToggleBusy=true;filterError='';const b=bar.querySelector('[data-action="filter"]');if(b)b.disabled=true;
+  try{const a=await account();if(!a)throw new Error('noteログインの確認に失敗しました');const k=key(FIL,a.id),next=!await strictFilterRead(k);await strictFilterWrite(k,next);const api=window.__mumeiNotificationFilterV4;
+   if(typeof api?.applySetting==='function'){if(!await api.applySetting(next))throw new Error('設定保存済み・フィルター未反映。通知を開き直してください')}
+   else{window.dispatchEvent(new Event('mumei-insight-filter-refresh-v2939'));throw new Error('設定保存済み・本人通知ツールの更新が必要です')}
+   paintFilter(dedupe()||bar,next);
+  }catch(e){filterError=String(e?.message||'フィルターの切替に失敗しました');}
+  finally{filterToggleBusy=false;if(b)b.disabled=false;const live=dedupe();if(live){const button=live.querySelector('[data-action="filter"]');if(button){button.disabled=false;button.title=filterError}if(filterError)text(live.querySelector('.read-status'),filterError);else if(lastStatus)renderStatus(lastStatus);else text(live.querySelector('.read-status'),filterNotice()||'新着を自動で確認します')}}
+  return
+ }
  if(action==='settings'){const a=knownAccount||await account();if(!a){renderStatus({state:'error',message:'note本人IDを確認できません。もう一度設定を押してください'});return}const u=new URL(SETTINGS);u.searchParams.set('notificationAccount',a.id);leave(u.href,'設定を開いています…');return}
  if(action==='insight'){const a=knownAccount||await account();const u=new URL(INSIGHT);u.searchParams.set('insightMode','notifications');if(a)u.searchParams.set('notificationAccount',a.id);u.hash='dashboard';leave(u.href,'INSIGHT【通知】を開いています…');return}
 }
@@ -189,7 +201,7 @@ function mount(live){
  if(lastStatus)renderStatus(lastStatus);else if(window.__mumeiNotificationReaderV4?.isPaused?.())renderStatus({state:'done',userPaused:true});else text(bar.querySelector('.read-status'),filterNotice()||'新着を自動で確認します')
 }
 let timer=0,lastStatus=null,lastFilter=null;
-function filterNotice(){return lastFilter?.enabled&&lastFilter.total>0&&lastFilter.hidden===lastFilter.total?`表示中の${lastFilter.total}件はすべてフィルター対象です｜OFFで表示`:''}
+function filterNotice(){return filterError|| (lastFilter?.enabled&&lastFilter.total>0&&lastFilter.hidden===lastFilter.total?`表示中の${lastFilter.total}件はすべてフィルター対象です｜OFFで表示`:'')}
 const owned=node=>node instanceof Element&&Boolean(node.closest('#'+TOOLBAR+',#'+STYLE+',#'+FILTER_STATE+',#'+FILTER_STATE_STYLE));
 const schedule=(ms=180)=>{if(timer)return;timer=setTimeout(()=>{timer=0;mount()},ms)};
 const NOTICE_HINT='[data-mumei-notice-shell-v2958="1"],.m-navbarNotice,.m-navbarNoticeItem,[class*="navbarNoticeItem"],[class*="notificationList" i],[class*="noticeList" i],[class*="notificationItem" i],[class*="noticeItem" i],[data-testid*="notification-item" i],[data-testid*="notice-item" i]';
