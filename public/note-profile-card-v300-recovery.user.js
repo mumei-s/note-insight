@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      3.0.0
+// @version      3.0.1
 // @description  極薄・中型サムネイル単独版。#・記事のスキ・マガジンを複合指定。名前・プロフィール・無料本文の抜粋、手直し対応・画面点灯維持・連続貼付・通知カードに対応。
 // @match        https://editor.note.com/*
 // @noframes
@@ -896,7 +896,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='3.0.0';
+const VERSION='3.0.1';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -3499,8 +3499,21 @@ async function importPreparedArchive(file,anchor){
   const clearedPlan=previous?.stage==='prepared'&&previous.awaitingInsertion===true
    &&!previous.items?.length&&!previous.cardKeys?.length&&!previous.pendingImage&&!previous.pendingCard
    &&!previous.pendingCoreDivider&&!previous.clearSavePending;
-  if(clearedPlan||previous?.preparedArchive!==batch.id){
-   if(!clearedPlan&&(!canBeginTagBatch(previous)||previous?.clearSavePending||previous?.appendCardDeleteSavePending))
+  const golden=goldenArchiveIds.has(batch.id);
+  const planMatches=previous?.rows?.length===batch.rows.length&&batch.rows.every((row,i)=>previous.rows[i]?.url===row.url&&previous.rows[i]?.preparedSha256===row.preparedSha256);
+  const currentImages=imageNodes(view),wanted=new Set(batch.rows.map(row=>row.url));
+  const matchingImages=currentImages.filter(hit=>wanted.has(norm(hit.node.attrs?.link)));
+  let emptyGoldenRecovery=false;
+  if(golden&&previous&&!clearedPlan&&!planMatches&&!matchingImages.length){
+   let uploading=false;view.state.doc.descendants(node=>{if(node.type?.name==='imageUploading')uploading=true});
+   const tracked=trackedContentCount(view);
+   if(!uploading&&!Object.values(tracked).some(Boolean)&&!previous.pendingCard&&(!previous.pendingImage||previous.preparedArchive===batch.id)){
+    if(!page.confirm('今回の黄金世代ZIPを95人分で最初から読み込みます。古い貼付記録だけを入れ替え、現在の本文は一切削除しません。実行しますか？'))return;
+    emptyGoldenRecovery=true;
+   }
+  }
+  if(clearedPlan||emptyGoldenRecovery||previous?.preparedArchive!==batch.id){
+   if(!clearedPlan&&!emptyGoldenRecovery&&(!canBeginTagBatch(previous)||previous?.clearSavePending||previous?.appendCardDeleteSavePending))
     throw new Error('前回の記録があります。手動で削除・保存済みなら「＋ 全削除」→「貼り付け記録だけ初期化」を押してください。');
    const existing=new Set(imageNodes(view).map(hit=>norm(hit.node.attrs?.link)));
    if(batch.rows.some(row=>existing.has(row.url)))throw new Error('同じ記事の画像が本文にあります');
@@ -3511,15 +3524,18 @@ async function importPreparedArchive(file,anchor){
     imageBaselineRecords:imageNodes(view).map(hit=>({id:String(hit.node.attrs?.id||''),src:String(hit.node.attrs?.src||''),link:String(hit.node.attrs?.link||'')}))});
    await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
   }else{
-   if(goldenArchiveIds.has(batch.id)&&!goldenArchiveRun(previous)){
-    const incoming=new Map(batch.rows.map(row=>[row.url,row]));
-    if(previous.rows?.length!==batch.rows.length||previous.rows.some(row=>incoming.get(row.url)?.preparedSha256!==row.preparedSha256))
-     throw new Error('前回の記録と今回のZIPの内容が一致しません。既存本文は保持します');
+   let active=previous;
+   if(golden&&(!planMatches||!goldenArchiveRun(previous))){
+    const ordered=matchingImages.sort((a,b)=>a.pos-b.pos),owned=resolveOwnedImageHits(view);
+    const verified=ordered.every((hit,i)=>hit.node.attrs?.link===batch.rows[i]?.url&&hit.node.textContent===batch.rows[i]?.preparedCaption&&owned.some(x=>x.pos===hit.pos));
+    if(!planMatches&&(!verified||owned.length!==ordered.length||!ordered.length||resolveOwnedCardHits(view).length||previous.pendingImage||previous.pendingCard||previous.pendingCoreDivider))
+     throw new Error('前回分が残っています。本文は保持しました。今回分を全削除してから同じZIPを選んでください');
     const {qualityHold,...retained}=previous;
-    writeRun({...retained,version:VERSION,rows:previous.rows.map(row=>({...row,goldenArchiveId:batch.id})),updatedAt:Date.now()});
+    active={...retained,version:VERSION,rows:batch.rows,count:batch.rows.length,...(!planMatches?{items:ordered.map(hit=>previous.items.find(item=>norm(item.url)===norm(hit.node.attrs.link))),stage:'images_building',paused:false,pauseStage:null}:{}),updatedAt:Date.now()};
+    writeRun(active);
     await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
    }
-   if(!previous.awaitingInsertion&&['complete','cards_building','images_ready'].includes(previous.stage)){
+   if(!active.awaitingInsertion&&['complete','cards_building','images_ready'].includes(active.stage)){
     setStatus('画像は貼付済みです。カードを置く位置をタップして②通知カードを押してください');return;
    }
   }
@@ -6758,7 +6774,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='3.0.0';
+const VERSION='3.0.1';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
