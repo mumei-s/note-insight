@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.10.2",
-  "notificationVersion": "3.6.81",
+  "appVersion": "2026.12.12.1",
+  "notificationVersion": "3.6.82",
   "dashboardVersion": "1.7.9",
-  "releasedAt": "2026-12-10",
+  "releasedAt": "2026-12-12",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "記事メーカーの長時間待機を抑制し、中断・再試行と端末計算の分離を追加。",
+  "note": "通知フィルターのOFF/ON切替時に保存と既存行への再適用を確認するよう改善。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }
