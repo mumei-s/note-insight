@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      3.0.1
+// @version      3.0.2
 // @description  極薄・中型サムネイル単独版。#・記事のスキ・マガジンを複合指定。名前・プロフィール・無料本文の抜粋、手直し対応・画面点灯維持・連続貼付・通知カードに対応。
 // @match        https://editor.note.com/*
 // @noframes
@@ -896,7 +896,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='3.0.1';
+const VERSION='3.0.2';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -3478,7 +3478,9 @@ async function readPreparedArchive(file){
    at=end+4;
   }
   check(metadata.get('ArticleID')===key&&metadata.get('ArticleURL')===url&&metadata.get('Caption')===caption&&metadata.get('Title')===title,'画像内の記事ID・リンク・名前・タイトル');
-  const row={index:index+1,key,urlname:author,url,title,creator,preparedCaption:caption,preparedSha256:sha256,...(golden?{goldenArchiveId:archiveId}:{}),presentation:{size:'thin',content:'name'}};
+  const profileCode=golden?String(item.profile_tex||''):'';
+  if(golden)check(profileCode.startsWith('$')&&profileCode.endsWith('$')&&profileCode.includes('\\begin{array}{l}')&&Array.isArray(item.profile_lines)&&item.profile_lines.length>=1&&item.profile_lines.length<=4,'プロフィールコード');
+  const row={index:index+1,key,urlname:author,url,title,creator,preparedCaption:caption,preparedSha256:sha256,...(golden?{goldenArchiveId:archiveId,preparedProfileTex:profileCode,profileText:item.profile_lines.join('\n')}:{}),presentation:golden?{size:'thin',content:'profile',status:'available',text:item.profile_lines.join('\n')}:{size:'thin',content:'name'}};
   assertCreatorAllowed(row);
   rows.push(row);files.set(sha256,new File([png],image.slice(6),{type:'image/png'}));
  }
@@ -3504,7 +3506,7 @@ async function importPreparedArchive(file,anchor){
   const currentImages=imageNodes(view),wanted=new Set(batch.rows.map(row=>row.url));
   const matchingImages=currentImages.filter(hit=>wanted.has(norm(hit.node.attrs?.link)));
   let emptyGoldenRecovery=false;
-  if(golden&&previous&&!clearedPlan&&!planMatches&&!matchingImages.length){
+  if(golden&&previous&&!clearedPlan&&(!planMatches||previous.items?.length||previous.stage==='images_ready'||previous.stage==='complete')&&!matchingImages.length){
    let uploading=false;view.state.doc.descendants(node=>{if(node.type?.name==='imageUploading')uploading=true});
    const tracked=trackedContentCount(view);
    if(!uploading&&!Object.values(tracked).some(Boolean)&&!previous.pendingCard&&(!previous.pendingImage||previous.preparedArchive===batch.id)){
@@ -3525,7 +3527,7 @@ async function importPreparedArchive(file,anchor){
    await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
   }else{
    let active=previous;
-   if(golden&&(!planMatches||!goldenArchiveRun(previous))){
+   if(golden&&(!planMatches||!goldenArchiveRun(previous)||previous.rows.some((row,i)=>row.preparedProfileTex!==batch.rows[i]?.preparedProfileTex))){
     const ordered=matchingImages.sort((a,b)=>a.pos-b.pos),owned=resolveOwnedImageHits(view);
     const verified=ordered.every((hit,i)=>hit.node.attrs?.link===batch.rows[i]?.url&&hit.node.textContent===batch.rows[i]?.preparedCaption&&owned.some(x=>x.pos===hit.pos));
     if(!planMatches&&(!verified||owned.length!==ordered.length||!ordered.length||resolveOwnedCardHits(view).length||previous.pendingImage||previous.pendingCard||previous.pendingCoreDivider))
@@ -3608,7 +3610,7 @@ async function repairTrackedRawFormulas(view){
  for(const [url,old]of Object.entries(run.presentationTexts)){
   if(typeof old!=='string')continue;
   const row=byUrl.get(norm(url));
-  if(!row?.presentation||row.finalMarker)continue;
+  if(!row?.presentation||row.finalMarker||row.preparedProfileTex)continue;
   const prior=run.presentationLayouts?.[url]||{};
   const layout=contentApi?.aboveLayout?.(row,prior.bodyWidthPx,prior.fontBasePx),next=layout?.text||'';
   if(!next||!next.startsWith('$$')||next===old)continue;
@@ -3692,7 +3694,7 @@ function insertPresentationAt(view,row,pos){
  const current=doc.nodeAt(at);
  if(owned){
   const contract=run.presentationLayouts?.[key];
-  if(contentApi?.matchesAboveText?.(row,owned,contract)!==true){const e=new Error('保存済みの紹介文が異なるため対象をスキップします');e.code='PRESENTATION_UNRECOVERABLE';throw e}
+  if((row.preparedProfileTex?owned===row.preparedProfileTex:contentApi?.matchesAboveText?.(row,owned,contract))!==true){const e=new Error('保存済みの紹介文が異なるため対象をスキップします');e.code='PRESENTATION_UNRECOVERABLE';throw e}
   if(current?.type?.name==='paragraph'&&current.textContent===owned)return{text:owned,pos:at,nextPos:at+current.nodeSize,layout:contract};
   const matches=[];doc.forEach((node,p)=>{if(node.type?.name==='paragraph'&&node.textContent===owned)matches.push({node,pos:p})});
   if(matches.length===1){
@@ -3705,7 +3707,7 @@ function insertPresentationAt(view,row,pos){
   const e=new Error('保存済み紹介文の位置を確認できないため対象をスキップします');e.code='PRESENTATION_UNRECOVERABLE';throw e;
  }
  if(!row.presentation||row.presentation.size!=='thin'||row.presentation.content==='name'||row.presentation.status!=='available'||row.finalMarker)return{nextPos:at};
- const context=contentApi?.presentationContext?.(view),layout=contentApi?.aboveLayout?.(row,context?.bodyWidthPx,context?.fontBasePx),value=layout?.text||'';
+ const context=contentApi?.presentationContext?.(view),layout=contentApi?.aboveLayout?.(row,context?.bodyWidthPx,context?.fontBasePx),value=row.preparedProfileTex||layout?.text||'';
  if(!value)return{nextPos:at};
  const type=view.state.schema.nodes.paragraph;if(!type)throw new Error('紹介文の段落型がありません');
  const small=view.state.schema.marks?.small;
@@ -6774,7 +6776,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='3.0.1';
+const VERSION='3.0.2';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
