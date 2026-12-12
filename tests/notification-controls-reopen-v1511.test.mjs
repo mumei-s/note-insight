@@ -21,3 +21,16 @@ for(const attribute of ['hidden','style','class','aria-hidden'])test(`attribute-
  show(true);await until(()=>w.document.querySelectorAll('#'+ID).length===1,'repeated reopen stays deduplicated');
  const before=requests;for(let i=0;i<30;i++)w.document.querySelector('header').classList.toggle('unrelated');await sleep(250);assert.equal(requests,before);
 });
+
+test('toolbar verifies saved OFF/ON and applies it to the live filter before updating the button',async t=>{
+ const dom=new JSDOM('<main class="m-navbarNotice"><button>通知</button><button>お知らせ</button><div class="m-navbarNoticeItem">人物さんがスキしました 1分前</div></main>',{url:'https://note.com/',runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window;t.after(()=>w.close());
+ w.HTMLElement.prototype.getBoundingClientRect=()=>({width:360,height:300,top:0,left:0,right:360,bottom:300});
+ let saved=true,fail=false;const applied=[];
+ w.GM={getValue:async(k,d)=>k.includes('filter_enabled')?saved:d,setValue:async(k,v)=>{if(fail)throw new Error('保存失敗');saved=v}};
+ w.fetch=async()=>Response.json({data:{urlname:'tester'}});
+ w.__mumeiNotificationFilterV4={applySetting:async v=>{applied.push(v);return true}};
+ w.eval(source);await until(()=>w.document.querySelector('#'+ID+' [data-action=filter]')?.dataset.on==='1','initial ON');
+ const b=w.document.querySelector('#'+ID+' [data-action=filter]');
+ for(const on of ['0','1','0','1']){b.click();await until(()=>b.dataset.on===on&&!b.disabled,'toggle applied');}
+ assert.deepEqual(applied,[false,true,false,true]);fail=true;b.click();await until(()=>!b.disabled&&b.title==='保存失敗','failed write is reported');assert.equal(b.dataset.on,'1');assert.equal(applied.length,4);
+});
