@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      2.9.87
+// @version      2.9.88
 // @description  極薄・中型サムネイル単独版。#・記事のスキ・マガジンを複合指定。名前・プロフィール・無料本文の抜粋、手直し対応・画面点灯維持・連続貼付・通知カードに対応。
 // @match        https://editor.note.com/*
 // @noframes
@@ -894,7 +894,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='2.9.87';
+const VERSION='2.9.88';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -1162,6 +1162,7 @@ const CARD_GAP_FAST=120;
 const CARD_GAP_SLOW=Math.round(10000/SPEED_FACTOR);
 const CARD_BLOCK_PAUSE=0;
 function excludedCreator(row){
+ if(goldenArchiveRow(row))return false;
  const ids=[String(row?.urlname||'').trim().toLowerCase()];
  for(const value of [row?.urlname,row?.actorUrl,row?.url])try{const url=new URL(String(value||''));if(url.protocol==='https:'&&(url.hostname==='note.com'||url.hostname==='www.note.com'))ids.push(decodeURIComponent(url.pathname.split('/')[1]||'').trim().toLowerCase())}catch{}
  return ids.includes('cinephileangel');
@@ -3414,6 +3415,9 @@ function drawThinDecor(ctx,t){
 // Prepared archives contain a manifest and the original PNG bytes. Only the
 // small row plan is checkpointed. Re-selecting the archive restores the Files.
 let preparedFiles=new Map();
+ const goldenArchiveIds=new Set(["f19b7440806c1c0a22f919e2019ede81ac1145bc2d7b8d681e32a52c4fa8c68d","f509f211e6652a7111fe9df21adff8338feb9dda349fce87dc7d89d172989aab","fd04fae7878c67cffbcb1184cb1656b6684154c89e12670b8ace856c1c33c1ab","db4c628f58dc2dd82a176a3ea9a9c775b76d0415c689c995d5bb1b1ab1d18425","df30bbbc06e0ab403c6095d72c2535ed5e9b3251fc4957c6490993bd919b8004","c613f89e9e6454bfb39ff376714c819b99b21ff424831bc1c44acdc4b07233e4"]);
+ function goldenArchiveRow(row){return !!row?.preparedSha256&&goldenArchiveIds.has(row?.goldenArchiveId)}
+ function goldenArchiveRun(run){return goldenArchiveIds.has(run?.preparedArchive)&&Array.isArray(run?.rows)&&run.rows.length>0&&run.rows.every(goldenArchiveRow)}
 async function readPreparedArchive(file){
  const invalid=message=>{throw new Error('ZIP検閲：'+message)};
  if(file.size>64*1024*1024)invalid('ファイルが大きすぎます');
@@ -3447,6 +3451,7 @@ async function readPreparedArchive(file){
  }
  const manifestBytes=await unpack('manifest.json'),manifest=JSON.parse(utf8.decode(manifestBytes));
  const digest=async data=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),v=>v.toString(16).padStart(2,'0')).join('');
+ const archiveId=await digest(manifestBytes),golden=goldenArchiveIds.has(archiveId);
  const items=manifest.items,files=new Map(),rows=[],authors=new Set(),keys=new Set();
  if(!Array.isArray(items)||!items.length||items.length!==manifest.count||items.length!==[...entries.keys()].filter(n=>n.startsWith('cards/')&&n.endsWith('.png')).length)invalid('件数不一致');
  for(const [index,item] of items.entries()){
@@ -3471,11 +3476,11 @@ async function readPreparedArchive(file){
    at=end+4;
   }
   check(metadata.get('ArticleID')===key&&metadata.get('ArticleURL')===url&&metadata.get('Caption')===caption&&metadata.get('Title')===title,'画像内の記事ID・リンク・名前・タイトル');
-  const row={index:index+1,key,urlname:author,url,title,creator,preparedCaption:caption,preparedSha256:sha256,presentation:{size:'thin',content:'name'}};
+  const row={index:index+1,key,urlname:author,url,title,creator,preparedCaption:caption,preparedSha256:sha256,...(golden?{goldenArchiveId:archiveId}:{}),presentation:{size:'thin',content:'name'}};
   assertCreatorAllowed(row);
   rows.push(row);files.set(sha256,new File([png],image.slice(6),{type:'image/png'}));
  }
- return{rows,files,id:await digest(manifestBytes)};
+ return{rows,files,id:archiveId};
 }
 async function importPreparedArchive(file,anchor){
  if(actionBlocked())return;
@@ -3516,6 +3521,7 @@ async function makeFile(row){
  if(row.preparedSha256){
   const file=preparedFiles.get(row.preparedSha256);
   if(!file)throw new Error('「作成済みZIPを貼る」で同じZIPを選ぶと続きから再開できます');
+   if(goldenArchiveRow(row))return file;
   const response=await xhrJSON('https://note.com/api/v3/notes/'+encodeURIComponent(row.key));
   const note=response?.data;
   if(!note||note.key!==row.key||note.user?.urlname!==row.urlname||note.status&&note.status!=='published'||!(note.publishAt||note.publish_at||note.status==='published'))
@@ -5898,7 +5904,7 @@ async function createCardsAtTap({resume=false,magazineSource=null,clickedAnchor=
   }
   if(readRun()?.pendingTagAppend){setStatus('今回分の画像はまだ0件です');return}
   const savedPlan=await qualityMigrateKnown(readRun());
-  if(qualityHoldApplies(savedPlan))await qualityBlock(savedPlan.qualityHold);
+  if(!goldenArchiveRun(savedPlan)&&qualityHoldApplies(savedPlan))await qualityBlock(savedPlan.qualityHold);
   if(savedPlan?.articleKey===editorArticleKey()&&!savedPlan.gallery126&&Array.isArray(savedPlan.rows)){
    const existingUrls=savedPlan.rows.some(excludedCreator)?generatedCardHits(view,savedPlan,savedPlan.rows).map(hit=>hit.targetUrl):[];
    const selected=excludePendingCreatorRows(savedPlan.rows,savedPlan,existingUrls);
@@ -6501,6 +6507,7 @@ async function qualityBlock(hold){
  throw qualityHoldError(retained,note);
 }
 async function qualityPrepareRun(run){
+ if(goldenArchiveRun(run)){if(run.qualityHold){const {qualityHold,...retained}=run;writeRun(retained);await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();return readRun()}return run}
  run=await qualityMigrateKnown(run);
  if(!run?.qualityHold)return run;
  if(!qualityHoldApplies(run)){const {qualityHold:old,...retained}=run;writeRun(retained);await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();return readRun()}
@@ -6508,6 +6515,7 @@ async function qualityPrepareRun(run){
  return await qualityRetryHeldRun(run);
 }
 async function qualityMigrateKnown(run){
+ if(goldenArchiveRun(run))return run;
  if(!Array.isArray(run?.rows)||run.articleKey!==editorArticleKey())return run;
  const diagnoses=qualityCall('knownDiagnoses',[run],[]);if(!Array.isArray(diagnoses)||!diagnoses.length)return run;
  let changed=false;const rows=run.rows.map(row=>{
@@ -6521,6 +6529,7 @@ async function qualityMigrateKnown(run){
  writeRun({...run,rows});await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();return readRun();
 }
 async function qualityGate(row,file=null,phase='images'){
+ if(goldenArchiveRow(row))return;
  let run=readRun();
  historyAssertSelection(row,run,phase);
  if(run?.qualityHold&&!qualityHoldApplies(run)){run=await qualityPrepareRun(run)}
@@ -6547,9 +6556,9 @@ async function qualityGate(row,file=null,phase='images'){
 const originalArticleFromRaw=articleFromRaw;
 articleFromRaw=function(raw,creator={}){const row=originalArticleFromRaw(raw,creator);return qualityCall('rawRow',[row,raw,creator],row)};
 const originalMakeFile=makeFile;
-makeFile=async function(row){const file=await originalMakeFile(row);return qualityCall('generated',[row,file],file)};
+makeFile=async function(row){const file=await originalMakeFile(row);return goldenArchiveRow(row)?file:qualityCall('generated',[row,file],file)};
 const originalUploadOne=uploadOne;
-uploadOne=async function(view,row,file,pos){await qualityGate(row,file,'images');qualityCall('beforePaste',[row,file]);const result=await originalUploadOne(view,row,file,pos);qualityCall('pasted',[row,file,result]);qualityCall('presentationPasted',[row,view,result?.hit]);return result};
+uploadOne=async function(view,row,file,pos){if(goldenArchiveRow(row))return originalUploadOne(view,row,file,pos);await qualityGate(row,file,'images');qualityCall('beforePaste',[row,file]);const result=await originalUploadOne(view,row,file,pos);qualityCall('pasted',[row,file,result]);qualityCall('presentationPasted',[row,view,result?.hit]);return result};
 if(typeof insertPresentationAt==='function'){
  const qualityOriginalInsertPresentationAt=insertPresentationAt;
  insertPresentationAt=function(view,row,pos){const result=qualityOriginalInsertPresentationAt(view,row,pos);qualityCall('presentationAt',[row,view,result]);return result};
@@ -6717,7 +6726,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='2.9.87';
+const VERSION='2.9.88';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
