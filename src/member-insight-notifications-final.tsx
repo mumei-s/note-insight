@@ -13,7 +13,7 @@ const FEED="https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-notifi
 const PAGE=100;
 const CLASSIFIER_VERSION="action-v28-context:evidence-v2-articles";
 type Row=Record<string,any>;
-type CachedView={rows:Row[];statusCounts?:Record<string,number>;total:number;categoryCounts:Record<string,number>;updatedAt:string;syncAt:string;serverSync:{received:number;confirmed:number;source:string};cachedAt:number;complete?:boolean;revision?:number;token?:string};
+type CachedView={rows:Row[];statusCounts?:Record<string,number>;total:number;categoryCounts:Record<string,number>;updatedAt:string;syncAt:string;serverSync:{received:number;confirmed:number;source:string};cachedAt:number;complete?:boolean;needsCheck?:boolean;revision?:number;token?:string};
 const NOTIFICATION_VIEW_CACHE=new Map<string,CachedView>();
 type NotificationSelection={kind:string;handlingStatus:string;selectedDay:string;page:number};
 type SavedNotificationView={selection:NotificationSelection;rows:Row[];statusCounts:Record<string,number>;total:number;categoryCounts:Record<string,number>;updatedAt:string;syncAt:string;serverSync:{received:number;confirmed:number;source:string}};
@@ -327,7 +327,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     setLoadFailed(false);
     recentRequest.current.controller?.abort();recentRequest.current.controller=null;
     const cacheKey=`${accountKey(memberNoteId)}|${k}|${day||""}|${p}|${handlingStatus}`,cached=NOTIFICATION_VIEW_CACHE.get(cacheKey),token=localStorage.getItem(INSIGHT_TOKEN_KEY)||"",pageChanged=p!==view.current.page;
-    const retained=cached?.complete&&cached.token===token&&canRetainInsightView(cached.cachedAt)?cached:null,reusable=Boolean(retained&&retained.revision===revision);
+    const retained=cached?.complete&&cached.token===token&&canRetainInsightView(cached.cachedAt)?cached:null,reusable=Boolean(retained&&retained.revision===revision&&!retained.needsCheck);
     // Complete pages verified in this document stay reusable until a real
     // invalidation. Explicit checks can keep the target visible while running.
     if(retained){
@@ -359,6 +359,9 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
       const list=overlayEdits(baseList,p===1).filter(r=>(k==="all"||displayType(r)===k)&&(!day||new Date(r.occurred_at||r.captured_at).toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"})===day)).sort(notificationBoardOrder);if(!valid())return;
       const nextCounts=x.categoryCounts||{},nextStatusCounts=x.statusCounts||{},nextServer={received:Number(x.lastSyncReceived||0),confirmed:Number(x.lastSyncConfirmed??x.lastSyncInserted??0),source:String(x.lastSyncSource||"")},cacheAccount=feedId||expected||"current",cacheKey=`${cacheAccount}|${k}|${day||""}|${p}|${handlingStatus}`;
       passiveDisplay.current.blocked=true;setRows(list);setVisibleSelection(selectionId({kind:k,selectedDay:day,handlingStatus,page:p}));setSavedDisplayAt(0);setStatusCounts(nextStatusCounts);if(x.unresolved)setUnresolved(x.unresolved);setTotal(Number(x.total||0));setCategoryCounts(nextCounts);setPage(p);setCheckedAt(new Date());setUpdatedAt(String(x.lastUpdatedAt||""));setSyncAt(String(x.lastSyncAt||""));setServerSync(nextServer);
+      // A newer verified server snapshot invalidates other pages without discarding their saved rows.
+      const serverUpdated=Date.parse(String(x.lastUpdatedAt||""))||0,serverSynced=Date.parse(String(x.lastSyncAt||""))||0;
+      for(const [otherKey,otherView] of NOTIFICATION_VIEW_CACHE){if(otherKey===cacheKey||!otherKey.startsWith(cacheAccount+"|")||otherView.token!==token)continue;if(serverUpdated>(Date.parse(otherView.updatedAt)||0)||serverSynced>(Date.parse(otherView.syncAt)||0))NOTIFICATION_VIEW_CACHE.set(otherKey,{...otherView,needsCheck:true})}
       NOTIFICATION_VIEW_CACHE.set(cacheKey,{rows:baseList,statusCounts:nextStatusCounts,total:Number(x.total||0),categoryCounts:nextCounts,updatedAt:String(x.lastUpdatedAt||""),syncAt:String(x.lastSyncAt||""),serverSync:nextServer,cachedAt:Date.now(),complete:true,revision,token});
       const boardIncoming=[...baseList];
       for(const [category,preview] of Object.entries(x.categoryPreview||{})){
@@ -373,9 +376,9 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
       void enrich(baseList).then(enriched=>{if(!valid())return;setRows(previous=>previous.map(row=>keepIcon(row,enriched.find(e=>e.id===row.id))));retainEnrichedIcons(cacheAccount,enriched);const cached=NOTIFICATION_VIEW_CACHE.get(cacheKey);if(cached)NOTIFICATION_VIEW_CACHE.set(cacheKey,{...cached,rows:cached.rows.map(row=>keepIcon(row,enriched.find(icon=>icon.id===row.id)))})});
     }catch(e){if(valid()){
       const failedAuth=[401,403].includes(Number((e as {status?:number})?.status));
-      if(failedAuth)discardSavedDisplay(token);
+      if(failedAuth)discardSavedDisplay(token);else{const prior=NOTIFICATION_VIEW_CACHE.get(cacheKey);if(prior?.token===token)NOTIFICATION_VIEW_CACHE.set(cacheKey,{...prior,needsCheck:true});}
       const saved=failedAuth?null:savedNotificationView(account,token),selection={kind:k,selectedDay:day,handlingStatus,page:p},fallback=saved&&selectionId(saved.value.selection)===selectionId(selection)?saved:null;
-      if(fallback&&!rows.length){const value=fallback.value;setRows(value.rows);setVisibleSelection(selectionId(selection));setSavedDisplayAt(fallback.savedAt);setTotal(value.total);setPage(p);setCategoryCounts(value.categoryCounts);setStatusCounts(value.statusCounts);setUpdatedAt(value.updatedAt);setSyncAt(value.syncAt);setServerSync(value.serverSync)}
+      if(fallback&&(!visibleState.current.rows.length||visibleState.current.selection!==selectionId(selection))){const value=fallback.value;setRows(value.rows);setVisibleSelection(selectionId(selection));setSavedDisplayAt(fallback.savedAt);setTotal(value.total);setPage(p);setCategoryCounts(value.categoryCounts);setStatusCounts(value.statusCounts);setUpdatedAt(value.updatedAt);setSyncAt(value.syncAt);setServerSync(value.serverSync)}
       const detail=e instanceof Error?e.message:"時間をおいて再試行してください",reason=/57014|statement timeout/i.test(detail)?"通知の取得が時間切れになりました。時間をおいて再試行してください。":detail;
       setLoadFailed(true);setError("通知履歴の読込に失敗しました："+reason+(fallback?"｜最新確認に失敗したため前回保存分を表示しています":""));
     }}
@@ -461,9 +464,9 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     const identityChanged=visibleOwner!==selectionKey;if(identityChanged)localEdits.current.clear();
     const stored=NOTIFICATION_VIEW_CACHE.get(`${account}|${kind}|${selectedDay||""}|${p}|${handlingStatus}`),cached=stored?.token===sessionToken&&canRetainInsightView(stored.cachedAt)?stored:undefined,fresh=hasFreshBoard(account);
     const persisted=savedNotificationView(account,sessionToken),target={kind,selectedDay,handlingStatus,page:p},saved=persisted&&selectionId(persisted.value.selection)===selectionId(target)?persisted:null,verified=fresh&&p===1?filterBoard(account,kind,selectedDay,handlingStatus):[],instant=overlayEdits(cached?.rows||saved?.value.rows||verified,p===1).filter(r=>(kind==="all"||displayType(r)===kind)&&(!selectedDay||new Date(r.occurred_at||r.captured_at).toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"})===selectedDay)),display=cached||saved?.value;
-    setRows(instant);setVisibleOwner(selectionKey);setPage(p);setLoading(!display&&!verified.length);setVisibleSelection(display?selectionId(target):"");setSavedDisplayAt(cached?0:saved?.savedAt||0);
+    setRows(instant);setVisibleOwner(selectionKey);setPage(p);setLoading(!display&&!verified.length);setVisibleSelection(display?selectionId(target):"");setSavedDisplayAt(cached?(cached.needsCheck?cached.cachedAt:0):saved?.savedAt||0);
     if(display){setStatusCounts(display.statusCounts||{});setTotal(display.total);setCategoryCounts(display.categoryCounts);setUpdatedAt(display.updatedAt);setSyncAt(display.syncAt);setServerSync(display.serverSync)}else{setStatusCounts({});setTotal(identityChanged?instant.length:categoryCounts[kind]??instant.length);if(identityChanged){setCategoryCounts({});setUpdatedAt("");setSyncAt("");setServerSync({received:0,confirmed:0,source:""});setCheckedAt(null)}}
-    recentRequest.current.watermark=fresh?(localStorage.getItem(`mumei-notification-recent-watermark:${account}`)||""):"";void load(p,kind,true,selectedDay,force);if(opening&&p===1&&!(cached?.complete&&cached.revision===revision&&isFreshInsightView(cached.cachedAt)))void refreshRecent(true);
+    recentRequest.current.watermark=fresh?(localStorage.getItem(`mumei-notification-recent-watermark:${account}`)||""):"";void load(p,kind,true,selectedDay,force);if(opening&&p===1&&!(cached?.complete&&!cached.needsCheck&&cached.revision===revision&&isFreshInsightView(cached.cachedAt)))void refreshRecent(true);
     return()=>{recentRequest.current.controller?.abort();recentRequest.current.controller=null;request.current.id++;request.current.controller?.abort();request.current.controller=null}
   },[kind,handlingStatus,selectedDay,revision,memberNoteId,sessionToken]);
   useEffect(()=>{
@@ -515,6 +518,10 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     if(!hasNotificationFilters){void load(1,"all",false,"",true);return}
     setKind("all");setHandlingStatus("all");setSelectedDay("");setPage(1);
   }
+  function selectNotificationKind(next:string){
+    if(next===kind){void load(1,kind,false,selectedDay,true);return}
+    setPage(1);setKind(next);
+  }
   const readerMode=String(readerStatus?.lastRunMode||"");
   const readerLabel=readerMode==="full"||readerMode==="window"?"取得範囲の保存完了":readerMode==="delta"?"差分完了":readerMode==="partial"?"途中保存":readerMode==="error"?"読取エラー":readerStatus?.historyComplete?"全履歴確認済み":"端末状態 未確認";
   const readerClass=readerMode==="error"?"error":readerMode==="partial"?"partial":readerMode==="full"||readerMode==="delta"?"done":"idle";
@@ -538,7 +545,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     <div className="minf-filter-panel" aria-label="本人通知の表示条件">
       <div className="minf-category-field">
         <span>分類</span>
-        <select className="minf-category-native" aria-label="本人通知の分類（互換用）" tabIndex={-1} aria-hidden="true" value={kind} onChange={e=>{setPage(1);setKind(e.target.value)}}>{CATS.map(([id,label])=><option key={id} value={id}>{label}{categoryCounts[id]!==undefined?" ("+categoryCounts[id]+")":""}</option>)}</select>
+        <select className="minf-category-native" aria-label="本人通知の分類（互換用）" tabIndex={-1} aria-hidden="true" value={kind} onChange={e=>selectNotificationKind(e.target.value)}>{CATS.map(([id,label])=><option key={id} value={id}>{label}{categoryCounts[id]!==undefined?" ("+categoryCounts[id]+")":""}</option>)}</select>
         <button type="button" className="minf-category-launcher" aria-haspopup="dialog" aria-expanded={categoryDialogOpen} onClick={()=>setCategoryDialogOpen(true)}>
           <span>{LABEL[kind]||"項目を選ぶ"}</span><small>{categoryCounts[kind]!==undefined?"("+categoryCounts[kind]+")":""} ▾</small>
         </button>
@@ -552,7 +559,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
       <div className="minf-category-dialog-list" tabIndex={0} aria-label="分類の一覧（この枠内だけをスクロール）">
         {CATEGORY_SECTIONS.map(section=>{
           const q=categoryQuery.trim().toLocaleLowerCase("ja-JP"),options=CATS.filter(([id,label])=>sectionForCategory(id)===section&&(!q||label.toLocaleLowerCase("ja-JP").includes(q)||id.includes(q)));
-          return options.length?<section key={section}><h3>{section}</h3>{options.map(([id,label])=><button key={id} type="button" className={kind===id?"active":""} aria-pressed={kind===id} onClick={()=>{setPage(1);setKind(id);setCategoryDialogOpen(false);setCategoryQuery("")}}><span>{label}</span>{categoryCounts[id]!==undefined?<b>{categoryCounts[id]}</b>:null}</button>)}</section>:null;
+          return options.length?<section key={section}><h3>{section}</h3>{options.map(([id,label])=><button key={id} type="button" className={kind===id?"active":""} aria-pressed={kind===id} onClick={()=>{selectNotificationKind(id);setCategoryDialogOpen(false);setCategoryQuery("")}}><span>{label}</span>{categoryCounts[id]!==undefined?<b>{categoryCounts[id]}</b>:null}</button>)}</section>:null;
         })}
         {categoryQuery&&!CATS.some(([id,label])=>label.toLocaleLowerCase("ja-JP").includes(categoryQuery.trim().toLocaleLowerCase("ja-JP"))||id.includes(categoryQuery.trim().toLocaleLowerCase("ja-JP")))?<p>該当する分類はありません。</p>:null}
       </div>
