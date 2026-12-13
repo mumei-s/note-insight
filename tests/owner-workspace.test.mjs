@@ -1,0 +1,38 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import * as React from "react";
+import {sceneFixture,pause} from "./react-scene-fixture.mjs";
+
+async function setup(t,fetch){
+ let user="ss_yr";
+ const h=await sceneFixture(t,{fetch,dependencies:{"./insight-account-store":{INSIGHT_TOKEN_KEY:"token",EXPLICIT_LOGOUT_KEY_PREFIX:"logout:",currentStoredInsightAccount:()=>({noteId:user})}}});
+ const {OwnerWorkspace}=h.load("src/owner-workspace.tsx");
+ const doc=h.w.document,ls=h.w.localStorage;ls.setItem("token","current");
+ const btn=value=>[...doc.querySelectorAll("button")].find(x=>x.textContent.startsWith(value));
+ const mount=(open=()=>{})=>h.render(OwnerWorkspace,{token:"current",open});
+ return {...h,doc,btn,ls,mount,switchUser:()=>{user="other";h.w.dispatchEvent(new h.w.Event("storage"));}};
+}
+const response=(at='2026-10-10T02:05:00Z')=>Response.json({ok:true,rows:[{at,title:"保存行",detail:"過去の内容",url:""}],next:{at,skip:1}});
+test("restore classic mode, jump to each destination and exclude other accounts",async t=>{
+ const h=await setup(t);const links=[];await h.mount(x=>links.push(x));
+ for(const label of ["記事作成","プロンプト","横断研究"])await h.click(h.btn(label));
+ assert.deepEqual(links,["studio","prompt","algorithm"]);
+ await h.click(h.btn("従来表示"));assert.ok(!h.btn("履歴"));
+ await h.mount();await h.click(h.btn("新しいメニュー"));assert.ok(h.btn("履歴"));
+ await React.act(async()=>h.switchUser());assert.equal(h.doc.querySelector(".ow"),null);
+});
+test("no startup request, instant saved copy on return, offline failure and 403 are distinct",async t=>{
+ let calls=0;
+ const h=await setup(t,async()=>{calls++;if(calls===1)return response();if(calls===2)throw Error('offline');return Response.json({}, {status:403});});
+ await h.mount();await h.click(h.btn("履歴"));assert.equal(calls,0);
+ await h.click(h.btn("7日"));assert.match(h.doc.body.textContent,/過去の内容/);
+ await h.click(h.btn("履歴"));await h.click(h.btn("履歴"));assert.match(h.doc.body.textContent,/過去の内容/);
+ await h.click(h.btn("検索"));assert.equal(calls,1);
+ await h.click(h.btn("再確認"));assert.match(h.doc.body.textContent,/取得できません/);assert.match(h.doc.body.textContent,/過去の内容/);
+ await h.click(h.btn("再確認"));assert.doesNotMatch(h.doc.body.textContent,/過去の内容/);
+});
+test("late results after account switch cannot populate previous session history",async t=>{
+ let finish;const h=await setup(t,()=>new Promise(r=>finish=r));await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("今日"));
+ await React.act(async()=>{h.switchUser();finish(response());await pause();});
+ assert.equal(h.doc.querySelector(".ow"),null);assert.ok(!Object.keys(h.ls).some(k=>k.includes("owner-history")));
+});

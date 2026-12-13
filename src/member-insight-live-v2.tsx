@@ -36,6 +36,7 @@ function liveNotificationVersion() {
   return /^\d+(?:\.\d+){1,3}$/.test(version) ? version : "";
 }
 
+const OwnerWorkspace = lazy(() => loadInsightScreen(() => import("./owner-workspace")).then(module => ({default:module.OwnerWorkspace})));
 const MemberInsightUnifiedV4 = lazy(() => loadInsightScreen(() => import("./member-insight-unified-v4")).then(module => ({ default: module.MemberInsightUnifiedV4 })));
 const MemberInsightSocialV2 = lazy(() => loadInsightScreen(() => import("./member-insight-social-v2")).then(module => ({ default: module.MemberInsightSocialV2 })));
 const MemberInsightNotificationsFinal = lazy(() => loadInsightScreen(() => import("./member-insight-notifications-final")).then(module => ({ default: module.MemberInsightNotificationsFinal })));
@@ -124,6 +125,17 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
     window.addEventListener("mumei-insight-select-item",select as EventListener);
     return()=>window.removeEventListener("mumei-insight-select-item",select as EventListener);
   },[mode]);
+  function openOwnerPanel(to:"studio"|"prompt"|"algorithm"|"dashboard"){
+    if(official?.member?.noteId!=="ss_yr"||accountScope!=="ss_yr"||!official.token)return;
+    const url=new URL(window.location.href);
+    url.searchParams.delete("studioArticle");url.searchParams.delete("insightTab");
+    url.searchParams.set("insightMode","analysis");url.searchParams.set("analysisPanel",to==="prompt"?"studio":to);
+    if(to==="prompt")url.searchParams.set("studioTask","prompt");else url.searchParams.delete("studioTask");
+    const state={...window.history.state,insightScrollY:window.scrollY};delete state.insightPendingTab;
+    window.history.replaceState(state,"",window.location.href);
+    window.history.pushState({...state,route:"dashboard",insightMode:"analysis",analysisPanel:to==="prompt"?"studio":to},"",url.href);
+    setMode("analysis");window.dispatchEvent(new Event("mumei-insight-navigation"));
+  }
   function openMode(next:Mode){
     window.dispatchEvent(new Event("mumei-insight-close-items"));
     if(mode===next){
@@ -479,6 +491,8 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
         </div>
       </nav>
     </section>
+    {mode==="normal"&&accountScope==="ss_yr"&&official?.member?.noteId==="ss_yr"&&official.token?
+     <Suspense fallback={null}><OwnerWorkspace key={official.token} token={official.token} open={openOwnerPanel}/></Suspense>:null}
     {appFeedback?<section className={`miv5-app-feedback ${appFeedback.startsWith("⚠")?"error":""}`} role="status">{appFeedback}</section>:null}
     <OwnerNoteActionProvider token={official?.member?.noteId==="ss_yr" ? official.token : ""}
       pendingOwnerToken={!official && accountScope==="ss_yr" ? localStorage.getItem(INSIGHT_TOKEN_KEY) || "" : ""}

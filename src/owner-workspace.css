@@ -1,0 +1,27 @@
+.ow,.ow-classic{position:relative;max-width:100%;box-sizing:border-box;min-width:0;margin:10px 0;color:#edf7f6;font:14px/1.55 system-ui,sans-serif;overflow-wrap:anywhere}
+.ow{border-radius:16px;background:linear-gradient(125deg,#0b2329,#102034);border:1px solid #30505a;padding:12px;box-shadow:0 5px 16px #020e151a;color-scheme:dark}
+.ow header,.ow-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}
+.ow header strong{font-size:16px;letter-spacing:.045em}
+.ow nav,.ow form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin-top:8px}
+.ow button,.ow-classic button,.ow input,.ow select{min-width:0;max-width:100%;margin:0;min-height:40px;padding:7px 10px;background:#183846;color:#effaf9;border:1px solid #42616c;border-radius:10px;font:inherit;cursor:pointer;box-sizing:border-box}
+.ow nav button{text-align:left;line-height:1.5;background:#15303d;padding:9px}
+.ow nav button span{font-weight:700;letter-spacing:.01em}
+.ow nav button:first-child,.ow .ow-go,.ow nav button:hover{background:#104d48;border-color:#3f9381}
+.ow button:disabled{opacity:.6;cursor:wait}
+.ow button:focus-visible,.ow summary:focus-visible{outline:2px solid #83ffcb;outline-offset:2px}
+.ow header button,.ow-classic button{font-size:12px;min-height:34px;padding:5px 8px}
+.ow-classic{text-align:right}
+.ow small,.ow time,.ow label{display:block;color:#bed3df;font-size:12px}
+.ow form label,.ow input,.ow select{min-width:0;width:100%}
+.ow input,.ow select{display:block;font-size:14px;background:#091e2a;padding:6px;margin-top:3px}
+.ow form>.ow-row,.ow form>small{grid-column:1/-1}
+.ow-row button{flex:auto;padding:6px 8px}
+.ow-history{display:grid;gap:10px;margin-top:10px;scroll-margin-top:72px}
+.ow-history>*{min-width:0}
+.ow-history article,.ow-history form{padding:10px 0 0;border-top:1px solid #31505c}
+.ow-history p{line-height:1.6;margin:3px 0;white-space:pre-wrap}
+.ow-history a,.ow-history summary{color:#91e9d2;cursor:pointer}
+.ow-history details>button{display:block;margin:5px 0;text-align:left;width:100%}
+.ow-history [role=status]:empty{display:none}
+@media(min-width:720px){.ow nav{grid-template-columns:repeat(4,minmax(0,1fr))}.ow form{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:360px){.ow{padding:8px}.ow nav button{padding:7px}.ow nav small{font-size:11px}.ow-row{gap:4px}}
