@@ -58,3 +58,18 @@ test("no research endpoint chooses a person as the comparison target",()=>{
   assert.match(text,/revoked_at/);assert.match(text,/expires_at/);assert.match(text,/ss_yr/);
  }
 });
+
+test("legacy fixed comparisons and article URLs never join a prompt, even on auto-use",async t=>{
+ const h=await sceneFixture(t);
+ const {AlgorithmArticleStudio}=h.load("src/algorithm-article-studio.tsx");
+ const e={id:"old",title:"旧資料",tags:"読書",level:"観測",source:"資料",body:"研究対象Ａの観測",always:true};
+ const knowledge=[e,{...e,id:"article",body:"https://note.com/example/n/n0123456789ab"},{...e,id:"all",body:"8分野の集計"}];
+ const props={library:{knowledge,articles:[],inventory:{at:'2026-12-13'}},initialArticle:'',sessionToken:'demo',prepare:async()=>({prompt:"依頼",keyword:"読書",related:[],report:null,archive:null,sourceScope:"新規"})};
+ h.w.localStorage.setItem("mumei-insight-access-token","demo");
+ await h.render(AlgorithmArticleStudio,props);
+ await h.click([...h.w.document.querySelectorAll("button")].find(x=>x.textContent==="観測して原稿を作る"));
+ const prompt=h.w.document.querySelector('[aria-label="最終プロンプト"]').value;
+ assert.doesNotMatch(prompt,/研究対象Ａ|example|旧資料（観測 ／ 資料）\nhttps|article 旧資料/);
+ assert.match(prompt,/8分野の集計/);
+ assert.equal(knowledge[0].body,"研究対象Ａの観測");
+});

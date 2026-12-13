@@ -4,7 +4,7 @@ import {type Wide,type RankCheck,stamp} from "./algorithm-lab-panorama";
 import {readSavedInsightView,writeSavedInsightView} from "./insight-saved-view";
 import {INSIGHT_TOKEN_KEY} from "./insight-account-store";
 import { AlgorithmKnowledge } from "./algorithm-lab-knowledge";
-import { attachKnowledge, chooseKnowledge, normalizeEntry, readEntries, type Entry, type RankEvidence } from "./algorithm-knowledge-model";
+import { attachKnowledge, generalEvidence, chooseKnowledge, normalizeEntry, readEntries, type Entry, type RankEvidence } from "./algorithm-knowledge-model";
 import { GENRES, type StudioMode, type evidenceSummary } from "./algorithm-lab-studio";
 
 type Aggregate=ReturnType<typeof evidenceSummary>;
@@ -32,7 +32,7 @@ function SampleView({data,label}:{data:Aggregate;label:string}){
 }
 
 export function AlgorithmArticleStudio({library,initialArticle,prepare,sessionToken="",promptFirst=false}:Props){
-  const [brief,setBrief]=useState<Brief>(defaultBrief);
+  const [brief,setBrief]=useState<Brief>(initialArticle?{...defaultBrief,form:"添削と修正稿"}:defaultBrief);
   const scope={account:"ss_yr",token:sessionToken};
   const [showPrompt,setShowPrompt]=useState(promptFirst);
   const [version,setVersion]=useState(0);
@@ -47,7 +47,8 @@ export function AlgorithmArticleStudio({library,initialArticle,prepare,sessionTo
   const [result,setResult]=useState<Prepared|null>(null),[selected,setSelected]=useState<string[]>([]),[busy,setBusy]=useState(false),[status,setStatus]=useState("");
   const request=useRef<AbortController|null>(null),outputRef=useRef<HTMLTextAreaElement>(null);
   useEffect(()=>()=>{const c=request.current;request.current=null;c?.abort();},[]);
-  const base=useMemo(()=>result?attachKnowledge(result.prompt,selected.flatMap(id=>entries.filter(e=>e.id===id)),{mode,topic:result.keyword,report:result.report,archive:result.archive,rankEvidence:result.rankEvidence,intent}):null,[result,entries,selected,mode,intent]);
+  const general=useMemo(()=>entries.filter(generalEvidence),[entries]);
+  const base=useMemo(()=>result?attachKnowledge(result.prompt,selected.flatMap(id=>general.filter(e=>e.id===id)),{mode,topic:result.keyword,report:result.report,archive:result.archive,rankEvidence:result.rankEvidence,intent}):null,[result,general,selected,mode,intent]);
   const output=base&&result?{...base,text:configure(base.text,brief,mode,result.keyword,result.report)}:null;
   const articleTitle=library.articles.find(a=>a.id===article)?.title||"";
   const ready=mode==="new"?!!sub:mode==="draft"?!!draft.trim()&&(draftAccess!=="paid"||/^\s*【ここから有料】\s*$/m.test(draft)):!!articleTitle;
@@ -90,7 +91,7 @@ export function AlgorithmArticleStudio({library,initialArticle,prepare,sessionTo
       if(!response.prompt||!response.keyword)throw Error("執筆用の比較結果を取得できませんでした");
       const material=(mode==="published"?articleTitle:mode==="draft"?draft:genre)+" "+memo;
       const latest=readEntries(sourceSeed);setEntries(latest);
-      const picked=chooseKnowledge(latest,response.keyword,material);
+      const picked=chooseKnowledge(latest.filter(generalEvidence),response.keyword,material);
       setSelected(picked.map(e=>e.id));setResult(response);setVersion(x=>x+1);
     }catch(e){if(request.current===controller&&!controller.signal.aborted)setStatus(String((e as Error).message));}
     finally{window.clearTimeout(timeout);if(request.current===controller){request.current=null;setBusy(false);}}
@@ -142,7 +143,7 @@ export function AlgorithmArticleStudio({library,initialArticle,prepare,sessionTo
         {!result.archive&&<small>{result.archiveAvailable?"収集台帳に同テーマの成功記録はありません。":"収集台帳を確認できませんでした。"}</small>}
         <small>関連記事候補　{result.related?.map(x=>x.title).join(" ／ ")||"該当なし"}</small>
         {output.used.map(e=><details key={e.id}><summary>{e.id}　{e.title}</summary><small>{[e.level,e.date,e.source].filter(Boolean).join(" ／ ")}</small><p className="alab-pre">{e.body}</p></details>)}
-        <details><summary>研究資料の選択（通常は操作不要）</summary>{entries.map(e=><label key={e.id} className="alab-consent"><input type="checkbox" checked={selected.includes(e.id)} onChange={v=>{setSelected(old=>v.target.checked?[...old,e.id]:old.filter(x=>x!==e.id));setStatus("");}}/>{e.title}</label>)}</details>
+        <details><summary>研究資料の選択（通常は操作不要）</summary>{general.map(e=><label key={e.id} className="alab-consent"><input type="checkbox" checked={selected.includes(e.id)} onChange={v=>{setSelected(old=>v.target.checked?[...old,e.id]:old.filter(x=>x!==e.id));setStatus("");}}/>{e.title}</label>)}</details>
       </div></details>
       <details className="alab-drawer"><summary>プロンプト全文</summary><textarea aria-label="最終プロンプト" ref={outputRef} rows={10} readOnly value={output.text}/></details>
     </div>}
@@ -151,7 +152,7 @@ export function AlgorithmArticleStudio({library,initialArticle,prepare,sessionTo
       <dt>収集候補の登録</dt><dd>自記事 {count(inv.own)} ／ 他記事 {count(inv.others)} ／ 掲載面 {count(inv.surfaces)}</dd>
       <dt>収集台帳の成功記録</dt><dd>掲載面 {count(inv.listings)} ／ 記事観測 {count(inv.observations)}</dd>
       <dt>保存済みの比較グラフ</dt><dd>{count(inv.runs)}</dd>
-      <dt>本人専用の研究資料</dt><dd>{sourceSeed.length}項目 ／ この端末で使用可能 {entries.length}項目</dd>
+      <dt>本人専用の研究資料</dt><dd>{sourceSeed.length}項目 ／ 制作に使用可能 {general.length}項目 ／ 個別資料など {entries.length-general.length}項目は保管のみ</dd>
     </dl><small>件数確認　{new Date(inv.at).toLocaleString("ja-JP",{timeZone:"Asia/Tokyo"})} JST</small></details>
     {!busy&&<details className="alab-drawer"><summary>研究資料の管理とバックアップ</summary><AlgorithmKnowledge entries={entries} onChange={next=>{setEntries(next);setStatus("");}}/></details>}
   </section>;

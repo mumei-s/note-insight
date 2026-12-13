@@ -55,6 +55,12 @@ export function mergeImported(entries: Entry[], incoming: Entry[]) {
 const norm = (s: string) => s.normalize("NFKC").toLowerCase();
 const terms = (s: string) => norm(s).split(/[、,・／/\s]+/u).filter(t => t.length >= 2);
 
+// Preserve originals for private backup, while excluding historical person-specific
+// observations from the pool used for article work, even when marked "always".
+export function generalEvidence(e:Entry){
+ const text=norm([e.id,e.title,e.tags,e.source,e.body].join(" "));
+ return !/(?:研究対象|比較対象)\s*[a-z](?![a-z])|固定比較|同一作者追跡|[@＠][a-z0-9_-]{3,}|(?:https?:\/\/)?note\.com\/[a-z0-9_-]+\/n\/n[0-9a-f]{12}/i.test(text);
+}
 export function chooseKnowledge(entries: Entry[], topic: string, source: string) {
   const focus = norm(topic), material = norm(source.slice(0,4000));
   const bodyTerms=[...new Set([focus,...(material.match(/[一-龯]{2,6}|[ァ-ヶー]{2,12}|[a-z0-9]{3,}/g)||[])])].filter(t=>t.length>=2).slice(0,80);

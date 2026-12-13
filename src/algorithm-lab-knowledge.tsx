@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { decodeBackup, mergeImported, KNOWLEDGE_KEY, LIMIT, type Entry } from "./algorithm-knowledge-model";
+import { generalEvidence, decodeBackup, mergeImported, KNOWLEDGE_KEY, LIMIT, type Entry } from "./algorithm-knowledge-model";
 
 function download(name:string,blob:Blob) {
   const url=URL.createObjectURL(blob),a=document.createElement("a");
@@ -71,9 +71,14 @@ export function AlgorithmKnowledge({entries,onChange}:{entries:Entry[];onChange:
   const q=search.trim().toLocaleLowerCase();
   return <details className="alab-drawer"><summary>研究資料を管理（{entries.length}項目）</summary><div className="alab-section">
     <label>研究資料を検索<input type="search" value={search} onChange={e=>setSearch(e.target.value)} placeholder="項目名・キーワード・出典"/></label>
-    {entries.filter(e=>[e.title,e.body,e.source,e.tags,e.id].join(" ").toLocaleLowerCase().includes(q)).map(e=><details key={e.id}>
+    <small>以前の個別比較や記事URLを含む資料は原本を保管し、記事制作から除外しています。バックアップには原本が入ります。</small>
+    {entries.filter(generalEvidence).filter(e=>[e.title,e.body,e.source,e.tags,e.id].join(" ").toLocaleLowerCase().includes(q)).map(e=><details key={e.id}>
       <summary>{e.title}</summary><small>{[e.id,e.level,e.date,e.source].filter(Boolean).join(" ／ ")}</small><p className="alab-pre">{e.body}</p>
       <button onClick={()=>setEditing({...e})}>この資料を編集</button></details>)}
+    {entries.some(e=>!generalEvidence(e))&&<details><summary>保管のみの旧資料を開く（制作には不使用）</summary>
+      {entries.filter(e=>!generalEvidence(e)).filter(e=>[e.title,e.body,e.source,e.tags,e.id].join(" ").toLocaleLowerCase().includes(q)).map((e,i)=><details key={e.id}><summary>旧資料 {i+1}　{e.date}</summary>
+       <button onClick={()=>setEditing({...e})}>原本を確認・編集</button></details>)}
+    </details>}
     <button onClick={()=>setEditing({id:"",title:"",body:"",level:"仮説・要検証",source:"",tags:""})}>研究資料を追加</button>
     {editing&&<div className="alab-section">
       <label>項目名<input value={editing.title} maxLength={200} onChange={e=>setEditing({...editing,title:e.target.value})}/></label>
