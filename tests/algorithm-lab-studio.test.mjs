@@ -99,7 +99,7 @@ test("independent archive keeps data private, bounded, and connected to article 
  assert.ok(a.includes("if(!await authorized(req))"));
  assert.ok(p.includes("CompressionStream"));assert.ok(a.includes("DecompressionStream"));assert.doesNotMatch(a,/\.upload\(|\.update\(/);
  assert.ok(a.includes("REDIRECT_KEYWORD"));assert.ok(a.includes('action==="observe"'));assert.ok(a.includes('action==="reobserve"'));assert.ok(a.includes('action==="collect"||action==="auto"'));
- assert.ok(a.includes('a.group==="reference"'));assert.ok(s.includes("compressedTopic(keyword)"));
+ assert.doesNotMatch(a+s,/comparator_url/);assert.ok(a.includes('old.kind==="reference"')&&a.includes('HISTORICAL_ONLY'));assert.ok(s.includes("compressedTopic(keyword)"));
  assert.ok(s.includes('a.group!=="peer"'));assert.ok(u.includes("ArchiveComparison token={token}"));
  assert.ok(m.includes("アルゴリズム研究"));assert.doesNotMatch(m,/\{ id:"researchArchive",title:/);assert.ok(p.includes("収集済み観測を取り込み・再解析"));assert.doesNotMatch(p,/action:"(?:auto|collect)"/);
  assert.doesNotMatch(a+p,/hidehito_n/);assert.doesNotMatch(a+s,/api\.openai\.com/);

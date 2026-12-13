@@ -10,6 +10,8 @@ import { DashboardResearch } from "./algorithm-lab-dashboard";
 import { ArchiveComparison } from "./algorithm-lab-archive";
 import { AlgorithmLabChart } from "./algorithm-lab-chart";
 import { LAB_STORAGE } from "./algorithm-lab-model";
+import {Panorama, recentWide,keepWide,type Wide} from "./algorithm-lab-panorama";
+import {readSavedInsightView,writeSavedInsightView,removeSavedInsightView} from "./insight-saved-view";
 import "./algorithm-lab.css";
 
 const ENDPOINT="https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-algorithm-research";
@@ -22,7 +24,8 @@ function download(name:string,content:string,mime:string){
 }
 function legacyCount(){try{return JSON.parse(localStorage.getItem(LAB_STORAGE)||"null")?.rows?.length||0}catch{return 0}}
 const CACHE="insight-algorithm-readonly:ss_yr:v6";
-function cachedRuns():Run[]{try{const v=JSON.parse(localStorage.getItem(CACHE)||"[]");return Array.isArray(v)?v.slice(0,8):[]}catch{return []}}
+function aggregateOnly(r:Run):Run{return {...r,snapshot:{...r.snapshot,benchmark:r.snapshot.benchmark.filter(x=>x.group==="top"||x.group==="control")}};}
+function cachedRuns():Run[]{try{const v=JSON.parse(localStorage.getItem(CACHE)||"[]");return Array.isArray(v)?v.slice(0,8).map(aggregateOnly):[]}catch{return []}}
 function mergeRuns(a:Run[],b:Run[]){return [...new Map([...a,...b].map(r=>[r.at,r])).values()].sort((x,y)=>Date.parse(y.at)-Date.parse(x.at)).slice(0,10);}
 function cacheRuns(v:Run[]){try{const s=JSON.stringify(v.slice(0,8));if(s.length<700000)localStorage.setItem(CACHE,s)}catch{}}
 const STATUS:Record<string,string>={"read-only":"最新の観測を取得しました（サーバーへの追加保存なし）",collected:"最新の研究データを保存しました",cached:"同じ6時間枠の保存済み研究を表示",failed:"公開ページを取得できませんでした。前回データを維持しています", "retry-later":"観測間隔制限中。保存済みデータを表示",history:"保存済み研究データ"};
@@ -36,25 +39,21 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
  const ownId=selected&&snap?.own.some(x=>x.id===selected)?selected:snap?.own[0]?.id||"";
  const result=useMemo(()=>snap?diagnose(snap,ownId):null,[snap,ownId]);
  const report=useMemo(()=>snap?publicReport(snap,ownId):null,[snap,ownId]);
- const reference=snap?.benchmark.find(x=>x.group==="reference");
- const refFound=reference?snap!.surfaces.filter(x=>x.ok&&typeof reference.positions[x.keyword]==="number").length:null;
- const refHistory=runs.map(r=>{const ref=r.snapshot.benchmark.find(x=>x.group==="reference");return {at:r.at,found:ref?r.snapshot.surfaces.filter(x=>x.ok&&typeof ref.positions[x.keyword]==="number").length:null,covered:r.snapshot.surfaces.filter(x=>x.ok).length};});
-
+ const [reports,setReports]=useState<Wide[]>([]),[more,setMore]=useState(false),[showDashboard,setShowDashboard]=useState(false);
+ const scope={account:"ss_yr",token};
  async function check(){
   if(!current(token))throw Error("ss_yrでログインしてください");
   const identity=verifiedInsightSessionIdentity(await readInsightSession(token));
-  if(!current(token)||identity?.member.noteId!=="ss_yr"||identity.token!==token)throw Error("ss_yr本人の認証を確認できません");
+  if(!current(token)||identity?.member.noteId!=="ss_yr"||identity.token!==token){setAuthorized(false);setLibrary(null);setRuns([]);throw Error("ss_yr本人の認証を確認できません");}
  }
  async function api(body:Record<string,unknown>,signal:AbortSignal,timeout=85000){
   const response=await fetchInsightResource(ENDPOINT,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify(body),cache:"no-store",signal},timeout);
   const p=await response.json().catch(()=>null);
-  if(response.status===403){setAuthorized(false);setLibrary(null);setRuns([]);setMessage("ss_yrでログインしてください");throw Error("本人の認証を確認できません");}
+  if(response.status===401||response.status===403){removeSavedInsightView("studio-shelf",scope);setAuthorized(false);setLibrary(null);setRuns([]);setMessage("ss_yrでログインしてください");throw Error("本人の認証を確認できません");}
   if(!response.ok||p?.ok!==true)throw Error(p?.error==="AI_NOT_CONFIGURED"?"AI連携用のAPIキーが未設定です":p?.error==="AI_OUTPUT_INCOMPLETE"?"AIの回答が完了しませんでした。入力を短くして再試行してください":"取得または生成に失敗しました。既存の原稿・データは維持しています");
   return p;
  }
  async function ensureExternalResearch(signal:AbortSignal){
-  const existing=readEntries([]).find(e=>e.id==="local-cross-v1"&&e.body.includes("他者"));
-  if(existing)return true;
   const url=new URL("algorithm-research-local.mjs",new URL(import.meta.env.BASE_URL,location.origin)).href;
   const module=await import(/* @vite-ignore */ url);
   const d=await module.syncSavedResearch({token,signal,valid:()=>active.current&&current(token),onProgress:(n:number,total:number)=>{if(active.current)setMessage("他者研究の取り込み "+n+"/"+total);}});
@@ -65,15 +64,15 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
   const seq=generation.current;
   await check();
   if(signal.aborted||seq!==generation.current)throw Error("記事作成を中断しました");
-  let external=!!readEntries([]).find(e=>e.id==="local-cross-v1"&&e.body.includes("他者"));
-  // Unlike the former unbounded ensureExternalResearch(signal), limit archive import here.
-  if(!external){const c=new AbortController(),abort=()=>c.abort(),timer=window.setTimeout(abort,8000);signal.addEventListener("abort",abort,{once:true});try{external=await Promise.race([ensureExternalResearch(c.signal),new Promise<boolean>(resolve=>c.signal.addEventListener("abort",()=>resolve(false),{once:true}))]);}catch{/* A real same-topic peer comparison is the only fallback. */}finally{window.clearTimeout(timer);signal.removeEventListener("abort",abort);c.abort();}}
+  // Archive transfer is explicit. A new article never waits on dozens of old files.
+  const external=readEntries([]).some(e=>e.id==="local-cross-v1"&&e.body.includes("他者"));
   if(signal.aborted||seq!==generation.current||!current(token))throw Error("記事作成を中断しました");
-  const p=await api(body,signal,50000);
+  const p=await api(body,signal,56000);
+  if(signal.aborted||seq!==generation.current||!active.current||!current(token))throw Error("記事作成を中断しました");
+  if(p.wide)keepWide(token,p.wide);
   const realPeer=(x:any)=>x&&x.top?.n>=3&&x.control?.n>=3;
   if(!external&&!realPeer(p.report)&&!realPeer(p.archive))p.prompt+="\n【標本不足】他者比較の根拠不足。本人記事を成功法則とせず、ChatGPTで現在の他者公開面を追加確認し、未確認なら仮説として制作する。";
-  await check();
-  if(signal.aborted||seq!==generation.current||!active.current)throw Error("記事作成を中断しました");
+
   try{
    const url=new URL("algorithm-research-local.mjs",new URL(import.meta.env.BASE_URL,location.origin)).href;
    const module=await import(/* @vite-ignore */ url);
@@ -94,6 +93,25 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
    p.prompt+="\n【企画に関する参考グラフ・観測 "+recent.at+"】\n"+JSON.stringify(campaignWritingContext(s.own,s.benchmark,s.surfaces,s.campaign));
   }
   return p;
+ }
+ async function importSaved(){
+  if(!current(token)||flight.current)return;
+  const c=new AbortController(),signal=c.signal;controller.current=c;flight.current=true;setBusy(true);
+  try{await check();const done=await ensureExternalResearch(signal);if(current(token)&&!signal.aborted)setMessage(done?"圧縮観測を取り込みました":"取り込める観測はありません");}
+  catch{if(!signal.aborted)setMessage("取り込みを完了できませんでした。既存の観測を維持しています");}
+  finally{if(controller.current===c){flight.current=false;setBusy(false);}}
+ }
+ async function wideCheck(signal:AbortSignal){
+  const p=await api({action:"panorama"},signal,23000);
+  if(signal.aborted||!active.current||!current(token))return;
+  if(!p.wide?.observed){setMessage("公開面を取得できませんでした。保存分のみを表示します");return;}
+  setReports(keepWide(token,p.wide));setMessage("横断観測を確認しました。直近10分以内の同一観測は再利用します");
+ }
+ async function updateWide(){
+  if(!current(token)||flight.current)return;
+  const c=new AbortController();controller.current=c;flight.current=true;setBusy(true);
+  try{await wideCheck(c.signal);}catch{if(!c.signal.aborted)setMessage("横断観測の更新に失敗しました。保存分を維持しています");}
+  finally{if(controller.current===c){flight.current=false;setBusy(false);}}
  }
  async function refreshResearch(){
   if(!authorized||flight.current||!current(token))return;
@@ -118,21 +136,27 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
    try{
     await check();if(!valid())return;
     if(studio){
+     const copy=readSavedInsightView<StudioLibrary>("studio-shelf",scope);
+     if(copy?.value?.inventory&&Array.isArray(copy.value.articles)&&Array.isArray(copy.value.knowledge)){
+      setLibrary(copy.value);setAuthorized(true);
+      if(Date.now()-copy.savedAt<60000)return;
+     }
      const lib=await api({action:"studio-library"},c.signal);
-     await check();if(!valid())return;
+     if(!valid())return;
      if(!Array.isArray(lib.knowledge)||!Array.isArray(lib.articles)||!lib.inventory)throw Error("研究資料を読み込めませんでした");
+     writeSavedInsightView("studio-shelf",scope,lib);
      setLibrary(lib);setAuthorized(true);return;
     }
-    const old=await api({action:"history"},c.signal);
-    if(!valid())return;
-    if(!Array.isArray(old.runs))throw Error("研究データが不正です");
-    const prior=mergeRuns(old.runs,cachedRuns());setRuns(prior);setAuthorized(true);
-    try{await ensureExternalResearch(c.signal);}catch{/* Existing graphs remain available. */}
-    if(!valid())return;
-    if(cachedRuns()[0]&&Date.now()-Date.parse(cachedRuns()[0].at)<6*3600000){setMessage("保存済みの比較データを表示しています");return;}
-    const p=await api({action:"research"},c.signal);
-    await check();if(!valid())return;
-    if(!Array.isArray(p.runs))throw Error("研究データが不正です");const next=mergeRuns(p.runs,cachedRuns());setRuns(next);cacheRuns(next);setMessage(STATUS[p.status]||"研究データを更新しました");
+    const copies=recentWide(token),local=cachedRuns();
+    setRuns(local);setReports(copies);setAuthorized(true);setMessage("分野ごとの公開面を照合中…");
+    const now=Date.now();
+    const latest=copies.length&&now>=Date.parse(copies[0].at)&&now-Date.parse(copies[0].at)<600000;
+    const update=latest?Promise.resolve().then(()=>setMessage("10分以内の保存観測を表示中")):wideCheck(c.signal);
+    const prior=local.length?Promise.resolve():api({action:"history"},c.signal).then(old=>{
+     if(valid()&&Array.isArray(old.runs)){const list=mergeRuns(old.runs.map(aggregateOnly),local);setRuns(list);if(list.length)cacheRuns(list);}
+    });
+    const done=await Promise.allSettled([update,prior]);
+    if(valid()&&done[0].status==="rejected")setMessage("今回の取得に失敗しました。前回の観測を維持しています");
    }catch(e){if(valid())setMessage(String((e as Error).message||e));}
    finally{if(controller.current===c){controller.current=null;flight.current=false;if(active.current)setBusy(false);}}
   };
@@ -141,12 +165,13 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
   return()=>{active.current=false;generation.current++;c.abort();controller.current?.abort();window.removeEventListener("storage",invalidate);window.removeEventListener("mumei-insight-accounts",invalidate);window.removeEventListener("focus",invalidate);};
  },[token,studio]);
  if(!authorized||!current(token))return <section className="alab"><h3>{studio?"記事メーカー":"ALGORITHM LAB"}</h3><p role="status">{message}</p><button onClick={()=>location.reload()}>再確認</button></section>;
- if(studio&&library)return <AlgorithmArticleStudio library={library} initialArticle={initialArticle} prepare={prepareArticle}/>;
+ if(studio&&library)return <AlgorithmArticleStudio library={library} initialArticle={initialArticle} prepare={prepareArticle} sessionToken={token} promptFirst={new URL(location.href).searchParams.get("studioTask")==="prompt"}/>;
  return <section className="alab" aria-label="ss_yr専用アルゴリズム研究室">
-  <header><small>SS_YR / PRIVATE RESEARCH</small><h3>アルゴリズム研究</h3><p>他者から成功要因を検証し、自記事と比較する</p></header>
+  <header><small>SS_YR / PRIVATE RESEARCH</small><h3>アルゴリズム研究</h3><p>公開面の表示順を検証し、自分の記事を見直す</p></header>
   <div className="alab-tabs">{([["research","比較グラフ"],["diagnosis","自記事の診断"]] as const).map(([id,label])=><button key={id} aria-pressed={tab===id} onClick={()=>setTab(id)}>{label}</button>)}<button onClick={()=>openStudio()}>記事メーカーを開く</button></div>
-  <button disabled={busy} onClick={()=>void refreshResearch()}>{busy?"処理中…":"研究データを自動取得"}</button>
+  <button disabled={busy} onClick={()=>void updateWide()}>{busy?"確認中…":"横断データを更新"}</button>
   <p role="status" aria-live="polite">{message}</p>
+  {tab==="diagnosis"&&<button disabled={busy} onClick={()=>void refreshResearch()}>自記事と比較グラフを再取得</button>}
   {tab==="diagnosis"&&(snap?<div className="alab-kpis"><b>自記事 {snap.own.length}件</b><b>比較 {snap.benchmark.length}件</b><b>掲載面 {snap.surfaces.filter(x=>x.ok).length}/{snap.surfaces.length}</b></div>:<p>初回取得前です。研究結果がない状態で順位や効果は推定しません。</p>)}
   {snap&&tab==="diagnosis"&&<><small>研究日時 {date(snap.at)} JST</small><label>分析する自分の記事<select value={ownId} onChange={e=>{setSelected(e.target.value);}}>{snap.own.map(a=><option key={a.id} value={a.id}>{a.title||a.id}</option>)}</select></label></>}
   {tab==="diagnosis"&&result&&<div className="alab-section">
@@ -160,12 +185,17 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
    <button disabled={!report} onClick={()=>download("algorithm-research-anonymous.json",JSON.stringify(report,null,2),"application/json")}>匿名化した研究・改善データを出力</button>
   </div>}
   {tab==="research"&&<div className="alab-section">
-   <ArchiveComparison token={token}/><DashboardResearch token={token}/><details className="alab-drawer"><summary>従来の比較グラフ・詳細観測</summary><AlgorithmLabChart runs={runs}/><h4>匿名比較・継続観測</h4><p>研究対象Aの掲載範囲：{fmt(refFound)} / {snap?.surfaces.filter(x=>x.ok).length||0}取得面</p>
+   <Panorama reports={reports}/>
+   <details className="alab-drawer" onToggle={e=>{if(e.currentTarget.open)setMore(true);}}><summary>過去の観測・無料記事の順位式を検証</summary>
+   <button disabled={busy} onClick={()=>void importSaved()}>未取得の保存観測を端末に取り込む</button>
+   {more&&<ArchiveComparison token={token}/>}</details>
+   <details className="alab-drawer" onToggle={e=>{if(e.currentTarget.open)setShowDashboard(true);}}><summary>自記事の表示・PV・流入を確認</summary>{showDashboard&&<DashboardResearch token={token}/>}</details>
+   <details className="alab-drawer"><summary>従来の比較グラフ・詳細観測</summary>
+   <button disabled={busy} onClick={()=>void refreshResearch()}>自記事と比較グラフを再取得</button>
+   <AlgorithmLabChart runs={runs}/><h4>匿名比較・継続観測</h4>
    <p>上位抽出群 {snap?.benchmark.filter(x=>x.group==="top").length||0}件 ／ 下位抽出群 {snap?.benchmark.filter(x=>x.group==="control").length||0}件</p>
    <p>比較対象の個人名・記事URL・タイトルは表示・出力しません。</p>
    {snap?.surfaces.map(x=><div key={x.keyword} className="alab-record"><b>{x.keyword}</b><span>{x.ok?x.depth+"件抽出":"取得失敗（未掲載とは区別）"}</span></div>)}
-   <h4>研究対象Aの特徴（非公開の研究画面のみ）</h4>{result?.referenceMetrics.length?<div className="alab-table-scroll"><table><thead><tr><th>指標</th><th>研究対象A</th><th>選択した自記事</th></tr></thead><tbody>{result.referenceMetrics.map(m=><tr key={m.key}><th>{m.label}</th><td>{fmt(m.value)}</td><td>{fmt(result.metrics.find(x=>x.key===m.key)?.own)}</td></tr>)}</tbody></table></div>:<p>比較対象の特徴は未取得です。</p>}
-   <h4>研究対象Aの履歴（取得面が異なる場合は単純比較しない）</h4>{refHistory.map(x=><p key={x.at}>{date(x.at)}　{fmt(x.found)} / {x.covered}</p>)}
    <small>既存のサーバー履歴と端末内の直近観測を表示。容量対策のため新しい観測は端末へ最大8回保存し、研究サーバーへの定期保存は停止済みです。</small>
    {legacyCount()>0&&<small>旧版の端末内観測 {legacyCount()}件は削除せず保管しています。新しい診断とは集計条件が異なるため混ぜません。</small>}</details>
   </div>}

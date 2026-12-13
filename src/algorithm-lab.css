@@ -16,3 +16,27 @@
 .alab-studio .alab-result{border-left:3px solid #6dba9b;padding:6px 0 6px 12px}
 .alab-studio .alab-tabs a{align-self:center;padding:10px;color:inherit;text-decoration:underline}
 .alab-inventory{margin:6px 0}.alab-inventory dt{font-weight:700}.alab-inventory dd{margin:2px 0 10px}
+
+.aw-grid{display:grid;grid-template-columns:minmax(0,1.45fr) repeat(2,minmax(0,1fr));align-items:center;font-size:14px;font-variant-numeric:tabular-nums}
+.aw-grid>b{font-size:12px;color:inherit;padding:6px 0}
+.aw-group{display:contents}
+.aw-group span{padding:9px 0;border-top:1px solid #789a9e66}
+.aw-group span:first-child{font-weight:700}
+.aw-group small{display:block;opacity:.8;font-size:11px;font-weight:400}
+.alab .alab-drawer>summary{font-weight:650;cursor:pointer;line-height:1.6;padding:10px 0}
+.alab .alab-drawer[open]>summary{margin-bottom:10px}
+.alab .alab-drawer,.alab .alab-tabs>*{min-width:0;max-width:100%}
+.alab .alab-tabs>label{flex:1 1 135px}
+.alab .alab-tabs>button{flex:1 1 100px;line-height:1.45}
+.alab .ae-options{border:1px solid #438d7f;border-radius:10px;padding:4px 12px 8px}
+.alab .ae-pad{padding:14px 0;border-bottom:1px solid #82949f55}
+.alab .ae-pad textarea,.alab textarea[aria-label="最終プロンプト"]{line-height:1.72;min-height:190px}
+.alab .ae-pad p{line-height:1.6}
+.alab .alab-highlight>span,.alab .alab-highlight>small{line-height:1.5}
+.alab .alab-highlight,.alab .alab-section,.alab .alab-drawer,.alab .alab-tabs{box-sizing:border-box;min-width:0}
+.alab .alab-primary,.alab button{white-space:normal;overflow-wrap:anywhere}
+
+.miah:is([data-panel="studio"],[data-panel="algorithm"])>:is(.miah-menu,.miah-menu-heading){display:none}
+.miah .alab .alab-result{scroll-margin-top:12px}
+.miah .alab [hidden]{display:none}
+.miah .alab-studio .alab-tabs[aria-label="記事の種類"] button{font-size:13px;padding-inline:3px}

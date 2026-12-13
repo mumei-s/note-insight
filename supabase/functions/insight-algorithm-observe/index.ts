@@ -44,14 +44,13 @@ Deno.serve(async req=>{
  if(req.method!=="POST")return out({ok:false,error:"METHOD_NOT_ALLOWED"},405);
  try{
   if(!await owner(req))return out({ok:false,error:"OWNER_ONLY"},403);
-  const {data:cfg,error:ce}=await db.from("insight_algorithm_lab_config").select("comparator_url").eq("owner_id","ss_yr").maybeSingle();
-  if(ce||typeof cfg?.comparator_url!=="string"||!articlePattern.test(cfg.comparator_url))throw Error("CONFIG_UNAVAILABLE");
-  const target=cfg.comparator_url;
   const {data,error}=await db.from("insight_public_articles").select("article_key,title,url,publish_at,like_count,comment_count,last_seen_at").eq("member_id","owner").order("publish_at",{ascending:false}).limit(10);
   if(error)throw error;
   const own=(data||[]).filter(x=>typeof x.url==="string"&&articlePattern.test(x.url)&&x.url.startsWith("https://note.com/ss_yr/"));
   const lists=[];
   for(let i=0;i<keywords.length;i+=2)lists.push(...await Promise.all(keywords.slice(i,i+2).map(observe)));
-  return out({ok:true,own,target,lists});
+  const ownLinks=new Set(own.map(a=>a.url));
+  return out({ok:true,own,lists:lists.map(({rows,...s})=>({...s,depth:rows?.length??null,
+   own:rows?.flatMap(({url},i)=>ownLinks.has(url)?[{url,position:i+1}]:[])??[]}))});
  }catch{return out({ok:false,error:"ALGORITHM_OBSERVATION_FAILED"},502);}
 });

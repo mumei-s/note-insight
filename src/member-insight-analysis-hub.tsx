@@ -87,19 +87,25 @@ export function MemberInsightAnalysisHub({revision=0,noteId="",algorithmToken=""
     if ((next === "algorithm" || next === "studio") && !canLab) return;
     if (next === panel) return;
     const url = new URL(window.location.href); url.searchParams.set("insightMode", "analysis");
+    url.searchParams.delete("studioTask");
     if(next==="studio" && /^n[0-9a-f]{12}$/.test(article))url.searchParams.set("studioArticle",article);else url.searchParams.delete("studioArticle");
     if (next === "menu") url.searchParams.delete("analysisPanel"); else url.searchParams.set("analysisPanel", next);
     window.history.pushState({...window.history.state,route:"dashboard",insightMode:"analysis",analysisPanel:next,insightScrollY:window.scrollY}, "", url.href);
     setPanel(next);
   }
   useEffect(() => { const menu = () => openPanel("menu"); window.addEventListener("mumei-insight-analysis-menu", menu); return () => window.removeEventListener("mumei-insight-analysis-menu", menu); }, [panel]);
+  useEffect(()=>{
+    if(!canLab||(selectedPanel!=="algorithm"&&selectedPanel!=="studio"))return;
+    const id=requestAnimationFrame(()=>document.querySelector(".miah-selected")?.scrollIntoView?.({block:"start",behavior:"instant"}));
+    return ()=>cancelAnimationFrame(id);
+  },[selectedPanel,canLab]);
   const choices = [
     { id: "normal", title: "通常分析", icon: "◈", copy: "公開記事・スキ・コメント", hint: "本人通知なしで利用", settings: "" },
     { id: "dashboard", title: "ダッシュボード INSIGHTプロ", icon: "▥", copy: "公式値・成長・流入・収益", hint: "連携・更新は右の⚙", settings: "#dashboardTitle" },
     { id: "notifications", title: "本人通知分析", icon: "🔔", copy: "人物・交流・反応の履歴", hint: "連携・更新は右の⚙", settings: "#noticeTitle" },
     { id: "verdict", title: "総合判定", icon: "✦", copy: "伸び・記事評価・通知との照合", hint: "連携・更新は右の⚙", settings: "" },
-    ...(canLab ? [{ id: "algorithm", title: "アルゴリズム研究", icon: "◎", copy: "他者の成功要因・自記事との比較", hint: "ss_yr専用", settings: "" },
-      { id:"studio", title:"記事メーカー", icon:"✎", copy:"他者研究を利用して記事を作る・直す", hint:"ss_yr専用", settings:"" }] : []),
+    ...(canLab ? [{ id: "algorithm", title: "アルゴリズム研究", icon: "◎", copy: "分野別の傾向と自記事を比較", hint: "ss_yr専用", settings: "" },
+      { id:"studio", title:"記事メーカー", icon:"✎", copy:"記事の作成・添削とプロンプト", hint:"ss_yr専用", settings:"" }] : []),
   ];
   return <section ref={scene.ref} className="miah" data-panel={selectedPanel} data-motion={scene.motion ? "on" : "off"} aria-label="分析メニュー">
     <header className="miah-menu-heading"><span>分析を選ぶ</span></header>

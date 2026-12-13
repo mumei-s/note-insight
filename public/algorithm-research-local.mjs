@@ -65,7 +65,7 @@ export function makeEntries(report){
  const date=report.at.slice(0,10),source="端末内の公開観測・"+report.files+"ファイル（最終観測 "+report.at+"）",level="実測相関・因果未確定";
  const general={id:"local-cross-v1",title:"全ジャンル横断・他者アルゴリズム比較",date,source,level,always:true,tags:"全ジャンル アルゴリズム 露出 スキ コメント タグ 記事制作 改稿",body:"他者"+report.peerCreators+"人・"+report.peerArticles+"記事、"+report.topics.length+"テーマ、延べ"+report.observations+"観測。上位1〜8位相当と比較16〜23位相当の同一掲載面、無料有料区分一致、公開後日数差が3日または長い方の25%以内の重複除外"+report.pairs+"組（"+report.pairTopics+"テーマ）。"+report.comparisons.map(m=>m.label+"：上位が大"+m.higher+"/"+m.n+"、同値"+m.ties+"、下位が大"+m.lower).join("。")+"。累計スキ/経過日数が上位側で高い組"+report.perDay.higher+"/"+report.perDay.n+"（日別の実測増加ではない）。24時間以上再観測の他者記事"+report.repeat.day+"件。サンプルは意図的抽出、相関のみ。各面の公式順位や重み、PV、因果は不明。関連性のないタグ増量、長文化、コメント要求を成功法則としない。新規制作はテーマ需要・対象読者・入口・独自性・回遊・関連タグを具体的に設計。改稿は表示不足と閲覧不足を切り分け、変更前後を同条件で検証。共同マガジンは研究対象外。"};
  const priority=report.priority?.details?.length?[{id:"local-priority-v1",title:"重点"+PRIORITY_TOPICS.length+"面・"+PRIORITY_TOPICS.join("／"),date,source,level,tags:PRIORITY_TOPICS.join(" ")+" note運用",body:"新しいHTTP応答を確認した最新観測のみ。"+JSON.stringify(report.priority)+"。抽出順は公式人気順位と断定しない。重点面の同時掲載・明示タグなし掲載・若い記事の上位例を区別する。価格やタグ数は因果ではない。本文の内容・実測と検証手順を優先し、単なる類似タグ列挙を避ける。売上・高評価・PVは未取得の場合推測しない。"}]:[];
- return [general,...priority,...report.topics.map((t,i)=>({id:"local-topic-v1-"+t.topic,title:t.topic+"：他者掲載面の比較",date,source,level,tags:t.topic+" アルゴリズム",body:"同テーマの重複除外上位群"+t.top.n+"、比較群"+t.control.n+"。"+metrics.map(k=>labels[k]+" 中央値 上位"+(t.top.metrics[k].median??"未取得")+"（"+t.top.metrics[k].n+"件）／比較"+(t.control.metrics[k].median??"未取得")+"（"+t.control.metrics[k].n+"件）").join("。")+"。公開後日数や価格は未調整の記述比較。3件未満なら判断材料不足。自記事の最良抽出位置 "+(t.ownBest??"未取得")+"。研究対象Aの最良抽出位置 "+(t.referenceBest??"未取得")+"。掲載面の抽出順は公式順位と断定しない。"}))];
+ return [general,...priority,...report.topics.map((t,i)=>({id:"local-topic-v1-"+t.topic,title:t.topic+"：他者掲載面の比較",date,source,level,tags:t.topic+" アルゴリズム",body:"同テーマの重複除外上位群"+t.top.n+"、比較群"+t.control.n+"。"+metrics.map(k=>labels[k]+" 中央値 上位"+(t.top.metrics[k].median??"未取得")+"（"+t.top.metrics[k].n+"件）／比較"+(t.control.metrics[k].median??"未取得")+"（"+t.control.metrics[k].n+"件）").join("。")+"。公開後日数や価格は未調整の記述比較。3件未満なら判断材料不足。自記事の最良抽出位置 "+(t.ownBest??"未取得")+"。掲載面の抽出順は公式順位と断定しない。"}))];
 }
 export function mergeKnowledge(old,entries){
  if(!Array.isArray(old))throw Error("既存資料の形式を確認してください");
@@ -89,7 +89,7 @@ export async function syncSavedResearch({token,signal,valid=()=>true,onProgress=
   pack=JSON.parse(decoded);
   if(!Array.isArray(pack.batches)||!pack.batches.every(validCompact)||!Array.isArray(pack.manifest))throw Error("端末の観測資料を確認してください");
  }
- const state=await call({action:"status"}),seen=new Set(pack.manifest),next=[...pack.batches];
+ const state=await call({action:"manifest"}),seen=new Set(pack.manifest),next=[...pack.batches];
  const missing=(state.files||[]).filter(f=>!seen.has(f.name));let failures=0,done=0;
  for(let i=0;i<missing.length;i+=3){
   check();
