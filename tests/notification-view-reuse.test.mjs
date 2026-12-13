@@ -111,3 +111,33 @@ test('遅いアイコン補完が、新着で更新した実本文をboard/cache
  await React.act(async()=>{h.root.render(null);await pause()});await h.start();await settle();assert.match(h.w.document.querySelector('.minf-comment-context').textContent,/新しい返信/);
  for(const resolve of waits.slice(1))resolve(Response.json({items:[]}));await settle();
 });
+
+test('a newer server snapshot invalidates an older category page without discarding its saved rows',async t=>{
+ let stamp='2026-12-13T01:00:00Z',newTip=false;
+ const h=await fixture(t,{override:b=>{
+  const selected=Array.from({length:100},(_,i)=>row(i,b.kind==='all'?'tip':b.kind,{actor_name:newTip&&b.kind==='tip'&&i===0?'新着の人物':'人物'+i}));
+  return Response.json({ok:true,noteId:'tester',rows:selected,total:100,categoryCounts:{all:100,tip:100,purchase:100},lastUpdatedAt:stamp,lastSyncAt:stamp});
+ }});
+ await select(h,'.minf-filter-panel select','tip');
+ await select(h,'.minf-filter-panel select','all');
+ stamp='2026-12-13T02:00:00Z';newTip=true;
+ await select(h,'.minf-filter-panel select','purchase');
+ const before=h.feeds().length;
+ await select(h,'.minf-filter-panel select','tip');
+ assert.equal(h.feeds().length,before+1);
+ assert.equal(h.ids()[0],'新着の人物');
+});
+test('a failed same-category check does not make its old cached page current again',async t=>{
+ let fail=false;
+ const h=await fixture(t,{override:b=>fail&&b.kind==='tip'?Response.json({ok:false,error:'NOTIFICATION_FEED_READ_FAILED:57014'},{status:500}):null});
+ await select(h,'.minf-filter-panel select','tip');
+ const before=h.ids();fail=true;
+ await select(h,'.minf-filter-panel select','tip');
+ assert.deepEqual(h.ids(),before);
+ assert.match(h.w.document.querySelector('.minf-error').textContent,/時間切れ/);
+ fail=false;await select(h,'.minf-filter-panel select','all');
+ const count=h.feeds().length;
+ await select(h,'.minf-filter-panel select','tip');
+ assert.equal(h.feeds().length,count+1);
+ assert.equal(h.w.document.querySelector('.minf-error'),null);
+});
