@@ -1,0 +1,48 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+import ts from 'typescript';
+const dir='supabase/functions/insight-owner-history/';
+const compile=file=>ts.transpileModule(readFileSync(dir+file+'.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+const lib={};vm.runInNewContext(compile('history'),{Error,exports:lib});
+function api({note_id="ss_yr",status="active",revoked_at=null,expires_at="2099-12-12",dbError=false,rows=[]}={}){
+ let handler;const trace=[];
+ const db={from(table){
+   const result=table==="insight_member_sessions"?{application_id:"a",expires_at,revoked_at}:table==="insight_access_applications"?{id:"a",note_id,status}:table==="insight_public_articles"?[]:rows;
+   trace.push([table]);
+   const chain=new Proxy({}, {get:(_,method)=>method==="then"?(resolve)=>resolve({data:result,error:dbError}):(...args)=>{trace.push([method,...args]);return chain;}});
+   return chain;
+ }};
+ vm.runInNewContext(compile('index'),{Error,crypto,TextEncoder,Response,require:x=>x.startsWith('npm:')?{createClient:()=>db}:lib,exports:{},Deno:{env:{get:()=>''},serve:f=>handler=f}});
+ const post=(body={},token='mock')=>handler(new Request('https://example.invalid/',{method:'POST',headers:{'x-insight-token':token},body:JSON.stringify(body)}));
+ return {trace,post};
+}
+test('expired, revoked, switched, inactive and absent owner requests cannot read history',async()=>{
+ for(const input of [{note_id:'other'},{status:'pending'},{expires_at:'invalid'},{expires_at:'2020-01-01'},{revoked_at:'today'},{}]){
+  const {post,trace}=api(input);
+  const reply=await post({kind:'dm',member_id:'owner'},Object.keys(input).length?'mock':'');
+  assert.equal(reply.status,403);assert.ok(!trace.some(([k])=>k==='insight_dm_messages'));
+ }
+ assert.equal((await api({dbError:true}).post({kind:'likes'})).status,503);
+});
+test('bounded owner-only page uses Japan time, quotes text and retains timestamp ties',async()=>{
+ const at='2026-10-10T02:01:03.412345+00:00';
+ const rows=Array.from({length:41},()=>({captured_at:at,raw_text:"ok",target_url:'javascript:bad',meta:'never return'}));
+ const {post,trace}=api({rows});
+ const r=await post({kind:'notifications',from:'2026-10-10',to:'2026-10-10',cursor:{at,skip:3},query:'a",status.eq.x',member_id:'other'});
+ const b=await r.json();
+ assert.equal(b.rows.length,40);assert.deepEqual(b.next,{at,skip:43});assert.equal(b.rows[0].url,'');assert.ok(!JSON.stringify(b).includes('never return'));
+ const s=JSON.stringify(trace);assert.match(s,/2026-10-09T15:00:00.000Z/);assert.match(s,/2026-10-10T15:00:00.000Z/);
+ assert.match(s,/\["range",3,43\]/);assert.match(s,/\["owner","a"\]/);assert.ok(!s.includes('other'));
+ assert.ok(trace.find(t=>t[0]==='or')[1].includes('a\\"'));
+});
+test('untrusted fields, bad dates, oversized cursors and wildcard scans fail closed',async()=>{
+ for(const changes of [{kind:'constructor'},{kind:'__proto__'},{from:'2026-02-30'},{query:'*'},{cursor:{at:'invalid',skip:2}},{kind:'anything'}])
+  assert.equal((await api().post({kind:'dm',...changes})).status,400);
+ for(const kind of ['likes','comments','dm','undated','social','articles','dashboard']){
+  const {post,trace}=api();const r=await post({kind,member_id:'other'});assert.equal(r.status,200);
+  assert.ok(trace.some(([k,f,v])=>k==='eq'&&f==='member_id'&&v==='owner'));
+  assert.ok(trace.every(([k])=>!['update','insert','upsert','delete'].includes(k)));
+ }
+});
