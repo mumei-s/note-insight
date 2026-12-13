@@ -866,7 +866,7 @@
   if (!appPage) return;
 
   async function handle(request) {
-    if (request.action === 'probe') return { installed: true, version: '1.5.4' };
+    if (request.action === 'probe') return { installed: true, version: '1.5.5' };
     const token = localToken();
     const controller = relayWork.get(request.id);
     const current = () => {

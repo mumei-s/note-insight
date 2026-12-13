@@ -123,7 +123,7 @@ test('receipt listener loads once for an active owner and ignores stale loads or
   owner.update(config);owner.update(other);
   const script=doc.querySelector('script');
   assert.equal(doc.querySelectorAll('script').length,1);
-  assert.equal(script.src,'https://mumei-s.github.io/note-insight/insight-owner-wake-v1.js?v=101');
+  assert.equal(script.src,'https://mumei-s.github.io/note-insight/insight-owner-wake-v1.js?v=102');
   const closed=listenForOwnerReceipts(()=>{});closed.update(config);closed.stop();
   h.w.InsightOwnerWake={listen(event,callback){assert.equal(event,'settled');listeners.push(callback);
     return {update:value=>updates.push(value),stop(){stops++;}};}};
@@ -132,4 +132,14 @@ test('receipt listener loads once for an active owner and ignores stale loads or
   listeners[0]();assert.equal(hints,1);
   h.w.localStorage.setItem(session,'different');listeners[0]();assert.equal(hints,1);
   owner.stop();assert.equal(stops,1);
+});
+
+test('the worker sees live join status and reconnects without waiting for idle fallback',()=>{
+  const h=fixture();let losses=0;
+  const sub=h.listen('queued',()=>{},()=>losses++);
+  sub.update(config);assert.equal(sub.connected(),false);
+  h.sockets[0].join();assert.equal(sub.connected(),true);
+  h.sockets[0].onclose();assert.equal(sub.connected(),false);assert.equal(losses,1);
+  h.tick(1000);h.sockets[1].join();assert.equal(sub.connected(),true);
+  sub.stop();assert.equal(sub.connected(),false);assert.equal(losses,1);
 });

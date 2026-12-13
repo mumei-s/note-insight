@@ -39,9 +39,9 @@
 // @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-social-compare-v1.js?v=109
 // @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/insight-owner-handoff-v1.js?v=140
 // @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/insight-owner-session-v1.js?v=120
-// @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/insight-owner-wake-v1.js?v=101
-// @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/insight-owner-device-v1.js?v=105
-// @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/insight-owner-actions-runtime-v2.js?v=154
+// @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/insight-owner-wake-v1.js?v=102
+// @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/insight-owner-device-v1.js?v=106
+// @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/insight-owner-actions-runtime-v2.js?v=155
 // @updateURL    https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-notification-v3.user.js
 // @downloadURL  https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-notification-v3.user.js
 // ==/UserScript==

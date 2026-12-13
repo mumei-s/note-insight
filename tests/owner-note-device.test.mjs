@@ -213,3 +213,21 @@ test('fully confirmed batch avoids a redundant picker but partial confirmation s
     assert.equal(h.posts.filter(q=>q.op==='publish'&&q.request.action==='magazines'&&q.request.article===article).length,verified?0:1);
   }
 });
+
+test('idle polling backs off only for a confirmed subscription and wakes on push or loss',async t=>{
+  let send, lost, connected=false;
+  const wake={listen(kind,call,disconnect){
+    send=call;lost=disconnect;
+    return {update(){},stop(){},connected:()=>connected};
+  }};
+  const h=fixture(t,{config:{},wake,api:{prefetch:false}});
+  for(let i=0;i<6;i++)await h.step();
+  assert.ok(h.nextDelay()<=9500);
+  connected=true;await h.step();assert.equal(h.nextDelay(),45000);
+  const before=h.posts.length;
+  send();await h.flush();assert.equal(h.posts.length,before+1);
+  assert.ok(h.nextDelay()<=9500);
+  for(let i=0;i<4;i++)await h.step();
+  assert.equal(h.nextDelay(),45000);
+  connected=false;lost();await h.flush();assert.ok(h.nextDelay()<=9500);
+});

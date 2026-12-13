@@ -249,9 +249,9 @@
         closed();
         const {job,wake:config} = await api.rpc(token,{op:'claim',...(activeJobs.size || warming?{writesOnly:true}:{})});
         if (config) {
-          if (!signal) { signal=globalThis.InsightOwnerWake?.listen('queued',wake); signalToken=token; }
+          if (!signal) { signal=globalThis.InsightOwnerWake?.listen('queued',wake,wake); signalToken=token; }
           signal?.update(config);
-        }
+        } else if (signal) disconnect();
         if (job && activeJobs.get(job.id)!==job.lease) {
           idle=0; activeJobs.set(job.id,job.lease);
           if (writes.has(job.request?.action)) writeGeneration++;
@@ -265,7 +265,12 @@
         else {
           idle++;
           if (!activeJobs.size) void warm(token).catch(()=>{});
-          delay = document.visibilityState === 'hidden' ? Math.min(18000,5000+1000*idle) : Math.min(9500,1800+450*idle);
+          // Only back off after a confirmed join and several empty checks.
+          // An actual push, lost channel, foreground return or job completion
+          // interrupts the safety timer. Never slow down background read work.
+          const quiet = idle >= 4 && !activeJobs.size && !warming && !pendingReads.size;
+          if (quiet && signal?.connected?.()) delay = 45000;
+          else delay = document.visibilityState === 'hidden' ? Math.min(18000,5000+1000*idle) : Math.min(9500,1800+450*idle);
         }
       } catch (error) {
         if (error?.status === 401 && typeof api.onUnauthorized === 'function') await Promise.resolve(api.onUnauthorized()).catch(()=>{});

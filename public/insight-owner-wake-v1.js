@@ -12,10 +12,12 @@
     try { return JSON.parse(atob(parts[1].replace(/-/g,'+').replace(/_/g,'/'))).role === 'anon'; }
     catch { return false; }
   }
-  function listen(event, callback) {
+  function listen(event, callback, onLost) {
+    let connected = false;
     let config, socket, retry, heartbeat, deadline, deferred;
     let failures = 0, stopped = false, lastHint = -Infinity;
     function disconnect() {
+      connected = false;
       clearTimeout(retry); clearTimeout(deadline); clearInterval(heartbeat); clearTimeout(deferred);
       deferred = undefined;
       if (!socket) return;
@@ -25,7 +27,9 @@
       try { old.close(); } catch { /* Socket may already be closed. */ }
     }
     function reconnect() {
+      const lost = connected;
       disconnect();
+      if (lost && !stopped) onLost?.();
       if (!stopped && config) retry = setTimeout(connect,Math.min(30000,1000 * 2 ** Math.min(failures++,5)));
     }
     function hint() {
@@ -77,7 +81,7 @@
         if (frame.event === 'phx_error' || frame.event === 'phx_close') { reconnect(); return; }
         if (!joined && frame.event === 'phx_reply' && joinRef && frame.ref === joinRef) {
           if (frame.payload?.status !== 'ok') { reconnect(); return; }
-          clearTimeout(deadline); joined = true; failures = 0;
+          clearTimeout(deadline); joined = true; connected = true; failures = 0;
           heartbeat = setInterval(() => {
             if (heartbeatRef) { reconnect(); return; }
             try { heartbeatRef = send('phoenix','heartbeat',{}); } catch { reconnect(); }
@@ -89,6 +93,7 @@
       };
     }
     return {
+      connected: () => connected && !stopped,
       update(value) {
         if (stopped || !['queued','settled'].includes(event) || typeof callback !== 'function') return;
         const valid = value && typeof value.topic === 'string' && topicPattern.test(value.topic) && publicKey(value.apiKey);
