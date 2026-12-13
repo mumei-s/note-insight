@@ -665,3 +665,18 @@ test('保存先が確認できた0件は未確認表示と区別し、読み込�
  await h.start();await settle();const counts=await settledHistoryCounts(h);
  assert.equal(counts.label,'保存先');assert.equal(counts.stored,'0件');assert.match(counts.loaded,/読み込み済み\s*0件/);assert.match(counts.visible,/表示中\s*0件/);assert.ok(counts.summary.classList.contains('done'));assert.equal(calls,1);
 });
+
+test('公開コメントの自動取得は最終取得を表示し、今すぐ更新だけ現行INSIGHTを呼ぶ',async t=>{
+ const actions=[];
+ const h=await fixture(t,{fetch:async()=>response([event('c-auto','従来保存済みの履歴')]),refreshFetch:async(_url,init)=>{
+  const body=JSON.parse(init.body);actions.push(body.action);
+  if(body.action==='status')return Response.json({ok:true,configured:true,lastFetchedAt:'2026-12-13T05:00:00Z'});
+  return Response.json({ok:true,articles:1,changedComments:1});
+ }});
+ await h.start({noteId:'ss_yr'});await settle();
+ assert.match(h.body(),/10分間隔.*最終取得.*14:00/);assert.match(h.body(),/従来保存済みの履歴/);
+ assert.deepEqual(actions,['status'],'画面を開いただけではnoteの再取得は不要');
+ const click=[...h.w.document.querySelectorAll('button')].find(e=>e.textContent==='今すぐ更新');
+ assert.ok(click);await h.click(click);await settle();
+ assert.deepEqual(actions,['status','refresh']);assert.match(h.body(),/従来保存済みの履歴/);
+});

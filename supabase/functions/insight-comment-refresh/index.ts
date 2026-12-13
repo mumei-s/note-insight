@@ -1,67 +1,10 @@
+import { authorizeCommentWorkflow } from "./github-oidc.ts";
+import { recentArticles, comments, type Article } from "./public-note.ts";
 import { checkedFetch, backgroundGate, rpcValue, quotaError } from "../_shared/egress-20260930.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 const U=Deno.env.get("SUPABASE_URL")!,K=Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,db=createClient(U,K,{auth:{persistSession:false},global:{fetch:checkedFetch}}),NOTE="https://note.com";
 const HEADERS={"Content-Type":"application/json; charset=utf-8","Access-Control-Allow-Origin":"https://mumei-s.github.io","Access-Control-Allow-Headers":"content-type,x-cron-secret,x-insight-token","Access-Control-Allow-Methods":"POST,OPTIONS"};
 const o=(v:any)=>v&&typeof v==="object"&&!Array.isArray(v)?v:{},a=(v:any)=>Array.isArray(v)?v:[],s=(v:any,d="")=>typeof v==="string"?v:d,n=(v:any,d=0)=>typeof v==="number"&&Number.isFinite(v)?v:d,sleep=(ms:number)=>new Promise(r=>setTimeout(r,ms)),out=(x:unknown,status=200)=>new Response(JSON.stringify(x),{status,headers:HEADERS}),iso=(v:any)=>typeof v==="string"&&!Number.isNaN(Date.parse(v))?new Date(v).toISOString():null;
-function noteError(code:string,retryable=true,retryAfterMs=0){return Object.assign(new Error(code),{code,retryable,retryAfterMs})}
-function retryDelay(value:string|null){if(!value)return 0;const seconds=Number(value);return Number.isFinite(seconds)?Math.max(0,seconds*1000):Math.max(0,Date.parse(value)-Date.now())||0}
-async function noteJson(path:string,deadline=Infinity){
- for(let attempt=0;attempt<2;attempt++){
-  const remaining=deadline-Date.now();if(remaining<=0)throw noteError("COMMENT_REFRESH_DEADLINE");
-  const c=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined,responseStatus=0;
-  try{
-   return await Promise.race([(async()=>{
-    const r=await fetch(NOTE+path,{headers:{Accept:"application/json","User-Agent":"Mumei-S-note-INSIGHT/3.6 (+comment-refresh)"},signal:c.signal});
-    responseStatus=r.status;
-    if(!r.ok){
-     let code=`NOTE_PUBLIC_${r.status}`;
-     if(r.status===403)try{const body=o(await r.json()),error=o(body.error);if(error.type==="forbidden"&&error.message==="この記事へのコメントは無効になっています")code="NOTE_COMMENTS_DISABLED"}catch{}
-     void r.body?.cancel().catch(()=>{});throw noteError(code,r.status===429||r.status>=500,retryDelay(r.headers.get("retry-after")));
-    }
-    try{return await r.json()}catch(error){if(c.signal.aborted)throw noteError("NOTE_PUBLIC_TIMEOUT");throw noteError(o(error).name==="SyntaxError"?"NOTE_COMMENT_RESPONSE_INVALID":"NOTE_PUBLIC_NETWORK")}
-   })(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>{c.abort();reject(responseStatus===403?noteError("NOTE_PUBLIC_403",false):noteError("NOTE_PUBLIC_TIMEOUT"))},Math.min(12000,remaining))})]);
-  }catch(error){
-   clearTimeout(timer);
-   const known=o(error),failure=typeof known.code==="string"?known:noteError(c.signal.aborted?"NOTE_PUBLIC_TIMEOUT":"NOTE_PUBLIC_NETWORK");
-   const transient=failure.code==="NOTE_PUBLIC_NETWORK"||failure.code==="NOTE_PUBLIC_TIMEOUT"||/^NOTE_PUBLIC_(?:429|5\d\d)$/.test(failure.code);
-   const wait=Math.max(250,Number(failure.retryAfterMs)||0);
-   if(attempt||!transient||deadline-Date.now()-wait<1000)throw failure;
-   await sleep(wait);
-  }finally{clearTimeout(timer)}
- }
- throw noteError("NOTE_PUBLIC_NETWORK");
-}
-type Article={key:string;title:string;url:string;publishAt:string|null;commentCount:number};
-async function recentArticles(noteId:string,deadline=Infinity){const p=o(await noteJson(`/api/v2/creators/${encodeURIComponent(noteId)}/contents?kind=note&page=1&disabled_pinned=true`,deadline)),d=o(p.data),contents=d.contents??d.notes;if(!Array.isArray(contents))throw noteError("NOTE_ARTICLE_RESPONSE_INVALID");return contents.map((x:any):Article|null=>{const v=o(o(x).note??x),key=s(v.key);return key?{key,title:s(v.name??v.title,"無題の記事"),url:s(v.noteUrl??v.url,`${NOTE}/${noteId}/n/${key}`),publishAt:s(v.publishAt??v.publish_at)||null,commentCount:n(v.commentCount??v.comment_count)}:null}).filter(Boolean) as Article[]}
-function commentText(v:any):string{if(typeof v==="string")return v;if(Array.isArray(v))return v.map(commentText).filter(Boolean).join("\n");const d=o(v);if(typeof d.value==="string")return d.value;return[...a(d.children),...a(d.content)].map(commentText).filter(Boolean).join("\n")}
-function pageRows(p:any,page=1){
- const payload=p?.data,d=o(payload),rows=Array.isArray(payload)?payload:d.comments??d.note_comments??d.contents;
- if(p?.ok===false||p?.error||!Array.isArray(rows))throw noteError("NOTE_COMMENT_RESPONSE_INVALID");
- if(rows.some((row:any)=>!row||typeof row!=="object"||Array.isArray(row)||!s(row.key??row.comment_key)))throw noteError("NOTE_COMMENT_ROW_INVALID");
- const states:boolean[]=[];
- for(const obj of [o(p),d]){
-  for(const name of ["next_page","nextPage"])if(Object.hasOwn(obj,name)){
-   const next=obj[name];
-   if(next===null||next===false||next===""){states.push(true);continue}
-   if(next===true){states.push(false);continue}
-   let number=Number(next);
-   if(typeof next==="string"&&!/^\d+$/.test(next)){try{const u=new URL(next,NOTE);number=u.origin===NOTE?Number(u.searchParams.get("page")):NaN}catch{number=NaN}}
-   if(!Number.isSafeInteger(number)||number!==page+1)throw noteError("NOTE_COMMENT_PAGINATION_INVALID");
-   states.push(false);
-  }
-  for(const name of ["is_last_page","isLastPage","has_next_page","hasNextPage"])if(Object.hasOwn(obj,name)){
-   if(typeof obj[name]!=="boolean")throw noteError("NOTE_COMMENT_PAGINATION_INVALID");
-   states.push(name.startsWith("has")?!obj[name]:obj[name]);
-  }
- }
- if(states.some(last=>last!==states[0]))throw noteError("NOTE_COMMENT_PAGINATION_INVALID");
- const last=states.length?states[0]:true;
- if(!last&&!rows.length)throw noteError("NOTE_COMMENT_PAGINATION_INCOMPLETE");
- return{rows,last};
-}
-function normalize(r:any,parent:string|null=null){const row=o(r),u=o(row.user??row.author),urlname=s(u.urlname)||null,key=s(row.key??row.comment_key);if(!key)return null;return{key,parent:s(row.parent_key??row.parentKey)||parent,urlname,name:s(u.nickname??u.name,"noteユーザー"),url:urlname?`${NOTE}/${urlname}`:null,image:s(u.user_profile_image_url??u.profile_image_url??u.profileImageUrl)||null,body:commentText(row.comment??row.body??row.text).replace(/\s+/g," ").trim().slice(0,1000),at:s(row.created_at??row.createdAt)||null,liked:Boolean(row.is_creator_liked??row.isCreatorLiked??row.is_liked_by_note_owner),likeCount:n(row.like_count??row.likeCount)}}
-async function commentPages(articleKey:string,parentKey:string|null=null,deadline=Infinity){const rows:any[]=[],seen=new Set<string>();for(let page=1;page<=20;page++){const parent=parentKey?`&parent_key=${encodeURIComponent(parentKey)}`:"",p=await noteJson(`/api/v3/notes/${encodeURIComponent(articleKey)}/note_comments?order=oldest&per_page=100&page=${page}${parent}`,deadline),cp=pageRows(p,page),fresh=cp.rows.filter((row:any)=>!seen.has(s(row.key??row.comment_key)));if(cp.rows.length&&!fresh.length)throw noteError("NOTE_COMMENT_PAGE_REPEAT");for(const row of cp.rows)seen.add(s(row.key??row.comment_key));rows.push(...cp.rows);if(cp.last)return rows;if(page===20)throw noteError("NOTE_COMMENT_PAGE_LIMIT");await sleep(40)}throw noteError("NOTE_COMMENT_PAGE_LIMIT")}
-async function comments(articleKey:string,deadline=Infinity){const all=new Map<string,any>(),roots=await commentPages(articleKey,null,deadline);for(const raw of roots){const root=o(raw),base=normalize(root,null);if(!base)continue;all.set(base.key,base);const embedded=normalize(root.latest_creator_reply,base.key);if(embedded)all.set(embedded.key,embedded);const replyCount=n(root.reply_count??root.replyCount),known=embedded?1:0;if(replyCount>known){for(const rr of await commentPages(articleKey,base.key,deadline)){const reply=normalize(rr,base.key);if(reply&&reply.key!==base.key)all.set(reply.key,reply)}}}return[...all.values()]}
 async function notificationMember(noteId:string,dataMember:string){
  // The owner has an application UUID but its canonical profile is "owner".
  // Use the same verified scope as comments instead of selecting an alias UUID
@@ -105,11 +48,7 @@ function articleSelection(body:any){
  if(!Array.isArray(selected)||(hasKeys&&!selected.length)||selected.length>6||selected.some((value:any)=>typeof value!=="string"||value.length>64||!/^n[0-9a-f]+$/i.test(value)))throw new Error("COMMENT_ARTICLE_SELECTION_INVALID");
  return [...new Set<string>(selected)];
 }
-async function refreshProfile(profile:any,hardDeadline:number,selectedKeys:string[]=[],manual=false){
- const started=Date.now(),noteId=String(profile.note_urlname||"").toLowerCase();if(!noteId)return{ok:false,error:"NOTE_ID_REQUIRED"};
- const dataMember=noteId==="ss_yr"?"owner":String(profile.member_id);
- if(!await rpcValue(db,"insight_comment_refresh_claim",{p_member:dataMember}))return{ok:true,skipped:true,reason:"recent",retryAfterSeconds:60};
- const notifyMember=await notificationMember(noteId,dataMember);
+async function selectArticles(noteId:string,dataMember:string,hardDeadline:number,selectedKeys:string[]=[],manual=false){
  const map=new Map<string,Article>(),notifyKeys=new Set<string>(),articleFailures:ArticleFailure[]=[],errors:string[]=[];let missing:Article[]=[];
  if(selectedKeys.length){
   // Resolve only authenticated scope rows. Retry keys never authorize another
@@ -126,19 +65,36 @@ async function refreshProfile(profile:any,hardDeadline:number,selectedKeys:strin
   for(const art of pending){map.set(art.key,art);notifyKeys.add(art.key)}
   for(const art of missing)map.set(art.key,art);
  }
+ return{map,notifyKeys,articleFailures,errors,missing};
+}
+async function saveCollected(art:Article,collected:any[],noteId:string,dataMember:string,notifyMember:string,sendNotifications:boolean){
+ let inserted=0,changed=0,unchanged=0,latest:string|null=null;
+   const rows=collected.map((x:any)=>({member_id:dataMember,article_key:art.key,comment_key:x.key,parent_key:x.parent,actor_key:x.urlname||x.key,actor_name:x.name,actor_url:x.url,actor_image_url:x.image,body:x.body,occurred_at:iso(x.at),is_root:!x.parent,is_creator:String(x.urlname||"").toLowerCase()===noteId,is_creator_liked:x.liked,like_count:x.likeCount}));
+
+   for(let i=0;i<rows.length;i+=400){
+    const batch=rows.slice(i,i+400),events=sendNotifications?batch.filter((x:any)=>!x.is_creator).map((x:any)=>({member_id:notifyMember,fingerprint:"comment-refresh|"+art.key+"|"+x.comment_key,notification_type:x.parent_key?"reply":"comment",raw_text:x.actor_name+"さんが「"+art.title+"」に"+(x.parent_key?"返信":"コメント")+"しました",actor_name:x.actor_name,actor_url:x.actor_url,actor_image_url:x.actor_image_url,target_title:art.title,target_url:art.url,source_url:art.url,occurred_at:x.occurred_at,meta:{source:"comment-refresh",derived:true,articleKey:art.key,commentKey:x.comment_key,parentKey:x.parent_key}})):[];
+    const result=await rpcValue(db,"insight_comment_refresh_batch",{p_member:dataMember,p_article:art.key,p_rows:batch,p_notifications:events});
+    inserted+=Number(result.newNotifications||0);changed+=Number(result.changed||0);unchanged+=Number(result.unchanged||0);
+    for(const row of batch)if(row.occurred_at&&(!latest||row.occurred_at>latest))latest=row.occurred_at;
+   }
+ return {inserted,changed,unchanged,latest};
+}
+async function refreshProfile(profile:any,hardDeadline:number,selectedKeys:string[]=[],manual=false){
+ const started=Date.now(),noteId=String(profile.note_urlname||"").toLowerCase();if(!noteId)return{ok:false,error:"NOTE_ID_REQUIRED"};
+ const dataMember=noteId==="ss_yr"?"owner":String(profile.member_id);
+ if(!await rpcValue(db,"insight_comment_refresh_claim",{p_member:dataMember}))return{ok:true,skipped:true,reason:"recent",retryAfterSeconds:60};
+ const notifyMember=await notificationMember(noteId,dataMember);
+ const {map,notifyKeys,articleFailures,errors,missing}=await selectArticles(noteId,dataMember,hardDeadline,selectedKeys,manual);
  let inserted=0,scanned=0,changed=0,unchanged=0,latest:string|null=null,truncated=false,retryAfterMs=0;const pendingArticleKeys:string[]=[],articles=[...map.values()],checkedArticles:Article[]=[];
  for(const [index,art] of articles.entries()){
   if(Date.now()>hardDeadline-3000){truncated=true;pendingArticleKeys.push(...articles.slice(index).map(article=>article.key));break}
   let stage:"note"|"save"="note";
   try{
-   const rows=(await comments(art.key,hardDeadline)).map((x:any)=>({member_id:dataMember,article_key:art.key,comment_key:x.key,parent_key:x.parent,actor_key:x.urlname||x.key,actor_name:x.name,actor_url:x.url,actor_image_url:x.image,body:x.body,occurred_at:iso(x.at),is_root:!x.parent,is_creator:String(x.urlname||"").toLowerCase()===noteId,is_creator_liked:x.liked,like_count:x.likeCount}));
+   const collected=await comments(art.key,hardDeadline);
    stage="save";
-   for(let i=0;i<rows.length;i+=400){
-    const batch=rows.slice(i,i+400),events=notifyKeys.has(art.key)?batch.filter((x:any)=>!x.is_creator).map((x:any)=>({member_id:notifyMember,fingerprint:"comment-refresh|"+art.key+"|"+x.comment_key,notification_type:x.parent_key?"reply":"comment",raw_text:x.actor_name+"さんが「"+art.title+"」に"+(x.parent_key?"返信":"コメント")+"しました",actor_name:x.actor_name,actor_url:x.actor_url,actor_image_url:x.actor_image_url,target_title:art.title,target_url:art.url,source_url:art.url,occurred_at:x.occurred_at,meta:{source:"comment-refresh",derived:true,articleKey:art.key,commentKey:x.comment_key,parentKey:x.parent_key}})):[];
-    const result=await rpcValue(db,"insight_comment_refresh_batch",{p_member:dataMember,p_article:art.key,p_rows:batch,p_notifications:events});
-    inserted+=Number(result.newNotifications||0);changed+=Number(result.changed||0);unchanged+=Number(result.unchanged||0);
-    for(const row of batch)if(row.occurred_at&&(!latest||row.occurred_at>latest))latest=row.occurred_at;
-   }
+   const result=await saveCollected(art,collected,noteId,dataMember,notifyMember,notifyKeys.has(art.key));
+   inserted+=result.inserted;changed+=result.changed;unchanged+=result.unchanged;
+   if(result.latest&&(!latest||result.latest>latest))latest=result.latest;
    // Store confirmed article checkpoints in one RPC rather than one PATCH per article.
    checkedArticles.push(art);
    scanned++;
@@ -169,16 +125,88 @@ async function refreshProfile(profile:any,hardDeadline:number,selectedKeys:strin
  const failed=articleFailures.length,partial=failed>0||truncated;
  return{ok:failed===0,noteId,dataMember,articles:scanned,failedArticles:failed,errors:[...new Set(errors)],articleFailures,pendingArticleKeys,missingCandidates:missing.length,newNotifications:inserted,changedComments:changed,unchangedComments:unchanged,latestCommentAt:latest,truncated,partial,...(partial?{retryAfterSeconds:Math.max(0,Math.ceil((60000-(Date.now()-started))/1000),Math.ceil(retryAfterMs/1000))}:{}),elapsedMs:Date.now()-started};
 }
+// Only the owner's public-comment route is migrated. The old cron is a
+// fallback until the new runner has a recent successful history write.
+async function autoStatus(){
+ const {data,error}=await db.from("insight_comment_auto_status").select("last_attempt_at,last_success_at,last_manual_success_at,last_state").eq("scope","owner").maybeSingle();
+ if(error?.code==="42P01"||error?.code==="PGRST205")return null;
+ if(error)throw error;
+ return data;
+}
+const autoRecent=(state:any)=>Boolean(state?.last_state==="ok"&&state.last_success_at&&Date.now()-Date.parse(state.last_success_at)<25*60000);
+async function autoSave(body:any){
+ const targets=body.targets,packets=body.packets;
+ if(!Array.isArray(targets)||!targets.length||targets.length>40||!Array.isArray(packets)||packets.length>targets.length
+  ||new Set(targets).size!==targets.length||targets.some((k:any)=>typeof k!=="string"||!/^n[0-9a-f]{1,63}$/i.test(k)))throw new Error("COMMENT_AUTO_PAYLOAD_INVALID");
+ const {data,error}=await db.from("insight_public_articles").select("article_key,title,url,publish_at,comment_count").eq("member_id","owner").in("article_key",targets);
+ if(error)throw error;
+ const rows=new Map<string,any>((data||[]).map((r:any)=>[r.article_key,r]));
+ const seen=new Set<string>();
+ for(const packet of packets){
+  if(!packet||!targets.includes(packet.key)||seen.has(packet.key)||!Array.isArray(packet.comments)||packet.comments.length>4000
+   ||typeof packet.notify!=="boolean"||packet.comments.some((x:any)=>!x||typeof x.key!=="string"||!x.key||x.key.length>128
+    ||typeof x.body!=="string"||x.body.length>1000||typeof x.name!=="string"||x.name.length>255))
+   throw new Error("COMMENT_AUTO_PAYLOAD_INVALID");
+  seen.add(packet.key);
+ }
+ const ready=await rpcValue(db,"insight_comment_refresh_claim",{p_member:"owner"});
+ if(!ready)return {ok:true,skipped:true};
+ let successful=0;
+ for(const packet of packets){
+  const row=rows.get(packet.key);
+  if(!row)continue;
+  const art:Article={key:row.article_key,title:row.title||"記事",url:row.url||`${NOTE}/ss_yr/n/${row.article_key}`,publishAt:row.publish_at||null,commentCount:Number(row.comment_count||0)};
+  try{
+   if(!packet.comments.length&&art.commentCount>0)continue; // suspicious zero is never marked fully collected
+   await saveCollected(art,packet.comments,"ss_yr","owner","owner",packet.notify);
+   if(Number(await rpcValue(db,"insight_comment_mark_articles_checked",{p_member:"owner",p_articles:[{article_key:art.key,comment_count:art.commentCount}]}))!==1)continue;
+   successful++;
+  }catch(e){if(quotaError(e))throw e;console.error("comment-auto: save/checkpoint failed");}
+ }
+ const partial=successful!==targets.length,now=new Date().toISOString();
+ const {error:stateError}=await db.from("insight_comment_auto_status").upsert({scope:"owner",last_attempt_at:now,last_state:partial?"partial":"ok",...(!partial?{last_success_at:now}:{})},{onConflict:"scope"});
+ if(stateError)throw stateError;
+ return{ok:true,articles:successful,partial};
+}
 Deno.serve(async req=>{
  if(req.method==="OPTIONS")return new Response("ok",{headers:HEADERS});
  try{
   if(req.method!=="POST")return out({ok:false,error:"METHOD_NOT_ALLOWED"},405);
   const body=await req.json().catch(()=>({}));
+  if(body.action==="status"){
+   const profile=await memberProfile(req);
+   if(profile.note_urlname!=="ss_yr")return out({ok:true,configured:false});
+   const state=await autoStatus();
+   return out({ok:true,configured:Boolean(state?.last_success_at),lastFetchedAt:[state?.last_success_at,state?.last_manual_success_at].filter(Boolean).sort().at(-1)||null,lastAttemptAt:state?.last_attempt_at||null,partial:state?.last_state==="partial",delayed:Boolean(state?.last_success_at)&&Date.now()-Date.parse(state.last_success_at)>15*60000});
+  }
+  if(body.action==="auto-plan"||body.action==="auto-save"){
+   await authorizeCommentWorkflow(req.headers.get("X-Insight-Workflow")||"");
+   if(await rpcValue(db,"insight_background_maintenance"))return out({ok:true,paused:true});
+   const {data:owner,error}=await db.from("insight_notification_profiles").select("member_id").eq("member_id","owner").eq("note_urlname","ss_yr").eq("public_watch_enabled",true).not("verified_at","is",null).maybeSingle();
+   if(error)throw error;
+   if(!owner)return out({ok:true,paused:true});
+   if(body.action==="auto-save")return out(await autoSave(body));
+   const {map,notifyKeys}=await selectArticles("ss_yr","owner",Date.now()+12000);
+   // The worker receives only article identifiers; titles and profile data stay in INSIGHT.
+   const keys=[...map.keys()].filter(k=>/^n[0-9a-f]{1,63}$/i.test(k));
+   const {data,error:catalogError}=await db.from("insight_public_articles").select("article_key").eq("member_id","owner").in("article_key",keys.length?keys:["n0"]);
+   if(catalogError)throw catalogError;
+   const known=new Set((data||[]).map((row:any)=>row.article_key));
+   return out({ok:true,targets:keys.filter(k=>known.has(k)).map(key=>({key,notify:notifyKeys.has(key)}))});
+  }
   if(body.action==="refresh"){
    const profile=await memberProfile(req);
    if(await rpcValue(db,"insight_background_maintenance"))return out({ok:true,paused:true,reason:"maintenance"});
    const selected=articleSelection(body);
    const result=await refreshProfile(profile,Date.now()+25000,selected,true);
+   if(profile.note_urlname==="ss_yr"&&result.ok&&!result.skipped&&!result.partial&&(result.articles||0)>0){
+    const fetchedAt=new Date().toISOString();
+    try{
+     const {error}=await db.from("insight_comment_auto_status").upsert({scope:"owner",last_manual_success_at:fetchedAt},{onConflict:"scope"});
+     if(error)console.error("comment manual status not recorded");
+    }catch{console.error("comment manual status not recorded")}
+    return out({...result,fetchedAt});
+   }
    return out(result);
   }
   if(await backgroundGate(db,req))return out({ok:true,paused:true,reason:"maintenance"});
@@ -189,9 +217,9 @@ Deno.serve(async req=>{
   const profiles=raw||[],globalDeadline=Date.now()+85000,slot=Math.floor(Date.now()/900000),start=profiles.length?slot%profiles.length:0,ordered=profiles.length?[...profiles.slice(start),...profiles.slice(0,start)]:[],results=[] as any[];
   for(const p of ordered){
    if(Date.now()>globalDeadline-5000)break;
-   try{results.push(await refreshProfile(p,Math.min(globalDeadline,Date.now()+30000)))}catch(error){if(quotaError(error))throw error;const message=error instanceof Error?error.message:"COMMENT_REFRESH_FAILED";console.error("comment-refresh-profile",message);results.push({ok:false,error:message})}
+   try{if(p.note_urlname==="ss_yr"&&autoRecent(await autoStatus().catch(()=>null)))continue;results.push(await refreshProfile(p,Math.min(globalDeadline,Date.now()+30000)))}catch(error){if(quotaError(error))throw error;const message=error instanceof Error?error.message:"COMMENT_REFRESH_FAILED";console.error("comment-refresh-profile",message);results.push({ok:false,error:message})}
    await sleep(80);
   }
   return out({ok:results.every(r=>r.ok!==false),profiles:results.length,totalProfiles:profiles.length,rotatedStart:start,results});
- }catch(e){const msg=e instanceof Error?e.message:String(e);return out({ok:false,error:msg},quotaError(e)?402:/COMMENT_ARTICLE_SELECTION_INVALID/.test(msg)?400:/CRON_SECRET|LOGIN_REQUIRED|SESSION_INVALID|MEMBER_INACTIVE/.test(msg)?401:500)}
+ }catch(e){const msg=e instanceof Error?e.message:String(e);return out({ok:false,error:msg},quotaError(e)?402:/COMMENT_ARTICLE_SELECTION_INVALID|COMMENT_AUTO_PAYLOAD_INVALID/.test(msg)?400:/COMMENT_WORKFLOW_UNAUTHORIZED|CRON_SECRET|LOGIN_REQUIRED|SESSION_INVALID|MEMBER_INACTIVE/.test(msg)?401:500)}
 });
