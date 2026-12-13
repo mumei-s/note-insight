@@ -1,0 +1,22 @@
+name: INSIGHT owner public comments (10-minute schedule)
+on:
+  schedule:
+    - cron: '3,13,23,33,43,53 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: insight-owner-public-comments
+  cancel-in-progress: false
+jobs:
+  collect:
+    if: github.repository == 'mumei-s/note-insight' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --experimental-strip-types scripts/insight-public-comment-auto.mjs

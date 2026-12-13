@@ -7,6 +7,7 @@ import {webcrypto} from 'node:crypto';
 import {PGlite} from '@electric-sql/pglite';
 
 const source=fs.readFileSync('supabase/functions/insight-comment-refresh/index.ts','utf8');
+const collector=fs.readFileSync('supabase/functions/insight-comment-refresh/public-note.ts','utf8').split('function noteError(')[1].split('\nexport {')[0];
 const shared=fs.readFileSync('supabase/functions/_shared/egress-20260930.ts','utf8');
 function edge({member='owner',noteId='ss_yr',claim=true,maintenance=false,saveError=false,updateError=false,session=true,missingPool=[],articles=[],noteFetch=null,clock=null,onSave=null,catalogComments=1,notificationCandidates=[]}={}){
  const calls=[],saved=[],notes=[],queries=[];let handler;
@@ -53,7 +54,7 @@ function edge({member='owner',noteId='ss_yr',claim=true,maintenance=false,saveEr
    if(String(url).includes('/note_comments?'))return Response.json({data:[{key:'comment1',user:{urlname:'peer',nickname:'相手'},comment:'取得本文',created_at:'2026-10-10T00:00:00Z'}],next_page:null});
    throw Error('Unexpected fetch '+url);
   },createClient:()=>db,Deno:{env:{get:()=>''},serve:h=>handler=h}});
- const js=stripTypeScriptTypes(shared.replace(/^export /gm,'')+'\n'+source.replace(/^import .*;\s*$/gm,'')+'\nglobalThis.helpers={notificationMember,memberProfile,pageRows,commentPages,comments,missingArticles,noteJson,refreshProfile};',{mode:'strip'});
+ const js=stripTypeScriptTypes(shared.replace(/^export /gm,'')+'\n'+source.replace(/^import .*;\s*$/gm,'')+'\nfunction noteError('+collector+'\nglobalThis.helpers={notificationMember,memberProfile,pageRows,commentPages,comments,missingArticles,noteJson,refreshProfile};',{mode:'strip'});
  vm.runInContext(js,context);
  return{handler,calls,saved,notes,queries,context,helpers:context.helpers};
 }

@@ -140,6 +140,7 @@ export function MemberInsightCommentsFinal({revision=0,noteId:memberNoteId=""}:{
  const [savedDisplay,setSavedDisplay]=useState(initialSaved?.savedAt||0),[loadedPage,setLoadedPage]=useState(initialRetained?.page||1),[moreLoading,setMoreLoading]=useState(false);
  const [articleRefresh,setArticleRefresh]=useState(0);
  const [collectionFailures,setCollectionFailures]=useState<ArticleFailure[]>([]),[collectionRetryAt,setCollectionRetryAt]=useState(0),[collectionNow,setCollectionNow]=useState(Date.now());
+ const [autoSync,setAutoSync]=useState<{configured:boolean;lastFetchedAt?:string;partial?:boolean;delayed?:boolean}|null>(null);
  const loadSeq=useRef(0),pageBusy=useRef(false),syncTimer=useRef(0),moreRef=useRef<HTMLDivElement|null>(null),activeRequest=useRef<AbortController|null>(null),articleSeq=useRef(0),collectionSeq=useRef(0),collectionController=useRef<AbortController|null>(null),reloadSaved=useRef<(()=>void)|null>(null),focusRecheckAt=useRef(0);
  const articleController=useRef<AbortController|null>(null),detailLoads=useRef(new Set<string>());
  const range=useMemo(()=>day?{dateFrom:isoDay(day),dateTo:nextDay(day)}:{dateFrom:null,dateTo:null},[day]);
@@ -311,6 +312,7 @@ export function MemberInsightCommentsFinal({revision=0,noteId:memberNoteId=""}:{
    else throw new Error("COMMENT_REFRESH_RESPONSE_INVALID");
    // A skipped/unchanged automatic collection adds nothing to the initial DB
    // check. Explicit collection still verifies the current selected history.
+   if(typeof result.fetchedAt==="string"&&Number.isFinite(Date.parse(result.fetchedAt)))setAutoSync(value=>value?.configured?{...value,lastFetchedAt:result.fetchedAt}:value);
    if(force||(!result.skipped&&result.changedComments!==0))reloadSaved.current?.();
   }catch(e){
    if(active())setCollectionMessage(`noteのコメント取得を確認できませんでした。保存済み履歴を表示しています。${e instanceof Error?e.message:"取得失敗"}`);
@@ -324,9 +326,36 @@ export function MemberInsightCommentsFinal({revision=0,noteId:memberNoteId=""}:{
   setCollectionMessage("");setCollectionFailures([]);setCollectionRetryAt(0);setCollecting(false);
   const saved=COMMENT_COLLECTION.get(viewScope);
   if(saved&&lastVerifiedScope===viewScope&&saved.revision===revision&&canRetainInsightView(saved.at)){setCollectionMessage(saved.message);setCollectionFailures(saved.failures||[]);setCollectionRetryAt(saved.retryAt||0);return cleanup}
-  if(persistKey&&token)void collectComments();
+  // Non-owner and pre-rollout continue the existing behavior.
+  if(persistKey&&token&&memberNoteId.trim().toLowerCase()!=="ss_yr")void collectComments();
   return cleanup;
  },[persistKey,token,viewScope,revision,controlsReady]);
+ useEffect(()=>{
+  if(!controlsReady||!persistKey||!token||memberNoteId.trim().toLowerCase()!=="ss_yr"){setAutoSync(null);return}
+  const controller=new AbortController();
+  let timer=0,previous="",initialized=false;
+  async function check(){
+   try{
+    const response=await fetchInsightResource(COMMENT_REFRESH,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify({action:"status"}),cache:"no-store",signal:controller.signal},10000);
+    const state=await response.json();
+    if(!response.ok||state.ok!==true||typeof state.configured!=="boolean")throw Error("COMMENT_STATUS_UNAVAILABLE");
+    if(controller.signal.aborted||token!==(localStorage.getItem(INSIGHT_TOKEN_KEY)||""))return;
+    const last=typeof state.lastFetchedAt==="string"&&Number.isFinite(Date.parse(state.lastFetchedAt))?state.lastFetchedAt:"";
+    setAutoSync({configured:state.configured,lastFetchedAt:last,delayed:state.delayed===true,partial:state.partial===true});
+    if(initialized&&last&&last!==previous)reloadSaved.current?.();
+    if(!initialized&&!state.configured)void collectComments();
+    previous=last;
+   }catch{
+    if(controller.signal.aborted)return;
+    setAutoSync(value=>value?.configured?{...value,delayed:true}:null);
+   }finally{
+    initialized=true;
+    if(!controller.signal.aborted)timer=window.setTimeout(check,600000);
+   }
+  }
+  void check();
+  return()=>{controller.abort();window.clearTimeout(timer)};
+ },[persistKey,token,memberNoteId,controlsReady,revision]);
  useEffect(()=>{if(!collectionRetryAt)return;let timer=0;const tick=()=>{setCollectionNow(Date.now());if(Date.now()<collectionRetryAt)timer=window.setTimeout(tick,1000)};tick();return()=>window.clearTimeout(timer)},[collectionRetryAt]);
  useEffect(()=>{
   if(!controlsReady)return;
@@ -440,7 +469,8 @@ export function MemberInsightCommentsFinal({revision=0,noteId:memberNoteId=""}:{
   {savedDisplay?<div className="micf-load-state" role="status"><b>{error?"前回保存分を表示・最新未確認":"前回保存分を表示・最新確認中"}</b><span>保存 {date(new Date(savedDisplay).toISOString())}</span></div>:null}
   {syncPhase!=="idle"?<div className={`micf-sync-scene ${syncPhase}`}><div className="micf-sync-track"><i/><i/><i/><i/></div><b>{syncMessage}</b><span>{syncPhase==="initial"?`読み込み済み ${n(rows.length)}件`:"保存済み表示はそのまま"}</span></div>:<div className={`micf-load-state micf-history-counts${previousCount?"":" done"}`} role="status" aria-live="polite"><div className="micf-storage-count"><b>{countLabel}</b><strong>{knownCount?`${n(total)}件`:"—"}</strong></div><div className="micf-display-counts"><span className="micf-loaded-count">読み込み済み <b>{n(rows.length)}件</b></span><span className="micf-visible-count">表示中 <b>{n(visibleCount)}件</b></span></div>{rows.length<total&&!savedDisplay?<small>下へ進むと続きを読み込みます。</small>:null}</div>}
   <div className="micf-tabs">{[["all","すべて（全コメント）"],["pending","要対応"],["unreplied","未返信"],["followup_pending","相手返信"],["heart_closed","あなたの♡で終了"],["replied","自分返信"]].map(x=><button key={x[0]} className={status===x[0]?"active":""} onClick={()=>setStatus(x[0])}>{x[1]}</button>)}</div>
-  <div className="micf-tools"><label><span>コメント日</span><input type="date" value={day} onChange={e=>{setDay(e.target.value);setArticleKey("")}}/></label><select aria-label="コメント日の記事" value={articleKey} onChange={e=>setArticleKey(e.target.value)} disabled={!day}><option value="">{day?`この日の記事すべて (${articles.length})`:"日付を選択すると記事一覧"}</option>{articles.map(a=><option key={a.article_key} value={a.article_key}>{a.title}（{n(a.comment_count_day)}件）</option>)}</select><input value={draft} onChange={e=>setDraft(e.target.value)} placeholder="名前・記事・コメント本文" onKeyDown={e=>{if(e.key==="Enter")setQuery(draft)}}/><button onClick={()=>setQuery(draft)}>検索</button>{day?<button onClick={()=>{setDay("");setArticleKey("")}}>日付解除</button>:null}<button type="button" onClick={()=>void collectComments(articleKey||null,true)} disabled={collecting||!persistKey}>{collecting?"noteから取得中…":"noteからコメントを取得"}</button></div>
+  <div className="micf-tools"><label><span>コメント日</span><input type="date" value={day} onChange={e=>{setDay(e.target.value);setArticleKey("")}}/></label><select aria-label="コメント日の記事" value={articleKey} onChange={e=>setArticleKey(e.target.value)} disabled={!day}><option value="">{day?`この日の記事すべて (${articles.length})`:"日付を選択すると記事一覧"}</option>{articles.map(a=><option key={a.article_key} value={a.article_key}>{a.title}（{n(a.comment_count_day)}件）</option>)}</select><input value={draft} onChange={e=>setDraft(e.target.value)} placeholder="名前・記事・コメント本文" onKeyDown={e=>{if(e.key==="Enter")setQuery(draft)}}/><button onClick={()=>setQuery(draft)}>検索</button>{day?<button onClick={()=>{setDay("");setArticleKey("")}}>日付解除</button>:null}<button type="button" onClick={()=>void collectComments(articleKey||null,true)} disabled={collecting||!persistKey}>{collecting?"noteから取得中…":memberNoteId.trim().toLowerCase()==="ss_yr"?"今すぐ更新":"noteからコメントを取得"}</button></div>
+  {autoSync?.configured?<p className="micf-selected-article" role="status">自動取得：10分間隔（目安）｜最終取得：{autoSync.lastFetchedAt?date(autoSync.lastFetchedAt):"未取得"}{autoSync.delayed?"｜更新遅延・保存済みを表示中":autoSync.partial?"｜一部の記事を取得できませんでした":""}</p>:null}
   {selectedArticle?<p className="micf-selected-article">選択中：<OwnerNoteActions article={selectedArticle.article_url || selectedArticle.article_key} articleTitle={selectedArticle.title}>{selectedArticle.title}</OwnerNoteActions></p>:null}
   {collectionMessage?<div className={`micf-load-state${collectionFailures.length&&collectionFailures.every(unavailableArticle)?" unavailable":""}`} role="status" aria-live="polite"><b>{collectionMessage}</b></div>:null}
   {collectionFailures.length?<div className="micf-recovery"><details><summary>確認できなかった記事（{n(collectionFailures.length)}件）</summary><ul>{collectionFailures.map(f=><li key={f.articleKey}><OwnerNoteActions article={f.url || f.articleKey} articleTitle={f.title}><b>{f.title}</b></OwnerNoteActions><p>{articleFailureReason(f)}</p>{f.url?<a href={f.url} target="_blank" rel="noreferrer">noteで記事を確認 ↗</a>:null}</li>)}</ul></details><button type="button" disabled={collecting||retrySeconds>0} onClick={()=>void collectComments(null,true,collectionFailures.slice(0,6).map(f=>f.articleKey))}>{collecting?"noteから取得中…":retrySeconds?`再取得まで ${retrySeconds}秒`:collectionFailures.length>6?"失敗分だけ再取得（先頭6記事）":"失敗分だけ再取得"}</button></div>:null}
