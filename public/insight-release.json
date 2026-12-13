@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.12.1",
+  "appVersion": "2026.12.13.1",
   "notificationVersion": "3.6.82",
   "dashboardVersion": "1.7.9",
-  "releasedAt": "2026-12-12",
+  "releasedAt": "2026-12-13",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "通知フィルターのOFF/ON切替時に保存と既存行への再適用を確認するよう改善。",
+  "note": "本人通知の取得失敗・分類切替後の古い表示を改善。通知取得の負荷も軽減。",
   "dmVersion": "1.4.20",
   "dmLabel": "DM同期"
 }
