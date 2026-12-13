@@ -33,14 +33,26 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
  const [copies,setCopies]=useState(stored);
  const [filter,setFilter]=useState<Filter>(copies[0]?.filter||empty),[result,setResult]=useState<Page|null>(copies[0]||null);
  const [back,setBack]=useState<Search[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState("");
+ const retry=useRef<{filter:Search;stack:Search[]}|null>(null);
  const controller=useRef<AbortController|null>(null),top=useRef<HTMLDivElement>(null);
  useEffect(()=>{
   const hydrate=()=>{const cache=stored();if(!controller.current&&cache.length){setCopies(old=>old.length?old:cache);setResult(p=>p||cache[0]);}};
   window.addEventListener("mumei-insight-storage-hydrated",hydrate);
   return()=>{controller.current?.abort();window.removeEventListener("mumei-insight-storage-hydrated",hydrate);};
  },[token]);
- async function search(f:Search,stack:Search[]=[],force=false){
+ useEffect(()=>{
+  const resume=()=>{
+   const job=retry.current;
+   if(!job||controller.current||!current(token)||!same(job.filter,{...filter,cursor:job.filter.cursor}))return;
+   retry.current=null;
+   void search(job.filter,job.stack,true,true);
+  };
+  window.addEventListener("online",resume);
+  return()=>window.removeEventListener("online",resume);
+ });
+ async function search(f:Search,stack:Search[]=[],force=false,resumed=false){
   if(!current(token))return;
+  retry.current=null;
   const c=new AbortController();
   controller.current?.abort();controller.current=c;
   const valid=()=>current(token)&&controller.current===c&&!c.signal.aborted;
@@ -67,7 +79,11 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
    for(const p of next){bytes+=JSON.stringify(p).length;if(bytes>360000)break;compact.push(p);}
    if(compact.length)writeSavedInsightView(KEY,scope,compact);
   }catch(e){
-   if(valid())setError(e instanceof Error&&e.message.startsWith("日付")?e.message:"取得できませんでした。表示中の保存分はそのまま使えます。");
+   if(valid()){
+    const invalid=e instanceof Error&&e.message.startsWith("日付");
+    if(!invalid&&!resumed)retry.current={filter:f,stack};
+    setError(invalid?e.message:"取得できませんでした。表示中の保存分はそのまま使えます。"+(resumed?"条件を確認して再検索してください。":"通信が戻ると一度だけ再試行します。"));
+   }
   }finally{if(controller.current===c){controller.current=null;setBusy(false);}}
  }
  function jump(days:number){
@@ -114,7 +130,7 @@ export function OwnerWorkspace({token,open}:{token:string;open:(to:Destination)=
  if(!allowed||!current(token))return null;
  if(classic)return <div className="ow-classic"><button onClick={toggle}>新しいメニューに戻す</button></div>;
  return <section className="ow" aria-label="本人専用メニュー">
-  <header><strong>今日の作業</strong><button onClick={toggle}>従来表示に戻す</button></header>
+  <header><strong>今日の作業</strong><button onClick={()=>open("dashboard")}>売上・PV</button><button onClick={toggle}>従来表示に戻す</button></header>
   <nav>
    <button aria-expanded={show} onClick={()=>setShow(!show)}><span>履歴を探す</span><small>{show?"検索を閉じる":"日付・キーワード"}</small></button>
    <button onClick={()=>open("studio")}><span>記事作成・添削</span><small>新規・下書き・公開済み</small></button>

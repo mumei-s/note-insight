@@ -15,8 +15,8 @@ async function setup(t,fetch){
 const response=(at='2026-10-10T02:05:00Z')=>Response.json({ok:true,rows:[{at,title:"保存行",detail:"過去の内容",url:""}],next:{at,skip:1}});
 test("restore classic mode, jump to each destination and exclude other accounts",async t=>{
  const h=await setup(t);const links=[];await h.mount(x=>links.push(x));
- for(const label of ["記事作成","プロンプト","横断研究"])await h.click(h.btn(label));
- assert.deepEqual(links,["studio","prompt","algorithm"]);
+ for(const label of ["記事作成","プロンプト","横断研究","売上・PV"])await h.click(h.btn(label));
+ assert.deepEqual(links,["studio","prompt","algorithm","dashboard"]);
  await h.click(h.btn("従来表示"));assert.ok(!h.btn("履歴"));
  await h.mount();await h.click(h.btn("新しいメニュー"));assert.ok(h.btn("履歴"));
  await React.act(async()=>h.switchUser());assert.equal(h.doc.querySelector(".ow"),null);
@@ -35,4 +35,15 @@ test("late results after account switch cannot populate previous session history
  let finish;const h=await setup(t,()=>new Promise(r=>finish=r));await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("今日"));
  await React.act(async()=>{h.switchUser();finish(response());await pause();});
  assert.equal(h.doc.querySelector(".ow"),null);assert.ok(!Object.keys(h.ls).some(k=>k.includes("owner-history")));
+});
+
+test("reconnect retries only the failed owner search once and leaves other sessions idle",async t=>{
+ const calls=[];
+ const h=await setup(t,async(_url,init)=>{calls.push(init.body);throw Error('offline');});
+ await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("30日"));
+ const online=()=>React.act(async()=>{h.w.dispatchEvent(new h.w.Event("online"));await pause();});
+ await online();await online();
+ assert.equal(calls.length,2);assert.equal(calls[0],calls[1]);
+ await h.click(h.btn("7日"));await React.act(async()=>h.switchUser());
+ await online();assert.equal(calls.length,3);
 });
