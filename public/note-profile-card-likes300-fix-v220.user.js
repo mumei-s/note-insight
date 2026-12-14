@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      3.0.2.2
+// @version      3.0.2.3
 // @description  極薄・中型サムネイル単独版。#・記事のスキ・マガジンを複合指定。名前・プロフィール・無料本文の抜粋、手直し対応・画面点灯維持・連続貼付・通知カードに対応。
 // @match        https://editor.note.com/*
 // @noframes
@@ -896,7 +896,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='3.0.2.2';
+const VERSION='3.0.2.3';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -4130,9 +4130,22 @@ async function reconcileLegacyCoreOrphan(view){
  if(pending.length>1)throw new Error('前回の未記録画像が複数あります。誤貼付防止のため自動再送を止めました');
  if(!pending.length)return 0;
  const hit=pending[0],raw=String(hit.node.attrs?.link||'').trim();
- if(raw&&String(hit.node.textContent||'').trim()!==(row.preparedCaption??(row.creator+'さん')))throw new Error('未記録画像のキャプションが一致しません。自動再送を止めました');
- const linked=raw?hit:relinkCaption(view,hit,row);
- await appendCoreDivider(view,row,linked,{node:createCoreDivider(view)});
+ const expected=row.preparedCaption??(row.creator+'さん');
+ const caption=String(hit.node.textContent||'').trim();
+ if(raw&&caption!==expected){
+  // Reload can normalize caption whitespace. Only repair the uniquely linked next image.
+  const sameUrl=imageNodes(view).filter(h=>String(h.node.attrs?.link||'').trim()&&norm(h.node.attrs.link)===norm(row.url));
+  if(sameUrl.length!==1||sameUrl[0].pos!==hit.pos||norm(raw)!==norm(row.url)||run.rows.filter(r=>norm(r.url)===norm(row.url)).length!==1)
+   throw new Error('未記録画像を一意に確認できません。完成分を保持しました');
+ }
+ if(!raw&&caption&&caption!==expected)throw new Error('リンク未設定の未記録画像を確認できません。完成分を保持しました');
+ const linked=raw&&caption===expected?hit:relinkCaption(view,hit,row);
+ const adjacent=view.state.doc.nodeAt(linked.pos+linked.node.nodeSize);
+ if(isCoreDivider(view,adjacent)){
+  // Preserve an existing separator without claiming deletion ownership.
+  const current=readRun(),record={...coreDividerRecord(row,linked,adjacent,current),ownership:'unconfirmed'};
+  recordImage(linked,row,{pendingCoreDivider:null,coreExternalDividerRecords:[...(current.coreExternalDividerRecords||[]).filter(x=>!sameCoreDividerImage(x.image,record.image)),record]});
+ }else await appendCoreDivider(view,row,linked,{node:createCoreDivider(view)});
  await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();
  setStatus('前回の未記録画像を照合して復旧｜二重アップロードなしで続行');
  return 1;
@@ -6778,7 +6791,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='3.0.2.2';
+const VERSION='3.0.2.3';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
