@@ -137,10 +137,18 @@ export function focusMainAnalysis() {
   return ()=>{done=true;observer.disconnect();window.clearTimeout(timer)};
 }
 
-function BottomNav({ route }: { route: string }) {
+function BottomNav({ route, ownerSession=false }: { route: string; ownerSession?: boolean }) {
   const insightActive = route === "access/insight" || PARTICIPANT_CHILD_ROUTES.has(route) || route.startsWith("features/");
   const hasMember = Boolean(localStorage.getItem(MEMBER_KEY));
-  const showItemLauncher = route === "dashboard";
+  const [ownerClassic,setOwnerClassic]=useState(()=>localStorage.getItem("insight-layout:ss_yr:v1")==="classic");
+  useEffect(()=>{
+    const syncLayout=()=>setOwnerClassic(localStorage.getItem("insight-layout:ss_yr:v1")==="classic");
+    syncLayout();
+    window.addEventListener("mumei-insight-owner-layout",syncLayout);
+    window.addEventListener("storage",syncLayout);
+    return()=>{window.removeEventListener("mumei-insight-owner-layout",syncLayout);window.removeEventListener("storage",syncLayout)};
+  },[ownerSession]);
+  const showItemLauncher = route === "dashboard" && (!ownerSession || ownerClassic);
   const currentTab=()=>String(window.history.state?.insightTab||"likes");
   const [itemOpen,setItemOpen]=useState(false);
   const [itemTab,setItemTab]=useState(currentTab);
@@ -413,6 +421,6 @@ export function App() {
   return <>
     <style>{SESSION_TRANSITION_CSS}</style>
     <div className={`app-route-shell ${ownerView ? "is-owner" : "is-member"} ${admin ? "is-admin" : ""} ${route==="dashboard"?"is-dashboard":""} ${checkingMember?"is-session-check":"is-ready"}`}><div key={route} className="app-route-light" aria-hidden="true"/><div className="app-route-page"><Suspense fallback={<p role="status" style={{ margin: 0, padding: "36px 20px", color: "#a8c8d4" }}>画面を読み込んでいます…</p>}>{page}</Suspense></div></div>
-    {hideBottomNav ? null : <BottomNav route={route} />}
+    {hideBottomNav ? null : <BottomNav route={route} ownerSession={Boolean(memberValid&&entrySession?.scope==="ss_yr"&&entrySession?.member.noteId==="ss_yr"&&entrySession?.token===memberToken)} />}
   </>;
 }
