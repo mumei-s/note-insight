@@ -502,7 +502,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     setRows(instant);setVisibleOwner(selectionKey);setPage(p);setLoading(!display&&!verified.length);setVisibleSelection(display?selectionId(target):"");setSavedDisplayAt(cached?(cached.needsCheck?cached.cachedAt:0):saved?.savedAt||0);
     if(display){setStatusCounts(display.statusCounts||{});setTotal(display.total);setCategoryCounts(display.categoryCounts);setUpdatedAt(display.updatedAt);setSyncAt(display.syncAt);setServerSync(display.serverSync)}else{setStatusCounts({});setTotal(identityChanged?instant.length:categoryCounts[kind]??instant.length);if(identityChanged){setCategoryCounts({});setUpdatedAt("");setSyncAt("");setServerSync({received:0,confirmed:0,source:""});setCheckedAt(null)}}
     newRows.current.clear();setNewCount(0);checkedRecentAt.current=0;
-    if(opening&&display){
+    if(opening&&display&&(cached||NOTIFICATION_SCROLL.has(activeScrollKey))){
       const at=cached?.cachedAt||saved?.savedAt||0;
       recentRequest.current.watermark=at?new Date(at).toISOString():"";
       void refreshRecent();
@@ -591,7 +591,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     <div className="minf-all-history-scope" role="status" aria-live="polite">
       <div><strong>{hasNotificationFilters?"絞り込み中":"全履歴の表示"}</strong><span>{notificationScopeLabel}</span><small>{visibleSelection===selectionId({kind,selectedDay,handlingStatus,page})?Number(total).toLocaleString("ja-JP")+"件（"+page+" / "+pages+"ページ）":"件数確認中…"}</small></div>
       {hasNotificationFilters?<button type="button" onClick={showEveryNotification}>全件に戻す</button>:null}
-      <button type="button" disabled={loading} onClick={()=>void load(1,kind,true,selectedDay,true,true)}>{newCount?`新着 ${newCount}件を表示`:"今すぐ更新"}</button>
+      <button type="button" disabled={loading} onClick={()=>void load(newCount?1:page,kind,true,selectedDay,true,true)}>{newCount?`新着 ${newCount}件を表示`:"今すぐ更新"}</button>
     </div>
     <div className="minf-filter-panel" aria-label="本人通知の表示条件">
       <div className="minf-category-field">
