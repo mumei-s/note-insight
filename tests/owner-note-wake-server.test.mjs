@@ -15,7 +15,8 @@ test('one authenticated query reads a bounded group of receipts from this owner 
   const asModule=async name=>ts.transpileModule(await file(base+name),{compilerOptions:{
     module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022
   }}).outputText;
-  const [entry,protocol]=await Promise.all([asModule('index.ts'),asModule('protocol.ts')]);
+  const [entry,protocol,push]=await Promise.all([asModule('index.ts'),asModule('protocol.ts'),asModule('push.ts')]);
+  const pushExports={}; runInNewContext(push,{exports:pushExports,TextEncoder,URL,crypto,btoa});
   const exports={}; runInNewContext(protocol,{exports});
   const pending=crypto.randomUUID(),complete=crypto.randomUUID(),missing=crypto.randomUUID();
   let handler,reads=0;
@@ -37,6 +38,7 @@ test('one authenticated query reads a bounded group of receipts from this owner 
   runInNewContext(entry,{exports:{},require(name){
     if(name==='./protocol.ts')return exports;
     if(name==='./wake.ts')return {ownerWake};
+    if(name==='./push.ts')return pushExports;
     assert.match(name,/^npm:@supabase\/supabase-js@/);return {createClient:()=>db};
   },Deno:{env:{get:()=> 'sb_publishable_fixture'},serve:fn=>{handler=fn;}},crypto,TextEncoder,TextDecoder,Response,atob});
   const call=(ids,signed=true)=>handler(new Request('https://example.test',{method:'POST',

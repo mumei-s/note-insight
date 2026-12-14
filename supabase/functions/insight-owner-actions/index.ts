@@ -1,5 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2.112.4";
 import { ownerWake } from './wake.ts';
+import { newPushSigner, pushEndpoint, sendPush } from './push.ts';
 import { Fault, check, observation, reads, request, statusFields, uuid } from './protocol.ts';
 
 const secret=Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -19,6 +20,29 @@ const deviceTable='insight_owner_action_devices',jobTable='insight_owner_action_
 const jobFields='id,request,status,result,error,expires_at';
 type Row=Record<string,any>;
 function data<T>(reply:{data:T,error:unknown}) { if(reply.error)throw new Fault(503,'SYNC_UNAVAILABLE');return reply.data; }
+
+const signerTable='insight_owner_push_signer', endpointTable='insight_owner_push_endpoints';
+async function pushSigner() {
+  const read=async()=>data(await db.from(signerTable).select('private_jwk,public_key').eq('singleton',true).maybeSingle());
+  const existing=await read();
+  if (existing) return existing;
+  data(await db.from(signerTable).upsert(await newPushSigner(),{onConflict:'singleton',ignoreDuplicates:true}));
+  const signer=await read();
+  if (!signer) throw new Fault(503,'PUSH_UNAVAILABLE');
+  return signer;
+}
+async function wakeSleepingDevice(id:string) {
+  await new Promise(resolve=>setTimeout(resolve,8000));
+  const due=data(await db.rpc('insight_owner_push_due',{p_job:id}));
+  if (!due?.length) return;
+  const signer=await pushSigner();
+  await Promise.all(due.map(async (row:{endpoint:string;endpoint_hash:string})=>{
+    const status=await sendPush(row.endpoint,signer);
+    if (status===404 || status===410)
+      data(await db.from(endpointTable).delete().eq('endpoint_hash',row.endpoint_hash));
+    else if (status<200 || status>=300) console.warn('Device push unavailable',status);
+  }));
+}
 
 async function activeSession(field:'token_hash'|'id',value:string) {
   const s=data(await db.from('insight_member_sessions').select('id,application_id').eq(field,value)
@@ -157,6 +181,21 @@ Deno.serve(async req=>{
       data(await db.from(deviceTable).upsert({token_hash:await sha(workerToken),session_id:session.id},{onConflict:'token_hash',ignoreDuplicates:true}));
       return out({ok:true,workerToken});
     }
+    if (['push-key','push-enable','push-disable','push-status'].includes(b.op)) {
+      const paired=data(await db.from(deviceTable).select('session_id').eq('session_id',session.id).limit(1).maybeSingle());
+      if (!paired) throw new Fault(403,'PAIRED_DEVICE_REQUIRED');
+      if (b.op==='push-key') return out({ok:true,publicKey:(await pushSigner()).public_key});
+      const endpoint=pushEndpoint(b.endpoint);
+      check(!!endpoint,'INVALID_PUSH_ENDPOINT');
+      const hash=await sha(endpoint);
+      if (b.op==='push-status') {
+        const registered=data(await db.from(endpointTable).select('endpoint_hash').eq('endpoint_hash',hash).eq('session_id',session.id).maybeSingle());
+        return out({ok:true,enabled:!!registered});
+      }
+      if (b.op==='push-enable') data(await db.from(endpointTable).upsert({endpoint_hash:hash,endpoint,session_id:session.id},{onConflict:'endpoint_hash'}));
+      else data(await db.from(endpointTable).delete().eq('endpoint_hash',hash).eq('session_id',session.id));
+      return out({ok:true});
+    }
     if(b.op==='archive')return out({ok:true,...await archive(request(b.request))});
     if(b.op==='read'){const q=request(b.request);check(reads.has(q.action));return out({ok:true,...await readSnapshot(q)});}
     if(b.op==='jobs'){
@@ -178,7 +217,10 @@ Deno.serve(async req=>{
       if(q&&canonical(q)!==canonical(job.request))throw new Fault(409,'REQUEST_ID_CONFLICT');
       const receipt=view(job);
       const channel=receipt.status==='queued'||receipt.status==='running' ? await wake.config() : null;
-      if(q&&receipt.status==='queued') announce(wake.broadcast('queued',channel));
+      if(q&&receipt.status==='queued') {
+        announce(wake.broadcast('queued',channel));
+        if (inserted && !reads.has(q.action)) announce(wakeSleepingDevice(b.id).catch(()=>console.warn('Device push unavailable')));
+      }
       return out({ok:true,...receipt,...(channel?{wake:channel}:{})});
     }
     throw new Fault(400,'UNKNOWN_OPERATION');
