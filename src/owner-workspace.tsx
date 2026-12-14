@@ -257,7 +257,14 @@ export function OwnerWorkspace({token,open}:{token:string;open:(to:Destination)=
  },[token]);
  if(!allowed||!current(token))return null;
  if(classic)return <div className="ow-classic"><button onClick={toggle}>新しいメニューに戻す</button></div>;
- return <section className="ow" aria-label="本人専用メニュー">
+ return <section className={`ow${show?" ow-history-open":""}`} aria-label="本人専用メニュー">
+  <style>{`
+    body:has(.miv5 .ow) .app-bottom-item-toggle{display:none!important}
+    .miv5:has(.ow) .miu-stats{display:none!important}
+    .miv5:has(.ow-history-open) .miv5-unified-slot{display:none!important}
+    .ow .ow-existing-nav{margin-top:7px}
+    .ow .ow-existing-nav button{text-align:center;padding:7px;min-height:40px}
+  `}</style>
   <header><strong>今日の作業</strong><button onClick={()=>open("dashboard")}>売上・PV</button><button onClick={toggle}>従来表示に戻す</button></header>
   <nav>
    <button className="ow-search" aria-expanded={show} onClick={()=>setShow(!show)}><span>履歴を探す</span><small>{show?"検索を閉じる":"日付・キーワード"}</small></button>
@@ -265,9 +272,14 @@ export function OwnerWorkspace({token,open}:{token:string;open:(to:Destination)=
    <button onClick={()=>open("prompt")}><span>プロンプト作成</span><small>目的・読者に合わせる</small></button>
    <button onClick={()=>open("algorithm")}><span>横断研究</span><small>公開面の比較と傾向</small></button>
   </nav>
+  <nav className="ow-existing-nav" aria-label="従来の各機能">
+   {([["likes","スキ履歴"],["supporters","スキ順位"],["comments","コメント"],["commentRanking","コメント順位"],["magazines","マガジン"],["favorites","お気に入り"],["social","フォロー"],["notifications","本人通知"],["dm","DM"],["articles","記事"]] as const).map(([key,label])=>
+    <button key={key} type="button" onClick={()=>{setShow(false);window.dispatchEvent(new CustomEvent("mumei-insight-select-item",{detail:key}));}}>{label}</button>
+   )}
+  </nav>
   <OwnerDelivery token={token}/>
   {!show&&<details className="ow-help"><summary>どこから始める？</summary>
-   <p>保存済みの記録を日付で探すなら「履歴を探す」。本人通知のフィルター設定と新着の操作は上のベルから開けます。</p>
+   <p>各履歴は従来の専用画面をそのまま開きます。保存済みの記録を横断して探す場合だけ「履歴を探す」を使います。本人通知の設定と新着の操作は上のベルから開けます。</p>
    <p>読まれ方は「売上・PV」、公開面の比較は「横断研究」。記事作成とプロンプト作成は同じ画面で切り替えられます。</p>
   </details>}
   {show&&<History token={token} onDenied={()=>setAllowed(false)}/>}
