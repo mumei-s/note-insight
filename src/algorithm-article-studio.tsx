@@ -26,6 +26,48 @@ type Props={research?:Research;promptFirst?:boolean;sessionToken?:string;library
 const count=(n:number|null)=>n==null?"未取得":n.toLocaleString("ja-JP")+"件";
 const modes=[["new","新しく書く"],["published","公開記事を直す"],["draft","下書きを直す"]] as const;
 
+
+// Use the existing small-cover cache and fetch only the currently displayed page.
+// A failed image never prevents choosing its article.
+const coverKey="mumei-insight-self-thumbs-v1";
+const coverUrl=(value:unknown)=>{
+ try{if(typeof value!=="string")return "";const u=new URL(value);
+  if(u.protocol!=="https:"||u.hostname!=="assets.st-note.com"||u.username||u.password)return "";
+  for(const k of ["height","dpr","w","h"])u.searchParams.delete(k);
+  u.searchParams.set("width","144");u.searchParams.set("quality","60");return u.href;
+ }catch{return "";}
+};
+function savedCovers():Record<string,string|null>{try{return JSON.parse(localStorage.getItem(coverKey)||"{}")||{}}catch{return {}}}
+function ArticlePicker({items,value,onChoose,disabled,token,label,empty}:{items:StudioLibrary["articles"];value:string;onChoose:(id:string)=>void;disabled:boolean;token:string;label:string;empty:string}){
+ const [open,setOpen]=useState(false),[query,setQuery]=useState(""),[page,setPage]=useState(0),[covers,setCovers]=useState(savedCovers),[message,setMessage]=useState("");
+ const found=items.filter(a=>a.title?.normalize("NFKC").toLowerCase().includes(query.normalize("NFKC").toLowerCase()));
+ const shown=found.slice(page*8,page*8+8),signature=shown.map(a=>a.id).join(",");
+ const selected=items.find(a=>a.id===value);
+ useEffect(()=>{
+  if(!open||!token||localStorage.getItem(INSIGHT_TOKEN_KEY)!==token)return;
+  const missing=shown.filter(a=>/^n[0-9a-f]{12}$/i.test(a.id)&&!Object.prototype.hasOwnProperty.call(covers,a.id));
+  if(!missing.length)return;
+  const c=new AbortController();
+  setMessage("サムネイルを確認中…");
+  void fetch("https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-article-thumbnails",{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify({action:"resolve",articles:missing.map(a=>({key:a.id,url:"https://note.com/ss_yr/n/"+a.id}))}),signal:c.signal,cache:"no-store"}).then(async r=>{
+   const b=await r.json();if(!r.ok||!b.ok)throw Error("cover");
+   if(c.signal.aborted||localStorage.getItem(INSIGHT_TOKEN_KEY)!==token)return;
+   const incoming:Record<string,string|null>={};for(const a of missing)incoming[a.id]=null;
+   for(const row of b.rows||[])if(Object.prototype.hasOwnProperty.call(incoming,row.key))incoming[row.key]=coverUrl(row.thumbnail)||null;
+   const next={...savedCovers(),...incoming};try{localStorage.setItem(coverKey,JSON.stringify(Object.fromEntries(Object.entries(next).slice(-400))))}catch{}
+   setCovers(prev=>({...prev,...incoming}));setMessage("");
+  }).catch(()=>{if(!c.signal.aborted)setMessage("画像未取得。タイトルから選択できます。")});
+  return()=>c.abort();
+ },[open,signature,token]);
+ const tile=(a:StudioLibrary["articles"][number])=><><span style={{width:88,aspectRatio:"16/9",display:"grid",placeItems:"center",background:"#183846",borderRadius:5,flexShrink:0,overflow:"hidden"}}>{coverUrl(covers[a.id])?<img src={coverUrl(covers[a.id])} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" style={{width:"100%",height:"100%",objectFit:"contain"}}/>:<small>記事</small>}</span><span style={{minWidth:0,overflowWrap:"anywhere",textAlign:"left",fontSize:13}}>{a.title}</span></>;
+ return <div className="alab-record"><b>{label}</b><button type="button" disabled={disabled} aria-expanded={open} onClick={()=>setOpen(v=>!v)} style={{display:"flex",alignItems:"center",gap:8,width:"100%"}}>{selected?tile(selected):empty}<span style={{marginLeft:"auto"}}>{open?"▴":"▾"}</span></button>
+ {open&&<><input type="search" value={query} disabled={disabled} onChange={e=>{setQuery(e.target.value);setPage(0)}} placeholder="記事タイトルで検索"/><small>{found.length}件 ／ {found.length?page*8+1:0}〜{Math.min(found.length,(page+1)*8)}件</small>
+ <button type="button" disabled={disabled} onClick={()=>{onChoose("");setOpen(false)}}>{empty}</button>
+ {shown.map(a=><button type="button" key={a.id} aria-pressed={a.id===value} disabled={disabled} onClick={()=>{onChoose(a.id);setOpen(false)}} style={{display:"flex",alignItems:"center",gap:8,width:"100%",minWidth:0}}>{tile(a)}</button>)}
+ <div className="alab-tabs"><button type="button" disabled={page===0||disabled} onClick={()=>setPage(v=>v-1)}>前へ</button><button type="button" disabled={(page+1)*8>=found.length||disabled} onClick={()=>setPage(v=>v+1)}>次へ</button></div>{message&&<small role="status">{message}</small>}</>}
+ </div>
+}
+
 function SampleView({data,label}:{data:Aggregate;label:string}){
   if(!data)return null;
   return <div className="alab-record"><b>{label}　{data.keyword}</b>
@@ -48,7 +90,7 @@ export function AlgorithmArticleStudio({research,library,initialArticle,prepare,
   const [mode,setMode]=useState<StudioMode>(initialArticle?"published":"new"),[genre,setGenre]=useState("note運用"),[sub,setSub]=useState("アルゴリズム");
   const [intent,setIntent]=useState<"free"|"paid">("free");
   const [draftAccess,setDraftAccess]=useState<"unknown"|"free"|"paid">("unknown"),[draftTitle,setDraftTitle]=useState("");
-  const [article,setArticle]=useState(initialArticle),[search,setSearch]=useState(""),[draft,setDraft]=useState(""),[memo,setMemo]=useState("");
+  const [article,setArticle]=useState(initialArticle),[draft,setDraft]=useState(""),[memo,setMemo]=useState("");
   const [result,setResult]=useState<Prepared|null>(null),[selected,setSelected]=useState<string[]>([]),[busy,setBusy]=useState(false),[status,setStatus]=useState("");
   const request=useRef<AbortController|null>(null),outputRef=useRef<HTMLTextAreaElement>(null);
   useEffect(()=>()=>{const c=request.current;request.current=null;c?.abort();},[]);
@@ -79,7 +121,7 @@ export function AlgorithmArticleStudio({research,library,initialArticle,prepare,
   function reopen(entry:SavedDraft){
    if(!entry||!sessionToken||localStorage.getItem(INSIGHT_TOKEN_KEY)!==sessionToken)return;
    setCompareId("");setDraft(entry.text);setDraftTitle("");setMode("draft");setDraftAccess(/^\s*【ここから有料】\s*$/m.test(entry.text)?"paid":"unknown");
-   setMemo("");setArticle("");setSearch("");setIntent("free");setShowPrompt(false);
+   setMemo("");setArticle("");setIntent("free");setShowPrompt(false);
    setBrief({...defaultBrief,form:"添削と修正稿",topic:entry.topic==="テーマ未特定"?"":entry.topic});
    reset();setStatus("保存原稿を開きました。編集・コピーができます。");
   }
@@ -93,7 +135,7 @@ export function AlgorithmArticleStudio({research,library,initialArticle,prepare,
   }
   function restore(x:Item){
    if(!sessionToken||localStorage.getItem(INSIGHT_TOKEN_KEY)!==sessionToken||!GENRES[x.genre])return;
-   setCompareId(x.compareId||"");setMode(x.mode);setGenre(x.genre);setSub(x.sub);setIntent(x.intent);setArticle(x.article);setDraftAccess(x.draftAccess);setDraftTitle(x.draftTitle);setDraft(x.draft);setMemo(x.memo);setBrief(x.brief);setSearch("");reset();
+   setCompareId(x.compareId||"");setMode(x.mode);setGenre(x.genre);setSub(x.sub);setIntent(x.intent);setArticle(x.article);setDraftAccess(x.draftAccess);setDraftTitle(x.draftTitle);setDraft(x.draft);setMemo(x.memo);setBrief(x.brief);reset();
    setStatus("入力を復元しました。作成時に現在の公開面を調べます。");
   }
   function adjust(next:Brief){setBrief(next);setStatus("");if(next.topic!==brief.topic||next.facts!==brief.facts||next.takeaway!==brief.takeaway)reset();}
@@ -137,11 +179,10 @@ export function AlgorithmArticleStudio({research,library,initialArticle,prepare,
     <div className="alab-tabs" aria-label="記事の種類">{modes.map(([key,label])=><button key={key} disabled={busy} aria-pressed={mode===key} onClick={()=>{if(mode===key)return;setMode(key);setBrief({...brief,form:key==="new"?"記事全文":"添削と修正稿",topic:""});reset();}}>{label}</button>)}</div>
     {mode==="new"&&<div className="alab-form"><label>制作目的<select value={intent} disabled={busy} onChange={e=>{setIntent(e.target.value==="paid"?"paid":"free");reset();}}><option value="free">無料記事を伸ばす（標準）</option><option value="paid">有料記事を作る</option></select></label><label>ジャンル<select disabled={busy} value={genre} onChange={e=>{setGenre(e.target.value);setSub(GENRES[e.target.value][0]);reset();}}>{Object.keys(GENRES).map(g=><option key={g}>{g}</option>)}</select></label>
       <label>テーマ<select disabled={busy} value={sub} onChange={e=>{setSub(e.target.value);reset();}}>{GENRES[genre].map(g=><option key={g} value={g}>{g==="収益化"&&genre==="note運用"?"note収益化（#収益化）":g}</option>)}</select></label></div>}
-    {mode==="published"&&<><label>自分の記事を検索<input disabled={busy} type="search" value={search} onChange={e=>setSearch(e.target.value)} placeholder="タイトルの一部"/></label>
-      <label>公開記事（{library.articles.length}件）<select disabled={busy} value={article} onChange={e=>{setArticle(e.target.value);reset();}}><option value="">記事を選ぶ</option>{library.articles.filter(a=>a.id===article||a.title?.includes(search)).map(a=><option value={a.id} key={a.id}>{a.title}</option>)}</select></label></>}
+    {mode==="published"&&<ArticlePicker items={library.articles} value={article} onChoose={id=>{setArticle(id);reset()}} disabled={busy} token={sessionToken} label={"公開記事（"+library.articles.length+"件）"} empty="記事を選ぶ"/>}
     {mode==="draft"&&<><label>タイトル（任意・固定する場合）<input disabled={busy} value={draftTitle} onChange={e=>{setDraftTitle(e.target.value);reset();}}/></label><label>公開区分<select value={draftAccess} disabled={busy} onChange={e=>{setDraftAccess(e.target.value as typeof draftAccess);reset();}}><option value="unknown">原稿の区分を維持（未指定）</option><option value="free">無料記事</option><option value="paid">有料記事</option></select></label>{draftAccess==="paid"&&<small>有料ラインに【ここから有料】を1行挿入してください。見出し・紹介コードは維持します。</small>}<label>下書き<textarea rows={9} maxLength={30000} disabled={busy} value={draft} onChange={e=>{setDraft(e.target.value);reset();}} placeholder="タイトルと本文をそのまま貼り付け"/></label></>}
     <label>比較するキーワード（任意）<input maxLength={60} value={brief.topic} disabled={busy} onChange={e=>adjust({...brief,topic:e.target.value})} placeholder={mode==="new"?sub:"無料範囲から自動判定"}/></label>
-    {mode!=="published"&&<label>基準にする自記事<select disabled={busy} value={compareId} onChange={e=>{setCompareId(e.target.value);reset();}}><option value="">自動選択（各面で最初の自記事）</option>{library.articles.map(x=><option key={x.id} value={x.id}>{x.title}</option>)}</select></label>}
+    {mode!=="published"&&<ArticlePicker items={library.articles} value={compareId} onChoose={id=>{setCompareId(id);reset()}} disabled={busy} token={sessionToken} label="基準にする自記事" empty="自動選択（各面で最初の自記事）"/>}
     <small>同じ掲載面で基準記事より先に出た他者の題名・導入・タグを優先します。実際の表示回数の差は確認できません。</small>
     {!validTopic&&<small role="alert">空白や記号を除き、公開してよいテーマ語を一つ入力してください。</small>}
     {mode==="new"&&<><label>記事の材料<textarea disabled={busy} value={brief.facts} rows={4} maxLength={6500} onChange={e=>adjust({...brief,facts:e.target.value})} placeholder="体験や分かったことを、1行に1つずつ。ここには無料で公開できる内容だけを入力"/></label><label>一番伝えたいこと<input disabled={busy} maxLength={240} value={brief.takeaway} onChange={e=>adjust({...brief,takeaway:e.target.value})}/></label></>}
