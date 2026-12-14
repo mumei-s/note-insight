@@ -129,3 +129,22 @@ test('versioned static assets use HTTP revalidation but update resources remain 
   await w.request('note-insight-dm.user.js?v=1');
   assert.deepEqual(w.calls.map(call => call.options.cache), ['no-cache','no-cache','no-store','no-store']);
 });
+
+test("empty device hint is generic, never forwards a payload and only focuses an existing INSIGHT app window",async()=>{
+ const handlers=new Map(),alerts=[],hints=[],events=[];
+ const app={url:scope+"?v=owner#dashboard",postMessage:v=>hints.push(v),focus:async()=>events.push("focus")};
+ const other={url:"https://mumei-s.github.io/other/",postMessage:()=>events.push("other")};
+ const list=[other,app];
+ const self={registration:{scope,showNotification:(...args)=>alerts.push(args)},clients:{matchAll:async()=>list,openWindow:async url=>events.push(url)},addEventListener:(k,f)=>handlers.set(k,f)};
+ vm.runInNewContext(source,{URL,Response,self});
+ let wait;const waitUntil=p=>{wait=p;};
+ handlers.get("push")({data:"untrusted",waitUntil});assert.equal(hints.length,0);
+ handlers.get("push")({data:null,waitUntil});await wait;
+ assert.equal(alerts.length,1);assert.equal(hints.length,1);assert.deepEqual(Object.keys(hints[0]),["type"]);
+ assert.doesNotMatch(JSON.stringify(alerts),/ss_yr|untrusted|job|token/);
+ const notification={tag:alerts[0][1].tag,close(){}};
+ handlers.get("notificationclick")({notification,waitUntil});await wait;
+ list.pop();
+ handlers.get("notificationclick")({notification,waitUntil});await wait;
+ assert.deepEqual(events,["focus",scope+"#dashboard"]);
+});

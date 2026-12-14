@@ -96,3 +96,28 @@ self.addEventListener("fetch", event => {
     }
   })());
 });
+
+// Opt-in owner alerts carry no article, profile, receipt or credential.
+const actionAlert="insight-owner-action-waiting-v1";
+const appWindows=async()=> (await self.clients.matchAll({type:"window",includeUncontrolled:false}))
+ .filter(c=>{const u=new URL(c.url);return u.origin===SCOPE.origin&&(u.pathname===SCOPE.pathname||u.pathname===SCOPE.pathname+"index.html");});
+self.addEventListener("push",event=>{
+ if(event.data)return;
+ event.waitUntil(Promise.all([
+  self.registration.showNotification("INSIGHT",{
+   body:"連携端末での処理を待っています。タップして確認できます。",
+   icon:new URL("favicon.svg",SCOPE).href,tag:actionAlert,renotify:false
+  }),
+  appWindows().then(windows=>windows.forEach(c=>c.postMessage({type:actionAlert}))).catch(()=>{})
+ ]));
+});
+self.addEventListener("notificationclick",event=>{
+ if(event.notification?.tag!==actionAlert)return;
+ event.notification.close();
+ event.waitUntil((async()=>{
+  const windows=await appWindows();
+  const win=windows.find(c=>c.visibilityState==="visible")||windows[0];
+  if(win){await win.focus();win.postMessage({type:actionAlert});return;}
+  await self.clients.openWindow(new URL("./#dashboard",SCOPE).href);
+ })());
+});
