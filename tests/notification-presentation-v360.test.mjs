@@ -53,12 +53,6 @@ test('日別0件は残し、同日の重複スナップショットは合計せ�
  const rows=c.normalizeMetrics([{date:'2026-09-01',views:0},{date:'2026-09-21',views:3},{date:'2026-09-21',views:4}]);assert.equal(rows.length,2);assert.equal(rows[0].pageViews,0);assert.equal(rows[0].likes,null);assert.equal(rows[1].pageViews,4);assert.equal(c.calendarWindow(rows,7).length,1);assert.equal(c.metricRows({dashboard:rows}).length,0);
 });
 
-test('全履歴の集計応答が止まっていても、新着取得の本文をすぐに表示する',async()=>{
- const h=setup();let recentCalls=0;
- globalThis.fetch=async(url,init)=>{const input=JSON.parse(init?.body||'{}');if(input.action!=='recent')return new Promise(()=>{});recentCalls++;return{ok:true,json:async()=>({ok:true,noteId:'tester',watermark:'2026-09-22T00:00:00Z',rows:[{id:'fresh',notification_type:'tip',display_category:'tip',raw_text:'新しいチップが届きました',occurred_at:'2026-09-22T00:00:00Z',captured_at:'2026-09-22T00:00:00Z'}]})}};
- const{MemberInsightNotificationsFinal:C}=await component('src/member-insight-notifications-final.tsx',h.ctx,stubs);await act(async()=>{h.root.render(React.createElement(C,{noteId:'tester'}));await new Promise(r=>setTimeout(r,20))});assert.ok(recentCalls>=1);assert.match(document.querySelector('.minf-list').textContent,/新しいチップが届きました/);await act(async()=>h.root.unmount());h.dom.window.close();
-});
-
 test('相互照合は下から始まり、最新順・減の絞り込み・個別履歴へ切り替えられる',async t=>{
  const h=setup(),requests=[];
  t.after(async()=>{await act(async()=>h.root.unmount());h.dom.window.close()});
@@ -89,7 +83,7 @@ test('新着のアイコン補完を行い、次の差分応答に画像がな�
  globalThis.fetch=async(url,init)=>{if(String(url).includes('creator-icons')){if(holdIcons)return new Promise(()=>{});return{ok:true,json:async()=>({items:[{noteId:'person',image:'https://example.test/person.jpg'}]})}}const input=JSON.parse(init?.body||'{}');return{ok:true,json:async()=>({ok:true,noteId:'tester',rows:[row],total:1,categoryCounts:{all:1,buzz:1},categoryPreview:{buzz:[row]},watermark:'2026-09-22T01:00:00Z',unknownKinds:['future_kind']})}};
  const{MemberInsightNotificationsFinal:C}=await component('src/member-insight-notifications-final.tsx',h.ctx,stubs);
  await act(async()=>{h.root.render(React.createElement(C,{noteId:'tester'}));await new Promise(r=>setTimeout(r,25))});assert.equal(document.querySelector('.minf-avatar').getAttribute('src'),'https://example.test/person.jpg');assert.doesNotMatch(document.body.textContent,/新しい通知形式|分類ルールの更新が必要/);
- holdIcons=true;await act(async()=>{timers.find(t=>t.ms===30000).fn();await new Promise(r=>setTimeout(r,10))});assert.equal(document.querySelector('.minf-avatar').getAttribute('src'),'https://example.test/person.jpg');
+ holdIcons=true;await act(async()=>{window.dispatchEvent(new window.Event("focus"));await new Promise(r=>setTimeout(r,10))});assert.equal(document.querySelector('.minf-avatar').getAttribute('src'),'https://example.test/person.jpg');
  await act(async()=>h.root.unmount());h.dom.window.close();
 });
 
@@ -169,7 +163,7 @@ test('先頭は最終保存のクリエイターになり、再表示でも差�
  globalThis.fetch=async(url,init)=>{if(String(url).includes('creator-icons'))return{ok:true,json:async()=>({items:[]})};const body=JSON.parse(init?.body||'{}');requests.push(body);return{ok:true,json:async()=>({ok:true,noteId:'tester',rows:body.action==='recent'?[]:rows,total:2,categoryCounts:{all:2,rating:2},watermark:'2026-10-04T00:00:00Z'})}};
  const{MemberInsightNotificationsFinal:C}=await component('src/member-insight-notifications-final.tsx',h.ctx,stubs);
  await act(async()=>{h.root.render(React.createElement(C,{noteId:'tester'}));await new Promise(r=>setTimeout(r,20))});
- const body=document.querySelector('.minf-list').textContent;assert.ok(body.indexOf('最終保存の人物')<body.indexOf('更新時の人物'));assert.equal(requests.find(x=>x.action==='recent').since,null,'new launch verifies newest data instead of relying on the prior watermark');assert.equal(localStorage.getItem('mumei-notification-recent-watermark:tester'),'2026-10-04T00:00:00Z','verified checkpoint remains stored');
+ const body=document.querySelector('.minf-list').textContent;assert.ok(body.indexOf('最終保存の人物')<body.indexOf('更新時の人物'));assert.equal(requests.filter(x=>!x.action).length,1,'without a scoped snapshot initial load reads the selected page only');assert.equal(localStorage.getItem('mumei-notification-recent-watermark:tester'),'2026-10-04T00:00:00Z','verified checkpoint remains stored');
  await act(async()=>h.root.unmount());h.dom.window.close();
 });
 

@@ -24,11 +24,12 @@ test('status bridge never reads the entire saved-notification array for each pol
  await win.__mumeiNotificationStatusBridgeV1.send('tester');
  assert.equal(records.filter(k=>k===SAVED).length,2,'legacy count is rechecked only after a genuine save');
 });
-test('notification scene is bounded and empty recents avoid costly board work',()=>{
- assert.match(screen,/window\.setInterval\(refresh,30000\)/);
- assert.match(screen,/\},600000\)/);
- assert.match(screen,/window\.setInterval\(ask,6000\)/);
- assert.match(screen,/if\(!serverIncoming\.length\)\{return\}/);
+test('notification scene checks on return without polling or inserting rows',()=>{
+ assert.doesNotMatch(screen,/setInterval\(refresh,30000\)/);
+ assert.doesNotMatch(screen,/\},600000\)/);
+ assert.doesNotMatch(screen,/setInterval\(ask,6000\)/);
  assert.match(screen,/signature!==lastReaderStatusSignature\.current/);
- assert.match(screen,/next\?\.lastRunComplete\|\|Date\.now\(\)-lastReaderRefreshAt\.current>=30000/);
+ const recent=screen.slice(screen.indexOf("async function refreshRecent()"),screen.indexOf("async function reclassify("));
+ assert.doesNotMatch(recent,/setRows\(/);
+ assert.match(recent,/newRows\.current\.set/);
 });
