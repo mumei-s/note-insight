@@ -49,9 +49,9 @@ const source='https://raw.githubusercontent.com/mumei-s/note-insight/main/public
 const back=api.resolve(q.get('return'),{fallbackMode:'normal',fallbackTab:'dm',account});
 const el=id=>document.getElementById(id),button=el('installNow');
 el('heading').textContent=label+'を更新';document.title='INSIGHT '+label+'を更新';el('back').href=back;el('readyBack').href=back;
-// Let the installed extension select its supported installation method.
-// Tampermonkey's intermediate page must not be opened directly.
-button.href=new URL('./'+wrapper,location.href).href;
+// Keep the direct Tampermonkey URL query-free so the extension can intercept it.
+// Safari Userscripts uses the same-origin script with its existing site permission.
+button.href=source;
 el('scriptUrl').value=source;
 let latest='',error='',busy=null,lastCheck=0,started=false,scopeWarning='';
 const state=api.create({tool,account,returnTo:back,onStatus:message=>{if(message==='account-changed'){scopeWarning='アカウントが変わったため、自動で戻りません。INSIGHTのアカウントを確認してください。';el('status').textContent=scopeWarning;paint()}else if(message==='storage-unavailable'){el('status').textContent='戻り先を保存できませんでした。更新確定後はこの画面で確認してください。'}}});
@@ -60,7 +60,10 @@ function paint(){
  el('current').textContent=current?'v'+current:'起動未確認';el('latest').textContent=latest?'v'+latest:'確認できません';
  el('status').className='status'+(done?' ok':'');button.hidden=verified;el('readyBack').hidden=!done;
  button.setAttribute('aria-disabled',latest&&route?.canInstall!==false?'false':'true');
- el('manualHelp').hidden=route?.manager==='userscripts';
+ const userscripts=route?.manager==='userscripts';
+ button.href=userscripts?new URL('./'+wrapper,location.href).href:source;
+ el('manualHelp').hidden=userscripts;
+ if(!userscripts&&latest&&!done&&!started)el('manualHelp').open=true;
  el('copyUrl').disabled=!latest||done;
  button.textContent=latest?label+'を v'+latest+' に更新する':'最新版を確認中';
  el('status').textContent=scopeWarning|| (done?'✓ 最新版の起動を確認しました。':error?'最新版の確認に失敗しました。「更新後の状態を確認」で再試行してください。':!latest?'最新版を確認しています。':current?(started||state.pending()?'まだ更新を確認できません。':'未更新です。')+' 起動中 v'+current+' → 最新 v'+latest:label+'の起動が未確認です。拡張機能を入れているブラウザで開いてください。');
