@@ -495,7 +495,15 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
       pendingOwnerToken={!official && accountScope==="ss_yr" ? localStorage.getItem(INSIGHT_TOKEN_KEY) || "" : ""}
       recheckOwner={() => { if (!officialRequest.current.controller) void loadOfficial(); }}>
     {mode==="normal"&&accountScope==="ss_yr"&&official?.member?.noteId==="ss_yr"&&official.token?
-     <Suspense fallback={null}><OwnerWorkspace key={official.token} token={official.token} open={openOwnerPanel}/></Suspense>:null}
+     <Suspense fallback={<p role="status">本人専用メニューを読み込んでいます…</p>}><OwnerWorkspace key={official.token} token={official.token} open={openOwnerPanel}/></Suspense>:
+     mode==="normal"&&accountScope==="ss_yr"&&!official&&account?.memberToken===localStorage.getItem(INSIGHT_TOKEN_KEY)&&localStorage.getItem("insight-layout:ss_yr:v1")!=="classic"?
+     <section className="ow ow-pending" aria-label="本人メニュー確認中" style={{margin:"10px 0",padding:12,border:"1px solid #30505a",borderRadius:16}}>
+      <strong>今日の作業</strong><p role="status">本人専用機能は認証確認後に表示します。</p>
+      <nav style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:7}} aria-label="従来の各機能">
+       {INSIGHT_NAV_ITEMS.map(([key,label])=><button key={key} type="button" onClick={()=>handleUnifiedTab(key)}>{label}</button>)}
+      </nav>
+      <button type="button" onClick={()=>{if(!officialRequest.current.controller)void loadOfficial()}}>本人認証を再確認</button>
+     </section>:null}
     {appFeedback?<section className={`miv5-app-feedback ${appFeedback.startsWith("⚠")?"error":""}`} role="status">{appFeedback}</section>:null}
     {normalVisited.current?<div className="miv5-unified-slot" hidden={mode!=="normal"}><Suspense fallback={<p className="miv5-scene-loading" role="status">画面を読み込んでいます…</p>}><MemberInsightUnifiedV4 revision={revision} active={mode==="normal"} onTabChange={handleUnifiedTab}/></Suspense></div>:null}
     <Suspense fallback={<p className="miv5-scene-loading" role="status">画面を読み込んでいます…</p>}>
