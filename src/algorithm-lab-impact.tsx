@@ -143,8 +143,11 @@ export function planFor(r:Prepared,b:Brief,mode:StudioMode,value:string,locked="
  const other=titleWords.find(x=>contains(x,kw)&&((favored("digit")&&specific(x))||(favored("question")&&question(x))))||titleWords.find(x=>contains(x,kw))||titleWords[0];
  const anchor=kw||topics[0]?.term||"";
  const wrap=(s:string)=>!anchor||contains(s,anchor)?s:(favored("front")||!enough?anchor+"｜"+s:s+"｜"+anchor);
+ const example=titleWords.find(x=>x!==hook&&x!==main&&x!==other)||titleWords.find(x=>x!==hook);
+ const reader=tidy(b.reader);
+ const readerAngle=reader&&plain(reader)&&reader.length<=22&&hook&&!contains(hook,reader)?reader+"へ　"+hook:"";
  const putFirst=favored("front")&&anchor&&hook&&contains(hook,anchor)&&!contains(hook.slice(0,16),anchor)&&other&&!contains(other,anchor)?anchor+"｜"+other:"";
- const options=locked?[]:[putFirst,hook,other,main,words.find(question),words.find(specific)].filter((x):x is string=>!!x).map(wrap);
+ const options=locked?[]:[putFirst,hook,other,main,words.find(question),words.find(specific),example,readerAngle].filter((x):x is string=>!!x).map(wrap);
  const titles=[...new Set(options)].filter(x=>x!==current&&(mode==="new"||x!==tidy(lines[0]||""))&&[...x].length<=65).slice(0,2);
  const intro=p?.sample?.metrics?.introChars;
  const bodyLines=lines.slice(knownTitle&&!locked?1:0);
@@ -203,9 +206,13 @@ export function editBrief(r:Prepared,p:Plan,research?:Research){
 }
 export function Advice({r,plan}:{r:Prepared;plan:Plan}){
  const [head,...lines]=peerLines(r);
+ const comparison=r.above;
+ const common=(comparison?.commonTags||[]).filter(x=>x.n>=3);
+ const absent=common.filter(x=>!plan.topics.some(c=>fold(c.term)===fold(x.tag))).length;
  return <section className="alab-section ai-advice">
   <h4>自記事より前に出た記事</h4>
   <div className="alab-record"><small>{head}</small>{lines.map(x=><span key={x}>{x}</span>)}
+   {comparison?.position&&comparison.positions.length>0?<small>タグを読めた記事 {comparison.tagSample}本。3本以上で共通した語 {common.length}個{absent?"。本文との照合や重複の整理で "+absent+"個を見送り":""}。</small>:null}
    <small>同じ掲載面で1人1本、最大8人。他の人の実際の表示回数は非公開です。</small>
    {!!r.above?.otherPages?.length&&<details><summary>ほかの掲載面</summary>{r.above.otherPages.map(s=><p key={s.keyword}>{s.keyword}　{s.position?s.position+"番目・前に"+s.above+"人を抽出":"自記事を確認できず"}（{stamp(s.at)}）</p>)}</details>}
   </div>

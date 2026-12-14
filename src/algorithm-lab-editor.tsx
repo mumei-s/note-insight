@@ -66,17 +66,29 @@ export function Findings({r}:{r:Prepared&{wide?:Wide;order?:RankCheck|null;obser
  </div>;
 }
 export function writeDraft(topic:string,b:Brief,_memo:string,paid:boolean,plan?:Plan){
- const points=b.facts.trim().split(/\n+/).map(x=>x.trim()).filter(Boolean);
- const main=b.takeaway.trim()||points.shift()||"";
- const title=plan?.titles[0]||(main&&[...main].length<=44&&!main.includes("\n")?(main.includes(topic)?"":topic+"｜")+main.replace(/。$/,""):topic+"で、まず何を確かめる？");
- const first=b.reader.trim()?b.reader.trim()+"へ。":"";
- const detail=points.filter(x=>x!==main);
- const label=/日記|入院生活|体験|エッセイ/.test(topic)?"そのときのこと":b.goal==="検索から読者を集める"?"最初に確かめたこと":topic+"の具体例";
+ const facts=[...new Set(b.facts.trim().split(/\n+/).map(x=>x.trim()).filter(Boolean))];
+ const main=b.takeaway.trim()||facts[0]||"";
+ const clean=(s:string)=>s.normalize("NFKC").trim().replace(/[。.!！?？]+$/u,"").trim();
+ const story=/日記|入院生活|体験|エッセイ/.test(topic);
+ const subject=plan?.topics[0]?.term||topic;
+ const question=story?subject+"の記録":subject+"で、まず何を確かめる？";
+ let title=plan?.titles[0]||(main&&[...main].length<=44&&!main.includes("\n")?(main.includes(subject)?"":subject+"｜")+main.replace(/。$/,""):question);
+ const reader=b.reader.trim();
+ const materials=[main,...facts.filter(x=>clean(x)!==clean(main))].filter(Boolean);
+ // Use a separate, supplied detail to open the piece. Never invent one.
+ const isTitle=(s:string)=>clean(title)===clean(s)||clean(title).split("|").includes(clean(s));
+ const lead=materials.find(x=>!isTitle(x))||main;
+ if(lead&&isTitle(lead))title=question;
+ const detail=materials.filter(x=>x!==lead);
+ const first=reader&&!title.includes(reader)&&!lead.includes(reader)?reader.replace(/へ[。.]?$/,"")+"へ。":"";
+ const specific=detail.find(x=>/[0-9０-９]/.test(x));
+ const questionLine=detail.find(x=>/[?？]$/.test(x)&&x.length<45&&!isTitle(x)&&detail.length>1);
+ const label=questionLine||(story?"そのときのこと":b.goal==="検索から読者を集める"?"最初に確かめたこと":specific?"数字で見る"+subject:subject+"の具体例");
  const guide=b.goal==="有料記事の購入につなぐ"||paid?"【読める内容と向かない人を、無料範囲で具体的に】":b.goal==="メンバー募集につなぐ"?"【どんな活動を一緒にできるか、実例を一つ】":"";
- const body=detail.slice(1);
- const lines=[title,first,main||"【"+topic+"について読者に最初に伝えたい答え】",
-  "## "+label,detail[0]||"【実際の場面や数字を一つ】",guide,
-  paid?"【ここから有料】":"",body.length||paid?"## "+(paid?"実際に試す手順":/日記|入院生活|エッセイ/.test(topic)?"今、思うこと":"試して分かったこと"):"",
+ const body=detail.filter(x=>x!==questionLine);
+ const lines=[title,first,lead||"【"+subject+"について読者に最初に伝えたい答え】",
+  "## "+label,body.shift()||"【実際の場面や数字を一つ】",guide,
+  paid?"【ここから有料】":"",body.length||paid?"## "+(paid?"実際に試す手順":story?"今、思うこと":"試して分かったこと"):"",
   ...body,paid&&!body.length?"【購入後に使える内容をここに記入】":"",
   b.goal==="メンバー募集につなぐ"?"【参加方法を最後に1か所】":b.goal==="関連記事へつなぐ"?"【次の疑問に答える関連記事】":""];
  return lines.filter(Boolean).join("\n\n");
@@ -84,8 +96,9 @@ export function writeDraft(topic:string,b:Brief,_memo:string,paid:boolean,plan?:
 export function proof(text:string,topic:string,r:Prepared){
  const pub=publicDraft(text),lines=pub.split(/\r?\n/),title=lines.find(x=>x.trim())||"",notes:string[]=[];
  const first=lines.slice(lines.indexOf(title)+1).find(x=>x.trim()&&!x.startsWith("#"))||"";
- const metric=r.report?.top?.metrics?.titleChars;
- if(title&&metric?.median!=null)notes.push("タイトルは"+[...title].length+"字。上位側"+metric.n+"件の中央値は"+metric.median+"字です。読者が得る答えを前半で伝えられるか確認してください。");
+ const higher=r.above?.traits;
+ const metric=higher&&higher.chars!=null?{n:higher.n,median:higher.chars}:r.above?.position?null:r.report?.top?.metrics?.titleChars;
+ if(title&&metric?.median!=null)notes.push("タイトルは"+[...title].length+"字。"+(higher?.chars!=null?"本人より前の":"一般の上位側")+metric.n+"件の中央値は"+metric.median+"字です。読者が得る答えを前半で伝えられるか確認してください。");
  if(!first)notes.push("読者の状況と、読み終えた時にできることを冒頭で示してください。");
  if(topic&&topic!=="テーマ未特定"&&!pub.includes(topic))notes.push("「"+topic+"」は無料部分に出ていません。タグに採用する前に主題との関連を確認してください。");
  if(/必ず稼げ|絶対に売れ|100[%％]成功|確実に儲か/.test(pub))notes.push("成果を保証する表現があります。実績の期間や対象、例外を明記してください。");
@@ -112,6 +125,7 @@ export function DraftPad({original,result,token="",onSave,plan,onEdit}:{plan?:Pl
  function change(value:string){setText(value);onEdit?.(value);setStatus("");}
  function apply(value:string){setPrevious(text);change(value);}
  const moved=plan?moveLead(text,plan):text;
+ const alternatives=plan&&!(plan.mode==="draft"&&text!==original&&text.endsWith(original))?plan.titles.filter(x=>text!==editTitle(text,x,plan)):[];
  const scope={account:"ss_yr",token};
  function save(){
   if(!token||localStorage.getItem(INSIGHT_TOKEN_KEY)!==token)return;
@@ -124,8 +138,8 @@ export function DraftPad({original,result,token="",onSave,plan,onEdit}:{plan?:Pl
  return <section className="alab-section ae-pad"><h4>編集用の原稿</h4>
   <small>無料部分 {check.visible}字 ・ 元の下書きと公開記事は変更されません。機械的な点検で、事実確認は別途必要です。</small>
   {plan&&<div className="alab-record">
-   {!!plan.titles.length&&<b>原稿から組み立てた題名案</b>}
-   {plan.titles.map(x=><button key={x} disabled={text===editTitle(text,x,plan)} onClick={()=>apply(editTitle(text,x,plan))}>{plan.mode==="draft"?"先頭に追加":"題名を変更"}　{x}</button>)}
+   {!!alternatives.length&&<b>原稿から組み立てた題名案</b>}
+   {alternatives.map(x=><button key={x} onClick={()=>apply(editTitle(text,x,plan))}>{plan.mode==="draft"?"先頭に追加":"題名を変更"}　{x}</button>)}
    {moved!==text&&<><b>この一文を導入に移す</b><span>{plan.lead}</span><button onClick={()=>apply(moved)}>冒頭に移す</button></>}
    <b>無料部分と一致するタグ</b>
    {plan.topics.map(x=><small key={x.term}>#{x.term}　{x.reason}</small>)}

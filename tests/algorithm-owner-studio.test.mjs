@@ -112,3 +112,18 @@ test("higher creators guide the working title, tags and proof, keeping private m
  assert.equal(locked.titles.length,0);assert.equal(editTitle(text,"別の題",locked),text);
  assert.equal(planFor(r,defaultBrief,"draft","読書の原稿","","unknown").tagLine,"");
 });
+
+test("new drafts open with a different supplied fact and retain the original material",async t=>{
+ const h=await sceneFixture(t);
+ const {planFor}=h.load("src/algorithm-lab-impact.tsx");
+ const {defaultBrief,writeDraft}=h.load("src/algorithm-lab-editor.tsx");
+ const r={keyword:"読書",report:null};
+ for(const facts of ["読書を毎日10分続けた。","読書を毎日10分続けた。\n朝のコーヒーを淹れる前に本を開いた。"]){
+  const b={...defaultBrief,facts};
+  const plan=planFor(r,b,"new","");
+  const draft=writeDraft("読書",b,"個人メモ",false,plan),[title,lead]=draft.split("\n\n");
+  assert.notEqual(title.replace(/。$/,""),lead.replace(/。$/,""));
+  for(const line of facts.split("\n"))assert.ok(draft.includes(line));
+  assert.doesNotMatch(draft,/個人メモ/);
+ }
+});
