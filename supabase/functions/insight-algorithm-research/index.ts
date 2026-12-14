@@ -212,9 +212,15 @@ async function field({genre,keyword}:{genre:string;keyword:string}){
  }catch{return {genre,keyword,at,ok:false,...summarizeCards([])};}
 }
 async function scanFields(){
- const at=new Date().toISOString(),topics=topicWindow(GENRES,Date.parse(at));
+ const at=new Date().toISOString(),baseline=topicWindow(GENRES,Date.parse(at));
+ const official=await trendsCache("trend",officialTrends);
+ const used=new Set(baseline.map(x=>x.keyword));
+ // A rotating control is NOT a popularity list. Add only actually observed
+ // official topics, independently of the fixed controls; bound per-run traffic.
+ const trendTopics=official.status==="observed"?official.terms.filter(k=>!used.has(k)).slice(0,5).map(keyword=>({genre:"公式急上昇",keyword})):[];
+ const topics=[...baseline,...trendTopics];
  const groups=await parallel(topics,3,field);
- return {at,groups,observed:groups.filter(x=>x.ok).length,total:groups.reduce((n,x)=>n+x.n,0)};
+ return {at,groups,official,selection:{baseline:baseline.length,trend:trendTopics.length,availableTrend:official.status==="observed"?official.terms.length:0,totalTopics:Object.values(GENRES).flat().length,rule:"6時間ごとの分野別定点観測＋取得できた公式急上昇から最大5面。人気順位や将来の伸びとは別。"},observed:groups.filter(x=>x.ok).length,total:groups.reduce((n,x)=>n+x.n,0)};
 }
 let recent:Awaited<ReturnType<typeof scanFields>>|undefined,flight:ReturnType<typeof scanFields>|undefined;
 function panorama(){
@@ -293,7 +299,7 @@ async function studioLibrary(){
  ]);
  if(config.error||!Array.isArray(config.data?.knowledge_seed))throw Error("LIBRARY_UNAVAILABLE");
  const counted=(r:{error:unknown;count:number|null})=>r.error?null:r.count;
- return out({ok:true,knowledge:config.data.knowledge_seed,articles:articles.map(a=>({id:a.article_key,title:a.title})),
+ return out({ok:true,knowledge:config.data.knowledge_seed,articles:articles.map(a=>({id:a.article_key,title:a.title,at:a.publish_at})),
   inventory:{at:new Date().toISOString(),surfaces:counted(surfaces),own:counted(own),others:counted(others),
    listings:counted(listings),observations:counted(observations),runs:counted(runs)}});
 }
@@ -449,7 +455,8 @@ async function studio(b:any){
  const topic=keyword||"テーマ未特定";
  const context=Array.isArray(b.publicTerms)?b.publicTerms.filter((x:unknown)=>typeof x==="string"&&Object.values(GENRES).flat().includes(x)).slice(0,8).join(" "):"";
  const publicSource=mode==="new"?topic+" "+context:mode==="draft"&&b.draftAccess!=="free"&&publicDraft(source)===source?text(b.draftTitle):publicDraft(source);
- const candidates=discoveryTopics(topic,publicSource,trends.status==="observed"?trends.terms:[]);
+ const actualTags=(own?.tags||[]).filter(k=>k.length>=2&&k.length<=60&&!/[\p{Cc}\s/?#@]/u.test(k)&&k!=="."&&k!==".."&&publicSource.normalize("NFKC").toLowerCase().includes(k.normalize("NFKC").toLowerCase()));
+ const candidates=discoveryTopics(topic,publicSource,trends.status==="observed"?trends.terms:[],actualTags);
  // Bounded extra traffic: six listings, at most three top peer metadata reads each. No body/image downloads.
  const partialOpportunities:{keyword:string;at:string;ok:boolean;depth:number;topSample:unknown[];pairedCount:number;limits:string}[]=[];
  const opportunities=await studioWithin(parallel(candidates,3,async k=>{
@@ -515,7 +522,7 @@ async function studio(b:any){
  }catch{extra.push("本人公式ダッシュボード：取得未完了");}
  const wide=await widePending;
  const at=l?.surface.ok?l.surface.at:null;
- extra.push("【分野横断の公開面】"+JSON.stringify(wide),"各分野1テーマを6時間ごとに交代。1面につき同じ投稿者は1記事。1〜8番と16〜23番のタイトル字数中央値・数字あり件数・テーマ語あり件数・経過日数中央値。価格混在、3件未満は解釈しない。今回の同テーマ観測を優先し、異分野の集計をタイトルの目標にしない。");
+ extra.push("【分野横断の公開面】"+JSON.stringify(wide),"各分野1テーマを6時間ごとに交代する定点観測と、取得できた公式急上昇面を別集計。1面につき同じ投稿者は1記事。1〜8番と16〜23番のタイトル字数中央値・数字あり件数・テーマ語あり件数・経過日数中央値。価格混在、3件未満は解釈しない。今回の同テーマ観測を優先し、異分野の集計をタイトルの目標にしない。公式急上昇、公開反応の大きさ、時系列で確認できた増分、将来仮説を別々に示す。");
  if(order)extra.push("【同テーマの無料記事での検証】"+JSON.stringify({at,order}),"公開日差が3日または長い側の経過日数の25%以内のペアに限定。暫定式とスキ単独の一致数・同点数を比較。ペア間に重複があるため独立標本と扱わない。");
  if(!at)extra.push("今回の同テーマ面は未取得。保存観測を最新と呼ばず、効果は仮説とする。");
  const prompt=[primary,...extra].join("\n\n");
