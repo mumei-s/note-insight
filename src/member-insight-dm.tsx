@@ -51,7 +51,7 @@ function readSavedDmView(account:string,token:string){
 }
 function savedVersion(summary:Row,readerSave:number|null){
   // captured_at is the first save time for retained owner rows, not an edit revision.
-  // Save signals can invalidate early; the visible page is still checked every minute.
+  // Reuse the current message page while the verified saved version is unchanged.
   if(!Object.prototype.hasOwnProperty.call(summary,"lastMessageSavedAt")||!Object.prototype.hasOwnProperty.call(summary,"lastSync"))return "";
   if(!Number.isSafeInteger(summary.threads)||summary.threads<0)return "";
   const savedAt=summary.lastMessageSavedAt;
@@ -153,7 +153,7 @@ export function MemberInsightDm({revision=0,active=true}:{revision?:number;activ
   async function load(silent=false,force=false){
     if(!activeRef.current||document.visibilityState!=="visible"||token!==(localStorage.getItem(INSIGHT_TOKEN_KEY)||""))return;
     const revisionChanged=listRevision.current!==revision;
-    const freshMessage=!selectedRef.current||(messageVerified.current?.key===`${token}|${selectedRef.current.person_key}`&&messageVerified.current.page===requestedPageRef.current&&messageVerified.current.stamp===summaryVersion.current&&isFreshInsightView(messageVerified.current.at,RECHECK_MS-1));
+    const freshMessage=!selectedRef.current||(messageVerified.current?.key===`${token}|${selectedRef.current.person_key}`&&messageVerified.current.page===requestedPageRef.current&&messageVerified.current.stamp===summaryVersion.current);
     if(!force&&!revisionChanged&&listVerified.current&&isFreshInsightView(listVerified.current.at,RECHECK_MS-1)&&isFreshInsightView(summaryVerified.current,RECHECK_MS-1)&&freshMessage)return;
     if(listFlight.current){if(!force&&!revisionChanged)return;listFlight.current.abort()}
     if(force||revisionChanged){messagePages.current.clear();messageRequest.current++;messageController.current?.abort();messageController.current=null;messageFlight.current=""}
@@ -202,7 +202,7 @@ export function MemberInsightDm({revision=0,active=true}:{revision?:number;activ
     if(retained){
       messagePages.current.delete(flightKey);messagePages.current.set(flightKey,retained);
       // Navigation reuses complete pages without extending their verification clock.
-      const fresh=!retained.failed&&!retained.invalidated&&retained.stamp===summaryVersion.current&&(reuseVerified||isFreshInsightView(retained.at,RECHECK_MS-1));
+      const fresh=!retained.failed&&!retained.invalidated&&retained.stamp===summaryVersion.current&&(reuseVerified||Boolean(retained.stamp));
       messageView.current=key;verifiedMessageView.current=key;messageVerified.current=retained;requestedPageRef.current=page;
       setMessages(retained.messages);setMessageOwner(person.person_key);setMessageTotal(retained.total);setMessagePage(page);setMessagesLoading(false);setPreviousMessages(!fresh);setMessageReadError('');setError(previous=>previous===messageReadError?'':previous);
       if(fresh){messageController.current=null;messageFlight.current='';return}
@@ -248,9 +248,8 @@ export function MemberInsightDm({revision=0,active=true}:{revision?:number;activ
   useEffect(()=>{
     if(!active)return;
     const refresh=()=>{if(document.visibilityState!=="visible"){pauseReads();setLoading(false);setMessagesLoading(false);return}void load(true)};
-    const timer=window.setInterval(refresh,RECHECK_MS);
     window.addEventListener("focus",refresh);window.addEventListener("pageshow",refresh);document.addEventListener("visibilitychange",refresh);
-    return()=>{window.clearInterval(timer);window.removeEventListener("focus",refresh);window.removeEventListener("pageshow",refresh);document.removeEventListener("visibilitychange",refresh)}
+    return()=>{window.removeEventListener("focus",refresh);window.removeEventListener("pageshow",refresh);document.removeEventListener("visibilitychange",refresh)}
   },[active,token,accountNoteId,revision]);
   useEffect(()=>{
     if(!active)return;

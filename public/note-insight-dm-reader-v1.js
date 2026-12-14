@@ -101,7 +101,8 @@ async function scanRoom(a,threadKey,doc=document,roomUrl=location.href,alive=()=
  const network=window.__mumeiDmNetworkV2;
  const roomAlive=()=>alive()&&roomKeyFromUrl(doc.defaultView?.location?.href||doc.location?.href||roomUrl)===threadKey;
  const progress=async p=>{if(!roomAlive()||interrupted)return;const prior=await get(key(CHECK,a.id),{});if(p.stage==='delta'&&!p.saved&&prior.lastRunComplete&&prior.lastThreadKey===threadKey)return;await updateCheck(a,{scope:'room',phase:p.stage,lastRunAt:Date.now(),lastReadCount:p.read,lastSavedCount:p.saved,storedMessageCount:p.stored,lastThreadKey:threadKey,lastRunComplete:false,lastError:'',lastRunMode:'automatic'})};
- const directRead=()=>network?.readHistory?.(threadKey,a.id,{shouldStop:()=>interrupted||!roomAlive()||!dmRoute(),onProgress:progress});
+ const typing=()=>doc===document&&composing();
+ const directRead=()=>typing()?null:network?.readHistory?.(threadKey,a.id,{shouldStop:()=>interrupted||typing()||!roomAlive()||!dmRoute(),onProgress:progress});
  if(!roomAlive())return{read:0,saved:0,complete:false,stopped:true};
  const direct=await directRead();
  if(direct)return direct;
@@ -214,13 +215,13 @@ function syncFrame(a,url,threadKey){
   let done=false;
   const finish=x=>{if(done)return;done=true;clearTimeout(timer);clearInterval(watch);try{frame.remove()}catch{}resolve(x)};
   const timer=setTimeout(()=>finish({threadKey,read:0,saved:0,timeout:true}),90000);
-  const watch=setInterval(()=>{if(interrupted||!dmRoute())return finish({threadKey,read:0,saved:0,error:'途中保存'});try{const w=frame.contentWindow;if(roomKeyFromUrl(w.location.href)===threadKey)window.__mumeiDmNetworkV2?.observeWindow?.(w)}catch{}},100);
+  const watch=setInterval(()=>{if(interrupted||composing()||!dmRoute())return finish({threadKey,read:0,saved:0,error:'途中保存'});try{const w=frame.contentWindow;if(roomKeyFromUrl(w.location.href)===threadKey)window.__mumeiDmNetworkV2?.observeWindow?.(w)}catch{}},100);
   frame.addEventListener('load',()=>{void (async()=>{try{const doc=frame.contentDocument;if(!doc)throw new Error('DM_FRAME_DOCUMENT_MISSING');if(roomKeyFromUrl(doc.location?.href)!==threadKey)throw new Error('DM_ROOM_REDIRECTED');window.__mumeiDmNetworkV2?.observeWindow?.(frame.contentWindow);const r=await scanRoom(a,threadKey,doc,url,()=>!done);finish({threadKey,...r,parentScan:true})}catch(e){finish({threadKey,read:0,saved:0,error:String(e?.message||e),parentScan:true})}})()},{once:true});
   frame.src=bgUrl(url);document.body.appendChild(frame)
  })
 }
 async function syncRoomsInBackground(a,rooms){
- if(document.visibilityState==='hidden'||manualPaused||bgRunning||!Array.isArray(rooms))return;
+ if(document.visibilityState==='hidden'||manualPaused||composing()||bgRunning||!Array.isArray(rooms))return;
  const roomRegistry=key(QUEUE,a.id)+':rooms',previous=await get(key(QUEUE,a.id),null),remembered=await get(roomRegistry,[]);
  if(bgRunning||bgLastAt&&Date.now()-bgLastAt<15000)return;
  const discovered=new Map((Array.isArray(remembered)?remembered:[]).filter(r=>r&&typeof r.key==='string'&&typeof r.url==='string').map(r=>[r.key,r]));
@@ -242,17 +243,18 @@ async function syncRoomsInBackground(a,rooms){
   if(JSON.stringify(remembered)!==JSON.stringify(list))await set(roomRegistry,list);
   await checkpoint();
   for(const room of work){
-   if(interrupted||!dmRoute())break;
+   if(interrupted||composing()||!dmRoute())break;
    if(completed.has(room.key)&&Date.now()-Number(checkedAt[room.key]||0)<30000)continue;
    let result;
    try{
-    result=await window.__mumeiDmNetworkV2?.readHistory?.(room.key,a.id,{shouldStop:()=>interrupted||!dmRoute(),onProgress:async p=>{roomTotals[room.key]=p.stored;const knownComplete=list.every(r=>completed.has(r.key));if(!knownComplete||p.saved)await updateCheck(a,{scope:'all',phase:p.stage,lastReadCount:read+p.read,lastSavedCount:saved+p.saved,storedMessageCount:storedTotal(),lastRunComplete:knownComplete&&!p.saved,lastError:''})}});
+    result=await window.__mumeiDmNetworkV2?.readHistory?.(room.key,a.id,{shouldStop:()=>interrupted||composing()||!dmRoute(),onProgress:async p=>{roomTotals[room.key]=p.stored;const knownComplete=list.every(r=>completed.has(r.key));if(!knownComplete||p.saved)await updateCheck(a,{scope:'all',phase:p.stage,lastReadCount:read+p.read,lastSavedCount:saved+p.saved,storedMessageCount:storedTotal(),lastRunComplete:knownComplete&&!p.saved,lastError:''})}});
     if(!result){
      try{await window.__mumeiDmNetworkV2?.readRoom?.(room.url,a.id)}catch{}
-     if(interrupted||!dmRoute())break;
+     if(interrupted||composing()||!dmRoute())break;
      result=await syncFrame(a,room.url,room.key);
     }
    }catch(e){result={read:0,saved:0,...(e?.dmProgress||{}),complete:false,error:String(e?.message||e)}}
+   if(composing()||result?.stopped)break;
    await reportRoom(a,room.key,result);
    read+=Number(result.read||0);saved+=Number(result.saved||0);if(result.stored!=null)roomTotals[room.key]=result.stored;
    checkedAt[room.key]=Date.now();
@@ -269,9 +271,9 @@ async function syncRoomsInBackground(a,rooms){
 }
 async function clearLegacyQueue(a){try{sessionStorage.removeItem(DONE);cloak(false)}catch{}}
 async function run(){
- if(document.visibilityState==='hidden'){interrupted=true;return}if(!dmRoute()){interrupted=true;document.getElementById('mumei-dm-reader-status')?.remove();return}if(bgRunning||manualPaused)return;interrupted=false;
+ if(document.visibilityState==='hidden'){interrupted=true;return}if(!dmRoute()){interrupted=true;document.getElementById('mumei-dm-reader-status')?.remove();return}if(bgRunning||manualPaused||composing())return;interrupted=false;
  const a=await account();if(!a)return;
- if(!reconcileSurface()||interrupted)return;
+ if(!reconcileSurface()||interrupted||composing())return;
  await clearLegacyQueue(a);
  const qs=new URLSearchParams(location.search),isParentWorker=window.top!==window.self&&qs.get('mumei_dm_parent')==='1',isBg=window.top!==window.self&&qs.get('mumei_dm_bg')==='1';
  if(isParentWorker)return;
@@ -286,7 +288,7 @@ async function run(){
  if(isBg&&bgWorkerDone)return; if(isBg)bgWorkerDone=true;
  roomRunning=true;
  try{
-  const r=await scanRoom(a,threadKey,document,location.href,dmRoute);await reportRoom(a,threadKey,r);
+  const r=await scanRoom(a,threadKey,document,location.href,dmRoute);if(composing()||r.stopped||r.pausedForInput)return;await reportRoom(a,threadKey,r);
   await set(key(SAVED,a.id),{lastThreadKey:threadKey,lastSavedAt:Date.now()});
   await updateCheck(a,{lastRunAt:Date.now(),scope:'room',phase:r.complete?'complete':'history',storedMessageCount:Number(r.stored??r.saved??0),lastRunMode:isBg?'background-room':'automatic',lastRunComplete:Boolean(r.complete),lastReadCount:r.read,lastSavedCount:r.saved,lastThreadKey:threadKey,lastError:r.error||'',navigationMode:isBg?'background-hidden':'passive'});
   if(isBg)parent.postMessage({source:'mumei-dm-bg-v130',threadKey,read:r.read,saved:r.saved},location.origin)
@@ -298,5 +300,5 @@ async function run(){
 }
 function readerOutput(node){const el=node?.nodeType===1?node:node?.parentElement;return Boolean(el?.closest?.('#mumei-dm-reader-status,[data-mumei-dm-reader-frame]'))}
 function ownMutation(record){if(readerOutput(record.target))return true;if(record.type==='childList'){const changed=[...record.addedNodes,...record.removedNodes];return changed.length>0&&changed.every(readerOutput)}return false}
-{let timer=0,running=false;const done=()=>{running=false;if(interrupted&&!manualPaused&&document.visibilityState!=='hidden'&&dmRoute())schedule(100)};const schedule=(ms=180)=>{clearTimeout(timer);if(document.visibilityState==='hidden'||manualPaused||!reconcileSurface())return;timer=setTimeout(()=>{if(running)return;running=true;Promise.resolve(run()).catch(()=>{}).finally(done)},ms)};schedule(220);setInterval(()=>{if(document.visibilityState!=='hidden'&&!manualPaused)schedule(0)},5000);const observe=()=>{if(!document.documentElement){document.addEventListener('DOMContentLoaded',observe,{once:true});return}new MutationObserver(records=>{if(document.visibilityState==='hidden')return;const native=records.filter(r=>!ownMutation(r));if(!native.length)return;const visible=reconcileSurface();scheduleStatusLayout();if(visible&&native.some(r=>r.type==='childList'||r.type==='characterData'))schedule(180)}).observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','style','hidden','aria-hidden','open','role','aria-modal']})};observe();addEventListener('pageshow',()=>{scheduleStatusLayout();schedule(180)});addEventListener('focus',()=>{scheduleStatusLayout();schedule(180)});window.__mumeiInsightDmReaderV1Api={version:VERSION,stop,schedule,resume:()=>{manualPaused=false;schedule(0);return true},scanRoom,syncRoomsInBackground,candidateNodes,messageData,roomAnchors,run:()=>{if(document.visibilityState==='hidden'||!reconcileSurface()||running)return false;running=true;Promise.resolve(run()).catch(()=>{}).finally(done);return true}}}
+{let timer=0,running=false;const done=()=>{running=false;if(interrupted&&!manualPaused&&document.visibilityState!=='hidden'&&dmRoute())schedule(100)};const schedule=(ms=180)=>{clearTimeout(timer);if(document.visibilityState==='hidden'||manualPaused||composing()||!reconcileSurface())return;timer=setTimeout(()=>{if(running||composing())return;running=true;Promise.resolve(run()).catch(()=>{}).finally(done)},ms)};schedule(220);setInterval(()=>{if(document.visibilityState!=='hidden'&&!manualPaused)schedule(0)},5000);const observe=()=>{if(!document.documentElement){document.addEventListener('DOMContentLoaded',observe,{once:true});return}new MutationObserver(records=>{if(document.visibilityState==='hidden')return;const native=records.filter(r=>!ownMutation(r));if(!native.length)return;const visible=reconcileSurface();scheduleStatusLayout();if(visible&&native.some(r=>r.type==='childList'||r.type==='characterData'))schedule(180)}).observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','style','hidden','aria-hidden','open','role','aria-modal']})};observe();addEventListener('pageshow',()=>{scheduleStatusLayout();schedule(180)});addEventListener('focus',()=>{scheduleStatusLayout();schedule(180)});window.__mumeiInsightDmReaderV1Api={version:VERSION,stop,schedule,resume:()=>{manualPaused=false;schedule(0);return true},scanRoom,syncRoomsInBackground,candidateNodes,messageData,roomAnchors,run:()=>{if(document.visibilityState==='hidden'||composing()||!reconcileSurface()||running)return false;running=true;Promise.resolve(run()).catch(()=>{}).finally(done);return true}}}
 })();

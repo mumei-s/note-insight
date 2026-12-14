@@ -10,8 +10,8 @@ const rows=(n,body='保存本文')=>Array.from({length:n},(_,i)=>({message_key:'
 async function settle(fn=()=>{}){await React.act(async()=>{fn();for(let i=0;i<6;i++)await pause()})}
 async function fixture(t,{storage={},token='token-a',account='account_a',count=1200,messages=rows(count),handle}={}){
  let now=Date.now();class Clock extends Date{static now(){return now}}
- const calls=[],timers=[];
- const normal=body=>body.action==='people'?response({rows:[person()]}):body.action==='person_messages'?response({rows:messages.slice((body.page-1)*500,body.page*500),total:messages.length}):body.action==='stats'?response({paired:true}):response({messages:messages.length,threads:1,lastMessageSavedAt:messages.length?'2026-10-17T00:00:00Z':null,lastSync:{created_at:'2026-10-17T00:00:00Z',upserted_count:messages.length},readerStatus:[]});
+ const calls=[],timers=[];let savedAt='2026-10-17T00:00:00Z';
+ const normal=body=>body.action==='people'?response({rows:[person()]}):body.action==='person_messages'?response({rows:messages.slice((body.page-1)*500,body.page*500),total:messages.length}):body.action==='stats'?response({paired:true}):response({messages:messages.length,threads:1,lastMessageSavedAt:messages.length?savedAt:null,lastSync:{created_at:savedAt,upserted_count:messages.length},readerStatus:[]});
  const h=await sceneFixture(t,{globals:{Date:Clock},dependencies:{
   './creator-avatar':{CreatorAvatar:()=>React.createElement('span')},
   './insight-account-store':{INSIGHT_TOKEN_KEY:tokenKey,currentStoredInsightAccount:()=>({noteId:localStorage.getItem(accountKey)})},
@@ -24,7 +24,7 @@ async function fixture(t,{storage={},token='token-a',account='account_a',count=1
  return{...h,calls,timers,normal,start:props=>h.render(C,{active:true,revision:0,...props}),open:()=>h.click(h.w.document.querySelector('.midm-threads button')),text:()=>h.w.document.body.textContent,
   button:label=>[...h.w.document.querySelectorAll('button')].find(button=>button.textContent===label),
   copy:()=>Object.fromEntries(Object.keys(h.w.localStorage).map(key=>[key,h.w.localStorage.getItem(key)])),
-  setMessages:next=>{messages=next},advance:ms=>{now+=ms},poll:()=>settle(()=>{now+=61000;timers.findLast(timer=>timer.ms===60000&&!timer.cancelled).fn()})};
+  setMessages:next=>{messages=next},setSavedAt:next=>{savedAt=next},advance:ms=>{now+=ms},poll:()=>settle(()=>{now+=61000;h.w.dispatchEvent(new h.w.Event('focus'))})};
 }
 async function saved(t,{count=1200,page=1}={}){
  const h=await fixture(t,{count});await h.start();await h.open();if(page>1)await h.click(h.button('過去のDM'));await settle();
@@ -78,14 +78,14 @@ test('DMの明示再確認は他の既読ページも無効化し同件数の編
  const before=h.calls.length;await h.click(h.button('新しいDM'));assert.equal(h.calls.length,before+1);assert.match(h.text(),/明示確認後の本文499/);
 });
 
-test('定期確認で同stampの本文編集を検出したら同じ相手の他ページだけ再確認する',async t=>{
+test('画面復帰で保存変更を見つけたら、該当する既読ページを確認する',async t=>{
  let hold=false,finish;const h=await fixture(t,{handle:async(call,normal)=>call.body.action==='people'?response({rows:[person(),person('other')]}):call.body.action==='person_messages'&&call.body.personKey==='note:other'?response({rows:rows(1200,'別の相手本文').slice((call.body.page-1)*500,call.body.page*500),total:1200}):call.body.action==='person_messages'&&call.body.page===1&&hold?new Promise(resolve=>{finish=()=>resolve(normal(call.body))}):normal(call.body)});
  await h.start();await h.click([...h.w.document.querySelectorAll('.midm-threads button')].find(button=>button.textContent.includes('相手 other')));await h.click(h.button('← DM履歴一覧'));await h.open();await h.click(h.button('過去のDM'));
- h.setMessages(rows(1200,'定期確認後の本文'));await h.poll();assert.match(h.text(),/定期確認後の本文999/);
+ h.setMessages(rows(1200,'定期確認後の本文'));h.setSavedAt('2026-10-17T00:00:01Z');await h.poll();assert.match(h.text(),/定期確認後の本文999/);
  hold=true;const before=h.calls.length;await h.click(h.button('新しいDM'));assert.equal(h.calls.length,before+1);assert.match(h.text(),/保存本文499/);assert.match(h.text(),/前回表示分・最新確認中/);assert.equal(h.button('過去のDM').disabled,false);
  await settle(finish);assert.match(h.text(),/定期確認後の本文499/);assert.doesNotMatch(h.text(),/前回表示分/);
  await h.click(h.button('← DM履歴一覧'));const beforeOther=h.calls.length;await h.click([...h.w.document.querySelectorAll('.midm-threads button')].find(button=>button.textContent.includes('相手 other')));
- assert.equal(h.calls.length,beforeOther);assert.match(h.text(),/別の相手本文499/);
+ assert.equal(h.calls.length,beforeOther+1);assert.equal(h.calls.at(-1).body.personKey,'note:other');assert.match(h.text(),/別の相手本文499/);
 });
 
 test('Readerの新規保存signalは既読DMページも無効化して最新本文を読む',async t=>{
@@ -111,7 +111,7 @@ test('不完全なDMページを確認済みにせず再操作で取得をやり
 
 test('既読DMの最新確認失敗を新しい成功扱いせず、戻りで本文を保持して再確認する',async t=>{
  let fail=false,hold=false,finish;const h=await fixture(t,{handle:async(call,normal)=>call.body.action==='person_messages'&&call.body.page===2&&fail?new Response(JSON.stringify({ok:false,error:'BODY_UNAVAILABLE'}),{status:500}):call.body.action==='person_messages'&&call.body.page===2&&hold?new Promise(resolve=>{finish=()=>resolve(normal(call.body))}):normal(call.body)});
- await h.start();await h.open();await h.click(h.button('過去のDM'));fail=true;await h.poll();assert.match(h.text(),/BODY_UNAVAILABLE/);assert.match(h.text(),/保存本文999/);
+ await h.start();await h.open();await h.click(h.button('過去のDM'));fail=true;h.setSavedAt('2026-10-17T00:00:01Z');await h.poll();assert.match(h.text(),/BODY_UNAVAILABLE/);assert.match(h.text(),/保存本文999/);
  await h.click(h.button('新しいDM'));fail=false;hold=true;const before=h.calls.length;await h.click(h.button('過去のDM'));
  assert.equal(h.calls.length,before+1);assert.match(h.text(),/保存本文999/);assert.match(h.text(),/前回表示分・最新確認中/);assert.equal(h.button('新しいDM').disabled,false);
  await settle(finish);assert.doesNotMatch(h.text(),/BODY_UNAVAILABLE|前回表示分/);
@@ -136,10 +136,10 @@ test('新しいdocumentで前回の相手と表示500件を即表示し、最新
  assert.equal(h.calls.filter(call=>call.body.action==='person_messages').length,1);
 });
 
-test('過去ページを明示した時だけ取得し、定期照合は選択した過去ページを維持する',async t=>{
+test('過去ページは明示した時だけ取得し、保存未変更の復帰は同じページを再利用する',async t=>{
  const h=await fixture(t);await h.start();await h.open();assert.deepEqual(h.calls.filter(call=>call.body.action==='person_messages').map(call=>call.body.page),[1]);
  await h.click(h.button('過去のDM'));assert.equal(h.w.document.querySelectorAll('.midm-message').length,500);assert.match(h.text(),/2 \/ 3ページ/);assert.match(h.text(),/保存本文999/);assert.doesNotMatch(h.w.document.querySelector('.midm-messages').textContent,/保存本文0(?:あなた|相手|$)/);
- await h.poll();assert.deepEqual(h.calls.filter(call=>call.body.action==='person_messages').map(call=>call.body.page),[1,2,2]);assert.match(h.text(),/2 \/ 3ページ/);assert.match(h.text(),/保存本文999/);
+ await h.poll();assert.deepEqual(h.calls.filter(call=>call.body.action==='person_messages').map(call=>call.body.page),[1,2]);assert.match(h.text(),/2 \/ 3ページ/);assert.match(h.text(),/保存本文999/);
  await h.click(h.button('過去のDM'));assert.equal(h.w.document.querySelectorAll('.midm-message').length,200);assert.equal(h.button('過去のDM').disabled,true);
  const copy=JSON.parse(Object.entries(h.copy()).find(([key])=>key.startsWith(savedPrefix))[1]);assert.equal(copy.value.messages.length,200);assert.equal(copy.value.messagePage,3);
  await h.click(h.button('新しいDM'));assert.match(h.text(),/2 \/ 3ページ/);
@@ -224,8 +224,8 @@ for(const action of ['summary','people','stats','person_messages'])test(`一時�
 const hydrateDm=(h,storage)=>settle(()=>{for(const [key,value]of Object.entries(storage))if(key.startsWith(savedPrefix))h.w.localStorage.setItem(key,value);h.w.dispatchEvent(new h.w.Event('mumei-insight-storage-hydrated'))});
 test('遅い保管庫の復元は待機中のDMを元の確認時刻で表示し追加通信を起こさない',async t=>{
  const {storage}=await saved(t,{count:1}),waiting=[];
- const h=await fixture(t,{messages:rows(1,'最新本文'),handle:call=>new Promise(resolve=>waiting.push({call,resolve}))});await h.start();assert.equal(h.calls.length,3);assert.doesNotMatch(h.text(),/保存本文/);const timer=h.timers.find(item=>item.ms===60000);
- await hydrateDm(h,storage);assert.match(h.text(),/保存本文0/);assert.match(h.text(),/相手 peer/);assert.equal(h.timers.filter(item=>item.ms===60000).length,1);assert.equal(timer.cancelled,false);assert.match(h.text(),/前回表示分・最新確認中/);assert.equal(h.w.document.querySelector('.midm-history-panel').open,true);assert.equal(h.calls.length,3);
+ const h=await fixture(t,{messages:rows(1,'最新本文'),handle:call=>new Promise(resolve=>waiting.push({call,resolve}))});await h.start();assert.equal(h.calls.length,3);assert.doesNotMatch(h.text(),/保存本文/);assert.ok(!h.timers.some(item=>item.ms===60000));
+ await hydrateDm(h,storage);assert.match(h.text(),/保存本文0/);assert.match(h.text(),/相手 peer/);assert.ok(!h.timers.some(item=>item.ms===60000));assert.match(h.text(),/前回表示分・最新確認中/);assert.equal(h.w.document.querySelector('.midm-history-panel').open,true);assert.equal(h.calls.length,3);
  const key=Object.keys(storage).find(key=>key.startsWith(savedPrefix));assert.equal(JSON.parse(h.copy()[key]).savedAt,JSON.parse(storage[key]).savedAt);
  await hydrateDm(h,storage);assert.equal(h.calls.length,3);
  await settle(()=>waiting.filter(entry=>entry.call.body.action!=='person_messages').forEach(entry=>entry.resolve(h.normal(entry.call.body))));
