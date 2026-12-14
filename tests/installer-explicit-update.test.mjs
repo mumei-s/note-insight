@@ -199,7 +199,8 @@ test(`DM update action lets the extension intercept a stable userscript URL with
  await settle(()=>h.el('latest').textContent==='v'+expected,'published release is loaded');
  const action=h.el('installNow'),url=new URL(action.href);
  assert.equal(action.hidden,false);assert.equal(action.getAttribute('aria-disabled'),'false');
- assert.equal(url.origin,new URL(BASE).origin);assert.equal(url.pathname,'/note-insight/note-insight-dm.user.js');
+ assert.equal(url.origin,'https://raw.githubusercontent.com');assert.equal(url.pathname,'/mumei-s/note-insight/main/public/note-insight-dm.user.js');
+ assert.equal(h.el('manualHelp').open,true,'fallback is available before pressing update');
  assert.equal(url.search,'');assert.equal(url.hash,'');
  assert.doesNotMatch(readFileSync('public/notification-update-now.html','utf8'),/https:\/\/www\.tampermonkey\.net\/script_installation\.php/);
  h.click('installNow');await wait(30);
@@ -210,6 +211,14 @@ test(`DM update action lets the extension intercept a stable userscript URL with
  await settle(()=>h.nav.length===1,'actual new runtime, not a button click, confirms update');
  assert.equal(h.w.sessionStorage.getItem('mumei-insight-update-pending-v1:'+tool),null);
  assert.equal(new URL(h.nav[0]).origin,new URL(BASE).origin);
+ assert.equal(h.errors.length,0);
+});
+
+test('Safari Userscripts keeps its same-origin DM update route',async t=>{
+ const h=fixture(t,{current:'1.0.0',extra:{browserRoute:'ios-safari',scriptManager:'userscripts'},ua:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1'});
+ await settle(()=>h.el('latest').textContent==='v'+release.dmVersion,'published release is loaded');
+ assert.equal(h.el('installNow').href,BASE+'note-insight-dm.user.js');
+ assert.equal(h.el('manualHelp').hidden,true);
  assert.equal(h.errors.length,0);
 });
 
