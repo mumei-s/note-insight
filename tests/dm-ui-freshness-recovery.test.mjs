@@ -25,7 +25,7 @@ async function fixture(t,handler,{globals={}}={}){
  const Component=h.load('src/member-insight-dm.tsx').MemberInsightDm;
  return{...h,calls,intervals,releaseChecks:()=>releaseChecks,start:(props={})=>h.render(Component,{active:true,revision:0,...props}),text:()=>h.w.document.body.textContent,
   open:()=>h.click(h.w.document.querySelector('.midm-threads button')),
-  poll:()=>settle(()=>{now+=61000;intervals.filter(timer=>timer.ms===60000&&!timer.cancelled).at(-1).fn()})};
+  poll:()=>settle(()=>{now+=61000;h.w.dispatchEvent(new h.w.Event('focus'))})};
 }
 function normal(body){
  if(body.action==='people')return response({rows:[person()]});

@@ -45,15 +45,15 @@ async function fixture(t, initialRows) {
   t.after(async () => { await React.act(async () => root.unmount()); w.close(); });
   await React.act(async () => { root.render(React.createElement(exports.MemberInsightDm)); await pause(); });
   await React.act(async () => { w.document.querySelector('.midm-threads button').click(); await pause(); });
-  return { w, refresh: async () => { hold = true; await React.act(async () => { intervals.filter(x => x.ms === 60000).at(-1).fn(); await pause(); }); },
+  return { w, refresh: async () => { hold = true; await React.act(async () => { w.dispatchEvent(new w.Event('focus')); await pause(); }); },
     finish: async rows => { await React.act(async () => { finish(rows); await pause(); }); } };
 }
 
-for (const rows of [[], [{ message_key: 'saved-a', body: '保存済みの本文' }]]) test('DM定期更新は' + (rows.length ? '保存済み本文' : '確認済みの空の履歴') + 'を読み込み表示へ戻さず保つ', async t => {
+for (const rows of [[], [{ message_key: 'saved-a', body: '保存済みの本文' }]]) test('DM復帰時の確認は' + (rows.length ? '保存済み本文' : '確認済みの空の履歴') + 'を読み込み表示へ戻さず保つ', async t => {
   const h = await fixture(t, rows), view = h.w.document.querySelector('.midm-messages'), before = view.textContent;
   await h.refresh();
   assert.equal(h.w.document.querySelector('.midm-messages'), view);
-  assert.equal(view.textContent, before, '60秒の再確認で本文を消したり読込表示を再点灯させない');
+  assert.equal(view.textContent, before, '復帰時の再確認で本文を消したり読込表示を再点灯させない');
   assert.doesNotMatch(view.textContent, /読み込み中/);
   await h.finish([...rows, { message_key: 'new-a', body: '新しく保存した本文' }]);
   assert.match(view.textContent, /新しく保存した本文/);

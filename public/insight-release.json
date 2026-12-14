@@ -7,6 +7,6 @@
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
   "note": "本人通知の取得失敗・分類切替後の古い表示を改善。通知取得の負荷も軽減。",
-  "dmVersion": "1.4.20",
+  "dmVersion": "1.4.21",
   "dmLabel": "DM同期"
 }

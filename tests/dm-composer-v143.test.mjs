@@ -9,14 +9,14 @@ const settle=()=>new Promise(resolve=>setImmediate(resolve));
 function fixture(t,{visualViewport=true,contenteditable=false,list=false}={}){
  const editor=contenteditable?'<div id="editor" contenteditable="'+(contenteditable==='plaintext-only'?'plaintext-only':'true')+'" role="textbox" tabindex="0"></div>':'<textarea id="editor"></textarea>';
  const dom=new JSDOM('<header>相手との会話</header><main><section id="conversation" style="overflow-y:auto"><div class="messageText" data-message-id="m1">受信した本文</div></section><form id="composer">'+editor+'<button id="send" type="button">送信</button></form></main>',{url:'https://note.com/messages/rooms/'+(list?'':room),runScripts:'outside-only'}),w=dom.window;
- const observers=[],timers=new Map(),resizeObservers=[],gm=new Map(),sent=[];let nextTimer=0,layoutHeight=800,composerTop=680,editorTop=694,editorHeight=56,scrollWrites=0;
+ const observers=[],timers=new Map(),intervals=[],resizeObservers=[],gm=new Map(),sent=[];let nextTimer=0,layoutHeight=800,composerTop=680,editorTop=694,editorHeight=56,scrollWrites=0;
  t.after(()=>{observers.forEach(o=>o.disconnect());dom.window.close()});
  const Observer=w.MutationObserver;w.MutationObserver=class extends Observer{constructor(fn){super(fn);observers.push(this)}};
  w.ResizeObserver=class{constructor(fn){this.fn=fn;resizeObservers.push(this)}observe(el){this.el=el}disconnect(){this.el=null}};
  const rect=(top,height,left=8,width=359)=>({top,bottom:top+height,left,right:left+width,width,height,x:left,y:top});
  Object.defineProperty(w,'innerHeight',{get:()=>layoutHeight});Object.defineProperty(w.document.documentElement,'clientHeight',{get:()=>layoutHeight});
  w.HTMLElement.prototype.getBoundingClientRect=function(){if(this.hidden||this.style.display==='none')return rect(0,0,0,0);if(this.id==='editor')return rect(editorTop,editorHeight,24,270);if(this.id==='composer')return rect(composerTop,editorTop+editorHeight+30-composerTop);if(this.id==='send')return rect(composerTop+4,64,310,50);if(this.id==='mumei-dm-reader-status'){const bottom=Number((this.style.bottom||'8px').match(/[\d.]+/)?.[0]||8);return rect(layoutHeight-bottom-18,18)}if(this.classList.contains('messageText'))return rect(120,64,24,260);return rect(0,layoutHeight,0,375)};
- w.setTimeout=(fn,ms=0)=>{const id=++nextTimer;timers.set(id,{fn,ms});return id};w.clearTimeout=id=>timers.delete(id);w.setInterval=()=>0;w.clearInterval=()=>{};
+ w.setTimeout=(fn,ms=0)=>{const id=++nextTimer;timers.set(id,{fn,ms});return id};w.clearTimeout=id=>timers.delete(id);w.setInterval=(fn,ms)=>{intervals.push({fn,ms});return intervals.length};w.clearInterval=()=>{};
  const vv=new w.EventTarget();Object.assign(vv,{height:800,offsetTop:0,scale:1});Object.defineProperty(w,'visualViewport',{value:visualViewport?vv:undefined});
  const host=w.document.getElementById('conversation');Object.defineProperty(host,'scrollHeight',{value:2000});Object.defineProperty(host,'clientHeight',{value:500});Object.defineProperty(host,'scrollTop',{get:()=>600,set:()=>{scrollWrites++}});
  gm.set('mumei_insight_dm_sync_token_v1:tester','fixture');
@@ -26,7 +26,7 @@ function fixture(t,{visualViewport=true,contenteditable=false,list=false}={}){
  w.eval(source.slice(0,end)+'window.__dmComposerTest={showStatus,statusLayout,composing,isManuallyPaused:()=>manualPaused};'+source.slice(end));
  const ui=w.__dmComposerTest;
  async function flushLayout(){await settle();for(let cycle=0;cycle<4;cycle++){const ready=[...timers].filter(([,v])=>v.ms<=32);if(!ready.length)break;for(const [id,v] of ready){timers.delete(id);v.fn()}await settle()}}
- return{w,ui,gm,sent,vv,get editor(){return w.document.getElementById('editor')},get panel(){return w.document.getElementById('mumei-dm-reader-status')},show:state=>ui.showStatus({threadCount:20,lastReadCount:40,lastSavedCount:20,storedMessageCount:20,...state}),flushLayout,geometry(v){if(v.composerTop!==undefined)composerTop=v.composerTop;if(v.editorTop!==undefined)editorTop=v.editorTop;if(v.editorHeight!==undefined)editorHeight=v.editorHeight;if(v.layoutHeight!==undefined)layoutHeight=v.layoutHeight},resize(){resizeObservers.forEach(o=>{if(o.el)o.fn()})},scrollWrites:()=>scrollWrites};
+ return{w,ui,gm,sent,vv,intervals,get editor(){return w.document.getElementById('editor')},get panel(){return w.document.getElementById('mumei-dm-reader-status')},show:state=>ui.showStatus({threadCount:20,lastReadCount:40,lastSavedCount:20,storedMessageCount:20,...state}),flushLayout,geometry(v){if(v.composerTop!==undefined)composerTop=v.composerTop;if(v.editorTop!==undefined)editorTop=v.editorTop;if(v.editorHeight!==undefined)editorHeight=v.editorHeight;if(v.layoutHeight!==undefined)layoutHeight=v.layoutHeight},resize(){resizeObservers.forEach(o=>{if(o.el)o.fn()})},scrollWrites:()=>scrollWrites};
 }
 function safeComposer(h){const r=h.panel.getBoundingClientRect(),composer=h.w.document.getElementById('composer').getBoundingClientRect(),send=h.w.document.getElementById('send').getBoundingClientRect();assert.ok(r.bottom<=composer.top-8||r.top>=composer.bottom+3);assert.ok(r.bottom<send.top||r.top>send.bottom);assert.equal(h.panel.hidden,false);assert.equal(h.panel.style.display,'flex')}
 
@@ -114,4 +114,18 @@ test('スクロールしたメニューの項目が画面外でも帯を隠し�
  await h.flushLayout();assert.equal(h.panel.hidden,true);
  const outer=h.w.document.createElement('div');outer.style.position='fixed';h.w.document.body.append(outer);outer.append(menu);
  menu.getBoundingClientRect=()=>({top:0,bottom:800,left:1200,right:1575,width:375,height:800});menu.style.transform='translateX(1200px)';await h.flushLayout();assert.equal(h.panel.hidden,false);
+});
+
+
+test('DM入力中は自動実行・手動起動の入口から本文取得を開始しない',async t=>{
+ const h=fixture(t),starts=[];
+ h.w.__mumeiDmNetworkV2={readHistory:async(...args)=>{starts.push(args);return{read:0,saved:0,stored:0,complete:true}}};
+ h.editor.focus();h.editor.value='入力中の下書き';
+ assert.equal(h.w.__mumeiInsightDmReaderV1Api.run(),false);
+ h.w.dispatchEvent(new h.w.Event('focus'));
+ const timer=h.intervals.find(entry=>entry.ms===5000);assert.ok(timer);timer.fn();timer.fn();await settle();
+ assert.equal(starts.length,0);assert.equal(h.sent.length,0);
+ h.editor.blur();assert.equal(h.w.__mumeiInsightDmReaderV1Api.run(),true);await settle();
+ assert.equal(starts.length,1);assert.equal(h.editor.value,'入力中の下書き');
+ h.editor.focus();assert.equal(starts[0][2].shouldStop(),true);
 });

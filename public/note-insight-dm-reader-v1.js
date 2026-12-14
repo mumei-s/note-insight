@@ -101,7 +101,8 @@ async function scanRoom(a,threadKey,doc=document,roomUrl=location.href,alive=()=
  const network=window.__mumeiDmNetworkV2;
  const roomAlive=()=>alive()&&roomKeyFromUrl(doc.defaultView?.location?.href||doc.location?.href||roomUrl)===threadKey;
  const progress=async p=>{if(!roomAlive()||interrupted)return;const prior=await get(key(CHECK,a.id),{});if(p.stage==='delta'&&!p.saved&&prior.lastRunComplete&&prior.lastThreadKey===threadKey)return;await updateCheck(a,{scope:'room',phase:p.stage,lastRunAt:Date.now(),lastReadCount:p.read,lastSavedCount:p.saved,storedMessageCount:p.stored,lastThreadKey:threadKey,lastRunComplete:false,lastError:'',lastRunMode:'automatic'})};
- const directRead=()=>network?.readHistory?.(threadKey,a.id,{shouldStop:()=>interrupted||!roomAlive()||!dmRoute(),onProgress:progress});
+ const typing=()=>doc===document&&composing();
+ const directRead=()=>typing()?null:network?.readHistory?.(threadKey,a.id,{shouldStop:()=>interrupted||typing()||!roomAlive()||!dmRoute(),onProgress:progress});
  if(!roomAlive())return{read:0,saved:0,complete:false,stopped:true};
  const direct=await directRead();
  if(direct)return direct;
@@ -269,9 +270,9 @@ async function syncRoomsInBackground(a,rooms){
 }
 async function clearLegacyQueue(a){try{sessionStorage.removeItem(DONE);cloak(false)}catch{}}
 async function run(){
- if(document.visibilityState==='hidden'){interrupted=true;return}if(!dmRoute()){interrupted=true;document.getElementById('mumei-dm-reader-status')?.remove();return}if(bgRunning||manualPaused)return;interrupted=false;
+ if(document.visibilityState==='hidden'){interrupted=true;return}if(!dmRoute()){interrupted=true;document.getElementById('mumei-dm-reader-status')?.remove();return}if(bgRunning||manualPaused||composing())return;interrupted=false;
  const a=await account();if(!a)return;
- if(!reconcileSurface()||interrupted)return;
+ if(!reconcileSurface()||interrupted||composing())return;
  await clearLegacyQueue(a);
  const qs=new URLSearchParams(location.search),isParentWorker=window.top!==window.self&&qs.get('mumei_dm_parent')==='1',isBg=window.top!==window.self&&qs.get('mumei_dm_bg')==='1';
  if(isParentWorker)return;
@@ -286,7 +287,7 @@ async function run(){
  if(isBg&&bgWorkerDone)return; if(isBg)bgWorkerDone=true;
  roomRunning=true;
  try{
-  const r=await scanRoom(a,threadKey,document,location.href,dmRoute);await reportRoom(a,threadKey,r);
+  const r=await scanRoom(a,threadKey,document,location.href,dmRoute);if(composing()||r.stopped||r.pausedForInput)return;await reportRoom(a,threadKey,r);
   await set(key(SAVED,a.id),{lastThreadKey:threadKey,lastSavedAt:Date.now()});
   await updateCheck(a,{lastRunAt:Date.now(),scope:'room',phase:r.complete?'complete':'history',storedMessageCount:Number(r.stored??r.saved??0),lastRunMode:isBg?'background-room':'automatic',lastRunComplete:Boolean(r.complete),lastReadCount:r.read,lastSavedCount:r.saved,lastThreadKey:threadKey,lastError:r.error||'',navigationMode:isBg?'background-hidden':'passive'});
   if(isBg)parent.postMessage({source:'mumei-dm-bg-v130',threadKey,read:r.read,saved:r.saved},location.origin)
@@ -298,5 +299,5 @@ async function run(){
 }
 function readerOutput(node){const el=node?.nodeType===1?node:node?.parentElement;return Boolean(el?.closest?.('#mumei-dm-reader-status,[data-mumei-dm-reader-frame]'))}
 function ownMutation(record){if(readerOutput(record.target))return true;if(record.type==='childList'){const changed=[...record.addedNodes,...record.removedNodes];return changed.length>0&&changed.every(readerOutput)}return false}
-{let timer=0,running=false;const done=()=>{running=false;if(interrupted&&!manualPaused&&document.visibilityState!=='hidden'&&dmRoute())schedule(100)};const schedule=(ms=180)=>{clearTimeout(timer);if(document.visibilityState==='hidden'||manualPaused||!reconcileSurface())return;timer=setTimeout(()=>{if(running)return;running=true;Promise.resolve(run()).catch(()=>{}).finally(done)},ms)};schedule(220);setInterval(()=>{if(document.visibilityState!=='hidden'&&!manualPaused)schedule(0)},5000);const observe=()=>{if(!document.documentElement){document.addEventListener('DOMContentLoaded',observe,{once:true});return}new MutationObserver(records=>{if(document.visibilityState==='hidden')return;const native=records.filter(r=>!ownMutation(r));if(!native.length)return;const visible=reconcileSurface();scheduleStatusLayout();if(visible&&native.some(r=>r.type==='childList'||r.type==='characterData'))schedule(180)}).observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','style','hidden','aria-hidden','open','role','aria-modal']})};observe();addEventListener('pageshow',()=>{scheduleStatusLayout();schedule(180)});addEventListener('focus',()=>{scheduleStatusLayout();schedule(180)});window.__mumeiInsightDmReaderV1Api={version:VERSION,stop,schedule,resume:()=>{manualPaused=false;schedule(0);return true},scanRoom,syncRoomsInBackground,candidateNodes,messageData,roomAnchors,run:()=>{if(document.visibilityState==='hidden'||!reconcileSurface()||running)return false;running=true;Promise.resolve(run()).catch(()=>{}).finally(done);return true}}}
+{let timer=0,running=false;const done=()=>{running=false;if(interrupted&&!manualPaused&&document.visibilityState!=='hidden'&&dmRoute())schedule(100)};const schedule=(ms=180)=>{clearTimeout(timer);if(document.visibilityState==='hidden'||manualPaused||composing()||!reconcileSurface())return;timer=setTimeout(()=>{if(running||composing())return;running=true;Promise.resolve(run()).catch(()=>{}).finally(done)},ms)};schedule(220);setInterval(()=>{if(document.visibilityState!=='hidden'&&!manualPaused)schedule(0)},5000);const observe=()=>{if(!document.documentElement){document.addEventListener('DOMContentLoaded',observe,{once:true});return}new MutationObserver(records=>{if(document.visibilityState==='hidden')return;const native=records.filter(r=>!ownMutation(r));if(!native.length)return;const visible=reconcileSurface();scheduleStatusLayout();if(visible&&native.some(r=>r.type==='childList'||r.type==='characterData'))schedule(180)}).observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','style','hidden','aria-hidden','open','role','aria-modal']})};observe();addEventListener('pageshow',()=>{scheduleStatusLayout();schedule(180)});addEventListener('focus',()=>{scheduleStatusLayout();schedule(180)});window.__mumeiInsightDmReaderV1Api={version:VERSION,stop,schedule,resume:()=>{manualPaused=false;schedule(0);return true},scanRoom,syncRoomsInBackground,candidateNodes,messageData,roomAnchors,run:()=>{if(document.visibilityState==='hidden'||composing()||!reconcileSurface()||running)return false;running=true;Promise.resolve(run()).catch(()=>{}).finally(done);return true}}}
 })();
