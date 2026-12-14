@@ -1,3 +1,4 @@
+import {OwnerDelivery} from "./owner-note-delivery";
 import {OwnerNoteActions} from "./owner-note-actions";
 import {noticeGroups,noticeInfo} from "../supabase/functions/insight-owner-history/history";
 import {useEffect,useRef,useState} from "react";
@@ -264,6 +265,7 @@ export function OwnerWorkspace({token,open}:{token:string;open:(to:Destination)=
    <button onClick={()=>open("prompt")}><span>プロンプト作成</span><small>目的・読者に合わせる</small></button>
    <button onClick={()=>open("algorithm")}><span>横断研究</span><small>公開面の比較と傾向</small></button>
   </nav>
+  <OwnerDelivery token={token}/>
   {!show&&<details className="ow-help"><summary>どこから始める？</summary>
    <p>保存済みの記録を日付で探すなら「履歴を探す」。本人通知のフィルター設定と新着の操作は上のベルから開けます。</p>
    <p>読まれ方は「売上・PV」、公開面の比較は「横断研究」。記事作成とプロンプト作成は同じ画面で切り替えられます。</p>
