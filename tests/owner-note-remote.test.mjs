@@ -227,3 +227,27 @@ test("staggered submissions share a fallback status request when realtime is una
   assert.deepEqual(confirmed,[first.jobId,second.jobId]);
   assert.deepEqual(h.calls.filter(row=>row.op!=="enqueue"),[{op:"jobs",ids:confirmed}]);
 });
+
+test("leaving the gallery keeps one bounded receipt and a wake never resubmits it",async t=>{
+ let ack;
+ const h=await fixture(t,()=>new Promise(resolve=>{ack=resolve;}));
+ const controller=new AbortController(),sent=[];
+ h.w.document.addEventListener("insight-owner-job-ready",e=>sent.push(JSON.parse(e.detail)));
+ const pending=h.callOwnerRelay("like",{article},token,controller.signal);
+ controller.abort();
+ ack(ok({id:h.calls[0].id,status:"queued"}));
+ const result=await pending;
+ assert.equal(result.pending,true);assert.equal(h.remindOwnerDevice(token),true);
+ assert.deepEqual(sent,[{id:result.jobId},{id:result.jobId}]);
+ assert.equal(h.calls.length,1);
+ h.w.localStorage.setItem(h.keys.ACTIVE_ACCOUNT_KEY,"other");
+ assert.equal(h.remindOwnerDevice(token),false);assert.equal(sent.length,2);
+});
+test("running writes are labelled and never woken as queued, repeated pending reads are not requeued",async t=>{
+ const h=await fixture(t,r=>r.op==="read"?ok({result:null}):ok({id:r.id,status:r.request.action==="like"?"running":"queued"}));
+ await h.callOwnerRelay("like",{article},token,h.signal);
+ assert.equal(h.pendingOwnerRequests(token)[0].running,true);assert.equal(h.remindOwnerDevice(token),false);
+ const one=await h.callOwnerRelay("status",{articles:[article]},token,h.signal);
+ const two=await h.callOwnerRelay("status",{articles:[article]},token,h.signal);
+ assert.equal(one.jobId,two.jobId);assert.equal(h.calls.filter(x=>x.op==="enqueue").length,2);
+});

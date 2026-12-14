@@ -177,6 +177,7 @@ export function OwnerNoteActionProvider({ token, pendingOwnerToken = "", recheck
     window.addEventListener("mumei-insight-accounts", changed);
     window.addEventListener("pagehide", reset);
     return () => {
+      if(previousGallery?.owner===scope)previousGallery=undefined;
       sessionStorage.removeItem(followFlag);
       window.removeEventListener(ownerReceiptEvent,changed);
       window.removeEventListener("storage", changed); window.removeEventListener("mumei-insight-accounts", changed); window.removeEventListener("pagehide", reset);
@@ -315,7 +316,7 @@ function FollowControl({ creator, name, token, status }: { creator: string; name
       <button type="button" disabled={op.busy} onClick={() => submit()}>{confirm==="follow"?"フォローする":"フォローを解除"}</button></div>
     <OperationMessage problem={op.problem}/>
   </fieldset>}
-  {pending && <span role="status">{pending.authRequired ? receiptAuthMessage : pending.acknowledged ? "受付済み・連携端末の反映待ち" : "フォロー変更の受付を確認中…"}</span>}
+  {pending && <span role="status">{pending.authRequired ? receiptAuthMessage : pending.running?"連携端末で処理中":pending.acknowledged ? "受付済み・連携端末の反映待ち" : "フォロー変更の受付を確認中…"}</span>}
   {syncProblem && <span role="status">{syncProblem}</span>}</div>;
 }
 
@@ -463,7 +464,7 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
   const readRequest = jobs.find(job => job.action === "magazines");
   function waitLabel(key:string) {
     const receipt=waiting.get(key);
-    return receipt?.authRequired ? "ログイン再確認" : receipt?.acknowledged ? "反映待ち" : receipt ? "受付確認中" : "";
+    return receipt?.authRequired ? "ログイン再確認" : receipt?.running?"処理中":receipt?.acknowledged ? "反映待ち" : receipt ? "受付確認中" : "";
   }
   const picked = visibleChoices.filter(m => selected.includes(m.key) && m.editable !== false && !protectedKey(m.key));
   const remove = picked.filter(m => m.added === true), addCount = picked.length - remove.length;
@@ -614,7 +615,7 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
         <Lamp value={liked}/>{liked===true?"スキ済み":"スキ"}</button>
       <button type="button" aria-expanded={listOpen} onClick={magazines}>マガジン一覧</button>
     </div>
-    {likeRequest && <span className="insight-owner-message" role="status">{likeRequest.authRequired ? receiptAuthMessage : likeRequest.acknowledged ?
+    {likeRequest && <span className="insight-owner-message" role="status">{likeRequest.authRequired ? receiptAuthMessage : likeRequest.running?"スキの変更を処理中です。":likeRequest.acknowledged ?
       "スキの変更は反映待ちです。" : op.busy ? "スキの変更を送信中…" : "スキの変更の受付を確認中…"}</span>}
     {likeNotice && <span className="insight-owner-message" role="status">{likeNotice}{checkLike && <button type="button"
       disabled={op.busy} onClick={()=>op.run(signal => requestOwnerRefresh("status",{articles:[row.key],fields:["liked"]},token,signal),receiveLikeState)}>状態を再確認</button>}</span>}
@@ -693,6 +694,14 @@ function GalleryDialog({ item, close, children }: { item: Target; close: () => v
   </dialog>, document.body);
 }
 
+// Short-lived, single-login page reuse. Never cache follow, like, or magazine
+// state here. Those are independently confirmed by the status reader.
+type PageOne={rows:Choice[];source:"insight"|"tool"|"archive";at:number;more:boolean};
+let previousGallery:{owner:string;pages:Map<string,PageOne>}|undefined;
+function galleryPages(token:string){
+  if(!previousGallery||previousGallery.owner!==token)previousGallery={owner:token,pages:new Map()};
+  return previousGallery.pages;
+}
 function Gallery({ item, token }: { item: Target; token: string }) {
   const cache=ownerPickerCache(token);
   const [catalog,setCatalog]=useState(cache.catalog),[catalogBusy,setCatalogBusy]=useState(!cache.checkedAt);
@@ -702,17 +711,25 @@ function Gallery({ item, token }: { item: Target; token: string }) {
       .catch(()=>{}).finally(()=>{if(active)setCatalogBusy(false);});
     return ()=>{active=false;};
   },[cache,token]);
-  const source = useRef<"insight" | "tool" | "archive" | null>(null);
-  const [rows, setRows] = useState<Choice[]>([]), [more, setMore] = useState(false), [page, setPage] = useState(0);
+  const previous=useRef(item.hasActor?galleryPages(token).get(item.creator):undefined);
+  const hit=previous.current&&Date.now()>=previous.current.at&&Date.now()-previous.current.at<30000?previous.current:undefined;
+  const source = useRef<"insight" | "tool" | "archive" | null>(hit?.source||null);
+  const [rows, setRows] = useState<Choice[]>(hit?.rows||[]), [more, setMore] = useState(hit?.more||false), [page, setPage] = useState(hit?1:0);
   const [covers, setCovers] = useState<Record<string,string>>({});
   const [failedCovers,setFailedCovers] = useState<Record<string,string>>({});
   const attempted = useRef(new Set<string>());
   const op = useOperation(token);
-  const savedPages=useRef(new Map<number,Choice[]>());
+  const savedPages=useRef(new Map<number,Choice[]>(hit?[[1,hit.rows]]:[]));
   const [waitingPage,setWaitingPage] = useState(0), [syncProblem,setSyncProblem] = useState("");
   function acceptPage(data:Reply,next:number,background=false) {
     if (!background) {setWaitingPage(0);setSyncProblem("");}
     const articles=(data.articles||[]).filter(row=>keyPattern.test(row.key));
+    if(next===1&&articles.length&&source.current&&sameLogin(token)){
+      const pages=galleryPages(token);
+      pages.delete(item.creator);
+      if(pages.size>=24)pages.delete(pages.keys().next().value!);
+      pages.set(item.creator,{rows:articles,source:source.current,more:data.hasMore===true,at:Date.now()});
+    }
     savedPages.current.set(next,articles);
     const all=Array.from(savedPages.current.entries()).sort(([a],[b])=>a-b).flatMap(([,pageRows])=>pageRows);
     setRows([...new Map(all.map(row=>[row.key,row])).values()].sort((a,b)=>(b.publishedAt||0)-(a.publishedAt||0)));
@@ -762,7 +779,7 @@ function Gallery({ item, token }: { item: Target; token: string }) {
     };
     window.addEventListener(ownerSyncEvent,sync);return ()=>window.removeEventListener(ownerSyncEvent,sync);
   },[token,item.creator,waitingPage,page]);
-  useEffect(() => { if (item.hasActor) load(1); }, []);
+  useEffect(() => { if (item.hasActor&&!hit) load(1); }, []);
   useEffect(() => {
     if (!sameLogin(token) || (typeof document !== "undefined" && document.documentElement.dataset.insightLowData === "1")) return;
     const keys = [...new Set([...rows.filter(r => !(r.thumbnail || r.key === item.key && item.thumbnail) || failedCovers[r.key]).map(r => r.key),

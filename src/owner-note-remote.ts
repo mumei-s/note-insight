@@ -18,7 +18,7 @@ export type OwnerRelayReply = { added?: boolean; following?: boolean; liked?: bo
   magazines?: OwnerRelayRow[]; changes?: OwnerMagazineChange[]; hasMore?: boolean; already?: boolean; catalogOnly?: boolean; jobId?: string };
 type Job = { id: string; status: "queued"|"running"|"done"|"failed"; result?: OwnerRelayReply; error?: string; wake?:unknown };
 export type OwnerSyncDetail = OwnerRelayRequest & {jobId:string; requestedAt?:number; result?:OwnerRelayReply; error?:string};
-type Receipt = { id: string; request: OwnerRelayRequest; createdAt: number; acknowledged?:boolean; authRequired?:boolean };
+type Receipt = { id: string; request: OwnerRelayRequest; createdAt: number; running?:boolean; acknowledged?:boolean; authRequired?:boolean };
 export class OwnerRelayProblem extends Error {
   constructor(message: string, readonly code = "", readonly reason = "") { super(message); }
 }
@@ -82,7 +82,7 @@ function persist(token: string, receipt:Receipt) {
 }
 export function pendingOwnerRequests(token: string) {
   return ownerSessionActive(token) ? [...receipts(token).values()].map(item => ({...item.request,jobId:item.id,
-    acknowledged:item.acknowledged===true,authRequired:item.authRequired===true})) : [];
+    running:item.running===true,createdAt:item.createdAt,acknowledged:item.acknowledged===true,authRequired:item.authRequired===true})) : [];
 }
 function notify(receipt:Receipt, job:Job) {
   const detail:OwnerSyncDetail = {...receipt.request, jobId:job.id, requestedAt:receipt.createdAt, ...(job.status === "failed" ?
@@ -94,7 +94,8 @@ function settle(receipt:Receipt,job:Job,token:string,announce:boolean):OwnerRela
     throw new Error("INSIGHTの受付番号を確認できませんでした。");
   if (job.status === "queued" || job.status === "running") {
     const current=receipts(token).get(receipt.id);
-    if (current && (!current.acknowledged || current.authRequired)) {
+    if (current && (!current.acknowledged || current.authRequired || !!current.running!==(job.status==="running"))) {
+      current.running=job.status==="running";
       current.acknowledged = true;
       delete current.authRequired;
       persist(token,current);
@@ -112,6 +113,16 @@ function signature(request: OwnerRelayRequest) {
   return JSON.stringify([request.action,request.creator,request.article,request.page,request.magazine,request.fields && [...request.fields].sort(),
     request.articles && [...request.articles].sort(), request.changes && [...request.changes].sort((a,b)=>a.magazine.localeCompare(b.magazine))]);
 }
+function signalDevice(id:string) {
+  document.dispatchEvent(new CustomEvent("insight-owner-job-ready",{detail:JSON.stringify({id})}));
+}
+// Re-notify the locally installed worker only. Never submit a second operation.
+export function remindOwnerDevice(token:string) {
+  if(!ownerSessionActive(token))return false;
+  const receipt=[...receipts(token).values()].find(r=>r.acknowledged&&!r.running&&!r.authRequired&&!reads.has(r.request.action));
+  if(!receipt)return false;
+  signalDevice(receipt.id);return true;
+}
 async function enqueue(request:OwnerRelayRequest,token:string,signal:AbortSignal) {
   guard(token,signal);
   const entries = receipts(token), signatureKey=signature(request);
@@ -119,17 +130,20 @@ async function enqueue(request:OwnerRelayRequest,token:string,signal:AbortSignal
   // Resending the same id to enqueue also resolves an acknowledgement lost in transit.
   const receipt = previous || {id:window.crypto.randomUUID(),request,createdAt:Date.now()};
   entries.set(receipt.id,receipt); persist(token,receipt);
+  // Closing the panel may cancel a read. A write the owner already confirmed
+  // keeps its single bounded acknowledgement request and its original ID.
+  const deliverySignal=reads.has(request.action)?signal:new AbortController().signal;
   try {
-    let job = await send<Job>(token,{op:"enqueue",id:receipt.id,request:receipt.request},signal);
+    let job = await send<Job>(token,{op:"enqueue",id:receipt.id,request:receipt.request},deliverySignal);
     // The receipt observer can finish a previous submission while its repeated
     // acknowledgement is still in transit. Never replace that result with "waiting".
     if (!entries.has(receipt.id) && (job.status === "queued" || job.status === "running")) {
-      job = await send<Job>(token,{op:"job",id:receipt.id},signal);
+      job = await send<Job>(token,{op:"job",id:receipt.id},deliverySignal);
     }
-    const result = settle(receipt, job, token, false);
+    const result = settle(receipt, job, token, signal.aborted && !reads.has(request.action));
     if (result.pending && !reads.has(request.action)) {
       if (job.wake) wakeConfigs.set(scopeKey(token),job.wake);
-      document.dispatchEvent(new CustomEvent("insight-owner-job-ready",{detail:JSON.stringify({id:receipt.id})}));
+      if(job.status==="queued")signalDevice(receipt.id);
     }
     return result;
   } catch(error) {
@@ -181,6 +195,9 @@ export async function callOwnerRelay(action:string,args:object,token:string,sign
   if (reads.has(action)) {
     const snapshot = await readOwnerSnapshot(action,args,token,signal);
     if (snapshot) return snapshot;
+    const sig=signature({...args,action});
+    const active=[...receipts(token).values()].find(r=>r.acknowledged&&!r.authRequired&&signature(r.request)===sig);
+    if(active)return {pending:true,jobId:active.id};
   }
   return enqueue({...args,action},token,signal);
 }
@@ -192,7 +209,32 @@ export function observeOwnerQueue(token:string) {
   const pending = receipts(token), scope = scopeKey(token);
   const urgent = new Set<string>();
   const lanes = [{read:false,max:40,busy:false,nextFallback:0},{read:true,max:4,busy:false,nextFallback:0}];
-  let batchSupported=true;
+  let batchSupported=true,lastHint=0;
+  const hints=new WeakMap<Receipt,number>();
+  const broadcasts=new WeakMap<Receipt,number>();
+  let lastBroadcast=0;
+  function retryHint(group:Receipt[]){
+    const now=Date.now();
+    if(now-lastBroadcast<3000)return {};
+    const waiting=group.filter(r=>{
+      const attempts=broadcasts.get(r)||0;
+      return !reads.has(r.request.action)&&r.acknowledged&&!r.running&&attempts<3&&now-r.createdAt>=[3000,15000,60000][attempts];
+    });
+    if(!waiting.length)return {};
+    for(const r of waiting)broadcasts.set(r,(broadcasts.get(r)||0)+1);
+    lastBroadcast=now;
+    return {wakeQueued:true};
+  }
+  // Sleeping tabs can lose both the initial DOM event and the realtime hint.
+  // Piggyback on existing authenticated checks, with one shared backoff.
+  function nudge(r:Receipt) {
+    const age=Date.now()-r.createdAt;
+    if(reads.has(r.request.action)||r.running||!r.acknowledged||r.authRequired||!visible())return;
+    const n=hints.get(r)||0;
+    if(n>=3||age<[3000,15000,60000][n]||Date.now()-lastHint<3000)return;
+    if(document.documentElement.getAttribute("data-insight-owner-device")!=="1")return;
+    hints.set(r,n+1);lastHint=Date.now();signalDevice(r.id);
+  }
   const nextChecks = new WeakMap<Receipt,{at:number; delay:number}>();
   let subscription:ReturnType<typeof listenForOwnerReceipts> | undefined;
   let subscriptionIdle:ReturnType<typeof setTimeout> | undefined;
@@ -276,10 +318,10 @@ export function observeOwnerQueue(token:string) {
     try {
       let jobs:Job[], wake:unknown;
       if (group.length===1) {
-        const job=await send<Job>(token,{op:"job",id:group[0].id},controller.signal);
+        const job=await send<Job>(token,{op:"job",id:group[0].id,...retryHint(group)},controller.signal);
         jobs=[job];wake=job.wake;
       } else {
-        const reply=await send<{jobs:Job[];wake?:unknown}>(token,{op:"jobs",ids:group.map(r=>r.id)},controller.signal);
+        const reply=await send<{jobs:Job[];wake?:unknown}>(token,{op:"jobs",ids:group.map(r=>r.id),...retryHint(group)},controller.signal);
         if (!Array.isArray(reply.jobs)) throw new Error("受付一覧を確認できませんでした。");
         jobs=reply.jobs;wake=reply.wake;
       }
@@ -288,7 +330,7 @@ export function observeOwnerQueue(token:string) {
       for (const receipt of group) {
         const job=byId.get(receipt.id);
         if (job) {
-          try { settle(receipt,job,token,true); } catch { /* Terminal failures were reported by settle. */ }
+          try { settle(receipt,job,token,true); if(job.status==="queued"&&pending.has(receipt.id))nudge(receipt); } catch { /* Terminal failures were reported by settle. */ }
         } else if (group.length>1) reportProblem(receipt,new OwnerRelayProblem("","404"));
       }
     } catch(error) {
@@ -303,7 +345,7 @@ export function observeOwnerQueue(token:string) {
       if (!controller.signal.aborted) {
         for (const receipt of group) {
           if (!pending.has(receipt.id)) { urgent.delete(receipt.id); continue; }
-          const recentWrite=!lane.read && Date.now()-receipt.createdAt<30000;
+          const recentWrite=!lane.read && (receipt.running||Date.now()-receipt.createdAt<12000);
           const delay=Math.min(recentWrite?1500:10000,nextCheck(receipt).delay*1.5);
           nextChecks.set(receipt,{at:Date.now()+delay,delay});
         }
@@ -331,14 +373,42 @@ export function observeOwnerQueue(token:string) {
     try {
       const receipt=JSON.parse(event.newValue);
       if (validReceipt(receipt) && receipt.id===id && !reads.has(receipt.request.action)) {
-        pending.set(id,receipt);wake();
+        const old=pending.get(id);
+        pending.set(id,receipt);
+        if(visible()&&receipt.acknowledged&&!receipt.running&&!old?.acknowledged&&document.documentElement.getAttribute("data-insight-owner-device")==="1")signalDevice(receipt.id);
+        wake();
       }
     } catch { /* Ignore a malformed storage event. */ }
   }
   function resume() {
     syncSubscription();
-    if (visible()) checkNow([...pending.values()]);
+    if (visible()){
+      if(Date.now()-lastHint>=3000&&remindOwnerDevice(token))lastHint=Date.now();
+      checkNow([...pending.values()]);
+    }
   }
+  let remoteHintAt=0;
+  async function remoteHint() {
+    if(Date.now()-remoteHintAt<5000||document.documentElement.getAttribute("data-insight-owner-device")!=="1")return;
+    remoteHintAt=Date.now();
+    try {
+      const reg=await window.navigator.serviceWorker.getRegistration();
+      const sub=await reg?.pushManager?.getSubscription();
+      if(!sub||controller.signal.aborted||!ownerSessionActive(token))return;
+      const {ready}=await send<{ready?:string}>(token,{op:"push-wake",endpoint:sub.endpoint},controller.signal);
+      guard(token,controller.signal);
+      if(ready&&/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(ready))signalDevice(ready);
+    }catch{/* An optional wake cannot modify or replay an owner operation. */}
+  }
+  function onPush(event:MessageEvent){
+    if(event.data?.type!=="insight-owner-action-waiting-v1"||!ownerSessionActive(token))return;
+    if(!window.navigator.serviceWorker?.controller||event.source!==window.navigator.serviceWorker.controller)return;
+    if(Date.now()-lastHint<2000)return;
+    if(remindOwnerDevice(token))lastHint=Date.now();
+    else void remoteHint();
+    if(visible()&&writes().length)checkNow(writes());
+  }
+  window.navigator.serviceWorker?.addEventListener?.("message",onPush);
   window.addEventListener(wakeEvent,wake);
   window.addEventListener("storage",otherTab);
   document.addEventListener("insight-owner-job-updated",completed);
@@ -348,6 +418,7 @@ export function observeOwnerQueue(token:string) {
   wake();
   return ()=>{
     controller.abort(); clearTimeout(timer); disconnect(); wakeConfigs.delete(scope);
+    window.navigator.serviceWorker?.removeEventListener?.("message",onPush);
     window.removeEventListener(wakeEvent,wake);
     window.removeEventListener("storage",otherTab);
     document.removeEventListener("insight-owner-job-updated",completed);
@@ -355,4 +426,9 @@ export function observeOwnerQueue(token:string) {
     window.removeEventListener("pageshow",resume);
     window.removeEventListener("online",resume);
   };
+}
+
+// Registration is requested only after the owner opens settings on a paired device.
+export function ownerPush(token:string,op:"push-key"|"push-enable"|"push-disable"|"push-status",endpoint:string|undefined,signal:AbortSignal) {
+  return send<{enabled?:boolean;publicKey?:string}>(token,{op,...(endpoint?{endpoint}:{})},signal);
 }

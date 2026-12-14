@@ -102,3 +102,8 @@ dialog.insight-owner-dialog {
 .insight-owner-article-info {display:grid;gap:.35rem;padding:.65rem .05rem 0;color:#c3dbe1;font-size:.85rem;line-height:1.55;overflow-wrap:anywhere}
 .insight-owner-article-info p {margin:0}
 .insight-owner-article-info a {width:fit-content;padding:.2rem 0}
+.insight-delivery{font-size:13px;line-height:1.55;color:inherit;margin:6px auto;max-width:720px;overflow-wrap:anywhere}
+.insight-delivery summary{cursor:pointer;text-align:left;font-weight:650;padding:.45rem .6rem;list-style:revert}
+.insight-delivery[open]{padding:8px 12px;border:1px solid #5e898c;border-radius:14px}
+.insight-delivery p,.insight-delivery small{display:block;font-size:13px;margin:6px 0}
+.insight-delivery button{color:inherit;border:1px solid #5e898c;border-radius:10px;min-height:40px;padding:6px 12px;background:#38ab9220}

@@ -181,15 +181,23 @@ Deno.serve(async req=>{
       data(await db.from(deviceTable).upsert({token_hash:await sha(workerToken),session_id:session.id},{onConflict:'token_hash',ignoreDuplicates:true}));
       return out({ok:true,workerToken});
     }
-    if (['push-key','push-enable','push-disable','push-status'].includes(b.op)) {
+    if (['push-key','push-enable','push-disable','push-status','push-wake'].includes(b.op)) {
       const paired=data(await db.from(deviceTable).select('session_id').eq('session_id',session.id).limit(1).maybeSingle());
       if (!paired) throw new Fault(403,'PAIRED_DEVICE_REQUIRED');
       if (b.op==='push-key') return out({ok:true,publicKey:(await pushSigner()).public_key});
       const endpoint=pushEndpoint(b.endpoint);
       check(!!endpoint,'INVALID_PUSH_ENDPOINT');
       const hash=await sha(endpoint);
-      if (b.op==='push-status') {
+      if (b.op==='push-status'||b.op==='push-wake') {
         const registered=data(await db.from(endpointTable).select('endpoint_hash').eq('endpoint_hash',hash).eq('session_id',session.id).maybeSingle());
+        if(b.op==='push-wake'&&registered){
+          // This is the same owner-only queue the paired device can claim.
+          // A wake hint is not a lease: no operation details, results or credentials.
+          const waiting=data(await db.from(jobTable).select('id').eq('status','queued')
+            .gt('expires_at',new Date().toISOString()).in('request->>action',['like','unlike','add','remove','magazine-batch','follow','unfollow'])
+            .order('created_at').limit(1).maybeSingle());
+          return out({ok:true,ready:waiting?.id||null});
+        }
         return out({ok:true,enabled:!!registered});
       }
       if (b.op==='push-enable') data(await db.from(endpointTable).upsert({endpoint_hash:hash,endpoint,session_id:session.id},{onConflict:'endpoint_hash'}));
@@ -205,6 +213,7 @@ Deno.serve(async req=>{
       const rows=data(await db.from(jobTable).select('id,status,result,error,expires_at').eq('session_id',session.id).in('id',ids));
       const jobs=rows!.map(view);
       const channel=jobs.some(job=>job.status==='queued'||job.status==='running') ? await wake.config() : null;
+      if(b.wakeQueued===true&&jobs.some(j=>j.status==='queued'))announce(wake.broadcast('queued',channel));
       return out({ok:true,jobs,...(channel?{wake:channel}:{})});
     }
     if(b.op==='job'||b.op==='enqueue'){
@@ -212,11 +221,12 @@ Deno.serve(async req=>{
       const q=b.op==='enqueue'?request(b.request):null;
       const inserted=q ? data(await db.from(jobTable).upsert({id:b.id,session_id:session.id,request:q},
         {onConflict:'id',ignoreDuplicates:true}).select(jobFields).maybeSingle()) : null;
-      const job=inserted || data(await db.from(jobTable).select(jobFields).eq('id',b.id).maybeSingle());
+      const job=inserted || data(await db.from(jobTable).select(jobFields).eq('session_id',session.id).eq('id',b.id).maybeSingle());
       if(!job)throw new Fault(404,'JOB_NOT_FOUND');
       if(q&&canonical(q)!==canonical(job.request))throw new Fault(409,'REQUEST_ID_CONFLICT');
       const receipt=view(job);
       const channel=receipt.status==='queued'||receipt.status==='running' ? await wake.config() : null;
+      if(!q&&b.wakeQueued===true&&receipt.status==='queued'&&!reads.has(job.request?.action))announce(wake.broadcast('queued',channel));
       if(q&&receipt.status==='queued') {
         announce(wake.broadcast('queued',channel));
         if (inserted && !reads.has(q.action)) announce(wakeSleepingDevice(b.id).catch(()=>console.warn('Device push unavailable')));

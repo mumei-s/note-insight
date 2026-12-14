@@ -924,3 +924,10 @@ test("a queued follow keeps the confirmed lamp off and cannot be submitted twice
   assert.match(h.gallery().textContent,/連携端末の反映待ち/);
   await h.click(waiting);assert.equal(h.writes().length,1);
 });
+
+test("reopening the same creator immediately reuses the confirmed first page without writing",async t=>{
+ const h=await fixture(t,{creator:actor},r=>r.action==="articles"?{articles:[{key:received,title:"直前の記事",url:articleUrl(actor,received)}]}:null);
+ await h.render();await h.open();h.card("直前の記事");await h.close();await h.open();h.card("直前の記事");
+ assert.equal(h.calls.filter(r=>r.action==="articles").length,1);
+ assert.equal(h.writes().length,0);
+});

@@ -107,3 +107,37 @@ test('hosted Realtime delivers both empty hints on an isolated diagnostic channe
   });
   await completion;
 });
+
+test("empty push resolves to one unclaimed write only for this owner's paired and registered device",async()=>{
+ const base="supabase/functions/insight-owner-actions/";
+ const compile=async name=>ts.transpileModule(await file(base+name+".ts"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+ const protocol={},push={};
+ runInNewContext(await compile("protocol"),{exports:protocol});
+ runInNewContext(await compile("push"),{exports:push,URL,TextEncoder,crypto,btoa});
+ let handler,paired=false,registered=false,queries=0,broadcasts=0;
+ const id=crypto.randomUUID(),endpoint="https://fcm.googleapis.com/test/only";
+ const db={from(table){
+   const query={select(k){if(table==="insight_owner_action_jobs")assert.equal(k,"id");return query;},is(){return query;},not(){return query;},gt(){return query;},limit(n){assert.equal(n,1);return query;},order(){return query;},
+    in(k,v){assert.equal(k,"request->>action");assert.ok(v.includes("like"));assert.ok(!v.includes("status"));return query;},
+    eq(k,v){if(table==="insight_owner_action_jobs")assert.deepEqual([k,v],["status","queued"]);if(k==="session_id")assert.equal(v,"owner-fixture");return query;},
+    maybeSingle(){
+     if(table==="insight_owner_action_jobs"){queries++;return {data:{id}};}
+     if(table==="insight_owner_action_devices")return {data:paired?{}:null};
+     if(table==="insight_owner_push_endpoints")return {data:registered?{}:null};
+     return {data:{id:"owner-fixture",application_id:"a"}};
+    }};
+   return query;
+ }};
+ runInNewContext(await compile("index"),{exports:{},require(name){
+  if(name==="./protocol.ts")return protocol;
+  if(name==="./push.ts")return push;
+  if(name==="./wake.ts")return {ownerWake:()=>({broadcast:async()=>{broadcasts++;}})};
+  return {createClient:()=>db};
+ },Deno:{env:{get:()=>"fixture"},serve:fn=>{handler=fn;}},crypto,TextEncoder,TextDecoder,Response,atob});
+ const call=(value=endpoint)=>handler(new Request("https://example.invalid",{method:"POST",headers:{"X-Insight-Token":"test"},body:JSON.stringify({op:"push-wake",endpoint:value})}));
+ assert.equal((await call()).status,403);paired=true;
+ assert.equal((await call("https://example.invalid/unknown")).status,400);
+ assert.equal((await (await call()).json()).ready,undefined);assert.equal(queries,0);
+ registered=true;assert.deepEqual(await (await call()).json(),{ok:true,ready:id});
+ assert.equal(queries,1);assert.equal(broadcasts,0);
+});
