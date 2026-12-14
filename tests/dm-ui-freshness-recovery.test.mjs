@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
 import * as React from 'react';
 import { sceneFixture, pause } from './react-scene-fixture.mjs';
 
@@ -175,6 +177,7 @@ test('新しい本文保存時刻がない旧API応答は成功した本文Reade
 
 for(const [version,suffix] of [['','初回設定'],['1.4.10','DM更新案内'],['1.4.9','v1.4.10']])test('DM更新案内は設定を開いた利用者だけに表示: '+(version||'未導入'),async t=>{
  const h=await fixture(t,async body=>normal(body));
+ runInNewContext(readFileSync('public/insight-update-return.js','utf8'),{window:h.w,document:h.w.document,location:h.w.location,history:h.w.history,URL,URLSearchParams});
  if(version)h.w.localStorage.setItem('mumei-dm-tool-version',version);
  await h.start();await settle();
  const controls=h.w.document.querySelector('#midm .midm-control');
