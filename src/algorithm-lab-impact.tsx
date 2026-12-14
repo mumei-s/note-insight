@@ -1,0 +1,215 @@
+import {GENRES,publicDraft,type StudioMode} from "./algorithm-lab-studio";
+import {stamp} from "./algorithm-lab-panorama";
+import type {Prepared} from "./algorithm-article-studio";
+import type {Brief} from "./algorithm-lab-editor";
+import type {Impact,Papers} from "../supabase/functions/insight-algorithm-research/papers";
+
+export type Research={last?:Papers;pending?:boolean;failed?:boolean;empty?:Papers};
+const number=(n:number|null)=>n==null?"未確認":n.toLocaleString("ja-JP",{maximumFractionDigits:2});
+const percent=(n:number|null)=>n==null?"未確認":number(n)+"%";
+const fold=(s:string)=>s.normalize("NFKC").toLowerCase().trim();
+const contains=(s:string,k:string)=>!!k&&fold(s).includes(fold(k));
+// Deliberately retain no author identifiers, article text or article-level links.
+// These are reports with differing populations, not independent experimental replications.
+const reviewed=[
+ ["タグ","287記事の比較。タグあり150記事となし137記事で累積PV中央値は37.5と21。記事の内容や時期も違う。"],
+ ["タグ","別々の3記事でタグを変更。最も閲覧された記事も88ビューで購入0件。購入は別に記録する。"],
+ ["タグ","13記事の運用記録。タグ変更前後で累積表示は163から691へ。時間経過と投稿増の影響を切り離せない。"],
+ ["表示・PV","28日で26本を投稿した事例。期間の表示6,866回、PV223回。表示が多い記事でも読まれる割合に差がある。"],
+ ["表示・PV","24本の記録。全体で表示3,348回、閲覧332回。記事ごとの表示と閲覧を分けて点検する。"],
+ ["表示・PV","5日間の経過を追った事例。最終日の表示154回とPV8回は、その日に表示された人を追跡した結果ではない。"],
+ ["タイトル","225記事で題名を分類した報告。具体的な不具合や解決に触れた群は10本。読者の困りごとを題名に出す案を試す。"]
+];
+const synthesis="noteの数値報告7件を確認（2026年12月14日）。タグ比較3件は内容や経過時間が揃わないため、数を増やすより無料本文と一致するものを選ぶ。表示・閲覧の報告3件から両者を別に記録。タイトル分類1件から読者の具体的な困りごとを題名に使う案を検討。閲覧と購入を別に測る。";
+function autoSummary(p:Papers){
+ return stamp(p.at)+" JST「"+p.topic+"」一覧"+p.screened+"件、本文"+p.read+"/"+p.attempted+"件、数値記載"+p.numeric+"件。期間表現"+p.period+"件、表示と閲覧の両方"+p.paired+"件。タグ"+p.tags+"件、タイトル・導入"+p.titles+"件、表示"+p.exposure+"件（重複あり）。";
+}
+export function Reports({data={}}:{data?:Research}){
+ const p=data.last;
+ return <details className="alab-drawer"><summary>noteの検証記事　確認済み {reviewed.length}件{p?" ／ 自動抽出 "+p.numeric+"件":""}</summary>
+  <p>{synthesis}</p>
+  <small>9件を読み、数値を確認できた7件を主題別に整理。期間、母数、ビューの定義が異なるため、割合の平均は出していません。</small>
+  {["タグ","表示・PV","タイトル"].map(label=><details key={label}><summary>{label}の事例</summary>
+   {reviewed.filter(x=>x[0]===label).map(([,t])=><p key={t}>{t}</p>)}</details>)}
+  <h4>公開本文の自動集計</h4>
+  {data.pending&&<small>公開記事を確認中。原稿はそのまま作成できます。</small>}
+  {data.failed&&<small>今回の更新は未完了です。前回分があれば残します。</small>}
+  {data.empty&&<small>{autoSummary(data.empty)} 該当する数値を確認できませんでした。</small>}
+  {p?<p>{data.failed||data.empty?"前回分　":""}{autoSummary(p)}</p>:!data.pending&&!data.empty&&<small>数値を含む自動抽出分は未取得です。</small>}
+  <small>この端末で研究か記事作成を開くと原則1日1回、7テーマのうち1面を順番に調べます。検証に関する題名から本人を除き1人1本、公開本文を最大3本確認。数値や語の出現を数え、効果の判定や確認済み事例との合算はしません。</small>
+ </details>;
+}
+export function Method(){
+ return <details className="alab-drawer"><summary>集計方法と精度の見方</summary>
+  <h4>どの記事を比べたか</h4>
+  <p>公開ページの抽出順で1〜8番と16〜23番を比較。各面で本人を除き、同じ投稿者は最初の1本まで。分野横断は8分野から6時間ごとにテーマを交代し、無料・有料を含めて集計します。note全件を表す標本ではありません。</p>
+  <h4>何を「一致」と数えるか</h4>
+  <p>同テーマで価格0円を確認でき、公開日の差が3日か古い方の経過日数の25%の大きい方以内の組を比較。先に表示された方の点が高ければ1組一致。同点は別に数え、分母は比較できた全組です。</p>
+  <p>暫定点 ＝（スキ ＋ 0.2 × コメント）÷（1 ＋ 経過日数）の0.9乗。スキだけの判定と比べます。同じ記事を含む組があり、過去の並びへの一致率から次の掲載確率や売上は予測できません。</p>
+  <small>同テーマの本文調査は各群の先頭3本まで。項目ごとに欠損を除外し、中央値は3件以上で表示。公式の重みや読者ごとの表示順は不明です。</small>
+ </details>;
+}
+export function impactLines(d?:Impact|null){
+ if(!d)return ["本人の確定した期間データは未取得。表示やPVの不足は判定しません。"];
+ const s=d.selected;
+ return [
+  d.start+"〜"+d.end+" ／ "+stamp(d.at)+" JST 取得"+(Date.now()-Date.parse(d.at)>172800000?"・保存分（取得から48時間以上）":""),
+  "全"+number(d.total)+"件・記事を特定 "+d.identified+"件。"+(d.byTopic?"題名にテーマ語を含む":"本人の全分野を参考にした")+"比較 "+d.base+"件。",
+  "表示の中央値 "+number(d.imp.value)+"（"+d.imp.n+"件） ／ PV÷表示の中央値 "+percent(d.rate.value)+"（"+d.rate.n+"件）",
+  ...(s?["選択記事　表示 "+number(s.impressions)+" ／ PV "+number(s.views)+" ／ PV÷表示 "+percent(s.rate)]:[])
+ ];
+}
+export function ImpactView({data}:{data?:Impact|null}){
+ return <div className="alab-record"><b>本人の表示と閲覧</b>{impactLines(data).map(x=><small key={x}>{x}</small>)}
+ {data&&<details><summary>比較に使ったデータと欠損</summary><p>同じ期間内で記事IDを重複除外し、選択記事は比較から外します。題名にテーマ語を含む記事で表示を確認できたものが3件未満なら全分野を参考にします。期間中の掲載日数の差は未調整です。</p>
+ <p>表示が正でPVが確認できた記事ごとにPV÷表示を計算。どちらかが未確認の行、未取得と区別できないゼロは除きます。表示から直接開いた人を追跡できないため、クリック率とは区別します。値が少ない場合は偏りが残ります。</p>
+ {Date.now()-Date.parse(data.at)>172800000&&<small>直近の記事を確認するには、本人のnoteダッシュボードで対象期間を開き、連携後にもう一度観測してください。</small>}</details>}</div>;
+}
+function publicText(value:string){
+ return publicDraft(value).normalize("NFKC").replace(/https?:\/\/\S+|\$\$[\s\S]*?\$\$|【[^】]*】|(?:^|\s)[#@][^\s#@]+/gu," ").trim();
+}
+export function relevantTerms(value:string){
+ const cleaned=publicText(value);
+ return Object.values(GENRES).flat().filter(k=>contains(cleaned,k)).slice(0,8);
+}
+export function tagPlan(r:Prepared,value:string){
+ const source=publicText(value),out=new Map<string,{term:string;reason:string;weight:number}>();
+ const add=(term:string,reason:string,weight:number)=>{
+  term=term.normalize("NFKC").trim().replace(/^#/,"");
+  if(!/^[\p{L}\p{N}ー_]{2,35}$/u.test(term)||!contains(source,term)||term==="テーマ未特定")return;
+  const key=fold(term),old=out.get(key);
+  if(old){if(!old.reason.includes(reason))old.reason+="・"+reason;old.weight=Math.max(old.weight,weight);return;}
+  out.set(key,{term,reason,weight});
+ };
+ if(r.keyword)add(r.keyword,"比較テーマと一致",6);
+ const p=r.above;
+ if(p&&p.tagSample>=3)for(const x of p.commonTags)if(x.n>=3)add(x.tag,"本人より前の "+x.n+"/"+p.tagSample+"本",8);
+ const e=r.exposure;
+ if(e?.official?.status==="observed")for(const k of e.official.terms)add(k,"公式急上昇で確認",5);
+ const past=r.prior;
+ if((!p||p.traits.n<3)&&past&&past.tagSample>=3)for(const x of past.commonTags)if(x.n>=3)add(x.tag,"過去に本人より前の "+x.n+"/"+past.tagSample+"本",7);
+ const report=r.report;
+ if(!p?.position&&!past?.position&&report&&report.tagSample>=3)for(const x of report.commonTags||[])if(x.n>=3)add(x.tag,(r.origin?.includes("保存")?"保存分":"一般の上位側")+" "+x.n+"/"+report.tagSample+"件",4);
+ for(const x of e?.candidates||[])if(x.ok&&x.depth>0)add(x.keyword,"関連面を確認",3);
+ for(const k of relevantTerms(source))add(k,"無料部分の語",1);
+ const picks=[...out.values()].sort((a,b)=>b.weight-a.weight||b.term.length-a.term.length);
+ // Avoid suggesting a shorter generic tag purely because it is part of a longer phrase.
+ return picks.filter((x,i)=>!picks.slice(0,i).some(y=>contains(y.term,x.term)&&!contains(fold(source).replaceAll(fold(y.term),""),x.term))).slice(0,6);
+}
+
+export function peerLines(r:Prepared){
+ const p=r.above;
+ if(!p)return ["自記事の位置を確認できる掲載面は未取得です。"];
+ const label="「"+p.keyword+"」"+stamp(p.at)+" JST ／ "+p.depth+"件を確認";
+ if(!p.position)return [label,"対象の自記事は確認範囲にありません。誰が自分より上かは判定できません。"];
+ const t=p.traits,metrics=p.sample?.metrics;
+ const lines=[label,(p.explicit?"指定記事":"最初に掲載された自記事")+"が"+p.position+"番目。本人より前の他者 "+p.positions.length+"人を抽出。"];
+ if(p.referenceTitle)lines.push("基準　"+p.referenceTitle);
+ if(t.n)lines.push("他者の題名 "+t.n+"本中、冒頭16字にテーマ語 "+t.front+"本、数字 "+t.digit+"本、疑問符 "+t.question+"本。");
+ if(p.own)lines.push("自記事は"+p.own.chars+"字・冒頭にテーマ語"+(p.own.front?"あり":"なし")+"・数字"+(p.own.digit?"あり":"なし")+"・疑問符"+(p.own.question?"あり":"なし"));
+ if(t.chars!==null)lines.push("他者の題名の中央値 "+t.chars+"字"+(metrics?.introChars?.median!=null?" ／ 最初の段落 "+metrics.introChars.median+"字（"+metrics.introChars.n+"本）":""));
+ if(t.n<3)lines.push(t.n?"3件未満のため共通傾向の判定を保留します。":"この面で本人より前に比較できる他者はいません。");
+ return lines;
+}
+const goals:Record<string,string>={
+ "最後まで読んでもらう":"見出しの順に答えへ進めるか、冒頭で投げかけた問いを結末で回収しているか確かめる。",
+ "関連記事へつなぐ":"読み終えた後の疑問と、それに答える関連記事1本だけを末尾に置く。",
+ "有料記事の購入につなぐ":"無料範囲で対象者、買うと使える具体例、向かない人を示す。購入件数はPVと分けて追う。",
+ "メンバー募集につなぐ":"参加後にできることを実例で示し、募集先は最後に1か所。加入実績を別に確認する。",
+ "検索から読者を集める":"読者が検索する具体的な悩みと、その答えがある段落を対応させる。"
+};
+const tidy=(s:string)=>s.trim().replace(/^#+\s*/,"").replace(/。$/,"");
+const plain=(s:string)=>!!s.trim()&&!/^\s*[#>*+\-]|https?:|\$|\x60|【|】|@|!\[/.test(s);
+function clauses(lines:string[]){
+ return lines.map(x=>x.trim()).filter(plain).flatMap(s=>s.split(/(?<=[。！？!?])/)).map(tidy).filter(x=>[...x].length>=4&&[...x].length<=55);
+}
+export function planFor(r:Prepared,b:Brief,mode:StudioMode,value:string,locked="",unknown=false){
+ const p=r.above,t=p?.traits,enough=!!t&&t.n>=3;
+ const favored=(k:"front"|"digit"|"question")=>!!t&&enough&&t[k]*2>t.n;
+ const pub=unknown&&publicDraft(value)===value?locked:publicDraft(value);
+ const basis=mode==="new"&&!value?[b.facts,b.takeaway].join("\n"):pub;
+ const clean=publicText(locked+"\n"+basis),lines=basis.split(/\r?\n/).filter(s=>s.trim());
+ const kw=[p?.keyword,r.keyword].find(k=>k&&k!=="テーマ未特定"&&contains(clean,k))||"";
+ const topics=tagPlan(r,locked+"\n"+basis);
+ const words=clauses(lines);
+ const direct=words.filter(x=>!kw||contains(x,kw));
+ const specific=(s:string)=>/[0-9０-９]/.test(s);
+ const question=(s:string)=>/[?？]$/.test(s);
+ const main=mode==="new"&&plain(b.takeaway)&&[...b.takeaway].length<=55?tidy(b.takeaway):"";
+ const hook=(favored("question")&&direct.find(question))||(favored("digit")&&direct.find(specific))||main||direct[0]||words[0]||"";
+ const knownTitle=mode!=="draft"||!!locked;
+ const current=locked||((mode==="published"||mode==="new"&&value)?tidy(lines[0]||""):"");
+ const titleWords=clauses([main,...words]).filter(x=>x!==current);
+ const other=titleWords.find(x=>contains(x,kw)&&((favored("digit")&&specific(x))||(favored("question")&&question(x))))||titleWords.find(x=>contains(x,kw))||titleWords[0];
+ const anchor=kw||topics[0]?.term||"";
+ const wrap=(s:string)=>!anchor||contains(s,anchor)?s:(favored("front")||!enough?anchor+"｜"+s:s+"｜"+anchor);
+ const putFirst=favored("front")&&anchor&&hook&&contains(hook,anchor)&&!contains(hook.slice(0,16),anchor)&&other&&!contains(other,anchor)?anchor+"｜"+other:"";
+ const options=locked?[]:[putFirst,hook,other,main,words.find(question),words.find(specific)].filter((x):x is string=>!!x).map(wrap);
+ const titles=[...new Set(options)].filter(x=>x!==current&&(mode==="new"||x!==tidy(lines[0]||""))&&[...x].length<=65).slice(0,2);
+ const intro=p?.sample?.metrics?.introChars;
+ const bodyLines=lines.slice(knownTitle&&!locked?1:0);
+ const first=bodyLines.find(plain)||"";
+ const lead=bodyLines.filter(plain).map(x=>x.trim()).filter(x=>x&&x!==first.trim()&&x!==current&&[...x].length<=200&&(!kw||contains(x,kw)))
+  .sort((a,c)=>{const score=(x:string)=>+(favored("digit")&&specific(x))*3+ +(favored("question")&&question(x))*3+(intro?.median!=null&&x.length<=intro.median?1:0);return score(c)-score(a);})[0]||"";
+ const next:string[]=[];
+ if(enough){
+  if(favored("front"))next.push("先に表示された記事の過半数が題名の冒頭に「"+p!.keyword+"」を使用。"+(contains(current.slice(0,16),p!.keyword)?"現在の配置を維持する。":kw===p!.keyword?"主題と一致するので冒頭に置く案を試す。":"無料範囲にない場合は追加しない。"));
+  if(favored("digit"))next.push("数字を含む題名が過半数。"+(words.some(specific)?"原稿で確認できる数字だけを候補にする。":"実測がなければ数字は足さない。"));
+  if(favored("question"))next.push("疑問形が多いので、本文で答えられる問いがあれば題名に使う。");
+  if(intro?.median!=null&&first.length>intro.median)next.push("最初の段落は"+first.length+"字。先行記事の中央値 "+intro.median+"字より長いので、答えを最初の一文に出す案を試す。");
+ }
+ const saved=r.prior;
+ if(!enough&&saved&&saved.sample.n>=3){
+  const m=saved.sample.metrics;
+  next.push("保存時点（"+stamp(saved.at)+"）の「"+saved.keyword+"」で本人は"+saved.position+"番目。前に出た他者"+saved.sample.n+"人の題名の中央値は"+(m.titleChars?.median!=null?m.titleChars.median+"字":"不明")+"。現在の位置とは分けて確認。");
+  if(m.introChars?.median!=null&&first.length>m.introChars.median)next.push("過去の先行記事より冒頭が長め。結論を前へ移す方法を試す。");
+ }
+ if(!next.length)next.push(enough?"先行記事に寄せる理由が弱いため、本文の具体例が伝わる題名を優先。":"本人より前の掲載例が少ないため、以下は原稿に基づく編集案です。");
+ if(unknown&&pub===locked)next.push("公開区分が未指定です。無料と確認できるタイトルだけで候補を作ります。");
+ if(locked)next.push("指定タイトルは固定し、導入と本文を点検します。");
+ const d=r.impact,s=d?.selected;
+ const diagnostic=s&&d?.byTopic&&s.impressions!=null&&d.imp.value!=null&&s.impressions<d.imp.value?"基準記事は同テーマの中央値より表示が少なめ。主題と掲載先の一致を先に確認。":
+ s&&d?.byTopic&&s.rate!=null&&d.rate.value!=null&&s.rate<d.rate.value?"基準記事は同テーマの中央値よりPV÷表示が低め。題名で約束した内容を冒頭で示す。":"";
+ return {titles,lead,next,diagnostic,topics,goal:goals[b.goal],locked,mode,knownTitle,tagLine:topics.map(x=>"#"+x.term).join(" ")};
+}
+export type Plan=ReturnType<typeof planFor>;
+export function editTitle(value:string,title:string,plan:Plan){
+ const pub=publicDraft(value);
+ if(plan.locked||!plan.titles.includes(title)||!pub.trim())return value;
+ if(plan.mode==="draft")return title+"\n\n"+value;
+ const first=pub.split(/\r?\n/)[0];
+ if(!plain(first))return value;
+ return title+value.slice(first.length);
+}
+export function moveLead(value:string,plan:Plan){
+ const pub=publicDraft(value),lines=pub.split(/(\r?\n)/);
+ if(!plan.lead)return value;
+ const first=lines.findIndex((line,i)=>i%2===0&&(i>0||plan.mode==="draft")&&plain(line));
+ const chosen=lines.findIndex((line,i)=>i%2===0&&line.trim()===plan.lead);
+ if(first<0||chosen<=first||lines.slice(first,chosen).some(s=>/^\s*(?:#|>|[-*]|【|\x60)|https?:|\$/.test(s)))return value;
+ const part=lines.splice(chosen,1)[0];
+ const end=lines[chosen]?.match(/^\r?\n$/)?lines.splice(chosen,1)[0]:"\n";
+ lines.splice(first,0,part,end,end);
+ return lines.join("")+value.slice(pub.length);
+}
+export function editBrief(r:Prepared,p:Plan,research?:Research){
+ const stats=research?.last;
+ return ["【今回の優先順位】同じ掲載面で本人の記事より先に出た他者の共通点を最初に検討。本人の実績は差の点検だけに使う。掲載順の比較から実際の他者インプレッション、因果、売上を推定しない。サンプル不足なら一般例と区別する。",
+  ...peerLines(r),...p.next,p.diagnostic,p.goal,...impactLines(r.impact),
+  ...p.titles.map(t=>"原稿から組み直した題名案　"+t),p.lead?"導入の候補　"+p.lead:"",
+  "無料範囲に合うタグの候補　"+(p.tagLine||"未確認。水増ししない。"),...p.topics.map(x=>x.term+"　"+x.reason),
+  synthesis,stats?"別集計の自動抽出。数値の記載数であり、効果の裏付けには使わない。"+autoSummary(stats):""
+ ].filter(Boolean).join("\n");
+}
+export function Advice({r,plan}:{r:Prepared;plan:Plan}){
+ const [head,...lines]=peerLines(r);
+ return <section className="alab-section ai-advice">
+  <h4>自記事より前に出た記事</h4>
+  <div className="alab-record"><small>{head}</small>{lines.map(x=><span key={x}>{x}</span>)}
+   <small>同じ掲載面で1人1本、最大8人。他の人の実際の表示回数は非公開です。</small>
+   {!!r.above?.otherPages?.length&&<details><summary>ほかの掲載面</summary>{r.above.otherPages.map(s=><p key={s.keyword}>{s.keyword}　{s.position?s.position+"番目・前に"+s.above+"人を抽出":"自記事を確認できず"}（{stamp(s.at)}）</p>)}</details>}
+  </div>
+  <div className="alab-highlight"><b>最初に試すこと</b>{plan.next.map(x=><span key={x}>{x}</span>)}{plan.diagnostic&&<small>{plan.diagnostic}</small>}<small>{plan.goal}</small></div>
+  <details className="alab-drawer"><summary>本人の表示・PVと集計期間</summary><ImpactView data={r.impact}/></details>
+ </section>;
+}

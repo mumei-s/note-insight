@@ -73,3 +73,42 @@ test("legacy fixed comparisons and article URLs never join a prompt, even on aut
  assert.match(prompt,/8分野の集計/);
  assert.equal(knowledge[0].body,"研究対象Ａの観測");
 });
+
+test("only distinct creators actually ahead of the selected post qualify",async t=>{
+ const h=await sceneFixture(t);
+ const {higherOnPage,titleShape}=h.load("supabase/functions/insight-algorithm-research/papers.ts");
+ const urls=["aa","aa","bb","ss_yr","cc","ss_yr","dd"].map((a,i)=>"https://note.com/"+a+"/n/n00000000000"+i);
+ const page={surface:{ok:true,keyword:"読書",depth:7,at:"2026-12-14"},urls,shapes:urls.map(()=>titleShape("読書を続けた３日間","読書"))};
+ assert.deepEqual([...higherOnPage(page,"").summary.positions],[1,3]);
+ const match=higherOnPage(page,urls[5]).summary;
+ assert.deepEqual([...match.positions],[1,3,5]);assert.equal(match.position,6);assert.equal(match.traits.digit,3);
+ assert.doesNotMatch(JSON.stringify(match),/note\.com|ss_yr|\/n\/|aa|続けた/);
+ const missing=higherOnPage(page,"https://note.com/ss_yr/n/n111111111111").summary;
+ assert.equal(missing.position,null);assert.equal(missing.traits.n,0);
+});
+test("dashboard comparison uses independent denominators, deduplication and no imputation",async t=>{
+ const h=await sceneFixture(t),{compareImpact,summarizePapers}=h.load("supabase/functions/insight-algorithm-research/papers.ts");
+ const rows=[100,200,300,400,500,0].map((impressions,id)=>({id:String(id),title:"AI活用",impressions,views:id===2?null:id===3?0:20}));
+ const d=compareImpact({rows:[...rows,rows[3]],articleCount:7},"ＡＩ","1");
+ assert.equal(d.identified,6);assert.equal(d.imp.n,5);assert.equal(d.imp.value,300);assert.equal(d.rate.n,3);assert.equal(d.rate.value,4);assert.equal(d.selected.rate,10);
+ assert.equal(compareImpact({rows},"旅行","5").selected.rate,null);
+ const p=summarizePapers(["見出しの検証　3日間 インプレッション 1,123回 PV 25回","タグに関する個人名 https://note.com/id/n/n000000000000"]);
+ assert.equal(p.numeric,1);assert.equal(p.period,1);assert.equal(p.paired,1);assert.equal(p.titles,1);assert.equal(p.tags,0);
+ assert.doesNotMatch(JSON.stringify(p),/note|個人名|見出し/);
+});
+test("higher creators guide the working title, tags and proof, keeping private material out",async t=>{
+ const h=await sceneFixture(t);
+ const {planFor,editTitle,moveLead,editBrief}=h.load("src/algorithm-lab-impact.tsx");
+ const {defaultBrief}=h.load("src/algorithm-lab-editor.tsx");
+ const r={keyword:"読書",report:null,above:{keyword:"読書",position:5,at:"2026-12-14",depth:12,positions:[1,2,3],traits:{n:3,front:3,digit:3,question:0,chars:14},tagSample:3,commonTags:[{tag:"読書",n:3},{tag:"仕事",n:3},{tag:"医療",n:3}]},exposure:{official:{status:"observed",terms:["仕事","読書","医療"]},candidates:[]}};
+ const text="朝の習慣\n\n少しずつ読書を始めた。\n\n読書の時間を毎朝10分作った。\n\n#仕事\n【ここから有料】\n医療の話。";
+ const plan=planFor(r,defaultBrief,"published",text);
+ assert.equal(plan.tagLine,"#読書");assert.match(plan.topics[0].reason,/本人より前/);
+ assert.match(plan.titles[0],/10分/);
+ assert.doesNotMatch(editBrief(r,plan),/医療|#仕事/);
+ assert.ok(moveLead(text,plan).indexOf("10分")<moveLead(text,plan).indexOf("少しずつ"));
+ assert.ok(editTitle(text,plan.titles[0],plan).endsWith("【ここから有料】\n医療の話。"));
+ const locked=planFor(r,defaultBrief,"draft",text,"固定タイトル");
+ assert.equal(locked.titles.length,0);assert.equal(editTitle(text,"別の題",locked),text);
+ assert.equal(planFor(r,defaultBrief,"draft","読書の原稿","","unknown").tagLine,"");
+});

@@ -1,6 +1,6 @@
 import {useState} from "react";
 import {readSavedInsightView,writeSavedInsightView} from "./insight-saved-view";
-type Cohort={n:number;chars:number|null;days:number|null;digits:number|null;topic:number|null};
+type Cohort={n:number;daysN?:number;chars:number|null;days:number|null;digits:number|null;topic:number|null};
 export type Wide={at:string;observed:number;total:number;groups:{genre:string;keyword:string;ok:boolean;n:number;top:Cohort;control:Cohort}[]};
 export type RankCheck={eligible:number;pairs:number;model:{wins:number;ties:number};likes:{wins:number;ties:number}};
 const key="ssyr-panorama-v1";
@@ -31,7 +31,7 @@ export function Panorama({reports}:{reports:Wide[]}){
   <div className="aw-grid"><b>テーマ</b><b>1〜8番</b><b>16〜23番</b>
    {r.groups.map(g=><div className="aw-group" key={g.genre}>
     <span>{g.keyword}<small>{g.genre}</small></span>
-    {[g.top,g.control].map((c,i)=><span key={i}>{g.ok?rate(c):"未取得"}<small>{g.ok?c.n+"件":"—"}</small></span>)}
+    {[g.top,g.control].map((c,i)=><span key={i}>{g.ok?rate(c):"未取得"}<small>{g.ok?(field==="days"?(c.daysN==null?"件数不明":c.daysN+"件"):c.n+"件"):"—"}</small></span>)}
    </div>)}
   </div>
   <small>各分野で6時間ごとに対象を交代。公開ページで見つけた順に、同じ面の投稿者は1人1記事。無料と有料を含み、取得値が3件未満なら比較を保留します。表示順と公式の推薦スコアは区別してください。</small>

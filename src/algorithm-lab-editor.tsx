@@ -1,3 +1,4 @@
+import {editTitle,moveLead,Method,type Plan} from "./algorithm-lab-impact";
 import {useState} from "react";
 import {readSavedInsightView,writeSavedInsightView} from "./insight-saved-view";
 import {INSIGHT_TOKEN_KEY} from "./insight-account-store";
@@ -42,7 +43,7 @@ export function configure(text:string,b:Brief,mode:StudioMode,topic:string,peer:
 export function BriefFields({value:b,set,disabled,promptFirst}:{value:Brief;set:(b:Brief)=>void;disabled:boolean;promptFirst:boolean}){
  const put=(field:keyof Brief,value:string)=>set({...b,[field]:value});
  return <details className="alab-drawer ae-options" open={promptFirst||undefined}>
-  <summary>最適プロンプト作成メーカー</summary>
+  <summary>{promptFirst?"出力内容と読者を指定":"読者・目的・文体を指定"}</summary>
   <div className="alab-form">
    <label>作りたいもの<select disabled={disabled} value={b.form} onChange={e=>put("form",e.target.value)}>{Object.keys(forms).map(x=><option key={x}>{x}</option>)}</select></label>
    <label>目的<select disabled={disabled} value={b.goal} onChange={e=>put("goal",e.target.value)}>{Object.keys(goals).map(x=><option key={x}>{x}</option>)}</select></label>
@@ -60,19 +61,24 @@ export function Findings({r}:{r:Prepared&{wide?:Wide;order?:RankCheck|null;obser
   {r.report&&<span>上位側 {r.report.top.n}件 ／ 比較側 {r.report.control.n}件{Math.min(r.report.top.n,r.report.control.n)<3?"・標本不足":""}</span>}
   {r.wide&&<span>分野横断　{r.wide.observed}/{r.wide.groups.length}分野 ・ 延べ{r.wide.total}件（{stamp(r.wide.at)} JST）</span>}
   {order&&<small>経過日数の近い無料記事 {order.pairs}組。{order.pairs?<>表示順との一致は暫定式 {order.model.wins}組、スキ単独 {order.likes.wins}組。同点は順に{order.model.ties}組・{order.likes.ties}組。比較には同じ記事を含む組があります。</>:"比較できる組が不足しています。"}</small>}
-  {r.wide&&<details><summary>比較方法</summary><small>同じ面で1人1記事。1〜8番と16〜23番を比較し、無料で公開日差が3日または長い側の経過日数の25%以内の組を採用。暫定式は（スキ＋0.2×コメント）÷（1＋経過日数）の0.9乗です。note公式の式や将来の順位は確認できません。</small></details>}
+  {order&&order.pairs>0&&<small>同点を含む全組に占める一致率　暫定式 {(100*order.model.wins/order.pairs).toFixed(1)}% ／ スキ単独 {(100*order.likes.wins/order.pairs).toFixed(1)}%。将来の掲載率を示す値ではありません。</small>}
+  <Method/>
  </div>;
 }
-export function writeDraft(topic:string,b:Brief,memo:string,paid:boolean){
+export function writeDraft(topic:string,b:Brief,_memo:string,paid:boolean,plan?:Plan){
  const points=b.facts.trim().split(/\n+/).map(x=>x.trim()).filter(Boolean);
- const main=b.takeaway.trim()||points.shift()||memo.trim();
- const title=main&&[...main].length<=44&&!main.includes("\n")?topic+"｜"+main.replace(/。$/,""):topic+"で迷ったときに、最初に確かめたいこと";
+ const main=b.takeaway.trim()||points.shift()||"";
+ const title=plan?.titles[0]||(main&&[...main].length<=44&&!main.includes("\n")?(main.includes(topic)?"":topic+"｜")+main.replace(/。$/,""):topic+"で、まず何を確かめる？");
  const first=b.reader.trim()?b.reader.trim()+"へ。":"";
- const lines=[title,first,main||"【読者に最初に伝える答え】",
-  "## "+topic+"で押さえたいこと",points.shift()||"【背景や具体的な場面】",
-  paid?"【ここから有料】":"","## "+(b.goal==="有料記事の購入につなぐ"?"実際に試す手順":"具体的な進め方"),
-  ...points,points.length?"":"【自分で試したこと、わかったこと】",
-  b.goal==="メンバー募集につなぐ"?"【活動内容と参加方法】":b.goal==="関連記事へつなぐ"?"【次の疑問に答える関連記事】":""];
+ const detail=points.filter(x=>x!==main);
+ const label=/日記|入院生活|体験|エッセイ/.test(topic)?"そのときのこと":b.goal==="検索から読者を集める"?"最初に確かめたこと":topic+"の具体例";
+ const guide=b.goal==="有料記事の購入につなぐ"||paid?"【読める内容と向かない人を、無料範囲で具体的に】":b.goal==="メンバー募集につなぐ"?"【どんな活動を一緒にできるか、実例を一つ】":"";
+ const body=detail.slice(1);
+ const lines=[title,first,main||"【"+topic+"について読者に最初に伝えたい答え】",
+  "## "+label,detail[0]||"【実際の場面や数字を一つ】",guide,
+  paid?"【ここから有料】":"",body.length||paid?"## "+(paid?"実際に試す手順":/日記|入院生活|エッセイ/.test(topic)?"今、思うこと":"試して分かったこと"):"",
+  ...body,paid&&!body.length?"【購入後に使える内容をここに記入】":"",
+  b.goal==="メンバー募集につなぐ"?"【参加方法を最後に1か所】":b.goal==="関連記事へつなぐ"?"【次の疑問に答える関連記事】":""];
  return lines.filter(Boolean).join("\n\n");
 }
 export function proof(text:string,topic:string,r:Prepared){
@@ -100,10 +106,12 @@ export function draftCopies(token:string){
  const list=readSavedInsightView<SavedDraft[]>(shelf,{account:"ss_yr",token})?.value;
  return Array.isArray(list)?list.filter(x=>Number.isFinite(x?.at)&&typeof x.text==="string"&&typeof x.topic==="string").slice(0,8):[];
 }
-export function DraftPad({original,result,token="",onSave}:{original:string;result:Prepared;token?:string;onSave?:(v:SavedDraft[])=>void}){
+export function DraftPad({original,result,token="",onSave,plan,onEdit}:{plan?:Plan;onEdit?:(text:string)=>void;original:string;result:Prepared;token?:string;onSave?:(v:SavedDraft[])=>void}){
  const [text,setText]=useState(original),[previous,setPrevious]=useState(""),[status,setStatus]=useState("");
  const check=proof(text,result.keyword,result);
- function apply(value:string){setPrevious(text);setText(value);setStatus("");}
+ function change(value:string){setText(value);onEdit?.(value);setStatus("");}
+ function apply(value:string){setPrevious(text);change(value);}
+ const moved=plan?moveLead(text,plan):text;
  const scope={account:"ss_yr",token};
  function save(){
   if(!token||localStorage.getItem(INSIGHT_TOKEN_KEY)!==token)return;
@@ -115,8 +123,16 @@ export function DraftPad({original,result,token="",onSave}:{original:string;resu
  if(!original)return <p>公開本文が取得できませんでした。元の記事の本文を「下書きを直す」に貼り付けると添削できます。</p>;
  return <section className="alab-section ae-pad"><h4>編集用の原稿</h4>
   <small>無料部分 {check.visible}字 ・ 元の下書きと公開記事は変更されません。機械的な点検で、事実確認は別途必要です。</small>
-  {check.notes.map((x,i)=><p key={i}>{x}</p>)}
-  <textarea aria-label="編集用の原稿" rows={11} value={text} onChange={e=>{setText(e.target.value);setStatus("");}}/>
+  {plan&&<div className="alab-record">
+   {!!plan.titles.length&&<b>原稿から組み立てた題名案</b>}
+   {plan.titles.map(x=><button key={x} disabled={text===editTitle(text,x,plan)} onClick={()=>apply(editTitle(text,x,plan))}>{plan.mode==="draft"?"先頭に追加":"題名を変更"}　{x}</button>)}
+   {moved!==text&&<><b>この一文を導入に移す</b><span>{plan.lead}</span><button onClick={()=>apply(moved)}>冒頭に移す</button></>}
+   <b>無料部分と一致するタグ</b>
+   {plan.topics.map(x=><small key={x.term}>#{x.term}　{x.reason}</small>)}
+   {plan.tagLine?<><span className="ae-tags">{plan.tagLine}</span><button onClick={async()=>{try{await navigator.clipboard.writeText(plan.tagLine);setStatus("タグをコピーしました");}catch{setStatus("タグの行を長押ししてコピーしてください");}}}>タグをまとめてコピー</button></>:<small>該当なし。無料部分で扱う言葉だけを候補にします。</small>}
+  </div>}
+  {check.notes.length>0&&<details className="alab-drawer"><summary>原稿の点検　{check.notes.length}項目</summary>{check.notes.map((x,i)=><p key={i}>{x}</p>)}</details>}
+  <textarea aria-label="編集用の原稿" rows={11} value={text} onChange={e=>change(e.target.value)}/>
   {check.edit!==text&&<details><summary>表現を短くした修正案を見る</summary><p className="alab-pre">{check.edit}</p><button onClick={()=>apply(check.edit)}>修正案を反映</button></details>}
   <div className="alab-tabs">
    {token&&<button disabled={!text.trim()} onClick={save}>原稿を保存</button>}
@@ -124,6 +140,6 @@ export function DraftPad({original,result,token="",onSave}:{original:string;resu
    <button disabled={text===original} onClick={()=>apply(original)}>元の原稿に戻す</button>
    <button onClick={async()=>{try{await navigator.clipboard.writeText(text);setStatus("原稿をコピーしました");}catch{setStatus("編集欄で原稿を選択してコピーしてください");}}}>原稿をコピー</button>
   </div>
-  <small role="status">{status||"原稿の編集はこの欄だけに反映します。切り替える前に保存してください（この端末の同じログインで直近8回分）。"}</small>
+  <small role="status">{status||"編集内容はプロンプトにも反映されます。切り替える前に保存してください（この端末の同じログインで直近8回分）。"}</small>
  </section>;
 }

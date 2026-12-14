@@ -1,3 +1,4 @@
+import {summarizePapers,compareImpact,higherOnPage,titleShape,type Papers,type PageSample,type Shape} from "./papers.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.112.4";
 import { load } from "npm:cheerio@1.0.0/slim";
 import { count, publicReport, type Feature, type Snapshot, type Surface } from "./diagnosis.ts";
@@ -55,7 +56,55 @@ async function publicBody(url:string){
  }
  return {tags:tags.length?tags:null,bodyChars:clean?[...clean].length:null,headings:clean?headings:null,introChars:first?[...first].length:null,linkedNotes,markdown:body.text().trim()};
 }
-async function details(url:string,group:Feature["group"],saved?:any,metadataOnly=false):Promise<Feature>{
+// Only public observations may be shared across requests. Bound lifetime and size,
+// retain observation times, and never cache a session, own row, draft or generated prompt.
+function sharePublic<T>(max:number,usable:(x:T)=>boolean){
+ const cache=new Map<string,{until:number;task:Promise<T>}>();
+ return async(key:string,read:()=>Promise<T>)=>{
+  let item=cache.get(key);
+  if(!item||item.until<=Date.now()){
+   if(cache.size>=max)cache.delete(cache.keys().next().value!);
+   item={until:Date.now()+600000,task:read()};cache.set(key,item);
+   const target=item;
+   item.task.then(x=>{if(!usable(x))target.until=Date.now()+30000;},()=>{target.until=0;});
+  }
+  return structuredClone(await item.task);
+ };
+}
+const publicSamples=sharePublic<Feature>(120,x=>!!x.metadataAt);
+const publicLists=sharePublic<PageSample>(30,x=>x.surface.ok);
+const trendsCache=sharePublic<Awaited<ReturnType<typeof officialTrends>>>(1,x=>x.status==="observed");
+const papersCache=sharePublic<Papers>(1,x=>x.read>0);
+async function scanPapers():Promise<Papers>{
+ const at=new Date().toISOString();
+ const topics=["noteアルゴリズム","インプレッション","note分析","ハッシュタグ","note研究","noteの書き方","note運用"];
+ const topic=topics[Math.floor((Date.now()+9*3600000)/86400000)%topics.length];
+ const response=await fetchPublic(ROOT+"/tag/"+encodeURIComponent(topic),"text/html");
+ if(!response.ok||Number(response.headers.get("age"))>3600){await response.body?.cancel();throw Error("LIST");}
+ const $=load(await response.text()),main=$("main"),seen=new Set<string>(),authors=new Set<string>(),urls:string[]=[];
+ if(main.length!==1)throw Error("LAYOUT");
+ for(const node of main.find("a[aria-label][title][href]").toArray()){
+  const a=$(node),wrap=a.parent(),href=a.attr("href")||"",url=canonical(href.startsWith("/")?ROOT+href:href);
+  const title=wrap.find("h3").first().text().trim().normalize("NFKC");
+  if(!url||!title||seen.has(url)||!wrap.find('a[data-name="avatar"]').length||url.startsWith(ROOT+"/ss_yr/"))continue;
+  seen.add(url);
+  const author=url.split("/")[3];
+  if(!authors.has(author)&&/(検証|実測|調査|分析|実験|データ|比較|推移|考察|研究|記録|公開|レポート)/.test(title)&&/(note|アルゴリズム|表示|クリック|インプレッション|PV|ビュー|スキ|おすすめ|タグ|アクセス|タイトル|読まれ)/i.test(title)){
+   authors.add(author);urls.push(url);
+  }
+  if(seen.size>=50)break;
+ }
+ if(!seen.size)throw Error("LAYOUT");
+ const selected=urls.slice(0,3);
+ const texts=await parallel(selected,3,async u=>{try{return (await publicBody(u)).markdown;}catch{return "";}});
+ if(selected.length&&!texts.some(Boolean))throw Error("BODIES");
+ return {at,topic,screened:seen.size,attempted:selected.length,...summarizePapers(texts)};
+}
+function details(url:string,group:Feature["group"],saved?:any,metadataOnly=false):Promise<Feature>{
+ const get=()=>readDetails(url,group,saved,metadataOnly);
+ return group==="own"||saved?get():publicSamples([url,group,metadataOnly].join("|"),get);
+}
+async function readDetails(url:string,group:Feature["group"],saved?:any,metadataOnly=false):Promise<Feature>{
  const key=url.split("/").pop()!,id=group==="own"?key:(await sha(url)).slice(0,24);
  const result:Feature={id,group,...(group==="own"?{url,title:text(saved?.title)}:{}),published:date(saved?.publish_at),likes:null,comments:null,ratings:null,price:null,tags:null,titleChars:null,bodyChars:null,headings:null,introChars:null,metadataAt:null,positions:{},...(group==="own"?{archiveAt:date(saved?.last_seen_at),archiveLikes:count(saved?.like_count),archiveComments:count(saved?.comment_count)}:{})};
  try{
@@ -76,19 +125,22 @@ async function details(url:string,group:Feature["group"],saved?:any,metadataOnly
  if(!metadataOnly)try{const p=await publicBody(url);result.tags=result.tags??p.tags;result.bodyChars=p.bodyChars;result.headings=p.headings;result.introChars=p.introChars;result.linkedNotes=p.linkedNotes;}catch{}
  return result;
 }
-async function listing(keyword:string,hashtag=false):Promise<{surface:Surface;urls:string[]}>{
+function listing(keyword:string,hashtag=false){
+ return publicLists((hashtag?"#":"~")+keyword,()=>readListing(keyword,hashtag));
+}
+async function readListing(keyword:string,hashtag=false):Promise<PageSample>{
  const source=ROOT+(hashtag?"/hashtag/":"/tag/")+encodeURIComponent(keyword);
  try{
   const response=await fetchPublic(source,"text/html");if(!response.ok)throw Error("HTTP");
   const $=load(await response.text()),main=$("main");if(main.length!==1)throw Error("MAIN");
-  const urls:string[]=[],seen=new Set<string>();
+  const urls:string[]=[],shapes:Shape[]=[],seen=new Set<string>();
   for(const node of main.find("a[aria-label][title][href]").toArray()){
    const link=$(node),wrap=link.parent(),href=link.attr("href")||"",url=canonical(href.startsWith("/")?ROOT+href:href);
    if(!url||seen.has(url)||!wrap.find("h3").length||!wrap.find('a[data-name="avatar"]').length)continue;
-   seen.add(url);urls.push(url);if(urls.length>=50)break;
+   seen.add(url);urls.push(url);shapes.push(titleShape(wrap.find("h3").first().text(),keyword));if(urls.length>=50)break;
   }
   if(!urls.length)throw Error("LIST");
-  return {surface:{keyword,ok:true,depth:urls.length,at:new Date().toISOString()},urls};
+  return {surface:{keyword,ok:true,depth:urls.length,at:new Date().toISOString()},urls,shapes};
  }catch{return {surface:{keyword,ok:false,depth:0,at:new Date().toISOString()},urls:[]};}
 }
 async function collectCampaign(lists:{surface:Surface;urls:string[]}[]):Promise<CampaignSnapshot>{
@@ -247,7 +299,13 @@ async function studioLibrary(){
 }
 
 const ARCHIVE_BUCKET="insight-algorithm-archive",ARCHIVE_PREFIX="algorithm-research/ss_yr/v1";
-async function compressedTopic(keyword:string){
+function savedComparison(e:StudioEvidence,urls:string[],target:string,byUrl:Map<string,Sample>){
+ const page=higherOnPage({surface:{ok:true,depth:urls.length,at:e.at,keyword:e.keyword},urls},target);
+ const used=page.urls.flatMap(key=>byUrl.has(key)?[byUrl.get(key)!]:[]);
+ const top=evidenceSummary({...e,top:used,control:[]});
+ return {aggregate:evidenceSummary(e),prior:page.summary.position&&top?.top.n?{...page.summary,sample:top.top,commonTags:top.commonTags,tagSample:top.tagSample}:null};
+}
+async function compressedTopic(keyword:string,target=""){
  const key=(await sha(keyword.normalize("NFKC"))).slice(0,16)+"_";
  const list=await db.storage.from(ARCHIVE_BUCKET).list(ARCHIVE_PREFIX,{search:key,limit:10,sortBy:{column:"name",order:"desc"}});
  if(list.error)throw list.error;
@@ -261,17 +319,18 @@ async function compressedTopic(keyword:string){
    if(b.topic!==keyword.normalize("NFKC")||!Array.isArray(b.surfaces)||!Array.isArray(b.articles))continue;
    const s=b.surfaces.find((x:any)=>x.kind==="keyword"&&x.status==="ok"&&Array.isArray(x.urls));if(!s)continue;
    const e:StudioEvidence={keyword,at:s.at||b.at,depth:s.urls.length,top:[],control:[]};
+   const byUrl=new Map<string,Sample>();
    for(const a of b.articles){if(a.group!=="peer"||a.status!=="ok"||!a.metrics)continue;const rank=s.urls.indexOf(a.url)+1;if(!(rank>=1&&rank<=8)&&!(rank>=16&&rank<=23))continue;const m=a.metrics;
     const sample:Sample={titleChars:count(m.titleChars),bodyChars:count(m.bodyChars),headings:count(m.headings),introChars:count(m.introChars),likes:count(m.likes),comments:count(m.comments),ratings:count(m.ratings),price:count(m.price),linkedNotes:count(m.linkedNotes),tags:Array.isArray(m.tags)&&m.tags.every((x:unknown)=>typeof x==="string")?m.tags:null};
-    (rank<=8?e.top:e.control).push(sample);
+    byUrl.set(canonical(a.url),sample);(rank<=8?e.top:e.control).push(sample);
    }
-   if(e.top.length||e.control.length)return evidenceSummary(e);
+   if(e.top.length||e.control.length)return savedComparison(e,s.urls.map(canonical),target,byUrl);
   }catch{/* A corrupt archive is not counted as evidence. */}
  }
  return null;
 }
-async function archivedTopic(keyword:string){
- try{const compressed=await compressedTopic(keyword);if(compressed)return compressed;}catch{/* Preserve access to legacy observations. */}
+async function archivedTopic(keyword:string,target:string){
+ try{const compressed=await (target?compressedTopic(keyword,target):compressedTopic(keyword));if(compressed)return compressed;}catch{/* Preserve access to legacy observations. */}
  const l=await db.from("insight_algorithm_listing_observations").select("observed_at,urls").eq("keyword",keyword)
   .eq("kind","keyword").eq("status","ok").order("observed_at",{ascending:false}).limit(1).maybeSingle();
  if(l.error)throw l.error;
@@ -280,6 +339,7 @@ async function archivedTopic(keyword:string){
  const ranked=urls.map((url:string,i:number)=>({url,rank:i+1})).filter((r:{url:string;rank:number})=>
   r.url&&!r.url.startsWith(ROOT+"/ss_yr/")&&(r.rank<=8||(r.rank>=16&&r.rank<=23)));
  const evidence:StudioEvidence={keyword,at,depth:urls.length,top:[],control:[]};
+ const byUrl=new Map<string,Sample>();
  if(ranked.length){
   const when=Date.parse(at),windowMs=86400000;
   const {data,error}=await db.from("insight_algorithm_article_observations").select("url,observed_at,metrics")
@@ -294,10 +354,10 @@ async function archivedTopic(keyword:string){
    const sample:Sample={titleChars:count(m.titleChars),bodyChars:count(m.bodyChars),headings:count(m.headings),introChars:count(m.introChars),
     likes:count(m.likes),comments:count(m.comments),ratings:count(m.ratings),price:count(m.price),linkedNotes:count(m.linkedNotes),
     tags:Array.isArray(m.tags)&&m.tags.every((t:unknown)=>typeof t==="string")?m.tags:null};
-   (r.rank<=8?evidence.top:evidence.control).push(sample);
+   byUrl.set(r.url,sample);(r.rank<=8?evidence.top:evidence.control).push(sample);
   }
  }
- return evidenceSummary(evidence);
+ return savedComparison(evidence,urls,target,byUrl);
 }
 
 // Optional evidence cannot hold up the entire drafting request.
@@ -346,11 +406,16 @@ async function studio(b:any){
  }
  const custom=text(b.topic).normalize("NFKC").replace(/^#/,"");
  if(custom&&custom!=="."&&custom!==".."&&custom.length<=60&&!/[\p{Cc}\s/?#@]/u.test(custom))keyword=custom;
+ const requested=mode==="published"?b.articleId:text(b.compareId);
+ const target=requested?canonical(ownRows.find(x=>x.article_key===requested)?.url):"";
+ if(requested&&!target)return out({ok:false,error:"COMPARISON_ARTICLE_NOT_FOUND"},400);
  const widePending=panorama();
- const trendsPending=officialTrends();
+ const trendsPending=trendsCache("trend",officialTrends);
  const l=keyword?await listing(keyword):null;
  const trends=await trendsPending;
  let report:ReturnType<typeof evidenceSummary>=null;
+ const pages:PageSample[]=l?.surface.ok?[l]:[];
+ const samples=new Map<string,Feature>();
  let origin="同テーマの掲載面を未取得";
  let order:ReturnType<typeof compareOrder>|null=null;
  if(l?.surface.ok){
@@ -360,6 +425,7 @@ async function studio(b:any){
   const tasks=[...topUrls.map((url,i)=>({url,group:"top" as const,metadataOnly:i>=3})),...lowerUrls.map((url,i)=>({url,group:"control" as const,metadataOnly:i>=3}))];
   const partial:{rank:number;item:Feature}[]=[];
   const collected=await studioWithin(parallel(tasks,5,async x=>{const row={rank:l.urls.indexOf(x.url)+1,item:await details(x.url,x.group,undefined,x.metadataOnly)};partial.push(row);return row;}),14000,partial);
+  for(const x of collected)samples.set(l.urls[x.rank-1],x.item);
   order=compareOrder(collected,l.surface.at);
   const top=collected.map(r=>r.item).filter(x=>x.group==="top"),control=collected.map(r=>r.item).filter(x=>x.group==="control");
   const observed=(x:Feature)=>x.metadataAt!==null||x.bodyChars!==null||x.tags!==null;
@@ -374,19 +440,21 @@ async function studio(b:any){
   const cached=evidenceSummary({keyword,at:surface.at,depth:surface.depth,top:s.benchmark.filter(x=>atRank(x,1,8)),control:s.benchmark.filter(x=>atRank(x,16,23))});
   if(cached&&cached.top.n>(report?.top.n??0)){report=cached;origin="保存済みの比較グラフ";}
  }
- let archive=null,archiveAvailable=true;
- try{if(keyword){const v=await studioWithin(archivedTopic(keyword).then(value=>({value,ok:true})),2500,{value:null,ok:false});archive=v.value;archiveAvailable=v.ok;}}catch{archiveAvailable=false;}
+ let archive=null,prior=null,archiveAvailable=true;
+ try{if(keyword){const v=await studioWithin(archivedTopic(keyword,target).then(value=>({value,ok:true})),2500,{value:null,ok:false});archive=v.value?.aggregate??null;prior=v.value?.prior??null;archiveAvailable=v.ok;}}catch{archiveAvailable=false;}
  const related=relatedArticles(ownRows,keyword,source+" "+text(b.memo),mode==="published"?b.articleId:"");
  // Use the selected article only. A different article's graph never becomes this article's evidence.
  const graphRun=mode==="published"?runs.find(r=>r.snapshot.own.some(x=>x.id===b.articleId)):null;
  const graph=graphRun?publicReport(graphRun.snapshot,b.articleId):null;
  const topic=keyword||"テーマ未特定";
- const publicSource=mode==="new"?topic:mode==="draft"&&b.draftAccess!=="free"&&publicDraft(source)===source?text(b.draftTitle):publicDraft(source);
+ const context=Array.isArray(b.publicTerms)?b.publicTerms.filter((x:unknown)=>typeof x==="string"&&Object.values(GENRES).flat().includes(x)).slice(0,8).join(" "):"";
+ const publicSource=mode==="new"?topic+" "+context:mode==="draft"&&b.draftAccess!=="free"&&publicDraft(source)===source?text(b.draftTitle):publicDraft(source);
  const candidates=discoveryTopics(topic,publicSource,trends.status==="observed"?trends.terms:[]);
  // Bounded extra traffic: six listings, at most three top peer metadata reads each. No body/image downloads.
  const partialOpportunities:{keyword:string;at:string;ok:boolean;depth:number;topSample:unknown[];pairedCount:number;limits:string}[]=[];
  const opportunities=await studioWithin(parallel(candidates,3,async k=>{
   const list=await listing(k);
+  if(list.surface.ok&&publicSource.normalize("NFKC").toLowerCase().includes(k.normalize("NFKC").toLowerCase()))pages.push(list);
   const selected=distinctPeers(list.urls.slice(0,8)).map(url=>({url,rank:list.urls.indexOf(url)+1})).slice(0,3);
   const observations=await parallel(selected,3,async x=>{
    const a=await details(x.url,"top",undefined,true);
@@ -406,16 +474,38 @@ async function studio(b:any){
  }),10000,partialOpportunities);
  const exposure={official:trends,candidates:opportunities,limits:(opportunities.length<candidates.length?"関連面の取得が時間切れ。未取得の候補はChatGPTで再確認。":"")+"急上昇欄の取得時点とキャッシュ情報を確認。公式急上昇と隣接面の現況、将来の予測は別。本文に出ない有料語や無関係語は公開タグにしない。"};
 
+ // One creator per sample. Do not call absence "below" or pool observations from different pages.
+ const comparisons=pages.map(page=>higherOnPage(page,target)).sort((a,b)=>{
+  const score=(x:typeof a)=>(x.urls.length>=3?100:x.urls.length?50:x.summary.position?10:0)+(x.summary.keyword===keyword?9:0)+x.urls.length;
+  return score(b)-score(a)||a.summary.keyword.localeCompare(b.summary.keyword,"ja");
+ });
+ const best=comparisons[0];
+ let above=null;
+ if(best){
+  // Reuse the primary comparison. Read at most three further public bodies on an adjacent surface.
+  const chosen=best.urls.filter(u=>samples.has(u)).concat(best.urls.filter(u=>!samples.has(u)).slice(0,3));
+  const extraPeers=chosen.filter(u=>!samples.has(u));
+  const extraSamples=await studioWithin(parallel(extraPeers,3,async url=>({url,item:await details(url,"top")})),9500,[]);
+  for(const x of extraSamples)samples.set(x.url,x.item);
+  const peers=chosen.flatMap(u=>{const x=samples.get(u);return x&&(x.metadataAt!==null||x.bodyChars!==null)?[x]:[];});
+  const summary=evidenceSummary({keyword:best.summary.keyword,at:best.summary.at,depth:best.summary.depth,top:peers,control:[]});
+  above={...best.summary,otherPages:comparisons.slice(1).map(({summary:x})=>({keyword:x.keyword,position:x.position,above:x.positions.length,at:x.at})),sample:summary?.top,commonTags:summary?.commonTags||[],tagSample:summary?.tagSample||0,
+   referenceTitle:best.anchor?text(ownRows.find(x=>canonical(x.url)===best.anchor)?.title):""};
+ }
  const primary=studioPrompt(mode,topic,report,source,own,related,text(b.memo).slice(0,2000));
  const boundary=mode==="draft"?{intent:b.draftAccess==="paid"?"paid":b.draftAccess==="free"?"free":"unknown",marked:publicDraft(source)!==source}:mode==="published"?{intent:own?.price===0?"free":typeof own?.price==="number"&&own.price>0?"paid":"unknown",marked:false}:{intent:b.intent==="paid"?"paid":"free",marked:false};
  const extra=[...(mode==="draft"&&text(b.draftTitle)?["【固定タイトル】",text(b.draftTitle),"本人指定タイトルは変更しない。"]:[]),"【露出候補の最新観測】",JSON.stringify(exposure),"【無料・有料区分】",JSON.stringify(boundary),"有料下書きで境界未指定の場合は無料稿へ機密・結末を移さない。境界を推測で確定せず確認対象にする。",origin,"【同テーマの収集台帳】",archive?JSON.stringify(archive)+"（同じキーワード面の保存観測。圧縮ファイルまたは従来の台帳。取得日時の違いに注意し、今回取得分と合算しない）":archiveAvailable?"該当する保存観測なし":"保存観測の読み込み未完了"];
+ if(prior&&prior.sample.n>=3&&(!above||above.traits.n<3))extra.push("【過去に自記事より前にいた他者の匿名集計】今回の位置が未確認でも、保存時点の比較例として参考にできる。今回分とは合算しない。"+JSON.stringify(prior));
+ if(above)extra.push("【最優先の比較】同じ掲載面で本人より前にいた他者だけを抽出。positionは本人の位置。positionsは他者の位置。frontはタイトルの先頭16字内にテーマ語、digitは数字、questionは疑問符を含む件数。3件未満は傾向を断定しない。本人の位置が不明なら優劣は未確認。一般の上位群や本人実績をこの比較の代用にしない。他者の表示回数は非公開で、掲載順は代替指標。"+JSON.stringify(above));
  if(graph)extra.push("【選択した本人記事の保存診断】",JSON.stringify(graph));
  const latest=runs[0]?.snapshot;
  const usesCampaign=latest?.campaign&&/タイミー|コンテスト|スキのお釣り/.test([keyword,text(b.memo),source].join(" "));
  if(usesCampaign)extra.push("【企画に関する保存グラフ・観測 "+latest.at+"】",JSON.stringify(campaignWritingContext(latest.own,latest.benchmark,latest.surfaces,latest.campaign)));
+ let impact:ReturnType<typeof compareImpact>|null=null;
  try{
   const d=await studioWithin(dashboardEvidence([],true),2500,null);
   if(d){
+   impact=compareImpact(d,keyword,target||best?.anchor||"");
    const selected=mode==="published"?d.rows.find(x=>x.id===b.articleId):null;
    const relatedIds=new Set(related.map(x=>canonical(x.url).split("/").pop()));
    const matched=d.rows.filter(x=>relatedIds.has(x.id)&&x.id!==b.articleId);
@@ -429,7 +519,7 @@ async function studio(b:any){
  if(order)extra.push("【同テーマの無料記事での検証】"+JSON.stringify({at,order}),"公開日差が3日または長い側の経過日数の25%以内のペアに限定。暫定式とスキ単独の一致数・同点数を比較。ペア間に重複があるため独立標本と扱わない。");
  if(!at)extra.push("今回の同テーマ面は未取得。保存観測を最新と呼ばず、効果は仮説とする。");
  const prompt=[primary,...extra].join("\n\n");
- return out({ok:true,status:"prepared",keyword:topic,report,archive,archiveAvailable,origin,related,prompt,wide,order,observedAt:at,original,campaignAt:usesCampaign?latest.at:null,graphAt:graphRun?.at??null,sourceScope,exposure,aiAvailable:false});
+ return out({ok:true,status:"prepared",above,prior,impact,keyword:topic,report,archive,archiveAvailable,origin,related,prompt,wide,order,observedAt:at,original,campaignAt:usesCampaign?latest.at:null,graphAt:graphRun?.at??null,sourceScope,exposure,aiAvailable:false});
 }
 
 Deno.serve(async req=>{
@@ -438,6 +528,7 @@ Deno.serve(async req=>{
  try{
   if(!await owner(req))return out({ok:false,error:"OWNER_ONLY"},403);
   const b=await req.json().catch(()=>({}));
+  if(b.action==="papers")return out({ok:true,papers:await papersCache("public",scanPapers)});
   if(b.action==="panorama")return out({ok:true,wide:await panorama()});
   if(b.action==="dashboard-evidence")return out({ok:true,dashboard:await dashboardEvidence([],true)});
   if(b.action==="studio-library")return await studioLibrary();

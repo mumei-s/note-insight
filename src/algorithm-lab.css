@@ -40,3 +40,8 @@
 .miah .alab .alab-result{scroll-margin-top:12px}
 .miah .alab [hidden]{display:none}
 .miah .alab-studio .alab-tabs[aria-label="記事の種類"] button{font-size:13px;padding-inline:3px}
+/* Reading and editing on narrow screens */
+.alab .ai-advice .alab-record,.alab .ae-pad .alab-record{display:grid;gap:8px;min-width:0;line-height:1.58;overflow-wrap:anywhere}
+.alab .ae-pad .alab-record button{height:auto;white-space:normal;text-align:left;line-height:1.5;padding:10px}
+.alab .ae-tags{user-select:all;-webkit-user-select:all;font-weight:700}
+.alab .alab-result{scroll-margin-block-start:12px}

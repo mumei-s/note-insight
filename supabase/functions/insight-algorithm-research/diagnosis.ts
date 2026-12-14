@@ -14,10 +14,12 @@ function val(a:Feature,k:typeof fields[number][0]){return k==="tagCount"?a.tags=
 export function diagnose(s:Snapshot,ownId:string){
  const own=s.own.find(a=>a.id===ownId);
  if(!own)return null;
- const relevant=s.benchmark.filter(b=>b.group==="top"&&topic(own,b));
+ const higher=(b:Feature)=>s.surfaces.some(v=>v.ok&&typeof own.positions[v.keyword]==="number"&&typeof b.positions[v.keyword]==="number"&&b.positions[v.keyword]!<own.positions[v.keyword]!);
+ const ahead=s.benchmark.filter(b=>(b.group==="top"||b.group==="control")&&higher(b)&&topic(own,b));
+ const relevant=ahead.length?ahead:s.benchmark.filter(b=>b.group==="top"&&topic(own,b));
  const days=age(own,s.at);
  const peers=relevant.filter(b=>{const d=age(b,s.at);return d!==null&&days!==null&&Math.abs(d-days)<=Math.max(7,days*.5);});
- const control=s.benchmark.filter(b=>b.group==="control"&&topic(own,b));
+ const control=s.benchmark.filter(b=>b.group==="control"&&!higher(b)&&topic(own,b));
  const pool=peers.length>=3?peers:relevant;
  const matched=peers.length>=3;
  const metrics=fields.map(([key,label])=>({key,label,own:val(own,key),top:median(pool.map(x=>val(x,key))),n:pool.filter(x=>val(x,key)!==null).length,control:median(control.map(x=>val(x,key))),controlN:control.filter(x=>val(x,key)!==null).length}));
@@ -38,12 +40,12 @@ export function diagnose(s:Snapshot,ownId:string){
  const reference=s.benchmark.find(x=>x.group==="reference");
  const referenceMetrics=reference?fields.map(([key,label])=>({key,label,value:val(reference,key)})):[];
  const official=s.official?.rows.find(x=>x.id===own.id)||null;
- return {own,referenceMetrics,topCount:pool.length,ageMatched:matched,controlCount:control.length,metrics,actions,candidates,found:found(own,s.surfaces),covered:covered(own,s.surfaces),official,officialPeriod:official?{at:s.official!.at,start:s.official!.start,end:s.official!.end}:null};
+ return {own,higherCount:ahead.length,referenceMetrics,topCount:pool.length,ageMatched:matched,controlCount:control.length,metrics,actions,candidates,found:found(own,s.surfaces),covered:covered(own,s.surfaces),official,officialPeriod:official?{at:s.official!.at,start:s.official!.start,end:s.official!.end}:null};
 }
 export function publicReport(s:Snapshot,ownId:string){
  const d=diagnose(s,ownId);if(!d)return null;
  // Do not include individual third-party URLs, names, titles, identifiers, exact positions or raw prose.
- return {observedAt:s.at.slice(0,10),scope:"公開キーワードページの抽出結果。公式推薦順位・因果関係ではない。",surfaceCount:s.surfaces.filter(x=>x.ok).length,attempted:s.surfaces.length,own:{found:d.found,covered:d.covered},sample:{top:d.topCount,control:d.controlCount,ageMatched:d.ageMatched},metrics:d.metrics.map(x=>({...x,top:x.n>=3?x.top:null,control:x.controlN>=3?x.control:null})),actions:d.actions,official:d.official?{views:d.official.views,impressions:d.official.impressions,period:d.officialPeriod}:null,limits:"同一タグを持つ記事の小標本。フォロワー規模・流入経路・内部評価は未調整。無料/有料本文は公開範囲のみ。未取得はnull。"};
+ return {observedAt:s.at.slice(0,10),scope:"公開キーワードページの抽出結果。公式推薦順位・因果関係ではない。",surfaceCount:s.surfaces.filter(x=>x.ok).length,attempted:s.surfaces.length,own:{found:d.found,covered:d.covered},sample:{aboveOwn:d.higherCount,top:d.topCount,control:d.controlCount,ageMatched:d.ageMatched},metrics:d.metrics.map(x=>({...x,top:x.n>=3?x.top:null,control:x.controlN>=3?x.control:null})),actions:d.actions,official:d.official?{views:d.official.views,impressions:d.official.impressions,period:d.officialPeriod}:null,limits:"同一タグを持つ記事の小標本。フォロワー規模・流入経路・内部評価は未調整。無料/有料本文は公開範囲のみ。未取得はnull。"};
 }
 export function writingPrompt(report:ReturnType<typeof publicReport>,mode:"new"|"rewrite",topicText:string,draft:string){
  return ["あなたは無名S noteの記事編集者。以下の観測データを参考に、"+(mode==="rewrite"?"原稿を改稿":"新規記事の完成下書きを作成")+"してください。","他のクリエイターの名前・URL・タイトル・文体・独自表現を再現しない。データは相関でありアルゴリズムの公式仕様として断定しない。ユーザーの経験、事実、数字は創作しない。必要な根拠がなければ確認事項として分離する。機械的な反復・AIらしい定型句を避け、自然な日本語。タイトル、本文（# / ##見出し）、本文と関連するタグ候補、変更理由、検証方法を出力。タグは最大30、無関係なタグを入れない。原稿にある事実・立場を維持。noteに投稿しない。","【匿名集計・診断】",JSON.stringify(report,null,2),"【テーマ・目的】",topicText,"【本人の原稿・事実メモ】",draft].join("\n");

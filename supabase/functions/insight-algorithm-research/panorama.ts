@@ -21,7 +21,7 @@ export function summarizeCards(cards:Card[]){
   n:rows.length,chars:median(rows.map(r=>r.chars)),
   digits:rows.length>=3?rows.filter(r=>r.digit).length:null,
   topic:rows.length>=3?rows.filter(r=>r.topic).length:null,
-  days:median(rows.flatMap(r=>r.age===null?[]:[Math.floor(r.age)]))
+  daysN:rows.filter(r=>r.age!==null).length,days:median(rows.flatMap(r=>r.age===null?[]:[Math.floor(r.age)]))
  });
  return {n:unique.length,top:series(unique.filter(c=>c.rank<=8)),control:series(unique.filter(c=>c.rank>=16&&c.rank<=23))};
 }

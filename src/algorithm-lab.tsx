@@ -12,6 +12,7 @@ import { AlgorithmLabChart } from "./algorithm-lab-chart";
 import { LAB_STORAGE } from "./algorithm-lab-model";
 import {Panorama, recentWide,keepWide,type Wide} from "./algorithm-lab-panorama";
 import {readSavedInsightView,writeSavedInsightView,removeSavedInsightView} from "./insight-saved-view";
+import {Reports,Method,type Research} from "./algorithm-lab-impact";
 import "./algorithm-lab.css";
 
 const ENDPOINT="https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-algorithm-research";
@@ -31,6 +32,7 @@ function cacheRuns(v:Run[]){try{const s=JSON.stringify(v.slice(0,8));if(s.length
 const STATUS:Record<string,string>={"read-only":"最新の観測を取得しました（サーバーへの追加保存なし）",collected:"最新の研究データを保存しました",cached:"同じ6時間枠の保存済み研究を表示",failed:"公開ページを取得できませんでした。前回データを維持しています", "retry-later":"観測間隔制限中。保存済みデータを表示",history:"保存済み研究データ"};
 type LabProps={token:string;studio?:boolean;initialArticle?:string;openStudio:(id?:string)=>void};
 export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:LabProps){
+ const [studies,setStudies]=useState<Research>({});
  const [authorized,setAuthorized]=useState(false),[runs,setRuns]=useState<Run[]>([]),[selected,setSelected]=useState("");
  const [busy,setBusy]=useState(false),[message,setMessage]=useState("本人認証確認中");
  const [library,setLibrary]=useState<StudioLibrary|null>(null),[tab,setTab]=useState<"diagnosis"|"research">("research");
@@ -164,19 +166,39 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
   void begin();
   return()=>{active.current=false;generation.current++;c.abort();controller.current?.abort();window.removeEventListener("storage",invalidate);window.removeEventListener("mumei-insight-accounts",invalidate);window.removeEventListener("focus",invalidate);};
  },[token,studio]);
+ useEffect(()=>{
+  if(!authorized||!current(token))return;
+  const c=new AbortController(),key="owner-research-papers-v1";
+  const saved=readSavedInsightView<Research>(key,scope),now=Date.now();
+  const latest=saved?.value||{};
+  if(saved&&now>=saved.savedAt&&now-saved.savedAt<(latest.failed?3600000:86400000)){setStudies(latest);return;}
+  setStudies({...latest,pending:true});
+  const load=async()=>{
+   let data:Research;
+   try{
+    const {papers}=await api({action:"papers"},c.signal,14000);
+    if(!papers?.at||!Number.isInteger(papers.numeric))throw Error("EMPTY");
+    data=papers.numeric?{last:papers}:{last:latest.last,empty:papers};
+   }catch{data={last:latest.last,failed:true};}
+   if(c.signal.aborted||!active.current||!current(token))return;
+   writeSavedInsightView(key,scope,data);setStudies(data);
+  };
+  void load();return()=>c.abort();
+ },[authorized,token]);
  if(!authorized||!current(token))return <section className="alab"><h3>{studio?"記事メーカー":"ALGORITHM LAB"}</h3><p role="status">{message}</p><button onClick={()=>location.reload()}>再確認</button></section>;
- if(studio&&library)return <AlgorithmArticleStudio library={library} initialArticle={initialArticle} prepare={prepareArticle} sessionToken={token} promptFirst={new URL(location.href).searchParams.get("studioTask")==="prompt"}/>;
+ if(studio&&library)return <AlgorithmArticleStudio research={studies} library={library} initialArticle={initialArticle} prepare={prepareArticle} sessionToken={token} promptFirst={new URL(location.href).searchParams.get("studioTask")==="prompt"}/>;
  return <section className="alab" aria-label="ss_yr専用アルゴリズム研究室">
   <header><small>SS_YR / PRIVATE RESEARCH</small><h3>アルゴリズム研究</h3><p>公開面の表示順を検証し、自分の記事を見直す</p></header>
   <div className="alab-tabs">{([["research","比較グラフ"],["diagnosis","自記事の診断"]] as const).map(([id,label])=><button key={id} aria-pressed={tab===id} onClick={()=>setTab(id)}>{label}</button>)}<button onClick={()=>openStudio()}>記事メーカーを開く</button></div>
   <button disabled={busy} onClick={()=>void updateWide()}>{busy?"確認中…":"横断データを更新"}</button>
   <p role="status" aria-live="polite">{message}</p>
+  <Method/><Reports data={studies}/>
   {tab==="diagnosis"&&<button disabled={busy} onClick={()=>void refreshResearch()}>自記事と比較グラフを再取得</button>}
   {tab==="diagnosis"&&(snap?<div className="alab-kpis"><b>自記事 {snap.own.length}件</b><b>比較 {snap.benchmark.length}件</b><b>掲載面 {snap.surfaces.filter(x=>x.ok).length}/{snap.surfaces.length}</b></div>:<p>初回取得前です。研究結果がない状態で順位や効果は推定しません。</p>)}
   {snap&&tab==="diagnosis"&&<><small>研究日時 {date(snap.at)} JST</small><label>分析する自分の記事<select value={ownId} onChange={e=>{setSelected(e.target.value);}}>{snap.own.map(a=><option key={a.id} value={a.id}>{a.title||a.id}</option>)}</select></label></>}
   {tab==="diagnosis"&&result&&<div className="alab-section">
    <h4>今回、何をどう改善するか</h4>
-   <div className="alab-highlight"><b>確認できた掲載範囲 {result.found}/{result.covered}</b><p>{result.ageMatched?"テーマ・公開後日数が近い比較群":"同テーマ比較（公開後日数の一致不足）"}　{result.topCount}件</p><small>抽出結果はnote公式ランキング全体を示さず、因果関係も証明しません。</small></div>
+   <div className="alab-highlight"><b>確認できた掲載範囲 {result.found}/{result.covered}</b><p>{result.higherCount?"同じ掲載面で自記事より前に出た他者 "+result.higherCount+"件を優先":"自記事より前の同タグ記事は未確認。一般の上位群を参考表示"}</p><p>{result.ageMatched?"テーマ・公開後日数が近い比較群":"同テーマ比較（公開後日数の一致不足）"}　{result.topCount}件</p><small>抽出結果はnote公式ランキング全体を示さず、因果関係も証明しません。</small></div>
    {result.actions.map((a,i)=><article key={i} className="alab-record"><b>{i+1}. {a.title}</b><p><strong>根拠：</strong>{a.evidence}</p><p><strong>実施：</strong>{a.do}</p><p><strong>検証：</strong>{a.verify}</p></article>)}
    <button onClick={()=>openStudio(ownId)}>この記事を改稿する</button>
    <h4>比較データ（中央値）</h4><div className="alab-table-scroll"><table><thead><tr><th>指標</th><th>自記事</th><th>上位抽出群</th><th>下位抽出群</th></tr></thead><tbody>{result.metrics.map(m=><tr key={m.key}><th>{m.label}</th><td>{fmt(m.own)}</td><td>{m.n>=3?fmt(m.top):"不足"} ({m.n})</td><td>{m.controlN>=3?fmt(m.control):"不足"} ({m.controlN})</td></tr>)}</tbody></table></div>
