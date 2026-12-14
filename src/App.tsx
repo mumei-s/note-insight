@@ -396,6 +396,12 @@ export function App() {
 
   const ownerView = Boolean(ownerToken) && sessionStorage.getItem(OWNER_VIEW_KEY) === "1";
   const memberValid = Boolean(memberToken && validatedMemberToken === memberToken);
+  // Presentation preference only: never use the stored identity to authorize data.
+  // Keep the bottom dock stable while the verified identity is being refreshed.
+  const savedOwnerLayout = Boolean(memberValid && memberToken &&
+    (entrySession?.token===memberToken
+      ? entrySession.scope==="ss_yr" && entrySession.member.noteId==="ss_yr"
+      : readStoredInsightAccounts().some(account=>account.noteId.toLowerCase()==="ss_yr" && account.memberToken===memberToken && account.status!=="logged-out")));
   useEffect(() => {
     if (route !== "dashboard" || !memberValid || checkingMember) return;
     return focusMainAnalysis();
@@ -421,6 +427,6 @@ export function App() {
   return <>
     <style>{SESSION_TRANSITION_CSS}</style>
     <div className={`app-route-shell ${ownerView ? "is-owner" : "is-member"} ${admin ? "is-admin" : ""} ${route==="dashboard"?"is-dashboard":""} ${checkingMember?"is-session-check":"is-ready"}`}><div key={route} className="app-route-light" aria-hidden="true"/><div className="app-route-page"><Suspense fallback={<p role="status" style={{ margin: 0, padding: "36px 20px", color: "#a8c8d4" }}>画面を読み込んでいます…</p>}>{page}</Suspense></div></div>
-    {hideBottomNav ? null : <BottomNav route={route} ownerSession={Boolean(memberValid&&entrySession?.scope==="ss_yr"&&entrySession?.member.noteId==="ss_yr"&&entrySession?.token===memberToken)} />}
+    {hideBottomNav ? null : <BottomNav route={route} ownerSession={savedOwnerLayout} />}
   </>;
 }
