@@ -199,7 +199,7 @@ test(`DM update action lets the extension intercept a stable userscript URL with
  await settle(()=>h.el('latest').textContent==='v'+expected,'published release is loaded');
  const action=h.el('installNow'),url=new URL(action.href);
  assert.equal(action.hidden,false);assert.equal(action.getAttribute('aria-disabled'),'false');
- assert.equal(url.origin,'https://raw.githubusercontent.com');assert.equal(url.pathname,'/mumei-s/note-insight/'+release.dmInstall.ref+'/public/note-insight-dm.user.js');
+ assert.equal(url.origin,new URL(BASE).origin);assert.equal(url.pathname,'/note-insight/note-insight-dm.user.js');
  assert.equal(h.el('manualHelp').open,true,'fallback is available before pressing update');
  assert.equal(url.search,'');assert.equal(url.hash,'');
  assert.doesNotMatch(readFileSync('public/notification-update-now.html','utf8'),/https:\/\/www\.tampermonkey\.net\/script_installation\.php/);
@@ -303,6 +303,20 @@ test('DM installer ignores a stale or invalid deploy pin',async t=>{
  for(const dmInstall of [{version:'1.4.20',ref:release.dmInstall.ref},{version:release.dmVersion,ref:'//foreign.invalid'},{version:release.dmVersion,ref:null}]){
   const h=fixture(t,{current:'1.0.0',manifest:{...release,dmInstall}});
   await settle(()=>h.el('latest').textContent==='v'+release.dmVersion,'release loaded');
-  assert.equal(h.el('installNow').href,'https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-dm.user.js');
+  assert.equal(h.el('scriptUrl').value,'https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-dm.user.js');
  }
+});
+
+test('DM update checks a clean runtime without a focus event and does not claim success on click',async t=>{
+ const h=fixture(t,{current:'1.4.20'});
+ await settle(()=>h.el('latest').textContent==='v'+release.dmVersion,'release loaded');
+ assert.equal(h.w.document.querySelector('iframe'),null);
+ h.click('installNow');assert.equal(h.nav.length,0);
+ await wait(1320);
+ const frame=h.w.document.querySelector('iframe');assert.ok(frame);
+ const doc=frame.contentDocument;if(!doc.documentElement)doc.appendChild(doc.createElement('html'));
+ doc.documentElement.setAttribute('data-mumei-dm-live-version',release.dmVersion);
+ frame.dispatchEvent(new h.w.Event('load'));
+ assert.equal(h.nav.length,1);assert.ok(new URL(h.nav[0]).searchParams.get('verify'));
+ assert.equal(h.w.document.querySelector('iframe'),null);
 });
