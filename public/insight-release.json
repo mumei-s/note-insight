@@ -8,5 +8,6 @@
   "dashboardLabel": "ダッシュボード同期",
   "note": "本人通知の取得失敗・分類切替後の古い表示を改善。通知取得の負荷も軽減。",
   "dmVersion": "1.4.21",
+  "dmInstall": { "version": "1.4.21", "ref": "31862441711d5fe6f22f23e7dc387aa4c0700ff0" },
   "dmLabel": "DM同期"
 }
