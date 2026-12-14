@@ -45,7 +45,9 @@ if(q.get('tool')!=='dm'){
  return;
 }
 const tool='dm',label='DM同期',wrapper='note-insight-dm.user.js';
-const source='https://raw.githubusercontent.com/mumei-s/note-insight/main/public/'+wrapper;
+const distribution='https://raw.githubusercontent.com/mumei-s/note-insight/';
+const stableSource=distribution+'main/public/'+wrapper;
+let source=stableSource;
 const back=api.resolve(q.get('return'),{fallbackMode:'normal',fallbackTab:'dm',account});
 const el=id=>document.getElementById(id),button=el('installNow');
 el('heading').textContent=label+'を更新';document.title='INSIGHT '+label+'を更新';el('back').href=back;el('readyBack').href=back;
@@ -62,6 +64,7 @@ function paint(){
  button.setAttribute('aria-disabled',latest&&route?.canInstall!==false?'false':'true');
  const userscripts=route?.manager==='userscripts';
  button.href=userscripts?new URL('./'+wrapper,location.href).href:source;
+ el('scriptUrl').value=source;
  el('manualHelp').hidden=userscripts;
  if(!userscripts&&latest&&!done&&!started)el('manualHelp').open=true;
  el('copyUrl').disabled=!latest||done;
@@ -72,7 +75,7 @@ function paint(){
 }
 async function release(force=false){
  if(busy)return busy;if(!force&&latest&&Date.now()-lastCheck<30000)return;
- busy=(async()=>{const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);try{const response=await fetch('./insight-release.json?verify='+Date.now(),{cache:'no-store',signal:controller.signal});if(!response.ok)throw Error('HTTP_'+response.status);const manifest=await response.json(),value=api.version(manifest.dmVersion);if(!value)throw Error('INVALID_VERSION');latest=value;error='';lastCheck=Date.now()}catch(e){error=String(e?.message||e)}finally{clearTimeout(timer);busy=null;paint()}})();return busy;
+ busy=(async()=>{const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);try{const response=await fetch('./insight-release.json?verify='+Date.now(),{cache:'no-store',signal:controller.signal});if(!response.ok)throw Error('HTTP_'+response.status);const manifest=await response.json(),value=api.version(manifest.dmVersion);if(!value)throw Error('INVALID_VERSION');latest=value;const pin=manifest.dmInstall;source=pin?.version===value&&typeof pin.ref==='string'&&/^[a-f0-9]{40}$/.test(pin.ref)?distribution+pin.ref+'/public/'+wrapper:stableSource;error='';lastCheck=Date.now()}catch(e){error=String(e?.message||e)}finally{clearTimeout(timer);busy=null;paint()}})();return busy;
 }
 function begin(event){if(!latest||paint()||window.MumeiInsightBrowserGuide?.forTool(tool)?.canInstall===false){event.preventDefault();return}started=true;state.begin(latest);if(window.MumeiInsightBrowserGuide?.forTool(tool)?.manager!=='userscripts')el('manualHelp').open=true;paint()}
 button.addEventListener('click',begin);

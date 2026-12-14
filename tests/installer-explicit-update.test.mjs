@@ -199,7 +199,7 @@ test(`DM update action lets the extension intercept a stable userscript URL with
  await settle(()=>h.el('latest').textContent==='v'+expected,'published release is loaded');
  const action=h.el('installNow'),url=new URL(action.href);
  assert.equal(action.hidden,false);assert.equal(action.getAttribute('aria-disabled'),'false');
- assert.equal(url.origin,'https://raw.githubusercontent.com');assert.equal(url.pathname,'/mumei-s/note-insight/main/public/note-insight-dm.user.js');
+ assert.equal(url.origin,'https://raw.githubusercontent.com');assert.equal(url.pathname,'/mumei-s/note-insight/'+release.dmInstall.ref+'/public/note-insight-dm.user.js');
  assert.equal(h.el('manualHelp').open,true,'fallback is available before pressing update');
  assert.equal(url.search,'');assert.equal(url.hash,'');
  assert.doesNotMatch(readFileSync('public/notification-update-now.html','utf8'),/https:\/\/www\.tampermonkey\.net\/script_installation\.php/);
@@ -228,7 +228,7 @@ test(`DM URL import fallback copies the stable source but requires actual update
  await settle(()=>h.el('latest').textContent==='v'+expected,'published release is loaded');
  h.click('copyUrl');
  await settle(()=>h.el('copyStatus').textContent.includes('URLをコピーしました'),'fallback reports copy');
- assert.deepEqual(copied,['https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-dm.user.js']);
+ assert.deepEqual(copied,['https://raw.githubusercontent.com/mumei-s/note-insight/'+release.dmInstall.ref+'/public/note-insight-dm.user.js']);
  assert.equal(h.el('scriptUrl').value,copied[0]);assert.equal(h.el('manualHelp').open,true);
  assert.match(h.el('manualHelp').textContent,/ユーティリティ → URLからインポート/);
  assert.equal(h.el('manualHelp').querySelectorAll('li').length,3);
@@ -246,7 +246,7 @@ test('clipboard failure keeps the import URL selectable and never claims an upda
  await settle(()=>h.el('latest').textContent.startsWith('v'),'published release is loaded');h.click('copyUrl');
  await settle(()=>h.el('copyStatus').textContent.includes('自動コピーができません'),'copy failure is explained');
  assert.match(h.el('copyStatus').textContent,/長押ししてコピー/);assert.equal(h.el('manualHelp').open,true);
- assert.match(h.el('scriptUrl').value,/^https:\/\/raw\.githubusercontent\.com\/mumei-s\/note-insight\/main\/public\/note-insight-dm\.user\.js$/);
+ assert.equal(h.el('scriptUrl').value,'https://raw.githubusercontent.com/mumei-s/note-insight/'+release.dmInstall.ref+'/public/note-insight-dm.user.js');
  assert.match(h.el('status').textContent,/未更新/);assert.equal(h.el('readyBack').hidden,true);assert.equal(h.nav.length,0);
  assert.equal(h.w.sessionStorage.getItem('mumei-insight-update-pending-v1:dm'),null);
  assert.equal(h.errors.length,0);
@@ -297,4 +297,12 @@ test('a changed account cannot be redirected by the old pending update',async t=
  const h=fixture(t,{current:'1.0.0'});await settle(()=>h.el('latest').textContent.startsWith('v'),'release loaded');h.click('installNow');
  h.w.localStorage.setItem(ACTIVE,'someone_else');h.w.document.documentElement.setAttribute('data-mumei-dm-live-version',release.dmVersion);
  await wait(50);assert.equal(h.nav.length,0);assert.match(h.el('status').textContent,/アカウントが変わった/);assert.equal(h.el('status').className,'status');
+});
+
+test('DM installer ignores a stale or invalid deploy pin',async t=>{
+ for(const dmInstall of [{version:'1.4.20',ref:release.dmInstall.ref},{version:release.dmVersion,ref:'//foreign.invalid'},{version:release.dmVersion,ref:null}]){
+  const h=fixture(t,{current:'1.0.0',manifest:{...release,dmInstall}});
+  await settle(()=>h.el('latest').textContent==='v'+release.dmVersion,'release loaded');
+  assert.equal(h.el('installNow').href,'https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-dm.user.js');
+ }
 });
