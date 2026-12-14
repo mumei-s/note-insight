@@ -61,3 +61,9 @@ test('notification group is applied before paging, with an explicit unknown buck
  for(const f of [{kind:"dm",group:"money"},{kind:"notifications",group:"money",subtype:"like"},{kind:"notifications",group:"__proto__"},{kind:"notifications",subtype:"tip"}])
   assert.equal((await api().post(f)).status,400);
 });
+test("action target comes from the saved profile, never from names or article links",async()=>{
+ const rows=["https://note.com/reader_7?from=history","https://note.com/x/n/n0123456789ab","https://note.com/ss_yr","https://note.com.example.invalid/x"].map(actor_url=>({actor_url,actor_name:"untrusted",target_url:"https://note.com/ss_yr/n/nabcdefabcdef",captured_at:"2026-12-01"}));
+ const b=await (await api({rows}).post({kind:"notifications"})).json();
+ assert.deepEqual(b.rows.map(r=>r.actor),["reader_7",undefined,undefined,undefined]);
+ assert.equal(b.rows[0].url,rows[0].target_url);
+});

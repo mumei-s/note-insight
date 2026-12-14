@@ -1,3 +1,4 @@
+import {OwnerNoteActions} from "./owner-note-actions";
 import {noticeGroups,noticeInfo} from "../supabase/functions/insight-owner-history/history";
 import {useEffect,useRef,useState} from "react";
 import {EXPLICIT_LOGOUT_KEY_PREFIX,INSIGHT_TOKEN_KEY,currentStoredInsightAccount} from "./insight-account-store";
@@ -12,7 +13,7 @@ type Kind=keyof typeof names;
 type Filter={group?:string;subtype?:string;kind:Kind;from:string;to:string;query:string};
 type Cursor={at:string;skip:number}|null;
 type Search=Filter&{cursor:Cursor};
-type Row={icon?:string;code?:string;occurred?:string;target?:string;at:string;title:string;detail:string;url:string};
+type Row={actor?:string;icon?:string;code?:string;occurred?:string;target?:string;at:string;title:string;detail:string;url:string};
 type Page={filter:Search;rows:Row[];at:number;next:Cursor};
 const empty:Filter={kind:"likes",from:"",to:"",query:""};
 const format=new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"});
@@ -63,7 +64,7 @@ function rowsForDisplay(p:Page){
  const merged:{row:Row;copies:Row[]}[]=[],exact=new Map<string,Row[]>();
  for(const r of p.rows){
   const key=p.filter.kind==="notifications"&&r.occurred&&r.code&&r.url&&r.detail?
-   JSON.stringify([r.code,r.occurred,r.title,r.url,r.detail,r.target]):"";
+   JSON.stringify([r.code,r.occurred,r.actor,r.title,r.url,r.detail,r.target]):"";
   const older=key&&exact.get(key);
   if(older){older.push(r);continue;}
   const copies:Row[]=[];merged.push({row:r,copies});
@@ -108,14 +109,17 @@ function PageContent({page,token,images}:{page:Page;token:string;images:boolean}
  }
  const compact=rowsForDisplay(page);
  return <>
+  {compact.some(x=>x.row.actor||articleOf(x.row.url))&&<small>アイコンで相手の記事一覧、「記事を操作」で該当記事を開けます。スキ・マガジン追加・フォローは操作画面で選びます。</small>}
   {compact.length!==page.rows.length&&<small>同じ種類・人物・発生日時・文面・リンクの記録を、このページで{compact.length}件にまとめました。元の保存記録は残ります。</small>}
   {compact.map(({row:r,copies},i)=>{
    const kind=page.filter.kind,meta=kind==="notifications"?noticeInfo(r.code||""):{icon:types[kind],label:names[kind]};
    const key=articleOf(r.url),cover=images&&key?imageAddress(covers[key]||covers[r.url],144):"";
    const icon=images?imageAddress(r.icon,64):"";
-   const long=r.detail.length>125;
+   const long=r.detail.length>125,actor=typeof r.actor==="string"&&/^[a-z0-9_-]{1,80}$/i.test(r.actor)?r.actor:"";
+   const title=kind==="articles"?r.title:kind==="likes"||kind==="comments"?r.detail.split("\n")[0]:r.target||"";
+   const mark=<span className="ow-mark" aria-hidden="true"><b>{[...r.title][0]||"•"}</b><SmallPicture src={icon} shape="face"/><i>{meta.icon}</i></span>;
    return <article className="ow-event" key={i}>
-    <div className="ow-mark" aria-hidden="true"><b>{[...r.title][0]||"•"}</b><SmallPicture src={icon} shape="face"/><i>{meta.icon}</i></div>
+    {actor||key?<OwnerNoteActions creator={actor} creatorName={actor?r.title:""} article={key?r.url:""} articleTitle={title} articleThumbnail={cover} className="ow-open-person">{mark}</OwnerNoteActions>:mark}
     <div className="ow-body">
      <div className="ow-meta"><strong>{meta.label}</strong><time>{time(r.at)}</time></div>
      <b>{r.title}</b>
@@ -124,7 +128,7 @@ function PageContent({page,token,images}:{page:Page;token:string;images:boolean}
      {r.occurred&&time(r.occurred)!==time(r.at)&&<small>発生 {time(r.occurred)} ／ 上記は保存時刻</small>}
      {copies.length>0&&<details><summary>同じ内容の保存記録 {copies.length+1}件</summary>{[r,...copies].map((v,j)=><small key={j}>保存 {time(v.at)}</small>)}</details>}
      <div className="ow-links">
-      {cover&&<SmallPicture shape="cover" src={cover}/>}
+      {key&&<OwnerNoteActions article={r.url} articleTitle={title} articleThumbnail={cover} className="ow-open-article">{cover&&<SmallPicture shape="cover" src={cover}/>}記事を操作</OwnerNoteActions>}
       {images&&key&&!cover&&<button type="button" disabled={Object.values(notice).includes("確認中…")||notice[key]==="画像なし"} onClick={()=>void preview(key,r.url)}>{notice[key]||"▧ サムネ"}</button>}
       {/^https:\/\/note\.com\//i.test(r.url)&&<a href={r.url} target="_blank" rel="noreferrer">noteで開く ↗</a>}
      </div>

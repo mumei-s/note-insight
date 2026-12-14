@@ -491,12 +491,12 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
         </div>
       </nav>
     </section>
-    {mode==="normal"&&accountScope==="ss_yr"&&official?.member?.noteId==="ss_yr"&&official.token?
-     <Suspense fallback={null}><OwnerWorkspace key={official.token} token={official.token} open={openOwnerPanel}/></Suspense>:null}
-    {appFeedback?<section className={`miv5-app-feedback ${appFeedback.startsWith("⚠")?"error":""}`} role="status">{appFeedback}</section>:null}
     <OwnerNoteActionProvider token={official?.member?.noteId==="ss_yr" ? official.token : ""}
       pendingOwnerToken={!official && accountScope==="ss_yr" ? localStorage.getItem(INSIGHT_TOKEN_KEY) || "" : ""}
       recheckOwner={() => { if (!officialRequest.current.controller) void loadOfficial(); }}>
+    {mode==="normal"&&accountScope==="ss_yr"&&official?.member?.noteId==="ss_yr"&&official.token?
+     <Suspense fallback={null}><OwnerWorkspace key={official.token} token={official.token} open={openOwnerPanel}/></Suspense>:null}
+    {appFeedback?<section className={`miv5-app-feedback ${appFeedback.startsWith("⚠")?"error":""}`} role="status">{appFeedback}</section>:null}
     {normalVisited.current?<div className="miv5-unified-slot" hidden={mode!=="normal"}><Suspense fallback={<p className="miv5-scene-loading" role="status">画面を読み込んでいます…</p>}><MemberInsightUnifiedV4 revision={revision} active={mode==="normal"} onTabChange={handleUnifiedTab}/></Suspense></div>:null}
     <Suspense fallback={<p className="miv5-scene-loading" role="status">画面を読み込んでいます…</p>}>
     {mode==="comments"?<div className="miv5-final-slot"><MemberInsightCommentsFinal revision={revision} noteId={noteId}/></div>:null}

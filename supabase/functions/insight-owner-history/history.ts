@@ -22,11 +22,11 @@ const iconUrl=(x:unknown)=>typeof x==="string"&&x.length<=700&&/^https:\/\/asset
 const sources = {
  likes:["insight_public_likes","liked_at","article_key,liker_key","actor_name,actor_url,actor_image_url","actor_name,actor_url,article_key"],
  comments:["insight_public_comments","occurred_at","article_key,comment_key","actor_name,actor_url,actor_image_url,body","actor_name,body,article_key"],
- notifications:["insight_notifications","captured_at","id","actor_name,actor_image_url,raw_text,target_title,target_url,notification_type,occurred_at","actor_name,raw_text,target_title"],
+ notifications:["insight_notifications","captured_at","id","actor_name,actor_url,actor_image_url,raw_text,target_title,target_url,notification_type,occurred_at","actor_name,raw_text,target_title"],
  social:["insight_relation_events","detected_at","id","actor_name,actor_url,actor_image_url,direction,event_type,change_count","actor_name,actor_url,event_type"],
  articles:["insight_public_articles","publish_at","article_key","title,url,like_count,comment_count","title,article_key"],
- dm:["insight_dm_messages","sent_at","id","sender_name,sender_image_url,body,attachment_name,direction","sender_name,body,attachment_name"],
- undated:["insight_dm_messages","captured_at","id","sender_name,sender_image_url,body,attachment_name,direction","sender_name,body,attachment_name"],
+ dm:["insight_dm_messages","sent_at","id","sender_name,sender_url,sender_image_url,body,attachment_name,direction","sender_name,body,attachment_name"],
+ undated:["insight_dm_messages","captured_at","id","sender_name,sender_url,sender_image_url,body,attachment_name,direction","sender_name,body,attachment_name"],
  dashboard:["insight_dashboard_snapshots","captured_at","id","period_type,period_start,period_end,total_impressions,total_page_views,total_likes","period_type"]
 } as const;
 export const SIZE=40;
@@ -95,7 +95,9 @@ export async function historyPage(db:any,application:string,body:any){
   if(kind==="notifications"){title=r.actor_name||r.target_title||r.notification_type;detail=detail||r.target_title;}
   if(kind==="social")detail=[r.direction==="followers"?"フォロワー":"フォロー",r.event_type==="added"?"増加":r.event_type==="removed"?"減少":r.event_type,r.change_count].join("　");
   if(kind==="dashboard"){title=r.period_start+" 〜 "+r.period_end;detail='表示 '+value(r.total_impressions)+'　PV '+value(r.total_page_views)+'　スキ '+value(r.total_likes);}
-  return {at:r[time],icon:iconUrl(r.actor_image_url||r.sender_image_url),
+  // Pass only a canonical profile, never a destination or a name guessed from text.
+  const actor=/^https:\/\/note\.com\/([a-z0-9_-]{1,80})\/?(?:[?#].*)?$/i.exec(safeLink(r.actor_url||r.sender_url))?.[1]?.toLowerCase();
+  return {at:r[time],...(actor&&actor!=="ss_yr"?{actor}:{}),icon:iconUrl(r.actor_image_url||r.sender_image_url),
    ...(kind==="notifications"?{code:r.notification_type||"",occurred:r.occurred_at||"",target:String(r.target_title||"").slice(0,180)}:{}),
    title:String(title||"").slice(0,300),detail:String(detail||""),url:safeLink(r.target_url||r.url||article||r.actor_url)};
  });

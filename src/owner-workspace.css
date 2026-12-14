@@ -47,3 +47,8 @@
 .ow .ow-history{padding-bottom:15px}
 body:has(.ow-history) .app-bottom-item-toggle small,body:has(.miah .alab) .app-bottom-item-toggle small{display:none}
 @media(max-width:340px){.ow .ow-kinds{flex-direction:column}}
+.ow .ow-mark,.ow button.ow-open-person{width:39px}
+.ow button.ow-open-person{display:block;height:39px;min-height:39px;background:transparent;padding:0;border:0}
+.ow button.ow-open-person .ow-mark{box-shadow:0 0 0 1px #60c5b1}
+.ow button.ow-open-article{gap:3px;padding:4px 6px;background:#174740;border:1px solid #357664;border-radius:8px;color:#b1f3df;font-size:12px;min-height:34px}
+.ow button.ow-open-article .ow-cover img{object-fit:contain}
