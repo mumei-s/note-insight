@@ -242,9 +242,10 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
  </div>;
 }
 
-export function OwnerWorkspace({token,open}:{token:string;open:(to:Destination)=>void}){
+export function OwnerWorkspace({token,open,activeItem="likes"}:{token:string;open:(to:Destination)=>void;activeItem?:string}){
  const [classic,setClassic]=useState(()=>localStorage.getItem(STYLE)==="classic");
  const [allowed,setAllowed]=useState(()=>current(token)),[show,setShow]=useState(false);
+ useEffect(()=>setShow(false),[activeItem]);
  function toggle(){
   try{localStorage.setItem(STYLE,classic?"tools":"classic");}catch{}
   setClassic(!classic);setShow(false);
@@ -262,20 +263,26 @@ export function OwnerWorkspace({token,open}:{token:string;open:(to:Destination)=
   <style>{`
     body:has(.miv5 .ow) .app-bottom-nav .app-bottom-item-toggle,body:has(.miv5 .ow) .app-bottom-nav .app-bottom-item-sheet{display:none!important}
     .miv5:has(.ow) .miu-stats{display:none!important}
-    .miv5:has(.ow-history-open) .miv5-unified-slot{display:none!important}
-    .ow .ow-existing-nav{margin-top:7px}
-    .ow .ow-existing-nav button{text-align:center;padding:7px;min-height:40px}
+    .miv5:has(.ow-history-open) .miv5-unified-slot,.miv5:has(.ow-history-open) .miv5-final-slot{display:none!important}
+    .owner-panel-shell:has(>.ow){margin:10px 0;border:1px solid #30505a;border-radius:16px;background:#0b2329;min-width:0;max-width:100%;box-sizing:border-box;overflow:clip}
+    .owner-panel-shell:has(>.ow)>.ow{border:0;border-radius:0;box-shadow:none;margin:0;padding:8px;background:transparent}
+    .owner-panel-shell:has(>.ow)>.miv5-unified-slot,.owner-panel-shell:has(>.ow)>.miv5-final-slot{min-width:0;max-width:100%;box-sizing:border-box;padding:0 6px 6px}
+    .ow nav button:first-child,.ow nav button:hover{background:#15303d;border-color:#42616c}
+    .ow nav button[aria-pressed="true"],.ow nav button[aria-expanded="true"],.ow header button[aria-pressed="true"]{background:#104d48;border-color:#60c5b1;box-shadow:inset 0 0 0 1px #60c5b155}
+    .ow .ow-existing-nav{margin-top:7px;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+    .ow .ow-existing-nav button{text-align:center;padding:5px 2px;min-height:34px;font-size:12px}
+    @media(min-width:720px){.ow .ow-existing-nav{grid-template-columns:repeat(5,minmax(0,1fr))}}
   `}</style>
-  <header><strong>今日の作業</strong><button onClick={()=>open("dashboard")}>売上・PV</button><button onClick={toggle}>従来表示に戻す</button></header>
+  <header><strong>今日の作業</strong><button aria-pressed={!show&&activeItem==="dashboard"} onClick={()=>{setShow(false);open("dashboard")}}>売上・PV</button><button onClick={toggle}>従来表示に戻す</button></header>
   <nav>
    <button className="ow-search" aria-expanded={show} onClick={()=>setShow(!show)}><span>履歴を探す</span><small>{show?"検索を閉じる":"日付・キーワード"}</small></button>
-   <button onClick={()=>open("studio")}><span>記事作成・添削</span><small>新規・下書き・公開済み</small></button>
-   <button onClick={()=>open("prompt")}><span>プロンプト作成</span><small>目的・読者に合わせる</small></button>
-   <button onClick={()=>open("algorithm")}><span>横断研究</span><small>公開面の比較と傾向</small></button>
+   <button aria-pressed={!show&&activeItem==="studio"} onClick={()=>{setShow(false);open("studio")}}><span>記事作成・添削</span><small>新規・下書き・公開済み</small></button>
+   <button aria-pressed={!show&&activeItem==="prompt"} onClick={()=>{setShow(false);open("prompt")}}><span>プロンプト作成</span><small>目的・読者に合わせる</small></button>
+   <button aria-pressed={!show&&activeItem==="algorithm"} onClick={()=>{setShow(false);open("algorithm")}}><span>横断研究</span><small>公開面の比較と傾向</small></button>
   </nav>
   <nav className="ow-existing-nav" aria-label="従来の各機能">
    {([["likes","スキ履歴"],["supporters","スキ順位"],["comments","コメント"],["commentRanking","コメント順位"],["magazines","マガジン"],["favorites","お気に入り"],["social","フォロー"],["notifications","本人通知"],["dm","DM"],["articles","記事"]] as const).map(([key,label])=>
-    <button key={key} type="button" onClick={()=>{setShow(false);window.dispatchEvent(new CustomEvent("mumei-insight-select-item",{detail:key}));}}>{label}</button>
+    <button key={key} type="button" aria-pressed={!show&&activeItem===key} onClick={()=>{setShow(false);window.dispatchEvent(new CustomEvent("mumei-insight-select-item",{detail:key}));}}>{label}</button>
    )}
   </nav>
   <OwnerDelivery token={token}/>
