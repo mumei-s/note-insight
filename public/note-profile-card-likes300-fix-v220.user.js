@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      3.0.2
+// @version      3.0.2.2
 // @description  極薄・中型サムネイル単独版。#・記事のスキ・マガジンを複合指定。名前・プロフィール・無料本文の抜粋、手直し対応・画面点灯維持・連続貼付・通知カードに対応。
 // @match        https://editor.note.com/*
 // @noframes
@@ -896,7 +896,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='3.0.2';
+const VERSION='3.0.2.2';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -3454,6 +3454,8 @@ async function readPreparedArchive(file){
  const manifestBytes=await unpack('manifest.json'),manifest=JSON.parse(utf8.decode(manifestBytes));
  const digest=async data=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),v=>v.toString(16).padStart(2,'0')).join('');
  const archiveId=await digest(manifestBytes),golden=goldenArchiveIds.has(archiveId);
+ const localFirstNoteProfile=(archiveId==='ff2cd12dc4a39e0ff57dbe8e7971f01230fb3f09a78810a0d224697f1c4644b7'||archiveId==='01c8d03c97972f7a5a93215144d0dd1411c719c81f95d5552893f08b1f2d9aab')&&manifest.requiredContent==='profile';
+ const usePreparedProfile=golden||localFirstNoteProfile;
  const items=manifest.items,files=new Map(),rows=[],authors=new Set(),keys=new Set();
  if(!Array.isArray(items)||!items.length||items.length!==manifest.count||items.length!==[...entries.keys()].filter(n=>n.startsWith('cards/')&&n.endsWith('.png')).length)invalid('件数不一致');
  for(const [index,item] of items.entries()){
@@ -3478,9 +3480,9 @@ async function readPreparedArchive(file){
    at=end+4;
   }
   check(metadata.get('ArticleID')===key&&metadata.get('ArticleURL')===url&&metadata.get('Caption')===caption&&metadata.get('Title')===title,'画像内の記事ID・リンク・名前・タイトル');
-  const profileCode=golden?String(item.profile_tex||''):'';
-  if(golden)check(profileCode.startsWith('$')&&profileCode.endsWith('$')&&profileCode.includes('\\begin{array}{l}')&&Array.isArray(item.profile_lines)&&item.profile_lines.length>=1&&item.profile_lines.length<=4,'プロフィールコード');
-  const row={index:index+1,key,urlname:author,url,title,creator,preparedCaption:caption,preparedSha256:sha256,...(golden?{goldenArchiveId:archiveId,preparedProfileTex:profileCode,profileText:item.profile_lines.join('\n')}:{}),presentation:golden?{size:'thin',content:'profile',status:'available',text:item.profile_lines.join('\n')}:{size:'thin',content:'name'}};
+  const profileCode=usePreparedProfile?String(item.profile_tex||''):'';
+  if(usePreparedProfile)check(profileCode.startsWith('$')&&profileCode.endsWith('$')&&profileCode.includes('\\begin{array}{l}')&&Array.isArray(item.profile_lines)&&item.profile_lines.length>=1&&item.profile_lines.length<=4,'プロフィールコード');
+  const row={index:index+1,key,urlname:author,url,title,creator,preparedCaption:caption,preparedSha256:sha256,...(golden?{goldenArchiveId:archiveId}:{}),...(usePreparedProfile?{preparedProfileTex:profileCode,profileText:item.profile_lines.join('\n')}:{}),presentation:usePreparedProfile?{size:'thin',content:'profile',status:'available',text:item.profile_lines.join('\n')}:{size:'thin',content:'name'}};
   assertCreatorAllowed(row);
   rows.push(row);files.set(sha256,new File([png],image.slice(6),{type:'image/png'}));
  }
@@ -6776,7 +6778,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='3.0.2';
+const VERSION='3.0.2.2';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
