@@ -66,10 +66,13 @@ test('全件確認中の新着確認は後へ回し、全件完了後に新着�
  assert.equal(h.calls.filter(b=>b.action==='recent').length,before+1);assert.deepEqual(h.ids(),['人物50']);
 });
 
-test('100件から新着で101件になったら正しい件数を再確認し、落ちた古い1件へページ送りできる',async t=>{
+test('新着確認では表示位置とページ数を変えず、明示更新後は101件目へ移動できる',async t=>{
  let added=false;const old=Array.from({length:100},(_,i)=>row(i)),incoming=row(500,'tip',{captured_at:'2026-10-14T15:00:00Z'});
  const h=await fixture(t,{recent:()=>added?[incoming]:[],override:b=>{const rows=added?[incoming,...old]:old;return Response.json({ok:true,noteId:'tester',rows:rows.slice((b.page-1)*100,b.page*100),total:rows.length,categoryCounts:{all:rows.length,tip:rows.length}})}});
  assert.equal(h.w.document.querySelector('.minf-pager'),null);added=true;await settle(()=>h.w.dispatchEvent(new h.w.Event('focus')));
+ assert.equal(h.w.document.querySelector('.minf-pager'),null);assert.equal(h.ids().length,100);assert.ok(!h.ids().includes('人物500'));
+ const apply=[...h.w.document.querySelectorAll('button')].find(button=>button.textContent==='新着・変更 1件を表示');
+ assert.ok(apply);await h.click(apply);await settle();
  assert.equal(h.w.document.querySelector('.minf-pager select').options.length,2);await select(h,'.minf-pager select',2);assert.deepEqual(h.ids(),['人物99']);
 });
 
