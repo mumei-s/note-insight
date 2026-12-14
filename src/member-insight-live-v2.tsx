@@ -501,9 +501,10 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
      accountScope==="ss_yr"&&!official&&account?.memberToken===localStorage.getItem(INSIGHT_TOKEN_KEY)&&localStorage.getItem("insight-layout:ss_yr:v1")!=="classic"?
      <section className="ow ow-pending" aria-label="本人メニュー確認中" style={{margin:"10px 0",padding:12,border:"1px solid #30505a",borderRadius:16}}>
       <strong>今日の作業</strong><p role="status">本人専用機能は認証確認後に表示します。</p>
+      <details><summary>履歴を探す</summary>
       <nav style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:7}} aria-label="従来の各機能">
        {INSIGHT_NAV_ITEMS.map(([key,label])=><button key={key} type="button" aria-pressed={mode!=="analysis"&&navTab===key} onClick={()=>handleUnifiedTab(key)}>{label}</button>)}
-      </nav>
+      </nav></details>
       <button type="button" onClick={()=>{if(!officialRequest.current.controller)void loadOfficial()}}>本人認証を再確認</button>
      </section>:null}
     {appFeedback?<section className={`miv5-app-feedback ${appFeedback.startsWith("⚠")?"error":""}`} role="status">{appFeedback}</section>:null}

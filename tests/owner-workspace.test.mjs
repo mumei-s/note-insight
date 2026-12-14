@@ -67,3 +67,16 @@ test("notification facets search the whole range and never request a thumbnail u
  await pick(1,"money");await pick(2,"tip");assert.equal(calls.at(-1).subtype,"tip");
  await pick(0,"comments");await h.click(h.btn("全期間"));assert.equal(calls.at(-1).group,"");assert.equal(calls.at(-1).subtype,"");
 });
+
+test("history shortcuts are folded by default and choosing an item closes the menu",async t=>{
+ const h=await setup(t);await h.mount();
+ assert.equal(h.doc.querySelector(".ow-existing-nav"),null);
+ assert.equal(h.btn("履歴").getAttribute("aria-expanded"),"false");
+ await h.click(h.btn("履歴"));
+ assert.equal(h.doc.querySelectorAll(".ow-existing-nav button").length,10);
+ assert.equal(h.doc.querySelector(".ow-existing-nav button[aria-pressed=true]").textContent,"スキ履歴");
+ let selected="";h.w.addEventListener("mumei-insight-select-item",e=>selected=e.detail);
+ await h.click(h.doc.querySelectorAll(".ow-existing-nav button")[1]);
+ assert.equal(selected,"supporters");assert.equal(h.doc.querySelector(".ow-existing-nav"),null);
+ assert.equal(h.btn("履歴").getAttribute("aria-expanded"),"false");
+});

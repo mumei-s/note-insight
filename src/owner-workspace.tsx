@@ -242,6 +242,7 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
  </div>;
 }
 
+const historyItems=([["likes","スキ履歴"],["supporters","スキ順位"],["comments","コメント"],["commentRanking","コメント順位"],["magazines","マガジン"],["favorites","お気に入り"],["social","フォロー"],["notifications","本人通知"],["dm","DM"],["articles","記事"]] as const);
 export function OwnerWorkspace({token,open,activeItem="likes"}:{token:string;open:(to:Destination)=>void;activeItem?:string}){
  const [classic,setClassic]=useState(()=>localStorage.getItem(STYLE)==="classic");
  const [allowed,setAllowed]=useState(()=>current(token)),[show,setShow]=useState(false);
@@ -275,19 +276,19 @@ export function OwnerWorkspace({token,open,activeItem="likes"}:{token:string;ope
   `}</style>
   <header><strong>今日の作業</strong><button aria-pressed={!show&&activeItem==="dashboard"} onClick={()=>{setShow(false);open("dashboard")}}>売上・PV</button><button onClick={toggle}>従来表示に戻す</button></header>
   <nav>
-   <button className="ow-search" aria-expanded={show} onClick={()=>setShow(!show)}><span>履歴を探す</span><small>{show?"検索を閉じる":"日付・キーワード"}</small></button>
+   <button className="ow-search" aria-expanded={show} onClick={()=>setShow(!show)}><span>履歴を探す</span><small>{show?"履歴メニューを閉じる":(historyItems.find(([key])=>key===activeItem)?.[1]||"各履歴")+"・日付検索"}</small></button>
    <button aria-pressed={!show&&activeItem==="studio"} onClick={()=>{setShow(false);open("studio")}}><span>記事作成・添削</span><small>新規・下書き・公開済み</small></button>
    <button aria-pressed={!show&&activeItem==="prompt"} onClick={()=>{setShow(false);open("prompt")}}><span>プロンプト作成</span><small>目的・読者に合わせる</small></button>
    <button aria-pressed={!show&&activeItem==="algorithm"} onClick={()=>{setShow(false);open("algorithm")}}><span>横断研究</span><small>公開面の比較と傾向</small></button>
   </nav>
-  <nav className="ow-existing-nav" aria-label="従来の各機能">
-   {([["likes","スキ履歴"],["supporters","スキ順位"],["comments","コメント"],["commentRanking","コメント順位"],["magazines","マガジン"],["favorites","お気に入り"],["social","フォロー"],["notifications","本人通知"],["dm","DM"],["articles","記事"]] as const).map(([key,label])=>
-    <button key={key} type="button" aria-pressed={!show&&activeItem===key} onClick={()=>{setShow(false);window.dispatchEvent(new CustomEvent("mumei-insight-select-item",{detail:key}));}}>{label}</button>
+  {show&&<nav className="ow-existing-nav" aria-label="従来の各機能">
+   {historyItems.map(([key,label])=>
+    <button key={key} type="button" aria-pressed={activeItem===key} onClick={()=>{setShow(false);window.dispatchEvent(new CustomEvent("mumei-insight-select-item",{detail:key}));}}>{label}</button>
    )}
-  </nav>
+  </nav>}
   <OwnerDelivery token={token}/>
   {!show&&<details className="ow-help"><summary>どこから始める？</summary>
-   <p>各履歴は従来の専用画面をそのまま開きます。保存済みの記録を横断して探す場合だけ「履歴を探す」を使います。本人通知の設定と新着の操作は上のベルから開けます。</p>
+   <p>「履歴を探す」を開くと各専用画面と日付・キーワード検索が選べます。専用画面を選択するとメニューを閉じ、従来の画面を表示します。本人通知の設定と新着の操作は上のベルから開けます。</p>
    <p>読まれ方は「売上・PV」、公開面の比較は「横断研究」。記事作成とプロンプト作成は同じ画面で切り替えられます。</p>
   </details>}
   {show&&<History token={token} onDenied={()=>setAllowed(false)}/>}
