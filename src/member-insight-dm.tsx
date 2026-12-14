@@ -276,13 +276,14 @@ export function MemberInsightDm({revision=0,active=true}:{revision?:number;activ
         <span className="last">本文保存 {summary?(lastMessageSavedAt?fmt(lastMessageSavedAt):lastBodySave?fmt(lastBodySave.checked_at):Number(summary.messages)>0?"保存済み":"未確認"):summaryReadState==="checking"?"確認中":"確認できず"}{summary&&summaryReadState!=="ready"?(summaryReadState==="checking"?"・保存先を確認中":"・保存先の再確認失敗"):""}</span>
       </div>
       <div className="midm-control-main">
-        {dmUpdateAvailable?<a className="midm-update-now" href={installHref}>⬆ DM同期 v{latestDmVersion}へ更新</a>:dmMissing?<a className="midm-update-now" href={installHref}>＋ DM同期ツールを入れる</a>:<a href="https://note.com/messages/rooms" target="_blank" rel="noreferrer">noteのDMを開く ↗</a>}
-        {dmUpdateAvailable?<span className="midm-update-required">現在 v{toolVersion} → v{latestDmVersion}</span>:!pairState?.paired?<button disabled={busy||!toolVersion} onClick={()=>void startPair()}>連携する</button>:null}
+        <a href="https://note.com/messages/rooms" target="_blank" rel="noreferrer">noteのDMを開く ↗</a>
+        {!pairState?.paired?<button disabled={busy||!toolVersion} onClick={()=>void startPair()}>連携する</button>:null}
       </div>
       <details>
         <summary><span>⚙ 設定・状態</span><b>開く / 閉じる ▾</b></summary>
         <div className="midm-control-detail">
           <span className="midm-version-state">{toolVersion?`DM同期 v${toolVersion}`:"DM同期ツール未導入"}{dmUpdateAvailable?` / 最新 v${latestDmVersion}`:""}</span>
+          <a className={dmUpdateAvailable?"needs-update":""} href={installHref}>{dmUpdateAvailable?`DM更新案内（v${latestDmVersion}）`:dmMissing?"DM更新案内・初回設定":"DM更新案内"}</a>
           <button disabled={busy||!toolVersion} onClick={()=>void startPair()}>{pairState?.paired?"DM連携を再設定":"DMを連携"}</button>
           <button type="button" disabled={loading} onClick={()=>void load(true,true)}>保存先を再確認</button>
         </div>
