@@ -248,6 +248,7 @@ export function OwnerWorkspace({token,open}:{token:string;open:(to:Destination)=
  function toggle(){
   try{localStorage.setItem(STYLE,classic?"tools":"classic");}catch{}
   setClassic(!classic);setShow(false);
+  window.dispatchEvent(new Event("mumei-insight-owner-layout"));
  }
  useEffect(()=>{
   const invalidate=()=>{if(!current(token))setAllowed(false);};
@@ -259,7 +260,7 @@ export function OwnerWorkspace({token,open}:{token:string;open:(to:Destination)=
  if(classic)return <div className="ow-classic"><button onClick={toggle}>新しいメニューに戻す</button></div>;
  return <section className={`ow${show?" ow-history-open":""}`} aria-label="本人専用メニュー">
   <style>{`
-    body:has(.miv5 .ow) .app-bottom-item-toggle{display:none!important}
+    body:has(.miv5 .ow) .app-bottom-nav .app-bottom-item-toggle,body:has(.miv5 .ow) .app-bottom-nav .app-bottom-item-sheet{display:none!important}
     .miv5:has(.ow) .miu-stats{display:none!important}
     .miv5:has(.ow-history-open) .miv5-unified-slot{display:none!important}
     .ow .ow-existing-nav{margin-top:7px}
