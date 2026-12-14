@@ -231,6 +231,9 @@ function NotificationComment({row,onSaved}:{row:Row;onSaved:(row:Row)=>void}){
  {!busy&&!missing?<button onClick={()=>void resolve(true)}>{conversation?"新しい返信を確認":body?"会話を確認":"本文を再読込"}</button>:null}</div></details>
 }
 
+const NOTIFICATION_SCROLL = new Map<string,{id:string;top:number;y:number}>();
+const notificationRowSelector="#minf-notifications .minf-list > [data-notification-row]";
+
 export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=""}:{revision?:number;noteId?:string}){
   const account=accountKey(memberNoteId),sessionToken=localStorage.getItem(INSIGHT_TOKEN_KEY)||"",selectionKey=`${account}|${sessionToken}`;
   const[initial]=useState(()=>{
@@ -243,6 +246,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   const [historyOpen, setHistoryOpen] = useState(true);
   const historyToggle = useRef<HTMLButtonElement>(null);
   function closeHistory() {
+    keepScroll();restoredScroll.current="";
     setHistoryOpen(false); setCategoryDialogOpen(false);
     historyToggle.current?.focus();
   }
@@ -305,11 +309,40 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   const[checking,setChecking]=useState(false),[loadFailed,setLoadFailed]=useState(false),pendingChecks=useRef(0);
   const visibleState=useRef({rows,total,selection:visibleSelection,failed:loadFailed});visibleState.current={rows,total,selection:visibleSelection,failed:loadFailed};
   const beginCheck=()=>{pendingChecks.current++;setChecking(true)},finishCheck=()=>{pendingChecks.current=Math.max(0,pendingChecks.current-1);if(!pendingChecks.current)setChecking(false)};
-  const request=useRef<{id:number;controller:AbortController|null;repair:{id:number;selection:string;rows:Row[];needsReload:boolean}|null}>({id:0,controller:null,repair:null});
-  const currentPageRepair=()=>request.current.repair;
+  const request=useRef<{id:number;controller:AbortController|null}>({id:0,controller:null});
   const recentRequest=useRef<{controller:AbortController|null;watermark:string}>({controller:null,watermark:localStorage.getItem(`mumei-notification-recent-watermark:${accountKey(memberNoteId)}`)||""});
-  const recentDeferred=useRef(false);
-  const lastReaderRun=useRef(0),lastReaderStatusSignature=useRef(""),lastReaderRefreshAt=useRef(0),repairRunning=useRef(false),repairStop=useRef(false),repairRevision=useRef(0),lastRepairSync=useRef("");
+  const newRows=useRef(new Map<string,Row>()), checkedRecentAt=useRef(0);
+  const [newCount,setNewCount]=useState(0);
+  const activeScrollKey=JSON.stringify([selectionKey,kind,selectedDay,handlingStatus,page]);
+  const restoredScroll=useRef("");
+  const keepScroll=()=>{
+    const card=[...document.querySelectorAll<HTMLElement>(notificationRowSelector)].find(el=>{const r=el.getBoundingClientRect();return r.bottom>64&&r.top<window.innerHeight});
+    if(!card?.dataset.notificationRow)return;
+    if(NOTIFICATION_SCROLL.size>=32&&!NOTIFICATION_SCROLL.has(activeScrollKey)){const first=NOTIFICATION_SCROLL.keys().next().value;if(first)NOTIFICATION_SCROLL.delete(first)}
+    NOTIFICATION_SCROLL.set(activeScrollKey,{id:card.dataset.notificationRow,top:card.getBoundingClientRect().top,y:window.scrollY});
+  };
+  useEffect(()=>{
+    if(!historyOpen||!rows.length||restoredScroll.current===activeScrollKey)return;
+    const anchor=NOTIFICATION_SCROLL.get(activeScrollKey);
+    if(!anchor){restoredScroll.current=activeScrollKey;return}
+    let inner=0;
+    const frame=window.requestAnimationFrame(()=>{inner=window.requestAnimationFrame(()=>{
+      const card=[...document.querySelectorAll<HTMLElement>(notificationRowSelector)].find(el=>el.dataset.notificationRow===anchor.id);
+      if(!card&&loading)return;
+      restoredScroll.current=activeScrollKey;
+      window.scrollTo({top:card?window.scrollY+card.getBoundingClientRect().top-anchor.top:anchor.y,behavior:"instant"});
+    })});
+    return()=>{window.cancelAnimationFrame?.(frame);window.cancelAnimationFrame?.(inner)};
+  },[activeScrollKey,rows,historyOpen,loading]);
+  useEffect(()=>{
+    if(!historyOpen)return;
+    let frame=0;
+    const scrolled=()=>{if(!frame)frame=window.requestAnimationFrame(()=>{frame=0;if(restoredScroll.current===activeScrollKey)keepScroll()})};
+    window.addEventListener("scroll",scrolled,{passive:true});
+    window.addEventListener("pagehide",keepScroll);
+    return()=>{window.removeEventListener("scroll",scrolled);window.removeEventListener("pagehide",keepScroll);window.cancelAnimationFrame?.(frame)};
+  },[activeScrollKey,historyOpen]);
+  const lastReaderStatusSignature=useRef(""),repairRunning=useRef(false),repairStop=useRef(false),repairRevision=useRef(0),lastRepairSync=useRef("");
   const repairScope=useRef(selectionKey),repairRequest=useRef<{id:number;controller:AbortController|null}>({id:0,controller:null});repairScope.current=selectionKey;
   const view=useRef({kind,selectedDay,handlingStatus,page});view.current={kind,selectedDay,handlingStatus,page};
 
@@ -322,7 +355,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     for(const [key,cached] of NOTIFICATION_VIEW_CACHE)if(key.startsWith(account+"|")&&cached.token===token)NOTIFICATION_VIEW_CACHE.delete(key);
     setRows([]);setTotal(0);setStatusCounts({});setCategoryCounts({});setUpdatedAt("");setSyncAt("");setServerSync({received:0,confirmed:0,source:""});setVisibleSelection("");setSavedDisplayAt(0);
   }
-  async function load(p=1,k=kind,silent=false,day=selectedDay,force=false){
+  async function load(p=1,k=kind,silent=false,day=selectedDay,force=false,applyNew=false){
     if(silent&&request.current.controller&&!force)return;
     setLoadFailed(false);
     recentRequest.current.controller?.abort();recentRequest.current.controller=null;
@@ -334,8 +367,9 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
       setRows(overlayEdits(retained.rows,p===1).filter(r=>(k==="all"||displayType(r)===k)&&(!day||new Date(r.occurred_at||r.captured_at).toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"})===day)));setPage(p);setTotal(retained.total);setStatusCounts(retained.statusCounts||{});setCategoryCounts(retained.categoryCounts);setUpdatedAt(retained.updatedAt);setSyncAt(retained.syncAt);setServerSync(retained.serverSync);setVisibleSelection(selectionId({kind:k,selectedDay:day,handlingStatus,page:p}));setSavedDisplayAt(!force&&reusable?0:retained.cachedAt);setLoading(false);setError("");
       if(pageChanged&&!silent)document.querySelector("#minf-notifications .minf-filter-panel")?.scrollIntoView?.({block:"start"});
     }
-    if(!force&&reusable){request.current.id++;request.current.controller?.abort();request.current.controller=null;request.current.repair=null;return}
-    request.current.controller?.abort();const controller=new AbortController(),id=++request.current.id;request.current.controller=controller;request.current.repair=null;
+    if(!force&&reusable){request.current.id++;request.current.controller?.abort();request.current.controller=null;return}
+    request.current.controller?.abort();const controller=new AbortController(),id=++request.current.id;request.current.controller=controller;
+    const startedAt=Date.now();
     const valid=()=>id===request.current.id&&!controller.signal.aborted&&localStorage.getItem(INSIGHT_TOKEN_KEY)===token;
     const visible=visibleState.current,retainingEmpty=!visible.failed&&visible.total===0&&visible.selection===selectionId({kind:k,selectedDay:day,handlingStatus,page:p});
     beginCheck();if(!retained&&(!silent||!retainingEmpty&&!visible.rows.some(r=>matchesHandling(r,handlingStatus)&&(k==="all"||displayType(r)===k)&&(!day||new Date(r.occurred_at||r.captured_at).toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"})===day))))setLoading(true);setError("");
@@ -343,19 +377,11 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     try{const x=await post({kind:k,page:p,pageSize:PAGE,day:day||null,includeCategoryPreview:false,classificationRevision:repairRevision.current,handlingStatus},controller.signal);if(!valid())return;
       const feedId=String(x.noteId||"").toLowerCase(),expected=accountKey(memberNoteId).toLowerCase();
       if(expected&&feedId!==expected){discardSavedDisplay(token);setError(`通知アカウント不一致：@${expected} / @${feedId}。アカウント切替を確認してください。`);return}
-      const lastPage=Math.max(1,Math.ceil(Number(x.total)/PAGE));if(p>lastPage){request.current.controller=null;await load(lastPage,k,silent,day,true);return}
+      const lastPage=Math.max(1,Math.ceil(Number(x.total)/PAGE));if(p>lastPage){request.current.controller=null;await load(lastPage,k,silent,day,true,applyNew);return}
       if(Number(x.total)>0&&!x.rows.length)throw new Error("通知一覧の応答が不完全です。件数を確認しましたが本文を取得できませんでした。");
       const stored=new Map(readBoard(accountKey(memberNoteId)).map(r=>[String(r.id||rowKey(r)),r]));const baseList=mergeMagazineJoinRows(repairActorRows(x.rows||[])).map(r=>keepIcon(r,stored.get(String(r.id||rowKey(r))))).sort(notificationBoardOrder);
       // Validate server rows before applying optimistic local completion changes.
       if(Number(x.total)>0&&!baseList.some(r=>matchesHandling(r,handlingStatus)&&(k==="all"||displayType(r)===k)&&(!day||new Date(r.occurred_at||r.captured_at).toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"})===day)))throw new Error("通知一覧の応答が不完全です。指定した条件の本文を取得できませんでした。");
-      const repair=currentPageRepair();
-      if(repair?.id===id&&repair.selection===JSON.stringify({kind:k,selectedDay:day,handlingStatus,page:p})){
-        const authoritative=new Map(baseList.map(row=>[String(row.id||rowKey(row)),row]));
-        repair.needsReload=!repair.rows.every(row=>{const verified=authoritative.get(String(row.id||rowKey(row)));return matchesNotificationSelection(row,{kind:k,selectedDay:day,handlingStatus})?verified&&notificationRevision(verified)===notificationRevision(row):!verified});
-        // Do not replace a newer delta with an older in-flight page. Recheck
-        // once after it finishes only when that page did not reflect the delta.
-        if(repair.needsReload)return;
-      }
       const list=overlayEdits(baseList,p===1).filter(r=>(k==="all"||displayType(r)===k)&&(!day||new Date(r.occurred_at||r.captured_at).toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"})===day)).sort(notificationBoardOrder);if(!valid())return;
       const nextCounts=x.categoryCounts||{},nextStatusCounts=x.statusCounts||{},nextServer={received:Number(x.lastSyncReceived||0),confirmed:Number(x.lastSyncConfirmed??x.lastSyncInserted??0),source:String(x.lastSyncSource||"")},cacheAccount=feedId||expected||"current",cacheKey=`${cacheAccount}|${k}|${day||""}|${p}|${handlingStatus}`;
       passiveDisplay.current.blocked=true;setRows(list);setVisibleSelection(selectionId({kind:k,selectedDay:day,handlingStatus,page:p}));setSavedDisplayAt(0);setStatusCounts(nextStatusCounts);if(x.unresolved)setUnresolved(x.unresolved);setTotal(Number(x.total||0));setCategoryCounts(nextCounts);setPage(p);setCheckedAt(new Date());setUpdatedAt(String(x.lastUpdatedAt||""));setSyncAt(String(x.lastSyncAt||""));setServerSync(nextServer);
@@ -363,6 +389,12 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
       const serverUpdated=Date.parse(String(x.lastUpdatedAt||""))||0,serverSynced=Date.parse(String(x.lastSyncAt||""))||0;
       for(const [otherKey,otherView] of NOTIFICATION_VIEW_CACHE){if(otherKey===cacheKey||!otherKey.startsWith(cacheAccount+"|")||otherView.token!==token)continue;if(serverUpdated>(Date.parse(otherView.updatedAt)||0)||serverSynced>(Date.parse(otherView.syncAt)||0))NOTIFICATION_VIEW_CACHE.set(otherKey,{...otherView,needsCheck:true})}
       NOTIFICATION_VIEW_CACHE.set(cacheKey,{rows:baseList,statusCounts:nextStatusCounts,total:Number(x.total||0),categoryCounts:nextCounts,updatedAt:String(x.lastUpdatedAt||""),syncAt:String(x.lastSyncAt||""),serverSync:nextServer,cachedAt:Date.now(),complete:true,revision,token});
+      recentRequest.current.watermark=new Date(startedAt).toISOString();
+      if(applyNew){
+        newRows.current.clear();setNewCount(0);
+        restoredScroll.current=activeScrollKey;
+        window.requestAnimationFrame(()=>{if(valid())document.querySelector("#minf-notifications .minf-filter-panel")?.scrollIntoView?.({block:"start"})});
+      }
       const boardIncoming=[...baseList];
       for(const [category,preview] of Object.entries(x.categoryPreview||{})){
         const entries=mergeMagazineJoinRows(repairActorRows(preview as Row[])).sort(notificationBoardOrder);boardIncoming.push(...entries);
@@ -382,34 +414,31 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
       const detail=e instanceof Error?e.message:"時間をおいて再試行してください",reason=/57014|statement timeout/i.test(detail)?"通知の取得が時間切れになりました。時間をおいて再試行してください。":detail;
       setLoadFailed(true);setError("通知履歴の読込に失敗しました："+reason+(fallback?"｜最新確認に失敗したため前回保存分を表示しています":""));
     }}
-    finally{finishCheck();if(id===request.current.id){const repair=currentPageRepair(),reload=Boolean(repair?.id===id&&repair.needsReload&&valid());request.current.repair=null;request.current.controller=null;setLoading(false);if(reload)void load(p,k,true,day,true);else if(recentDeferred.current){recentDeferred.current=false;void refreshRecent()}}}
+    finally{finishCheck();if(id===request.current.id){request.current.controller=null;setLoading(false)}}
   }
-  async function refreshRecent(allowDuringFull=false){
-    if(view.current.page!==1||recentRequest.current.controller||document.visibilityState==="hidden")return;
-    if(request.current.controller&&!allowDuringFull){recentDeferred.current=true;return}
-    const controller=new AbortController(),token=localStorage.getItem(INSIGHT_TOKEN_KEY),account=accountKey(memberNoteId),selection=JSON.stringify(view.current);recentRequest.current.controller=controller;beginCheck();let paginationChanged=false,changedRows:Row[]=[];
+  async function refreshRecent(){
+    if(!historyOpen||request.current.controller||recentRequest.current.controller||document.visibilityState!=="visible"||!recentRequest.current.watermark)return;
+    if(Date.now()-checkedRecentAt.current<8000)return;
+    checkedRecentAt.current=Date.now();
+    const controller=new AbortController(),token=localStorage.getItem(INSIGHT_TOKEN_KEY),account=accountKey(memberNoteId),selection=JSON.stringify(view.current),since=recentRequest.current.watermark;
+    recentRequest.current.controller=controller;
     try{
-      const x=await post({action:"recent",since:recentRequest.current.watermark||null},controller.signal);
-      if(controller.signal.aborted||localStorage.getItem(INSIGHT_TOKEN_KEY)!==token||view.current.page!==1||JSON.stringify(view.current)!==selection)return;
-      if(String(x.noteId||"").toLowerCase()!==account){discardSavedDisplay(token||"");request.current.id++;request.current.controller?.abort();request.current.controller=null;setLoading(false);setError("通知アカウントが一致しないため前回表示分を閉じました。");return}
-      recentRequest.current.watermark=String(x.watermark||recentRequest.current.watermark);try{localStorage.setItem(`mumei-notification-recent-watermark:${account}`,recentRequest.current.watermark)}catch{}
-      if(hasFreshBoard(account))markBoardFresh(account,String(x.lastUpdatedAt||""),String(x.lastSyncAt||""));
-      const serverIncoming=mergeMagazineJoinRows(repairActorRows(x.rows||[])).filter(boardRow);
-       // A no-change recent response must not sort 2,000 cached notices,
-       // rewrite the board, run image enrichment, or rerender every row.
-       if(!serverIncoming.length){return}
-       const incoming=overlayEdits(serverIncoming),prior=new Map([...readBoard(account),...rows].map(row=>[String(row.id||rowKey(row)),row]));paginationChanged=serverIncoming.some(row=>{const before=prior.get(String(row.id||rowKey(row)));return !before||displayType(before)!==displayType(row)||Boolean(before.confirmed)!==Boolean(row.confirmed)||Boolean(request.current.controller)&&notificationRevision(before)!==notificationRevision(row)});if(paginationChanged){changedRows=serverIncoming.filter(row=>{const before=prior.get(String(row.id||rowKey(row)));return matchesNotificationSelection(row,view.current)||Boolean(before&&matchesNotificationSelection(before,view.current))});for(const [key,cached] of NOTIFICATION_VIEW_CACHE)if(key.startsWith(account+"|"))NOTIFICATION_VIEW_CACHE.set(key,{...cached,complete:false})}retainBoard(account,serverIncoming);
-      if(incoming.length)setRows(previous=>{
-        const map=new Map(previous.map(r=>[String(r.id||rowKey(r)),r]));for(const r of incoming){const id=String(r.id||rowKey(r));map.set(id,keepIcon(r,map.get(id)))}
-        return [...map.values()].filter(r=>matchesHandling(r,handlingStatus)&&(kind==="all"||displayType(r)===kind)&&(!selectedDay||new Date(r.occurred_at||r.captured_at).toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"})===selectedDay)).sort(notificationBoardOrder).slice(0,PAGE);
-      });
-      void enrich(serverIncoming).then(enriched=>{if(controller.signal.aborted||localStorage.getItem(INSIGHT_TOKEN_KEY)!==token)return;retainEnrichedIcons(account,enriched);setRows(previous=>previous.map(row=>keepIcon(row,enriched.find(e=>e.id===row.id))))});
-      setCheckedAt(new Date());
+      const x=await post({action:"recent",since},controller.signal);
+      if(controller.signal.aborted||localStorage.getItem(INSIGHT_TOKEN_KEY)!==token||JSON.stringify(view.current)!==selection)return;
+      if(String(x.noteId||"").toLowerCase()!==account){discardSavedDisplay(token||"");newRows.current.clear();setNewCount(0);setError("通知アカウントが一致しないため前回表示分を閉じました。");return}
+      recentRequest.current.watermark=String(x.watermark||since);
+      const known=new Set(visibleState.current.rows.map(r=>String(r.id||rowKey(r))));
+      for(const row of mergeMagazineJoinRows(repairActorRows(x.rows||[])).filter(boardRow)){
+        const id=String(row.id||rowKey(row));
+        if(!known.has(id)&&Date.parse(row.captured_at||"")>Date.parse(since)&&matchesNotificationSelection(row,view.current))newRows.current.set(id,row);
+      }
+      setNewCount(newRows.current.size);
+      setLoadFailed(false);setError("");setCheckedAt(new Date());
     }catch(e){
-      if(!controller.signal.aborted&&localStorage.getItem(INSIGHT_TOKEN_KEY)===token&&[401,403].includes(Number((e as {status?:number})?.status))){discardSavedDisplay(token||"");request.current.id++;request.current.controller?.abort();request.current.controller=null;setLoading(false);setError("ログインを確認できないため前回表示分を閉じました。")}
-      // Network failures keep the explicitly labelled previous display.
-    }
-    finally{finishCheck();if(recentRequest.current.controller===controller)recentRequest.current.controller=null;if(paginationChanged&&!controller.signal.aborted&&localStorage.getItem(INSIGHT_TOKEN_KEY)===token&&JSON.stringify(view.current)===selection){if(request.current.controller){const prior=request.current.repair,rows=new Map((prior?.id===request.current.id?prior.rows:[]).map(row=>[String(row.id||rowKey(row)),row]));for(const row of changedRows)rows.set(String(row.id||rowKey(row)),row);request.current.repair={id:request.current.id,selection,rows:[...rows.values()],needsReload:false}}else void load(view.current.page,view.current.kind,true,view.current.selectedDay,true)}}
+      if(controller.signal.aborted||localStorage.getItem(INSIGHT_TOKEN_KEY)!==token||JSON.stringify(view.current)!==selection)return;
+      if([401,403].includes(Number((e as {status?:number})?.status))){discardSavedDisplay(token||"");newRows.current.clear();setNewCount(0);setError("ログインを確認できないため前回表示分を閉じました。")}
+      else{setLoadFailed(true);setError("新着を確認できませんでした。前回表示分はそのままです。")}
+    }finally{if(recentRequest.current.controller===controller)recentRequest.current.controller=null}
   }
   async function reclassify(auto=true){
     if(repairRunning.current)return false;
@@ -437,9 +466,9 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
         setRepairStatus(`${checked}件確認・${moved}件修正${cursor?"・続きあり":""}`);
         if(Array.isArray(x.rows)&&x.rows.length){
           const repaired=repairActorRows(x.rows),current=view.current;retainBoard(account,repaired);repairRevision.current++;
-          setRows(previous=>{const map=new Map(previous.map(r=>[String(r.id),r]));for(const r of repaired)if(map.has(String(r.id)))map.set(String(r.id),keepIcon(r,map.get(String(r.id))));return [...map.values()].filter(r=>current.kind==="all"||displayType(r)===current.kind)});
+          if(!auto)setRows(previous=>{const map=new Map(previous.map(r=>[String(r.id),r]));for(const r of repaired)if(map.has(String(r.id)))map.set(String(r.id),keepIcon(r,map.get(String(r.id))));return [...map.values()].filter(r=>current.kind==="all"||displayType(r)===current.kind)});
         }
-        if(x.moved){repairRevision.current++;if(cursor)void load(view.current.page,view.current.kind,true,view.current.selectedDay,true);}
+        if(x.moved){repairRevision.current++;if(cursor&&!auto)void load(view.current.page,view.current.kind,true,view.current.selectedDay,true);}
         if(cursor)await new Promise(r=>window.setTimeout(r,50));
       }while(cursor);
       if(!valid())return false;
@@ -452,7 +481,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   }
   useEffect(()=>{
     repairRunning.current=false;repairStop.current=false;repairRevision.current=0;lastRepairSync.current="";
-    lastReaderRun.current=0;lastReaderStatusSignature.current="";lastReaderRefreshAt.current=0;
+    lastReaderStatusSignature.current="";
     setReclassifying(false);setRepairStatus("");setUnresolved(null);setReaderStatus(null);
     return()=>{repairStop.current=true;repairRequest.current.id++;repairRequest.current.controller?.abort();repairRequest.current.controller=null;repairRunning.current=false}
   },[selectionKey]);
@@ -460,13 +489,24 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   useEffect(()=>{
     const opening=!loadedSelection.current,account=accountKey(memberNoteId),selection=JSON.stringify([account,sessionToken,kind,selectedDay,handlingStatus]),changed=Boolean(loadedSelection.current&&loadedSelection.current!==selection),p=changed?1:page,force=loadedRevision.current!==revision;
     loadedSelection.current=selection;loadedRevision.current=revision;
+    // A background refresh of another INSIGHT feature must not replace the
+    // notification page the user is reading.
+    if(force&&!opening&&!changed&&visibleOwner===selectionKey&&visibleState.current.selection===selectionId({kind,selectedDay,handlingStatus,page:p})){
+      void refreshRecent();
+      return()=>{recentRequest.current.controller?.abort();recentRequest.current.controller=null;request.current.id++;request.current.controller?.abort();request.current.controller=null};
+    }
     passiveDisplay.current={key:JSON.stringify([selectionKey,selectionId({kind,selectedDay,handlingStatus,page:p}),revision]),blocked:false};
     const identityChanged=visibleOwner!==selectionKey;if(identityChanged)localEdits.current.clear();
     const stored=NOTIFICATION_VIEW_CACHE.get(`${account}|${kind}|${selectedDay||""}|${p}|${handlingStatus}`),cached=stored?.token===sessionToken&&canRetainInsightView(stored.cachedAt)?stored:undefined,fresh=hasFreshBoard(account);
     const persisted=savedNotificationView(account,sessionToken),target={kind,selectedDay,handlingStatus,page:p},saved=persisted&&selectionId(persisted.value.selection)===selectionId(target)?persisted:null,verified=fresh&&p===1?filterBoard(account,kind,selectedDay,handlingStatus):[],instant=overlayEdits(cached?.rows||saved?.value.rows||verified,p===1).filter(r=>(kind==="all"||displayType(r)===kind)&&(!selectedDay||new Date(r.occurred_at||r.captured_at).toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"})===selectedDay)),display=cached||saved?.value;
     setRows(instant);setVisibleOwner(selectionKey);setPage(p);setLoading(!display&&!verified.length);setVisibleSelection(display?selectionId(target):"");setSavedDisplayAt(cached?(cached.needsCheck?cached.cachedAt:0):saved?.savedAt||0);
     if(display){setStatusCounts(display.statusCounts||{});setTotal(display.total);setCategoryCounts(display.categoryCounts);setUpdatedAt(display.updatedAt);setSyncAt(display.syncAt);setServerSync(display.serverSync)}else{setStatusCounts({});setTotal(identityChanged?instant.length:categoryCounts[kind]??instant.length);if(identityChanged){setCategoryCounts({});setUpdatedAt("");setSyncAt("");setServerSync({received:0,confirmed:0,source:""});setCheckedAt(null)}}
-    recentRequest.current.watermark=fresh?(localStorage.getItem(`mumei-notification-recent-watermark:${account}`)||""):"";void load(p,kind,true,selectedDay,force);if(opening&&p===1&&!(cached?.complete&&!cached.needsCheck&&cached.revision===revision&&isFreshInsightView(cached.cachedAt)))void refreshRecent(true);
+    newRows.current.clear();setNewCount(0);checkedRecentAt.current=0;
+    if(opening&&display){
+      const at=cached?.cachedAt||saved?.savedAt||0;
+      recentRequest.current.watermark=at?new Date(at).toISOString():"";
+      void refreshRecent();
+    }else void load(p,kind,true,selectedDay,force);
     return()=>{recentRequest.current.controller?.abort();recentRequest.current.controller=null;request.current.id++;request.current.controller?.abort();request.current.controller=null}
   },[kind,handlingStatus,selectedDay,revision,memberNoteId,sessionToken]);
   useEffect(()=>{
@@ -501,16 +541,26 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     return()=>window.clearTimeout(t)
   },[memberNoteId,revision]);
 
-  useEffect(()=>{const refresh=()=>{if(document.visibilityState==="visible")void refreshRecent()},timer=window.setInterval(refresh,30000),full=window.setInterval(()=>{if(document.visibilityState==="visible")void load(page,kind,true,selectedDay,true)},600000);window.addEventListener("focus",refresh);window.addEventListener("pageshow",refresh);window.addEventListener("online",refresh);document.addEventListener("visibilitychange",refresh);return()=>{window.clearInterval(timer);window.clearInterval(full);window.removeEventListener("focus",refresh);window.removeEventListener("pageshow",refresh);window.removeEventListener("online",refresh);document.removeEventListener("visibilitychange",refresh)}},[kind,handlingStatus,selectedDay,page,memberNoteId]);
   useEffect(()=>{
+    if(!historyOpen)return;
+    const refresh=()=>{if(document.visibilityState==="visible")void refreshRecent()};
+    refresh();
+    window.addEventListener("focus",refresh);
+    window.addEventListener("pageshow",refresh);
+    window.addEventListener("online",refresh);
+    document.addEventListener("visibilitychange",refresh);
+    return()=>{window.removeEventListener("focus",refresh);window.removeEventListener("pageshow",refresh);window.removeEventListener("online",refresh);document.removeEventListener("visibilitychange",refresh)};
+  },[historyOpen,kind,handlingStatus,selectedDay,page,memberNoteId]);
+  useEffect(()=>{
+    if(!historyOpen)return;
     const noteId=accountKey(memberNoteId);
     if(!noteId)return;
     const PAGE_SOURCE="mumei-notification-status-ui-v1",BRIDGE="mumei-notification-status-bridge-v1";
-    const receive=(e:MessageEvent)=>{if(e.origin!==location.origin||e.data?.source!==BRIDGE||e.data?.type!=="state"||String(e.data?.noteId||"").toLowerCase()!==noteId)return;const next=e.data?.status||null,signature=JSON.stringify(next);if(signature!==lastReaderStatusSignature.current){lastReaderStatusSignature.current=signature;setReaderStatus(next)}const run=Number(next?.lastRunAt||0);if(run&&run!==lastReaderRun.current){lastReaderRun.current=run;if(next?.lastRunComplete||Date.now()-lastReaderRefreshAt.current>=30000){lastReaderRefreshAt.current=Date.now();void refreshRecent()}}};
+    const receive=(e:MessageEvent)=>{if(e.origin!==location.origin||e.data?.source!==BRIDGE||e.data?.type!=="state"||String(e.data?.noteId||"").toLowerCase()!==noteId)return;const next=e.data?.status||null,signature=JSON.stringify(next);if(signature!==lastReaderStatusSignature.current){lastReaderStatusSignature.current=signature;setReaderStatus(next)}};
     const ask=()=>window.postMessage({source:PAGE_SOURCE,type:"read",noteId},location.origin);
-    window.addEventListener("message",receive);ask();const timer=window.setInterval(ask,6000);
-    return()=>{window.removeEventListener("message",receive);window.clearInterval(timer)}
-  },[memberNoteId,revision,kind,selectedDay]);
+    window.addEventListener("message",receive);window.addEventListener("focus",ask);ask();
+    return()=>{window.removeEventListener("message",receive);window.removeEventListener("focus",ask)};
+  },[historyOpen,memberNoteId,revision]);
   const pages=Math.max(1,Math.ceil(total/PAGE)),selfId=String(memberNoteId||"").toLowerCase(),latest=syncAt||updatedAt;
   const hasNotificationFilters=kind!=="all"||handlingStatus!=="all"||Boolean(selectedDay);
   const notificationScopeLabel=[kind!=="all"?(LABEL[kind]||kind):"全分類",selectedDay?"日付 "+dayLabel(selectedDay):"全期間",handlingStatus==="pending"?"未対応のみ":handlingStatus==="completed"?"対応済みのみ":"対応状況すべて"].join("・");
@@ -529,7 +579,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   const pageControls=()=>pages>1?<nav className="minf-pager" aria-label="本人通知のページ送り"><button disabled={page<=1||loading} onClick={()=>void load(page-1,kind,false,selectedDay)}>← 前</button><label><span>ページ</span><select value={page} disabled={loading} onChange={e=>void load(Number(e.target.value),kind,false,selectedDay)}>{Array.from({length:pages},(_,i)=><option key={i+1} value={i+1}>{i+1} / {pages}</option>)}</select></label><button disabled={page>=pages||loading} onClick={()=>void load(page+1,kind,false,selectedDay)}>次 →</button>{loading?<small role="status">ページを読み込み中…</small>:null}</nav>:null;
   if(visibleOwner!==selectionKey)return <section id="minf-notifications" className="minf" aria-busy="true"><p className="minf-empty">通知を読み込み中…</p></section>;
   return <section id="minf-notifications" className="minf" aria-busy={loading||checking}>
-    <header className="minf-head"><div><small>PRIVATE NOTIFICATION HISTORY</small><h2>本人通知</h2><p>保存済み通知を即表示。分類・日付・精度確認は1パネルにまとめています。</p></div><div className="minf-actions"><button ref={historyToggle} type="button" className="minf-history-toggle" aria-expanded={historyOpen} onClick={() => historyOpen ? closeHistory() : setHistoryOpen(true)}>{historyOpen ? "履歴を閉じる" : "履歴を開く"}</button><a className="minf-note" href="https://note.com/">🔔 note通知</a></div></header>
+    <header className="minf-head"><div><small>PRIVATE NOTIFICATION HISTORY</small><h2>本人通知</h2><p>保存済み通知を即表示。分類・日付・精度確認は1パネルにまとめています。</p></div><div className="minf-actions"><button ref={historyToggle} type="button" className="minf-history-toggle" aria-expanded={historyOpen} onClick={() => {if(historyOpen)closeHistory();else setHistoryOpen(true)}}>{historyOpen ? "履歴を閉じる" : "履歴を開く"}</button><a className="minf-note" href="https://note.com/">🔔 note通知</a></div></header>
     <MemberInsightOutgoingComments noteId={selfId} revision={revision}/>
     {historyOpen && <>
     {selfId==="ss_yr"?<OwnerMagazineArchive key={sessionToken} account={selfId} token={sessionToken}/>:null}
@@ -540,7 +590,8 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     <nav className="minf-handling-tabs" aria-label="本人通知の対応状況">{[["all","すべて"],["pending","未対応"],["completed","対応済み"]].map(([id,label])=><button key={id} className={handlingStatus===id?"active":""} aria-pressed={handlingStatus===id} onClick={()=>{setPage(1);setHandlingStatus(id)}}>{label}{statusCounts[id]!==undefined?<small>{statusCounts[id]}</small>:null}</button>)}<a href="?insightMode=favorites#dashboard">★ お気に入り</a></nav>
     <div className="minf-all-history-scope" role="status" aria-live="polite">
       <div><strong>{hasNotificationFilters?"絞り込み中":"全履歴の表示"}</strong><span>{notificationScopeLabel}</span><small>{visibleSelection===selectionId({kind,selectedDay,handlingStatus,page})?Number(total).toLocaleString("ja-JP")+"件（"+page+" / "+pages+"ページ）":"件数確認中…"}</small></div>
-      <button type="button" onClick={showEveryNotification}>{hasNotificationFilters?"全件に戻す":"全件を再確認"}</button>
+      {hasNotificationFilters?<button type="button" onClick={showEveryNotification}>全件に戻す</button>:null}
+      <button type="button" disabled={loading} onClick={()=>void load(1,kind,true,selectedDay,true,true)}>{newCount?`新着 ${newCount}件を表示`:"今すぐ更新"}</button>
     </div>
     <div className="minf-filter-panel" aria-label="本人通知の表示条件">
       <div className="minf-category-field">
@@ -587,7 +638,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     {savedDisplayAt?<p className="minf-saved-status" role="status">{error?"前回表示分・最新確認に失敗":"前回表示分・最新確認中"}<small> · {date(new Date(savedDisplayAt).toISOString())}</small></p>:null}
     {error?<div className="minf-error" role="alert"><p>{error}</p>{loadFailed?<button type="button" style={{minHeight:44,padding:"6px 14px"}} disabled={loading} onClick={()=>void load(page,kind,false,selectedDay,true)}>再試行</button>:null}</div>:null}
     {pageControls()}
-    {loading&&!rows.length?<p className="minf-empty">通知を読み込み中…</p>:rows.filter(r=>matchesHandling(r,handlingStatus)).length?<div className="minf-list">{rows.filter(r=>matchesHandling(r,handlingStatus)).map((r,i)=>{const h=href(r),actor=actorName(r),p=presentation(r),type=displayType(r),label=r.meta?.classification_status==="insufficient_evidence"?"本文不足・種別不明":LABEL[type]||"その他",actorTop=creatorTop(r.actor_url,selfId);return <article key={r.id||`${rowKey(r)}-${i}`} className={`type-${type}`} data-comment-context-native={["reply","comment_like","comment","membership_board","membership_board_reply"].includes(r.notification_type)||["membership_board","membership_board_reply"].includes(type)?"true":undefined}><div className="minf-meta"><span>{label}</span>{r.context_label?<b>{r.context_label}</b>:null}<time>{date(r.occurred_at||r.captured_at)}</time></div><div className="minf-who"><Avatar row={r} selfId={selfId}/><div>{actorTop?<a className="minf-actor" href={actorTop} target="_blank" rel="noreferrer">{actor}</a>:<span className="minf-actor static">{actor}</span>}</div></div><div className="minf-row-actions"><NotificationFavorite row={r} onSaved={saveRow} onError={setError}/><NotificationCompletion row={r} onSaved={saveRow} onError={setError}/></div>{h?<a className="minf-main" href={h} target="_blank" rel="noreferrer"><strong>{p.title}</strong>{p.subject?<span>{p.subject}</span>:null}{p.detail?<small>{p.detail}</small>:null}</a>:<div className="minf-main static"><strong>{p.title}</strong>{p.subject?<span>{p.subject}</span>:null}{p.detail?<small>{p.detail}</small>:null}</div>}{type==="my_article_magazine_added"?<div className="minf-return-links">{r.meta?.article_url?<a href={r.meta.article_url} target="_blank" rel="noreferrer">追加された自分の記事 ↗</a>:null}{r.meta?.magazine_url?<a href={r.meta.magazine_url} target="_blank" rel="noreferrer">追加先マガジン ↗</a>:null}</div>:null}{["reply","comment_like","comment","membership_board","membership_board_reply"].includes(r.notification_type)||["membership_board","membership_board_reply"].includes(type)?<NotificationComment row={r} onSaved={saveRow}/>:null}
+    {loading&&!rows.length?<p className="minf-empty">通知を読み込み中…</p>:rows.filter(r=>matchesHandling(r,handlingStatus)).length?<div className="minf-list" onClickCapture={keepScroll}>{rows.filter(r=>matchesHandling(r,handlingStatus)).map((r,i)=>{const h=href(r),actor=actorName(r),p=presentation(r),type=displayType(r),label=r.meta?.classification_status==="insufficient_evidence"?"本文不足・種別不明":LABEL[type]||"その他",actorTop=creatorTop(r.actor_url,selfId);return <article key={r.id||`${rowKey(r)}-${i}`} data-notification-row={String(r.id||rowKey(r))} className={`type-${type}`} data-comment-context-native={["reply","comment_like","comment","membership_board","membership_board_reply"].includes(r.notification_type)||["membership_board","membership_board_reply"].includes(type)?"true":undefined}><div className="minf-meta"><span>{label}</span>{r.context_label?<b>{r.context_label}</b>:null}<time>{date(r.occurred_at||r.captured_at)}</time></div><div className="minf-who"><Avatar row={r} selfId={selfId}/><div>{actorTop?<a className="minf-actor" href={actorTop} target="_blank" rel="noreferrer">{actor}</a>:<span className="minf-actor static">{actor}</span>}</div></div><div className="minf-row-actions"><NotificationFavorite row={r} onSaved={saveRow} onError={setError}/><NotificationCompletion row={r} onSaved={saveRow} onError={setError}/></div>{h?<a className="minf-main" href={h} target="_blank" rel="noreferrer"><strong>{p.title}</strong>{p.subject?<span>{p.subject}</span>:null}{p.detail?<small>{p.detail}</small>:null}</a>:<div className="minf-main static"><strong>{p.title}</strong>{p.subject?<span>{p.subject}</span>:null}{p.detail?<small>{p.detail}</small>:null}</div>}{type==="my_article_magazine_added"?<div className="minf-return-links">{r.meta?.article_url?<a href={r.meta.article_url} target="_blank" rel="noreferrer">追加された自分の記事 ↗</a>:null}{r.meta?.magazine_url?<a href={r.meta.magazine_url} target="_blank" rel="noreferrer">追加先マガジン ↗</a>:null}</div>:null}{["reply","comment_like","comment","membership_board","membership_board_reply"].includes(r.notification_type)||["membership_board","membership_board_reply"].includes(type)?<NotificationComment row={r} onSaved={saveRow}/>:null}
     {targetLabel(r)&&h?<a className="minf-target" href={h} target="_blank" rel="noreferrer">{targetLabel(r)}</a>:null}</article>})}</div>:loadFailed?<p className="minf-empty" role="status">この分類の通知はまだ確認できていません。「再試行」で読み込み直せます。</p>:<p className="minf-empty">{selectedDay?`${dayLabel(selectedDay)} のこの分類には通知がありません。`:"この分類の通知はありません。"}</p>}
     {pageControls()}
     {kind==="other"?<p className="minf-other-note">「その他・未分類」は、現在の既知ルールに一致しなかった通知だけです。本文が欠けた旧記録は「本文不足」と明記して保持します。分類ルール更新時に「その他」の未処理分だけを自動再分類します。推測だけで別カテゴリには入れません。</p>:null}
