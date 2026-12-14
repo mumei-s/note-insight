@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
 import * as React from 'react';
 import { sceneFixture, pause } from './react-scene-fixture.mjs';
 
@@ -16,7 +18,7 @@ async function fixture(t,handler,{globals={}}={}){
  const calls=[],intervals=[],h=await sceneFixture(t,{globals:{Date:Clock,...globals},dependencies:{
   './creator-avatar':{CreatorAvatar:()=>React.createElement('span')},
   './insight-account-store':{INSIGHT_TOKEN_KEY:tokenKey,currentStoredInsightAccount:()=>({noteId:localStorage.getItem(tokenKey)==='token-b'?'account_b':'account_a'})},
-  './insight-release':{CURRENT_DM_VERSION:'1.4.10',fetchInsightRelease:async()=>{releaseChecks++;return {dmVersion:'1.4.10'}},versionDiffers:()=>false},
+  './insight-release':{CURRENT_DM_VERSION:'1.4.10',fetchInsightRelease:async()=>{releaseChecks++;return {dmVersion:'1.4.10'}},versionDiffers:(a,b)=>a!==b},
  },fetch:async(url,init)=>{const body=JSON.parse(init.body);calls.push({url,body,token:init.headers['X-Insight-Token'],signal:init.signal});return handler(body,init,url)}});
  Object.defineProperty(h.w.document,'visibilityState',{value:'visible',writable:true,configurable:true});
  h.w.localStorage.setItem(tokenKey,'token-a');
@@ -171,4 +173,18 @@ test('新しい本文保存時刻がない旧API応答は成功した本文Reade
  await h.start();await settle();
  const state=h.w.document.querySelector('.midm-control-state .last');
  assert.match(state.textContent,/本文保存 2026\/10\/9 09:00/);assert.doesNotMatch(state.textContent,/2026\/10\/13|09:50/);
+});
+
+for(const [version,suffix] of [['','初回設定'],['1.4.10','DM更新案内'],['1.4.9','v1.4.10']])test('DM更新案内は設定を開いた利用者だけに表示: '+(version||'未導入'),async t=>{
+ const h=await fixture(t,async body=>normal(body));
+ runInNewContext(readFileSync('public/insight-update-return.js','utf8'),{window:h.w,document:h.w.document,location:h.w.location,history:h.w.history,URL,URLSearchParams});
+ if(version)h.w.localStorage.setItem('mumei-dm-tool-version',version);
+ await h.start();await settle();
+ const controls=h.w.document.querySelector('#midm .midm-control');
+ const settings=controls.querySelector('details');assert.equal(settings.open,false);assert.match(settings.querySelector('summary').textContent,/設定・状態/);
+ assert.doesNotMatch(controls.querySelector('.midm-control-main').textContent,/更新|初回/);
+ const link=settings.querySelector('a');assert.ok(link);assert.match(link.textContent,/DM更新案内/);assert.ok(link.textContent.includes(suffix));
+ const url=new URL(link.href);assert.equal(url.pathname,'/note-insight/dm-browser-install.html');assert.equal(url.searchParams.get('account'),'account_a');
+ assert.equal(new URL(url.searchParams.get('return')).searchParams.get('insightTab'),'dm');
+ assert.equal(link.hasAttribute('target'),false);assert.equal(link.classList.contains('needs-update'),version==='1.4.9');
 });
