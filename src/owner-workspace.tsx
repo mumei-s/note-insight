@@ -1,3 +1,4 @@
+import {noticeGroups,noticeInfo} from "../supabase/functions/insight-owner-history/history";
 import {useEffect,useRef,useState} from "react";
 import {EXPLICIT_LOGOUT_KEY_PREFIX,INSIGHT_TOKEN_KEY,currentStoredInsightAccount} from "./insight-account-store";
 import {readSavedInsightView,writeSavedInsightView,removeSavedInsightView} from "./insight-saved-view";
@@ -8,20 +9,130 @@ const API="https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-owner-h
 const KEY="owner-history-v1", STYLE="insight-layout:ss_yr:v1";
 const names={likes:"スキ",comments:"コメント",notifications:"本人通知",dm:"DM",social:"フォロー増減",articles:"記事",dashboard:"ダッシュボード",undated:"送信日時不明のDM"};
 type Kind=keyof typeof names;
-type Filter={kind:Kind;from:string;to:string;query:string};
+type Filter={group?:string;subtype?:string;kind:Kind;from:string;to:string;query:string};
 type Cursor={at:string;skip:number}|null;
 type Search=Filter&{cursor:Cursor};
-type Row={at:string;title:string;detail:string;url:string};
+type Row={icon?:string;code?:string;occurred?:string;target?:string;at:string;title:string;detail:string;url:string};
 type Page={filter:Search;rows:Row[];at:number;next:Cursor};
 const empty:Filter={kind:"likes",from:"",to:"",query:""};
 const format=new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"});
 const time=(v:string|number)=>Number.isFinite(new Date(v).getTime())?format.format(new Date(v)):"日時不明";
 const jst=(days=0)=>new Date(Date.now()+32400000+days*86400000).toISOString().slice(0,10);
 const current=(token:string)=>!!token&&localStorage.getItem(INSIGHT_TOKEN_KEY)===token&&currentStoredInsightAccount()?.noteId?.toLowerCase()==="ss_yr"&&localStorage.getItem(EXPLICIT_LOGOUT_KEY_PREFIX+"ss_yr")!=="1";
-const desc=(f:Filter)=>[names[f.kind],f.from===f.to?(f.from||"全期間"):(f.from||"最初")+" 〜 "+(f.to||"最新"),f.query].filter(Boolean).join(" ・ ");
-const same=(a:Search,b:Search)=>a.kind===b.kind&&a.from===b.from&&a.to===b.to&&a.query===b.query&&a.cursor?.at===b.cursor?.at&&a.cursor?.skip===b.cursor?.skip;
+const desc=(f:Filter)=>[names[f.kind],groupName(f),f.from===f.to?(f.from||"全期間"):(f.from||"最初")+" 〜 "+(f.to||"最新"),f.query].filter(Boolean).join(" ・ ");
+const same=(a:Search,b:Search)=>a.kind===b.kind&&(a.group||"")===(b.group||"")&&(a.subtype||"")===(b.subtype||"")&&a.from===b.from&&a.to===b.to&&a.query===b.query&&a.cursor?.at===b.cursor?.at&&a.cursor?.skip===b.cursor?.skip;
 const validRows=(v:unknown):v is Row[]=>Array.isArray(v)&&v.length<=40&&v.every(r=>r&&typeof r.title==="string"&&typeof r.detail==="string"&&typeof r.at==="string"&&typeof r.url==="string");
 type Destination="algorithm"|"studio"|"prompt"|"dashboard";
+
+const imagesKey="insight-owner-light-images-v2", sharedCovers="mumei-insight-self-thumbs-v1";
+const imageAddress=(source:unknown,width:number)=>{
+ if(typeof source!=="string"||!/^https:\/\/assets\.st-note\.com\//i.test(source)||source.length>1200)return "";
+ try{
+  const u=new URL(source);
+  if(u.hostname!=="assets.st-note.com"||u.username||u.password)return "";
+  for(const k of ["height","dpr","w","h"])u.searchParams.delete(k);
+  u.searchParams.set("width",String(width));u.searchParams.set("quality","60");
+  return u.href;
+ }catch{return "";}
+};
+function shownImages(){
+ try{const setting=localStorage.getItem(imagesKey);return setting?setting==="show":!(window.navigator as any).connection?.saveData;}catch{return false;}
+}
+function SmallPicture({src,shape}:{src:string;shape:"face"|"cover"}){
+ const frame=useRef<HTMLSpanElement>(null);
+ const [visible,setVisible]=useState(false),[failed,setFailed]=useState("");
+ useEffect(()=>{
+  if(!src||!frame.current)return;
+  if(!window.IntersectionObserver){setVisible(true);return;}
+  const observer=new window.IntersectionObserver(rows=>{
+   if(rows.some(r=>r.isIntersecting)){setVisible(true);observer.disconnect();}
+  },{rootMargin:"24px 0px"});
+  observer.observe(frame.current);
+  return()=>observer.disconnect();
+ },[src]);
+ if(!src||failed===src)return null;
+ return <span ref={frame} className={"ow-"+shape}>{visible&&<img alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" src={src} onError={()=>setFailed(src)}/>}</span>;
+}
+const types:Record<Kind,string>={likes:"♥",comments:"✎",notifications:"◇",articles:"▤",dm:"✉",undated:"✉",social:"⇅",dashboard:"▥"};
+function groupName(f:Filter){
+ const g=f.group&&noticeGroups[f.group];
+ return g?[g.label,f.subtype&&g.types[f.subtype]].filter(Boolean).join(" / "):"";
+}
+function articleOf(link:string){return /^https:\/\/note\.com\/[a-z0-9_-]+\/n\/(n[0-9a-f]{12})(?:[?#/]|$)/i.exec(link)?.[1]||"";}
+function rowsForDisplay(p:Page){
+ const merged:{row:Row;copies:Row[]}[]=[],exact=new Map<string,Row[]>();
+ for(const r of p.rows){
+  const key=p.filter.kind==="notifications"&&r.occurred&&r.code&&r.url&&r.detail?
+   JSON.stringify([r.code,r.occurred,r.title,r.url,r.detail,r.target]):"";
+  const older=key&&exact.get(key);
+  if(older){older.push(r);continue;}
+  const copies:Row[]=[];merged.push({row:r,copies});
+  if(key)exact.set(key,copies);
+ }
+ return merged;
+}
+function PageContent({page,token,images}:{page:Page;token:string;images:boolean}){
+ const [covers,setCovers]=useState<Record<string,string>>(()=>{
+  try{
+   const local=readSavedInsightView<Record<string,{at:number;src:string}>>("owner-history-small-covers",{account:"ss_yr",token})?.value||{};
+   const recent=Object.entries(local).filter(([,v])=>v.src&&Date.now()-v.at<7*86400000).map(([key,v])=>[key,v.src]);
+   return {...JSON.parse(localStorage.getItem(sharedCovers)||"{}"),...Object.fromEntries(recent)};
+  }catch{return {};}
+ });
+ const [notice,setNotice]=useState<Record<string,string>>({});
+ const inflight=useRef<AbortController|null>(null);
+ useEffect(()=>()=>{inflight.current?.abort();},[]);
+ async function preview(key:string,link:string){
+  if(!current(token)||inflight.current||!key||key!==articleOf(link))return;
+  const scope={account:"ss_yr",token},shelf="owner-history-small-covers";
+  const controller=new AbortController();inflight.current=controller;
+  setNotice(v=>({...v,[key]:"確認中…"}));
+  try{
+   const cached=readSavedInsightView<Record<string,{at:number;src:string}>>(shelf,scope)?.value||{};
+   const saved=cached[key],valid=saved&&Date.now()-saved.at<(saved.src?7*86400000:3600000);
+   let src=valid?saved.src:"";
+   if(!valid){
+    const r=await fetchInsightResource(API.replace("owner-history","article-thumbnails"),{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify({articles:[{key,url:link.split(/[?#]/)[0]}]}),signal:controller.signal,cache:"no-store"},9000);
+    const b=await r.json();
+    if(!r.ok||!b?.ok||b.rows?.[0]?.key!==key)throw Error();
+    if(controller.signal.aborted||!current(token))return;
+    src=imageAddress(b.rows[0].thumbnail,144);
+    const prior=Object.entries(cached).filter(([k])=>k!==key).slice(-79);
+    writeSavedInsightView(shelf,scope,{...Object.fromEntries(prior),[key]:{at:Date.now(),src}});
+   }
+   if(!current(token)||controller.signal.aborted)return;
+   if(src)setCovers(v=>({...v,[key]:src}));
+   setNotice(v=>({...v,[key]:src?"":"画像なし"}));
+  }catch{if(current(token)&&!controller.signal.aborted)setNotice(v=>({...v,[key]:"画像を再試行"}));}
+  finally{inflight.current=null;}
+ }
+ const compact=rowsForDisplay(page);
+ return <>
+  {compact.length!==page.rows.length&&<small>同じ種類・人物・発生日時・文面・リンクの記録を、このページで{compact.length}件にまとめました。元の保存記録は残ります。</small>}
+  {compact.map(({row:r,copies},i)=>{
+   const kind=page.filter.kind,meta=kind==="notifications"?noticeInfo(r.code||""):{icon:types[kind],label:names[kind]};
+   const key=articleOf(r.url),cover=images&&key?imageAddress(covers[key]||covers[r.url],144):"";
+   const icon=images?imageAddress(r.icon,64):"";
+   const long=r.detail.length>125;
+   return <article className="ow-event" key={i}>
+    <div className="ow-mark" aria-hidden="true"><b>{[...r.title][0]||"•"}</b><SmallPicture src={icon} shape="face"/><i>{meta.icon}</i></div>
+    <div className="ow-body">
+     <div className="ow-meta"><strong>{meta.label}</strong><time>{time(r.at)}</time></div>
+     <b>{r.title}</b>
+     {r.target&&r.detail!==r.target&&!r.detail.includes(r.target)&&r.target!==r.title&&<small>{r.target}</small>}
+     {r.detail&&(long?<details><summary>{r.detail.slice(0,90)}… 続き</summary><p>{r.detail}</p></details>:<p>{r.detail}</p>)}
+     {r.occurred&&time(r.occurred)!==time(r.at)&&<small>発生 {time(r.occurred)} ／ 上記は保存時刻</small>}
+     {copies.length>0&&<details><summary>同じ内容の保存記録 {copies.length+1}件</summary>{[r,...copies].map((v,j)=><small key={j}>保存 {time(v.at)}</small>)}</details>}
+     <div className="ow-links">
+      {cover&&<SmallPicture shape="cover" src={cover}/>}
+      {images&&key&&!cover&&<button type="button" disabled={Object.values(notice).includes("確認中…")||notice[key]==="画像なし"} onClick={()=>void preview(key,r.url)}>{notice[key]||"▧ サムネ"}</button>}
+      {/^https:\/\/note\.com\//i.test(r.url)&&<a href={r.url} target="_blank" rel="noreferrer">noteで開く ↗</a>}
+     </div>
+    </div>
+   </article>;
+  })}
+ </>;
+}
 
 function History({token,onDenied}:{token:string;onDenied:()=>void}){
  const scope={account:"ss_yr",token};
@@ -30,6 +141,7 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
   const pages=readSavedInsightView<Page[]>(KEY,scope)?.value;
   return Array.isArray(pages)?pages.filter(p=>p?.filter&&Object.hasOwn(names,p.filter.kind)&&p.at>0&&p.at<=Date.now()&&validRows(p.rows)).slice(0,8):[];
  }
+ const [images,setImages]=useState(shownImages);
  const [copies,setCopies]=useState(stored);
  const [filter,setFilter]=useState<Filter>(copies[0]?.filter||empty),[result,setResult]=useState<Page|null>(copies[0]||null);
  const [back,setBack]=useState<Search[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState("");
@@ -60,7 +172,7 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
   setFilter(f);setError("");setBusy(false);
   if(previous){
    setResult(previous);setBack(stack);
-   if(!force&&Date.now()-previous.at<60000){controller.current=null;return;}
+   if(!force&&previous.rows.every(r=>"icon" in r||f.kind!=="notifications")&&Date.now()-previous.at<60000){controller.current=null;return;}
   }
   setBusy(true);
   try{
@@ -96,18 +208,29 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
  const capture=["notifications","undated","dashboard"].includes(filter.kind);
  return <div className="ow-history" ref={top}>
   <form onSubmit={e=>{e.preventDefault();void search({...filter,cursor:null});}}>
-   <label>履歴の種類<select value={filter.kind} onChange={e=>setFilter({...filter,kind:e.target.value as Kind})}>{Object.entries(names).map(([k,n])=><option key={k} value={k}>{n}</option>)}</select></label>
+   <label>履歴の種類<select value={filter.kind} onChange={e=>setFilter({...filter,kind:e.target.value as Kind,group:"",subtype:""})}>{Object.entries(names).map(([k,n])=><option key={k} value={k}>{n}</option>)}</select></label>
    <label>検索語<input type="search" value={filter.query} maxLength={80} onChange={e=>setFilter({...filter,query:e.target.value})} placeholder={filter.kind==="likes"?"名前・ID":filter.kind==="dashboard"?"month など":"名前・本文など"}/></label>
+   {filter.kind==="notifications"&&<div className="ow-kinds">
+    <label>本人通知の中分類<select value={filter.group||""} onChange={e=>void search({...filter,group:e.target.value,subtype:"",cursor:null})}>
+     <option value="">すべての通知</option>
+     {Object.entries(noticeGroups).map(([k,g])=><option key={k} value={k}>{g.icon} {g.label}</option>)}
+    </select></label>
+    {filter.group&&noticeGroups[filter.group]&&Object.keys(noticeGroups[filter.group].types).length>1&&<label>さらに絞る<select value={filter.subtype||""} onChange={e=>void search({...filter,subtype:e.target.value,cursor:null})}>
+     <option value="">分類内すべて</option>{Object.entries(noticeGroups[filter.group].types).map(([key,label])=><option key={key} value={key}>{label}</option>)}
+    </select></label>}
+   </div>}
    <label>開始日<input type="date" value={filter.from} onChange={e=>setFilter({...filter,from:e.target.value})}/></label>
    <label>終了日<input type="date" value={filter.to} min={filter.from} onChange={e=>setFilter({...filter,to:e.target.value})}/></label>
-   <small>日本時間の{capture?"保存日":filter.kind==="social"?"検出日":filter.kind==="articles"?"公開日":"発生日"}で検索{filter.kind==="notifications"?"。通知の保存記録を個別に表示します。":""}</small>
+   <small>日本時間の{capture?"保存日":filter.kind==="social"?"検出日":filter.kind==="articles"?"公開日":"発生日"}で検索{filter.kind==="notifications"?"。分類変更は指定期間全体に適用します。":""}</small>
    <div className="ow-row">{[[0,"今日"],[6,"7日"],[29,"30日"],[-1,"全期間"]].map(([days,label])=><button type="button" key={days} onClick={()=>jump(Number(days))}>{label}</button>)}<button className="ow-go" disabled={busy}>検索</button></div>
   </form>
+  <div className="ow-media"><button aria-pressed={images} onClick={()=>{setImages(!images);try{localStorage.setItem(imagesKey,images?"hide":"show");}catch{}}}>画像 {images?"ON":"OFF"}</button>
+   <small>{images?"アイコン・保存済み画像を小さく表示。未取得のサムネは押した記事だけ確認。":"画像通信を停止。種類マークと先頭文字で表示。"}</small></div>
   {copies.length>1&&<details><summary>最近開いた履歴</summary>{copies.map(p=><button key={p.at} onClick={()=>void search(p.filter)}>{desc(p.filter)} ・ {p.rows[0]?time(p.rows[0].at):"0件"}</button>)}</details>}
   <div role="status">{error|| (busy?"保存先を確認中…":!result?"期間を選ぶか、検索を押してください。":"")}</div>
   {result&&<><div className="ow-row"><div><b>{desc(result.filter)}</b><small>{time(result.at)} 確認分 ・ このページ {result.rows.length}件</small></div><button disabled={busy} onClick={()=>void search(result.filter,back,true)}>再確認</button></div>
    {!result.rows.length&&<p>この条件で保存された履歴はありません。</p>}
-   {result.rows.map((r,i)=><article key={result.at+"-"+i}><time>{time(r.at)}</time><b>{r.title}</b>{r.detail.length>140?<details><summary>{r.detail.slice(0,115)}…</summary><p>{r.detail}</p></details>:<p>{r.detail}</p>}{/^https:\/\/note\.com\//i.test(r.url)&&<a href={r.url} target="_blank" rel="noreferrer">noteで開く ↗</a>}</article>)}
+   <PageContent key={result.at} page={result} token={token} images={images}/>
    <div className="ow-row">{back.length>0?<button disabled={busy} onClick={()=>page(back[back.length-1],back.slice(0,-1))}>新しいページ</button>:result.filter.cursor?<button disabled={busy} onClick={()=>page({...result.filter,cursor:null},[])}>最初のページ</button>:null}
    {result.next&&<button disabled={busy} onClick={()=>page({...result.filter,cursor:result.next},[...back,result.filter])}>さらに過去へ</button>}</div>
   </>}
@@ -132,11 +255,15 @@ export function OwnerWorkspace({token,open}:{token:string;open:(to:Destination)=
  return <section className="ow" aria-label="本人専用メニュー">
   <header><strong>今日の作業</strong><button onClick={()=>open("dashboard")}>売上・PV</button><button onClick={toggle}>従来表示に戻す</button></header>
   <nav>
-   <button aria-expanded={show} onClick={()=>setShow(!show)}><span>履歴を探す</span><small>{show?"検索を閉じる":"日付・キーワード"}</small></button>
+   <button className="ow-search" aria-expanded={show} onClick={()=>setShow(!show)}><span>履歴を探す</span><small>{show?"検索を閉じる":"日付・キーワード"}</small></button>
    <button onClick={()=>open("studio")}><span>記事作成・添削</span><small>新規・下書き・公開済み</small></button>
    <button onClick={()=>open("prompt")}><span>プロンプト作成</span><small>目的・読者に合わせる</small></button>
    <button onClick={()=>open("algorithm")}><span>横断研究</span><small>公開面の比較と傾向</small></button>
   </nav>
+  {!show&&<details className="ow-help"><summary>どこから始める？</summary>
+   <p>保存済みの記録を日付で探すなら「履歴を探す」。本人通知のフィルター設定と新着の操作は上のベルから開けます。</p>
+   <p>読まれ方は「売上・PV」、公開面の比較は「横断研究」。記事作成とプロンプト作成は同じ画面で切り替えられます。</p>
+  </details>}
   {show&&<History token={token} onDenied={()=>setAllowed(false)}/>}
  </section>;
 }

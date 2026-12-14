@@ -47,3 +47,23 @@ test("reconnect retries only the failed owner search once and leaves other sessi
  await h.click(h.btn("7日"));await React.act(async()=>h.switchUser());
  await online();assert.equal(calls.length,3);
 });
+test("notification facets search the whole range and never request a thumbnail unless clicked",async t=>{
+ const calls=[];
+ const row={at:'2026-12-12T10:00:00Z',occurred:'2026-12-12T09:00:00Z',title:'テスト',detail:'保存した記録',url:'https://note.com/demo/n/n000000000001',icon:'https://assets.st-note.com/test.png',code:'my_article_magazine_added'};
+ const h=await setup(t,async(url,init)=>{
+  calls.push(JSON.parse(init.body));
+  if(url.endsWith("thumbnails"))return Response.json({ok:true,rows:[{key:"n000000000001",thumbnail:"https://assets.st-note.com/test-cover.png"}]});
+  return Response.json({ok:true,rows:[row,{...row,at:"2026-12-12T10:00:01Z"},{...row,occurred:"2026-12-12T08:45:00Z"}],next:null});
+ });
+ const pick=async(i,v)=>React.act(async()=>{const x=h.doc.querySelectorAll("select")[i];x.value=v;x.dispatchEvent(new h.w.Event("change",{bubbles:true}));await pause();});
+ await h.mount();await h.click(h.btn("履歴"));await pick(0,"notifications");await pick(1,"myAdd");
+ assert.equal(calls.length,1);assert.equal(calls[0].group,"myAdd");assert.equal(calls[0].cursor,null);
+ assert.equal(h.doc.querySelectorAll(".ow-event").length,2);
+ assert.match(h.doc.body.textContent,/同じ内容の保存記録 2件/);
+ assert.ok(h.doc.querySelector('img[src*="width=64"]'));
+ await h.click(h.btn("▧ サムネ"));assert.equal(calls[1].articles.length,1);
+ assert.ok(h.doc.querySelector('img[src*="width=144"]'));
+ await h.click(h.btn("画像 ON"));assert.equal(h.doc.querySelectorAll("img").length,0);
+ await pick(1,"money");await pick(2,"tip");assert.equal(calls.at(-1).subtype,"tip");
+ await pick(0,"comments");await h.click(h.btn("全期間"));assert.equal(calls.at(-1).group,"");assert.equal(calls.at(-1).subtype,"");
+});

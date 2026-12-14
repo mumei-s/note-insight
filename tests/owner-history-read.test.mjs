@@ -46,3 +46,18 @@ test('untrusted fields, bad dates, oversized cursors and wildcard scans fail clo
   assert.ok(trace.every(([k])=>!['update','insert','upsert','delete'].includes(k)));
  }
 });
+test('notification group is applied before paging, with an explicit unknown bucket and small image response',async()=>{
+ const row={captured_at:"2026-11-05T00:00:11Z",actor_image_url:"https://assets.st-note.com/a.png",target_url:"https://note.com/demo/n/n000000000001",notification_type:"purchase",raw_text:"article",meta:{private:true}};
+ for(const filter of [{group:"money"},{group:"money",subtype:"purchase"},{group:"other"}]){
+  const {post,trace}=api({rows:[row,{...row,actor_image_url:'https://outside.example/track'}]});
+  const b=await (await post({kind:"notifications",...filter})).json();
+  assert.equal(b.rows[0].icon,row.actor_image_url);assert.equal(b.rows[1].icon,"");assert.equal(b.rows[0].code,"purchase");
+  assert.equal(b.rows[0].meta,undefined);
+  const pos=trace.findIndex(([op,k])=>(op==="or"&&k.includes("not.in"))||k==="notification_type");
+  assert.ok(pos>0&&pos<trace.findIndex(([op])=>op==="range"));
+  if(filter.group==="money")assert.ok(JSON.stringify(trace[pos]).includes("purchase"));
+  assert.equal(trace.filter(([k])=>k==="insight_notifications").length,1);
+ }
+ for(const f of [{kind:"dm",group:"money"},{kind:"notifications",group:"money",subtype:"like"},{kind:"notifications",group:"__proto__"},{kind:"notifications",subtype:"tip"}])
+  assert.equal((await api().post(f)).status,400);
+});
