@@ -38,12 +38,16 @@ const adjacentTopics:Record<string,string[]>={
  "収益化":["有料note","note有料記事","副業"],
  "有料note":["note有料記事","収益化","有料記事"]
 };
-export function discoveryTopics(primary:string,value:string,official:string[]=[]){
+export function discoveryTopics(primary:string,value:string,official:string[]=[],actualTags:string[]=[]){
  const pub=normal(publicDraft(value)),out:string[]=[];
  const add=(s:string)=>{if(s&&s!==primary&&!out.includes(s))out.push(s);};
  // Official trends qualify as candidates only when they actually appear in the public text.
  for(const k of official)if(k.length>=2&&pub.includes(normal(k)))add(k);
- for(const k of (adjacentTopics[primary]||[]).slice(0,3))add(k);
+ for(const k of actualTags)if(k.length>=2&&pub.includes(normal(k)))add(k);
+ // Search all categories for substantive matches, not just a fixed neighbor list.
+ const matches=Object.values(GENRES).flat().filter(k=>k.length>=2&&pub.includes(normal(k))).sort((a,b)=>b.length-a.length);
+ for(const k of (adjacentTopics[primary]||[]).slice(0,2))add(k);
+ for(const k of matches)add(k);
  if(primary!=="タイミー"&&/タイミー/.test(pub))add("タイミー");
  for(const k of ["スキマバイト","看護師","医療","入院生活","AI活用","クリスマス","年末年始","大晦日","お正月"])if(pub.includes(normal(k)))add(k);
  for(const k of adjacentTopics[primary]||[])add(k);
