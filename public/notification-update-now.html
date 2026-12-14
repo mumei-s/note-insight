@@ -55,15 +55,15 @@ el('heading').textContent=label+'を更新';document.title='INSIGHT '+label+'を
 // Safari Userscripts uses the same-origin script with its existing site permission.
 button.href=source;
 el('scriptUrl').value=source;
-let latest='',error='',busy=null,lastCheck=0,started=false,scopeWarning='';
+let latest='',error='',busy=null,lastCheck=0,started=false,scopeWarning='',probeTimer=0,probeFrame=null;
 const state=api.create({tool,account,returnTo:back,onStatus:message=>{if(message==='account-changed'){scopeWarning='アカウントが変わったため、自動で戻りません。INSIGHTのアカウントを確認してください。';el('status').textContent=scopeWarning;paint()}else if(message==='storage-unavailable'){el('status').textContent='戻り先を保存できませんでした。更新確定後はこの画面で確認してください。'}}});
 function paint(){
  const route=window.MumeiInsightBrowserGuide?.forTool(tool),current=api.live(tool),verified=Boolean(latest&&current&&api.compare(current,latest)>=0),done=verified&&!scopeWarning;
  el('current').textContent=current?'v'+current:'起動未確認';el('latest').textContent=latest?'v'+latest:'確認できません';
  el('status').className='status'+(done?' ok':'');button.hidden=verified;el('readyBack').hidden=!done;
  button.setAttribute('aria-disabled',latest&&route?.canInstall!==false?'false':'true');
- const userscripts=route?.manager==='userscripts';
- button.href=userscripts?new URL('./'+wrapper,location.href).href:source;
+ const userscripts=route?.manager==='userscripts',androidEdge=route?.browser==='android-edge'||/Android.+EdgA\//i.test(navigator.userAgent||'');
+ button.href=userscripts||androidEdge?new URL('./'+wrapper,location.href).href:source;
  el('scriptUrl').value=source;
  el('manualHelp').hidden=userscripts;
  if(!userscripts&&latest&&!done&&!started)el('manualHelp').open=true;
@@ -77,7 +77,26 @@ async function release(force=false){
  if(busy)return busy;if(!force&&latest&&Date.now()-lastCheck<30000)return;
  busy=(async()=>{const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);try{const response=await fetch('./insight-release.json?verify='+Date.now(),{cache:'no-store',signal:controller.signal});if(!response.ok)throw Error('HTTP_'+response.status);const manifest=await response.json(),value=api.version(manifest.dmVersion);if(!value)throw Error('INVALID_VERSION');latest=value;const pin=manifest.dmInstall;source=pin?.version===value&&typeof pin.ref==='string'&&/^[a-f0-9]{40}$/.test(pin.ref)?distribution+pin.ref+'/public/'+wrapper:stableSource;error='';lastCheck=Date.now()}catch(e){error=String(e?.message||e)}finally{clearTimeout(timer);busy=null;paint()}})();return busy;
 }
-function begin(event){if(!latest||paint()||window.MumeiInsightBrowserGuide?.forTool(tool)?.canInstall===false){event.preventDefault();return}started=true;state.begin(latest);if(window.MumeiInsightBrowserGuide?.forTool(tool)?.manager!=='userscripts')el('manualHelp').open=true;paint()}
+function stopProbe(){clearTimeout(probeTimer);probeFrame?.remove();probeFrame=null}
+function reloadGuide(){const u=new URL(location.href);u.searchParams.set('verify',String(Date.now()));location.replace(u.href)}
+function probeForUpdate(){
+ stopProbe();
+ const pending=state.activePending();
+ if(!pending||document.visibilityState==='hidden')return;
+ const delays=[1200,3500,7500];let next=0;
+ const probe=()=>{
+  if(state.activePending()?.id!==pending.id||document.visibilityState==='hidden'){stopProbe();return}
+  probeFrame?.remove();
+  const frame=document.createElement('iframe');probeFrame=frame;
+  frame.hidden=true;frame.tabIndex=-1;frame.title='DM同期の起動版確認';frame.setAttribute('aria-hidden','true');
+  const read=()=>{if(document.visibilityState==='hidden'||probeFrame!==frame||!latest||state.activePending()?.id!==pending.id)return;const version=api.version(frame.contentDocument?.documentElement?.getAttribute('data-mumei-dm-live-version'));if(!version||api.compare(version,latest)<0||!state.reload(version))return;stopProbe();reloadGuide()};
+  frame.addEventListener('load',()=>{frame.contentWindow?.addEventListener('mumei-insight-tool-ready',read);read()});
+  frame.src='./notification-runtime-check.html';document.body.appendChild(frame);
+  probeTimer=setTimeout(next<delays.length?probe:stopProbe,next<delays.length?delays[next++]:3000);
+ };
+ probeTimer=setTimeout(probe,delays[next++]);
+}
+function begin(event){if(!latest||paint()||window.MumeiInsightBrowserGuide?.forTool(tool)?.canInstall===false){event.preventDefault();return}started=true;if(state.begin(latest))probeForUpdate();if(window.MumeiInsightBrowserGuide?.forTool(tool)?.manager!=='userscripts')el('manualHelp').open=true;paint()}
 button.addEventListener('click',begin);
 el('copyUrl').addEventListener('click',async()=>{
  if(!latest||paint())return;
@@ -90,7 +109,8 @@ el('copyUrl').addEventListener('click',async()=>{
  else el('copyStatus').textContent='自動コピーができません。下のURL欄を長押ししてコピーし、Tampermonkeyの「URLからインポート」に貼り付けてください。';
  el('manualHelp').open=true;paint();
 });
-async function verify(returned=false,force=false){await release(force);const done=paint();if(done){state.finish(latest);return}if(returned&&state.pending()&&state.reload()){const u=new URL(location.href);u.searchParams.set('verify',String(Date.now()));location.replace(u.href)}}
+async function verify(returned=false,force=false){await release(force);const done=paint();if(done){stopProbe();state.finish(latest);return}if(returned&&state.pending()&&state.reload()){stopProbe();reloadGuide()}}
+window.addEventListener('pagehide',stopProbe);
 el('check').addEventListener('click',()=>void verify(true,true));
 window.addEventListener('focus',()=>void verify(true));window.addEventListener('pageshow',()=>void verify(true));
 window.addEventListener('mumei-insight-tool-ready',()=>void verify(false));window.addEventListener('mumei-dm-version-changed',()=>void verify(false));
