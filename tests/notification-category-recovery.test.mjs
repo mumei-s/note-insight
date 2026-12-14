@@ -86,13 +86,12 @@ for(const [label,badRows] of [['本文0件',[]],['別分類の本文だけ',[row
  assert.equal(h.saved().value.rows.length,20);
 });
 
-for(const previousEmpty of [false,true])test(`分類の取得失敗後に定期確認しても、待機中は読込表示を維持して通知なしと誤表示しない（前回0件=${previousEmpty}）`,async t=>{
+for(const previousEmpty of [false,true])test(`分類の取得失敗後に明示的に再試行しても、待機中は読込表示を維持して通知なしと誤表示しない（前回0件=${previousEmpty}）`,async t=>{
  const pending=deferred();let attempts=0;
  const saved=previousEmpty?{selection:{kind:'rating',handlingStatus:'all',selectedDay:'',page:1},rows:[],total:0,statusCounts:{all:0,pending:0,completed:0},categoryCounts:{all:0,rating:0},updatedAt:'',syncAt:'',serverSync:{received:0,confirmed:0,source:''}}:undefined;
  const h=await fixture(t,{saved,selected:()=>++attempts===1?timeout():pending.promise});
  if(!previousEmpty)await choose(h,'rating');assert.match(h.text(),/通知履歴の読込に失敗/);
- const refresh=h.timers.findLast(timer=>timer.active&&timer.ms===600000);
- assert.ok(refresh);await settle(refresh.fn);
+ const retry=h.retry();assert.ok(retry);await h.click(retry);
  assert.match(h.text(),/通知を読み込み中/);
  assert.doesNotMatch(h.text(),/この分類の通知はありません/);
  assert.equal(h.w.document.querySelector('.minf-error'),null);

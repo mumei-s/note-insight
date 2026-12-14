@@ -28,32 +28,22 @@ async function fixture(t,{saved=row(),incoming=saved,latest=incoming}={}){
  return{...h,calls,feeds:()=>calls.filter(r=>!r.action),deliver:()=>deliver(full([saved]))};
 }
 
-test('再起動後の新着確認が保存済み通知と同じなら、進行中の一覧を中止して取り直さない',async t=>{
+test('再起動時は一覧だけを確認し、並行して古い差分リクエストを出さない',async t=>{
  const h=await fixture(t);
- assert.equal(h.feeds().length,1,'unchanged recent results must not start a second full-page request');
- assert.equal(h.calls.filter(r=>r.action==='recent').length,1);
+ assert.equal(h.feeds().length,1);
+ assert.equal(h.calls.filter(r=>r.action==='recent').length,0);
  await settle(h.deliver);
  assert.equal(h.feeds().length,1);
  assert.match(h.w.document.querySelector('.minf-comment-context').textContent,/保存済みの実返信/);
 });
 
-test('初回新着で同じ通知の実返信が更新された場合は、古い一覧応答から本文を戻さない',async t=>{
- const h=await fixture(t,{incoming:row('更新された実返信')});
- assert.equal(h.feeds().length,1,'share the pending full-page request before deciding whether repair is required');
- assert.match(h.w.document.querySelector('.minf-comment-context').textContent,/更新された実返信/);
+test('更新した返信本文・投稿者は明示更新で取得し、旧キャッシュを再表示しない',async t=>{
+ const saved={...row(),meta:{...row().meta,comment_author:'旧投稿者'}},latest={...row('更新された実返信'),meta:{reply_body:'更新された実返信',comment_author:'新投稿者'}};
+ const h=await fixture(t,{saved,incoming:latest,latest});
  await settle(h.deliver);
- assert.equal(h.feeds().length,2,'an unreflected response requires exactly one follow-up after completion');
+ assert.match(h.w.document.querySelector('.minf-comment-context').textContent,/旧投稿者/);
+ await h.click([...h.w.document.querySelectorAll('button')].find(b=>b.textContent==='今すぐ更新'));
+ assert.equal(h.feeds().length,2);
  const body=h.w.document.querySelector('.minf-comment-context').textContent;
- assert.match(body,/更新された実返信/);assert.doesNotMatch(body,/保存済みの実返信/);
-});
-
-test('本文が同じでも投稿者を新着で補修したら、遅い一覧の旧投稿者へ戻さない',async t=>{
- const saved={...row(),meta:{...row().meta,comment_author:'旧投稿者'}},incoming={...saved,meta:{...saved.meta,comment_author:'新投稿者'}};
- const h=await fixture(t,{saved,incoming});
- assert.equal(h.feeds().length,1,'keep the original full-page flight while showing the newer author');
- assert.match(h.w.document.querySelector('.minf-comment-context').textContent,/新投稿者/);
- await settle(h.deliver);
- assert.equal(h.feeds().length,2,'repair an old-author response once after it completes');
- const body=h.w.document.querySelector('.minf-comment-context').textContent;
- assert.match(body,/保存済みの実返信/);assert.match(body,/新投稿者/);assert.doesNotMatch(body,/旧投稿者/);
+ assert.match(body,/更新された実返信/);assert.match(body,/新投稿者/);assert.doesNotMatch(body,/旧投稿者/);
 });

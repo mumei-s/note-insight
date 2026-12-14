@@ -26,14 +26,16 @@ async function fixture(t,{saved=[],serverRows=records}={}){
  return{...h,calls,timers,start,feeds:()=>calls.filter(body=>!body.action),hold:kind=>{heldKind=kind},deliver:()=>deliver(),formats:()=>formats};
 }
 
-test('起動・明示更新・定期確認では現在の100件だけを要求し、非表示分類の本文を取得しない',async t=>{
+test('起動・明示更新では現在の100件だけを要求し、非表示分類の本文を取得しない',async t=>{
  const h=await fixture(t);assert.equal(h.feeds().length,1);
  assert.equal(h.w.document.querySelectorAll('.minf-list article').length,100);
  assert.equal(h.w.document.querySelector('.minf-pager select').options.length,2,'exact total still permits page 2');
  assert.match(h.w.document.querySelector('.minf-filter-panel select').textContent,/購入 \(100\)/);
  await h.start({revision:1});await settle();
- await settle(h.timers.find(timer=>timer.ms===600000).fn);
- assert.equal(h.feeds().length,3);
+ assert.equal(h.feeds().length,1,'background revision does not refetch the active page');
+ assert.ok(!h.timers.some(timer=>timer.ms===600000||timer.ms===30000));
+ await h.click([...h.w.document.querySelectorAll('button')].find(b=>b.textContent==='今すぐ更新'));
+ assert.equal(h.feeds().length,2);
  for(const body of h.feeds()){assert.equal(body.includeCategoryPreview,false,'unseen previews must not delay or increase any selected-page response');assert.equal(body.pageSize,100);assert.equal(body.kind,'all')}
 });
 
