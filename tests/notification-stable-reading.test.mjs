@@ -24,12 +24,13 @@ for(const noteId of ['ss_yr','tester'])test(noteId+' keeps the current page stil
  const d=h.w.document, ids=()=>[...d.querySelectorAll('.minf-list [data-notification-row]')].map(el=>el.dataset.notificationRow);
  assert.deepEqual(ids(),['1']);
  assert.ok(!timers.includes(30000)&&!timers.includes(600000)&&!timers.includes(6000));
+ const recentsBefore=requests.filter(b=>b.action==='recent').length;
  changed=true;
  await React.act(async()=>{h.w.dispatchEvent(new h.w.Event('focus'));h.w.dispatchEvent(new h.w.Event('pageshow'));await pause()});
- assert.equal(requests.filter(b=>b.action==='recent').length,1);
+ assert.equal(requests.filter(b=>b.action==='recent').length,recentsBefore+1);
  assert.equal(requests.filter(b=>!b.action).length,1);
  assert.deepEqual(ids(),['1']);
- const action=[...d.querySelectorAll('button')].find(b=>b.textContent==='新着 1件を表示');
+ const action=[...d.querySelectorAll('button')].find(b=>b.textContent==='新着・変更 1件を表示');
  assert.ok(action);
  await h.click(action);
  assert.deepEqual(ids(),['2','1']);
