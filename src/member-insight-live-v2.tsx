@@ -158,7 +158,8 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
     const current={...window.history.state};delete current.insightPendingTab;delete current.analysisPanel;
     if(mode===next&&current.insightTab===tab){window.history.replaceState(current,"",window.location.href);setNavTab(tab);return}
     window.history.replaceState({...current,insightScrollY:window.scrollY},"",window.location.href);
-    window.history.pushState({...current,route:"dashboard",insightMode:next,insightTab:tab,insightScrollY:window.scrollY},"",window.location.href);
+    const nextUrl=new URL(window.location.href);for(const key of ["insightMode","analysisPanel","studioTask","studioArticle","insightTab"])nextUrl.searchParams.delete(key);
+    window.history.pushState({...current,route:"dashboard",insightMode:next,insightTab:tab,insightScrollY:window.scrollY},"",nextUrl.href);
     setNavTab(tab);setMode(next);window.dispatchEvent(new Event("mumei-insight-close-items"));window.dispatchEvent(new Event("mumei-insight-navigation"));
   }
   async function loadOfficial(){
@@ -494,13 +495,14 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
     <OwnerNoteActionProvider token={official?.member?.noteId==="ss_yr" ? official.token : ""}
       pendingOwnerToken={!official && accountScope==="ss_yr" ? localStorage.getItem(INSIGHT_TOKEN_KEY) || "" : ""}
       recheckOwner={() => { if (!officialRequest.current.controller) void loadOfficial(); }}>
-    {mode==="normal"&&accountScope==="ss_yr"&&official?.member?.noteId==="ss_yr"&&official.token?
-     <Suspense fallback={<p role="status">本人専用メニューを読み込んでいます…</p>}><OwnerWorkspace key={official.token} token={official.token} open={openOwnerPanel}/></Suspense>:
-     mode==="normal"&&accountScope==="ss_yr"&&!official&&account?.memberToken===localStorage.getItem(INSIGHT_TOKEN_KEY)&&localStorage.getItem("insight-layout:ss_yr:v1")!=="classic"?
+    <div className="owner-panel-shell">
+    {accountScope==="ss_yr"&&official?.member?.noteId==="ss_yr"&&official.token?
+     <Suspense fallback={<p role="status">本人専用メニューを読み込んでいます…</p>}><OwnerWorkspace key={official.token} token={official.token} open={openOwnerPanel} activeItem={mode==="analysis"?(new URLSearchParams(window.location.search).get("studioTask")==="prompt"?"prompt":window.history.state?.analysisPanel||"dashboard"):navTab}/></Suspense>:
+     accountScope==="ss_yr"&&!official&&account?.memberToken===localStorage.getItem(INSIGHT_TOKEN_KEY)&&localStorage.getItem("insight-layout:ss_yr:v1")!=="classic"?
      <section className="ow ow-pending" aria-label="本人メニュー確認中" style={{margin:"10px 0",padding:12,border:"1px solid #30505a",borderRadius:16}}>
       <strong>今日の作業</strong><p role="status">本人専用機能は認証確認後に表示します。</p>
       <nav style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:7}} aria-label="従来の各機能">
-       {INSIGHT_NAV_ITEMS.map(([key,label])=><button key={key} type="button" onClick={()=>handleUnifiedTab(key)}>{label}</button>)}
+       {INSIGHT_NAV_ITEMS.map(([key,label])=><button key={key} type="button" aria-pressed={mode!=="analysis"&&navTab===key} onClick={()=>handleUnifiedTab(key)}>{label}</button>)}
       </nav>
       <button type="button" onClick={()=>{if(!officialRequest.current.controller)void loadOfficial()}}>本人認証を再確認</button>
      </section>:null}
@@ -513,6 +515,7 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
     {mode==="notifications"?<div className="miv5-final-slot"><MemberInsightNotificationsFinal revision={revision} noteId={String(official?.member?.noteId||"")}/></div>:null}
     {mode==="analysis"?<div className="miv5-final-slot"><MemberInsightAnalysisHub revision={revision} onBack={backMode} noteId={noteId} algorithmToken={official?.member?.noteId==="ss_yr"?official.token:""} dashboardInstalled={dashboardInstalled} notificationInstalled={notificationInstalled} dashboardLatest={dashboardLatest} notificationLatest={notificationLatest}/></div>:null}
     </Suspense>
+    </div>
     </OwnerNoteActionProvider>
   </div>;
 }
