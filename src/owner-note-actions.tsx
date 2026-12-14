@@ -316,7 +316,7 @@ function FollowControl({ creator, name, token, status }: { creator: string; name
       <button type="button" disabled={op.busy} onClick={() => submit()}>{confirm==="follow"?"フォローする":"フォローを解除"}</button></div>
     <OperationMessage problem={op.problem}/>
   </fieldset>}
-  {pending && <span role="status">{pending.authRequired ? receiptAuthMessage : pending.running?"連携端末で処理中":pending.acknowledged ? "受付済み・連携端末の反映待ち" : "フォロー変更の受付を確認中…"}</span>}
+  {pending && <span role="status">{pending.authRequired ? receiptAuthMessage : pending.running?"連携端末で処理中・反映待ち":pending.acknowledged ? "受付済み・連携端末の反映待ち" : "フォロー変更の受付を確認中…"}</span>}
   {syncProblem && <span role="status">{syncProblem}</span>}</div>;
 }
 
@@ -464,7 +464,7 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
   const readRequest = jobs.find(job => job.action === "magazines");
   function waitLabel(key:string) {
     const receipt=waiting.get(key);
-    return receipt?.authRequired ? "ログイン再確認" : receipt?.running?"処理中":receipt?.acknowledged ? "反映待ち" : receipt ? "受付確認中" : "";
+    return receipt?.authRequired ? "ログイン再確認" : receipt?.running?"処理中・反映待ち":receipt?.acknowledged ? "反映待ち" : receipt ? "受付確認中" : "";
   }
   const picked = visibleChoices.filter(m => selected.includes(m.key) && m.editable !== false && !protectedKey(m.key));
   const remove = picked.filter(m => m.added === true), addCount = picked.length - remove.length;
@@ -615,7 +615,7 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
         <Lamp value={liked}/>{liked===true?"スキ済み":"スキ"}</button>
       <button type="button" aria-expanded={listOpen} onClick={magazines}>マガジン一覧</button>
     </div>
-    {likeRequest && <span className="insight-owner-message" role="status">{likeRequest.authRequired ? receiptAuthMessage : likeRequest.running?"スキの変更を処理中です。":likeRequest.acknowledged ?
+    {likeRequest && <span className="insight-owner-message" role="status">{likeRequest.authRequired ? receiptAuthMessage : likeRequest.running?"スキの変更を処理中です（反映待ち）。":likeRequest.acknowledged ?
       "スキの変更は反映待ちです。" : op.busy ? "スキの変更を送信中…" : "スキの変更の受付を確認中…"}</span>}
     {likeNotice && <span className="insight-owner-message" role="status">{likeNotice}{checkLike && <button type="button"
       disabled={op.busy} onClick={()=>op.run(signal => requestOwnerRefresh("status",{articles:[row.key],fields:["liked"]},token,signal),receiveLikeState)}>状態を再確認</button>}</span>}
