@@ -171,7 +171,7 @@ async function collectCampaign(lists:{surface:Surface;urls:string[]}[]):Promise<
 }
 // Read existing confirmed dashboard snapshots; never duplicate dashboard data in research storage.
 async function dashboardEvidence(selectedIds:string[]=[],all=false){
- const {data:s,error}=await db.from("insight_dashboard_snapshots").select("id,captured_at,official_collected_at,period_start,period_end,total_impressions,total_page_views,total_likes,traffic_sources,metric_series,content_sections,raw_data,dashboard_schema_version").eq("member_id","owner").eq("confirmed",true).eq("period_type","month").order("captured_at",{ascending:false}).limit(1).maybeSingle();
+ const {data:s,error}=await db.from("insight_dashboard_snapshots").select("id,captured_at,official_collected_at,period_type,period_start,period_end,total_impressions,total_page_views,total_likes,traffic_sources,metric_series,content_sections,raw_data,dashboard_schema_version").eq("member_id","owner").eq("confirmed",true).eq("raw_data->>noteId","ss_yr").eq("content_sections->article->>scope","current-period-expanded").order("captured_at",{ascending:false}).order("id",{ascending:false}).limit(1).maybeSingle();
  if(error)throw error;
  if(!s||s.raw_data?.noteId!=="ss_yr"||s.content_sections?.article?.scope!=="current-period-expanded")return null;
  const avail=s.raw_data?.availableTotals||{};
@@ -186,7 +186,7 @@ async function dashboardEvidence(selectedIds:string[]=[],all=false){
  const rows=(rs||[]).flatMap(x=>{const id=idOf(x.article_key);if(!id)return [];const flags=x.extra?.availableMetrics||{};return [{id,title:text(x.title),impressions:measured(x.impressions,flags.impressions,avail.impressions),views:measured(x.page_views,flags.pageViews,avail.pageViews),likes:measured(x.likes,flags.likes,avail.likes),comments:measured(x.comments,flags.comments,avail.comments)}];});
  const daily=Array.isArray(s.metric_series)?s.metric_series.filter((x:any)=>typeof x?.date==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(x.date)).map((x:any)=>({date:x.date,impressions:avail.impressions===true?count(x.impressions):null,views:avail.pageViews===true?count(x.pageViews):null,likes:avail.likes===true?count(x.likes):null})):[];
  const traffic=Array.isArray(s.traffic_sources)?s.traffic_sources.filter((x:any)=>typeof x?.source==="string"&&count(x.pv)!==null).map((x:any)=>({source:x.source,pv:count(x.pv)})):[];
- return {at:s.official_collected_at||s.captured_at,savedAt:s.captured_at,start:s.period_start,end:s.period_end,articleCount:count(s.content_sections.article.count),totals:{impressions:avail.impressions===true?count(s.total_impressions):null,views:avail.pageViews===true?count(s.total_page_views):null,likes:avail.likes===true?count(s.total_likes):null},rows,daily,traffic,limits:"本人の公式期間集計。公開スキ累計とは別。PV/表示はクリック率と断定しない。記事単位の流入経路は未取得。個別のゼロは明示フラグがない場合未確定。最終日は途中集計の可能性。"};
+ return {at:s.official_collected_at||s.captured_at,savedAt:s.captured_at,periodType:s.period_type,start:s.period_start,end:s.period_end,articleCount:count(s.content_sections.article.count),totals:{impressions:avail.impressions===true?count(s.total_impressions):null,views:avail.pageViews===true?count(s.total_page_views):null,likes:avail.likes===true?count(s.total_likes):null},rows,daily,traffic,limits:"本人の確認済み・記事展開済み最新スナップショット（期間区分："+s.period_type+"、保存："+s.captured_at+"）。異なる集計期間を合算しない。全期間で開始・終了日がない場合は期間不明として扱う。公開スキ累計とは別。PV/表示はクリック率と断定しない。記事単位の流入経路は未取得。個別のゼロは明示フラグがない場合未確定。最終日は途中集計の可能性。"};
 }
 // One small, rotating public sample per field. Cache only numeric aggregates.
 async function field({genre,keyword}:{genre:string;keyword:string}){
@@ -517,7 +517,7 @@ async function studio(b:any){
    const relatedIds=new Set(related.map(x=>canonical(x.url).split("/").pop()));
    const matched=d.rows.filter(x=>relatedIds.has(x.id)&&x.id!==b.articleId);
    // Other-topic owner successes must not become a blueprint for a new article.
-   extra.push("【本人公式ダッシュボード・期間別の実測】",JSON.stringify({at:d.at,start:d.start,end:d.end,articleCount:d.articleCount,totals:d.totals,selected:selected||null,related:matched,traffic:mode==="published"?d.traffic:[],limits:d.limits}),"選択記事の表示不足・PV/表示・スキの違いを切り分ける。本人の実績は適用・比較対象であり、他者の成功法則の根拠にしない。共同マガジンは本研究の要因に含めない。");
+   extra.push("【本人公式ダッシュボード・期間別の実測】",JSON.stringify({at:d.at,savedAt:d.savedAt,periodType:d.periodType,start:d.start,end:d.end,articleCount:d.articleCount,totals:d.totals,selected:selected||null,related:matched,traffic:mode==="published"?d.traffic:[],limits:d.limits}),"選択記事の表示不足・PV/表示・スキの違いを切り分ける。本人の実績は適用・比較対象であり、他者の成功法則の根拠にしない。共同マガジンは本研究の要因に含めない。");
   }else extra.push("本人公式ダッシュボード：利用可能な確定観測なし");
  }catch{extra.push("本人公式ダッシュボード：取得未完了");}
  const wide=await widePending;
