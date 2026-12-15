@@ -157,3 +157,50 @@ test("BOOST v6.4.0 stays single-file and bounded", async () => {
   assert.match(boost, /マガジン先読み/);
   assert.match(boost, /記事スキ＋他人コメントスキ/);
 });
+
+
+test("article maker protects paid material and distinguishes evidence by mode", async () => {
+  const ts = (await import("typescript")).default;
+  const importFixture = async (name, resolve) => {
+    const source = await readFile(new URL("../src/" + name, import.meta.url), "utf8");
+    const js = ts.transpileModule(source, { compilerOptions: {
+      module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX
+    }}).outputText;
+    const module = {exports: {}};
+    new Function("require", "module", "exports", js)(resolve, module, module.exports);
+    return module.exports;
+  };
+  const reject = name => { throw Error("Unexpected dependency: " + name); };
+  const studio = await importFixture("algorithm-lab-studio.ts", reject);
+  const { tagPlan, planFor, editBrief } = await importFixture("algorithm-lab-impact.tsx", name => {
+    if (name === "./algorithm-lab-studio") return studio;
+    if (name === "./algorithm-lab-panorama") return {stamp: value => value};
+    if (name === "react/jsx-runtime") return {};
+    return reject(name);
+  });
+  const now = new Date().toISOString();
+  const prepared = {keyword: "イラスト", origin: "fixture", exposure: {
+    official: {at: now, status: "observed", terms: ["冬景色", "限定素材", "株式投資"]},
+    candidates: [{keyword: "創作", ok: true, depth: 8}]
+  }};
+  const body = "イラストと創作で描く冬景色。\n【ここから有料】\n限定素材を配布します。";
+  const tags = tagPlan(prepared, body);
+  assert.equal(tags[0].term, "イラスト");
+  assert.ok(tags.some(x => x.term === "冬景色" && x.reason.includes("公式急上昇で観測")));
+  assert.ok(tags.some(x => x.term === "創作"));
+  assert.ok(!tags.some(x => /限定素材|株式投資/.test(x.term)));
+  for (const offset of [-90000000, 3600000]) {
+    const at = new Date(Date.now() + offset).toISOString();
+    const variant = {...prepared, exposure: {...prepared.exposure, official: {...prepared.exposure.official, at}}};
+    assert.ok(!tagPlan(variant, body).some(x => x.reason.includes("公式急上昇")));
+  }
+  const brief = {facts: "イラストと創作の手順", takeaway: "道具の選び方", reader: "", goal: "最後まで読んでもらう"};
+  const draft = planFor(prepared, brief, "draft", body, "固定タイトル", false, "paid");
+  assert.deepEqual(draft.titles, []);
+  assert.match(editBrief(prepared, draft), /添削：本人の主旨/);
+  assert.doesNotMatch(editBrief(prepared, draft), /限定素材/);
+  assert.match(editBrief(prepared, planFor(prepared, brief, "new", "")), /新規：同テーマ/);
+  const published = planFor(prepared, brief, "published", body, "", false, "free");
+  assert.match(editBrief(prepared, published), /同じ作者から1記事/);
+  assert.match(editBrief(prepared, published), /通常28個以下、最大30個/);
+});
