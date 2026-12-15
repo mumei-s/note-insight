@@ -54,7 +54,7 @@ function readCache(period:Period="month"){
 function cachePayload(data:any){const notices=data?.notifications||{};return{...data,notifications:{...notices,rows:(notices.rows||[]).slice(0,1000).map((r:Row)=>({occurred_at:r.occurred_at||null,captured_at:r.captured_at||null}))}}}
 function writeCache(data:any,period:Period="month",cachedAt=Date.now()){writeSavedInsightView(cacheKind(period),cacheScope(),cachePayload({...data,selectedPeriod:period}),cachedAt)}
 
-function dashboardHref(noteId:string,period:Period="month"){const role=String(noteId||"").toLowerCase()==="ss_yr"?"owner":"member",u=new URL(`${import.meta.env.BASE_URL}dashboard-setup.html`,window.location.origin);u.searchParams.set("role",role);u.searchParams.set("auto","1");if(noteId)u.searchParams.set("account",noteId.toLowerCase());u.searchParams.set("period",period);u.searchParams.set("v",CURRENT_DASHBOARD_VERSION);const back=new URL(window.location.href);back.searchParams.set("insightPeriod",period);u.searchParams.set("return",back.href);return u.href}
+function dashboardHref(noteId:string,period:Period="month",returnPeriod:Period=period,read=true){const role=String(noteId||"").toLowerCase()==="ss_yr"?"owner":"member",u=new URL(`${import.meta.env.BASE_URL}dashboard-setup.html`,window.location.origin);u.searchParams.set("role",role);u.searchParams.set("auto",read?"1":"0");if(noteId)u.searchParams.set("account",noteId.toLowerCase());u.searchParams.set("period",period);u.searchParams.set("v",CURRENT_DASHBOARD_VERSION);const back=new URL(window.location.href);back.searchParams.set("insightPeriod",returnPeriod);for(const key of ["dashboardSync","dashboardVersion","dashboardAt"])back.searchParams.delete(key);u.searchParams.set("return",back.href);return u.href}
 function normalizeArticles(rows:Row[]):Article[]{const raw=(rows||[]).map(r=>{const pageViews=num(r.pageViews??r.views),impressions=num(r.impressions),likes=num(r.likes),comments=num(r.comments),salesYen=num(r.salesYen??r.sales_yen),comparable=impressions>0&&pageViews>=0&&pageViews<=impressions,conversion=comparable?pageViews/impressions*100:null,reactionsPer1k=pageViews>0?(likes+comments)/pageViews*1000:null,revenuePer1k=pageViews>0?salesYen/pageViews*1000:null;return{...r,pageViews,impressions,likes,comments,salesYen,conversion,reactionsPer1k,revenuePer1k,score:0} as Article});const pv=raw.map(r=>r.pageViews),react=raw.map(r=>r.reactionsPer1k??0),rev=raw.map(r=>r.revenuePer1k??0),sales=raw.map(r=>r.salesYen),conv=raw.filter(r=>r.conversion!=null).map(r=>r.conversion as number);for(const values of [pv,react,rev,sales,conv])values.sort((a,b)=>a-b);return raw.map(r=>{const c=r.conversion==null?50:percentile(conv,r.conversion);const score=Math.round(percentile(pv,r.pageViews)*.35+percentile(react,r.reactionsPer1k??0)*.25+percentile(rev,r.revenuePer1k??0)*.20+percentile(sales,r.salesYen)*.10+c*.10);return{...r,score}})}
 const metricValue=(v:any)=>v==null||v===""||!Number.isFinite(Number(v))?null:Number(v);
 function normalizeMetrics(src:Row[]){const byDay=new Map<string,Row&{date:string}>();for(const r of src){const date=String(r.date||r.day||r.at||"").slice(0,10);if(!/^\d{4}-\d{2}-\d{2}$/.test(date))continue;byDay.set(date,{date,pageViews:metricValue(r.pageViews??r.pv??r.views),impressions:metricValue(r.impressions),likes:metricValue(r.likes),comments:metricValue(r.comments),salesYen:metricValue(r.salesYen??r.sales_yen??r.sales)})}return[...byDay.values()].sort((a,b)=>a.date.localeCompare(b.date))}
@@ -147,29 +147,6 @@ function AnalysisView({revision=0,onBack,view="dashboard"}:AnalysisProps){
     return()=>window.removeEventListener("mumei-insight-storage-hydrated",restore);
   },[period]);
   useEffect(()=>{const resume=(event:Event)=>{if(document.visibilityState==='visible'&&!refreshState.current.busy)void refresh(Boolean(dataRef.current),event.type!=='online',event.type==='online')};for(const name of ['focus','pageshow','online'])window.addEventListener(name,resume);document.addEventListener('visibilitychange',resume);return()=>{for(const name of ['focus','pageshow','online'])window.removeEventListener(name,resume);document.removeEventListener('visibilitychange',resume)}},[period,view]);
-  // Reuse the installed entry bridge for each authenticated member.
-  // Viewing a fresh snapshot is read-only; a stale/missing short-period snapshot
-  // can request one official refresh, subject to the wrapper's ON/OFF and 2h gates.
-  const autoAttempt=useRef("");
-  useEffect(()=>{
-    if(view!=="dashboard"||loading||refreshing||error||!data||accessDenied.current||document.visibilityState==="hidden")return;
-    const account=cacheScope();
-    if(!/^[a-z0-9_-]+$/.test(account.account)||!account.token||String(data.noteId||"").toLowerCase()!==account.account)return;
-    const now=Date.now(),saved=Date.parse(data.latestDashboard?.capturedAt||"");
-    const recent=Number.isFinite(saved)&&saved<=now&&now-saved<24*3600000;
-    const day=jstDay(new Date(now-86400000));
-    const history=normalizeMetrics(data.dailyHistory||[]);
-    const hasYesterday=history.some(r=>r.date===day&&r.pageViews!==null&&r.impressions!==null);
-    const requested:Period|null=!recent?period:!hasYesterday?"month":null;
-    if(!requested)return;
-    const href=location.href,key=account.account+":"+requested+":"+Math.floor(now/(2*3600000));
-    // The bridge returns to this exact analysis view. Never chain a second visit on that return.
-    if(new URL(href).searchParams.has("dashboardSync"))return;
-    if(autoAttempt.current===key)return;
-    autoAttempt.current=key;
-    document.dispatchEvent(new CustomEvent("mumei-dashboard-entry-refresh",{detail:{noteId:account.account,period:requested,returnTo:href,from:href}}));
-  },[data,loading,refreshing,error,period,view]);
-  useEffect(()=>{const u=new URL(location.href);if(u.searchParams.has("dashboardSync")){const clear=()=>{const current=new URL(location.href);if(current.href===u.href){current.searchParams.delete("dashboardSync");current.searchParams.delete("dashboardVersion");history.replaceState(history.state,"",current.href)}};const timer=setTimeout(clear,120000);return()=>clearTimeout(timer)}},[]);
   const articles=useMemo(()=>normalizeArticles((data?.topArticles||[]).filter((r:Row)=>!r.contentType||r.contentType==='article')),[data?.topArticles]);
 
 
@@ -189,7 +166,7 @@ function AnalysisView({revision=0,onBack,view="dashboard"}:AnalysisProps){
   const hasOfficial=(key:string,value:any)=>latest.availableTotals?.[key]!==false&&metricValue(value)!==null;
   const qualityChecks=[hasOfficial('pageViews',latest.pageViews??latest.views),articles.length>0,metrics.filter(r=>r.pageViews!=null).length>=7,trafficRows.length>0,Boolean(latestFollower),num(data?.notifications?.total)>0],quality=qualityChecks.filter(Boolean).length;
   const ranked=[...articles].sort((a,b)=>b.score-a.score);
-  const syncHref=dashboardHref(noteId,period);
+  const syncHref=dashboardHref(noteId,period),dailySyncHref=dashboardHref(noteId,"month",period),settingsHref=dashboardHref(noteId,period,period,false);
   function changePeriod(next:Period){if(next===period)return;displayOwner.current=cacheKey(next);requestSeq.current++;refreshController.current?.abort();const saved=accessDenied.current?null:readCache(next),fresh=saved;dataRef.current=fresh?.data||null;setData(dataRef.current);setCachedAt(fresh?.cachedAt||0);setLoading(!fresh?.data);refreshState.current.at=Number(fresh?.cachedAt||0);setError("");setPeriod(next);try{localStorage.setItem("mumei-analysis-period:"+noteId,next);const u=new URL(location.href);u.searchParams.set("insightPeriod",next);history.replaceState(history.state,"",u)}catch{}}
   const official=(key:string,value:any,currency=false)=>!hasOfficial(key,value)?"未取得":currency?money(value):n(value);
   const savedPeriod=latest.periodType==="all"?"全期間（note公式の集計）":latest.periodStart&&latest.periodEnd?`${latest.periodStart}〜${latest.periodEnd}`:'対象期間は未取得';
@@ -197,11 +174,11 @@ function AnalysisView({revision=0,onBack,view="dashboard"}:AnalysisProps){
   const openAll=(open:boolean)=>root.current?.querySelectorAll<HTMLDetailsElement>("details.mipro-fold").forEach(x=>x.open=open);
   const cacheAge=cachedAt?Date.now()-cachedAt:0,cacheStale=Boolean(cachedAt&&cacheAge>6*60*60*1000);
   return <section className={`mipro mipro-view-${view}`} ref={root}>
-    <header className="mipro-head"><div><small>YOUR NOTE / INSIGHT</small><h2>{view==="verdict"?"総合判定":<>数字を、<br/>次のアイデアに。</>}</h2><p><strong>@{noteId||"—"}</strong> の保存済みデータから分析を表示します。保存値を優先します。本人の自動取得がONの場合のみ、古い期間・不足する日別データを公式画面から補います。</p>{cachedAt?<span className={`mipro-cache-state ${cacheStale?"stale":""}`}>{refreshing?"↻ サーバーの保存済みデータを確認中":`公式データ保存 ${jtime(latest.capturedAt)}`}</span>:null}</div><div className="mipro-head-actions">{onBack?<button onClick={onBack}>←戻る</button>:null}<a href={syncHref}>⚙ 設定・数値の更新</a><button disabled={refreshing} onClick={()=>void refresh(true,false,true)}>{refreshing?"確認中…":"保存データを再表示"}</button></div></header>
+    <header className="mipro-head"><div><small>YOUR NOTE / INSIGHT</small><h2>{view==="verdict"?"総合判定":<>数字を、<br/>次のアイデアに。</>}</h2><p><strong>@{noteId||"—"}</strong> の保存済みデータから分析を表示します。公式データは「取得」を押した時だけ読み込みます。保存済みデータの表示・期間切替ではnoteを読み直しません。</p>{cachedAt?<span className={`mipro-cache-state ${cacheStale?"stale":""}`}>{refreshing?"↻ サーバーの保存済みデータを確認中":`公式データ保存 ${jtime(latest.capturedAt)}`}</span>:null}</div><div className="mipro-head-actions">{onBack?<button onClick={onBack}>←戻る</button>:null}<a href={settingsHref}>⚙ 設定</a><a href={syncHref}>取得</a><button disabled={refreshing} onClick={()=>void refresh(true,false,true)}>{refreshing?"確認中…":"保存データを再表示"}</button></div></header>
     <div className="mipro-period-picker" role="group" aria-label="分析全体の期間"><div><span>分析する期間</span><small>集計・記事・グラフを一緒に切替</small></div><div>{(Object.keys(PERIODS) as Period[]).map(p=><button key={p} aria-pressed={period===p} onClick={()=>changePeriod(p)}>{PERIODS[p]}{data?.availablePeriods&&!data.availablePeriods.includes(p)?<small>未取得</small>:null}</button>)}</div></div>
-    {loading?<p className="mipro-note" role="status">{PERIODS[period]}の保存済みデータを確認中…</p>:!data?.latestDashboard?<div className="mipro-empty-period"><small>{PERIODS[period]}</small><h3>この期間は、まだ取り込まれていません。</h3><p>{error||"期間を混ぜず、この期間の公式集計・記事別数値・推移を取得します。"}</p><a href={syncHref}>{PERIODS[period]}を自動で取り込む</a></div>:null}
+    {loading?<p className="mipro-note" role="status">{PERIODS[period]}の保存済みデータを確認中…</p>:!data?.latestDashboard?<div className="mipro-empty-period"><small>{PERIODS[period]}</small><h3>この期間は、まだ取り込まれていません。</h3><p>{error||"期間を混ぜず、この期間の公式集計・記事別数値・推移を取得します。"}</p><a href={syncHref}>{PERIODS[period]}を取得</a></div>:null}
     {data?.latestDashboard?<>
-    <div className="mipro-note mipro-saved-scope"><b>保存済み：{articles.length}件 ／ {jtime(latest.capturedAt)}</b><span>集計対象：{savedPeriod}</span><span>全記事を最新にする時は、過去記事に増えたビューも含めて全件取得します。記事数とnoteの応答によって時間がかかります。最新の保存値がある場合は再取得しません。</span></div>
+    <div className="mipro-note mipro-saved-scope"><b>保存済み：{articles.length}件 ／ {jtime(latest.capturedAt)}</b><span>集計対象：{savedPeriod}</span><span>全記事を最新にする時は、過去記事に増えたビューも含めて全件取得します。記事数とnoteの応答によって時間がかかります。「取得」を押した場合のみ公式値を更新します。</span></div>
     {error?<p className="mipro-warning">更新失敗・保存済みの分析を表示中：{error}</p>:null}
     {noticesLoading?<p className="mipro-note" role="status">通知との照合を更新中… ダッシュボードは操作できます。</p>:null}
     <div className="mipro-release"><span>本体 {CURRENT_INSIGHT_APP_VERSION}</span><span>Dashboard {CURRENT_DASHBOARD_VERSION}</span><span>本人通知 {CURRENT_NOTIFICATION_VERSION}</span><span>照合 @{noteId||"—"}</span></div>
@@ -257,7 +234,7 @@ function AnalysisView({revision=0,onBack,view="dashboard"}:AnalysisProps){
 
     <Fold title="⑧ 曜日別パフォーマンス" sub="保存済みの公式日別PV ÷ 取得日数で、曜日ごとの平均を計算">
       {completeMetrics.some(r=>r.pageViews!=null)?<><p className="mipro-note">{completeMetrics[0]?.date}〜{completeMetrics.at(-1)?.date}。各曜日のPV合計を、その曜日の取得日数で割ります。当日の途中値を除きます。</p><InsightColumns label="曜日ごとの平均ページビュー" unit="PV/日" items={weekdays}/></>:null}
-      {!metrics.some(r=>r.pageViews!=null)?<p className="mipro-note">公式の日別PVがまだ保存されていません。<a href={syncHref}>noteで数値を更新</a>すると、選択期間のグラフも自動で読み込みます。公式が週・月単位で返す長期の値から、日別や曜日の値は推測しません。</p>:null}
+      {!metrics.some(r=>r.pageViews!=null)?<p className="mipro-note">公式の日別PVがまだ保存されていません。<a href={dailySyncHref}>過去28日間の日別データを取得</a>すると、日別分析とグラフに反映します。公式が週・月単位で返す長期の値から、日別や曜日の値は推測しません。</p>:null}
     </Fold>
 
     <Fold title="⑩ 記事総合ランキング" sub="最大値依存をやめ、本人内パーセンタイルで評価">
