@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note INSIGHT｜公式Dashboard同期
 // @namespace    https://mumei-s.github.io/note-insight/
-// @version      1.7.9
+// @version      1.8.0
 // @description  note公式Dashboardを本人アカウント完全一致でINSIGHTへ読み込み。インプレッション・PV・スキ・コメント・売上・流入元・日別系列・記事/メンシプ/マガジン対応。本人通知とは独立しています。
 // @match        https://note.com/sitesettings/stats*
 // @match        https://note.com/dashboard*
@@ -26,7 +26,7 @@
     });return;
   }
   if(!document.documentElement){const ready=new MutationObserver(()=>{if(document.documentElement){ready.disconnect();startDashboardCore()}});ready.observe(document,{childList:true});return}
-  const VERSION='1.7.9';
+  const VERSION='1.8.0';
   if(document.documentElement?.getAttribute('data-mumei-dashboard-core'))return;
   document.documentElement?.setAttribute('data-mumei-dashboard-core',VERSION);
   const TOKEN_API='https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-dashboard-import-token';
@@ -447,19 +447,20 @@
   }
 
   function detectTotals(){const body=dashboardText();return{impressions:labelledNumber('インプレッション',body),pageViews:labelledNumber('(?:ページビュー|全体ビュー|ビュー数)',body),likes:labelledNumber('スキ',body),comments:labelledNumber('コメント',body),salesYen:labelledNumber('売上',body)}}
-  const periodLabels={week:'過去7日間',month:'過去28日間',all:'全期間'};
+  const periodLabels={week:'過去7日間',month:'過去28日間',year:'過去365日間',all:'全期間'};
   function periodSelect(){return [...dashboardRoot().querySelectorAll('select')].find(el=>[...el.options].some(o=>text(o.textContent)==='全期間')&&[...el.options].some(o=>text(o.textContent)==='過去28日間'))}
   function periodTrigger(){return [...dashboardRoot().querySelectorAll('button,[role="combobox"]')].find(el=>readable(el)&&el.getAttribute('aria-label')==='期間選択')}
   function selectedPeriodType(){const select=periodSelect(),label=text(select?.selectedOptions[0]?.textContent||periodTrigger()?.textContent);return Object.keys(periodLabels).find(k=>periodLabels[k]===label)||'custom'}
   async function selectRequestedPeriod(href){
     let request;try{request=JSON.parse(sessionStorage.getItem('mumei-dashboard-requested-period')||'null')}catch{}if(!request||request.noteId!==localStorage.getItem(NOTE_KEY)||!periodLabels[request.period])return;
     await waitForDashboard(href,null);
-    if(selectedPeriodType()!==request.period){
+    const matches=()=>{if(selectedPeriodType()===request.period)return true;if(request.period!=='year')return false;const p=detectPeriod();return Math.round((Date.parse(p.periodEnd)-Date.parse(p.periodStart))/86400000)+1===365;};
+    if(!matches()){
       viewLease=null;const select=periodSelect();
       if(select){const option=[...select.options].find(o=>text(o.textContent)===periodLabels[request.period]);if(!option||select.disabled)throw new Error('期間を選択できませんでした [PERIOD_SELECT]');const setter=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value')?.set;if(setter)setter.call(select,option.value);else select.value=option.value;select.dispatchEvent(new Event('change',{bubbles:true}))}
       else{const trigger=periodTrigger();if(!trigger)throw new Error('期間選択が見つかりません [PERIOD_SELECT]');trigger.click();let option;for(let i=0;i<20;i++){ensureRunning();option=[...document.querySelectorAll('[role="listbox"] [role="option"]')].find(el=>text(el.textContent)===periodLabels[request.period]&&el.getAttribute('aria-disabled')!=='true');if(option)break;await sleep(100)}if(!option)throw new Error('期間を選択できませんでした [PERIOD_SELECT]');option.click()}
       await waitForDashboard(href,null);
-      if(selectedPeriodType()!==request.period)throw new Error('指定の期間へ切り替わりませんでした [PERIOD_SELECT]');
+      if(!matches())throw new Error('指定の期間へ切り替わりませんでした [PERIOD_SELECT]');
     }
     sessionStorage.removeItem('mumei-dashboard-requested-period');
   }
@@ -596,7 +597,8 @@
         const payload=payloadFor(checkpoint,paired);
         const signature=JSON.stringify([connectionKey(),{...payload,contentSections:{article:payload.contentSections.article,unselectedChartMetrics:payload.contentSections.unselectedChartMetrics}}]);
         const signatureHash=await checkpointHash({signature});
-        if(signature===lastSnapshotSignature||signatureHash===saveQueue.cached(saveKey+':last-saved')){entryResult='unchanged';const previous=await saveQueue.recall('mumei-dashboard-last-result:'+paired)||'取得済みデータを保存済み';setStatus(previous,previous.startsWith('✓ 同期完了')?'ok':'partial');return}
+        const periodSaveKey=saveKey+':period:'+JSON.stringify([payload.periodType,payload.periodStart,payload.periodEnd]);
+        if(signature===lastSnapshotSignature||signatureHash===await saveQueue.recall(periodSaveKey)||signatureHash===saveQueue.cached(saveKey+':last-saved')){const previous=await saveQueue.recall(periodSaveKey+':result')||await saveQueue.recall('mumei-dashboard-last-result:'+paired)||'取得済みデータを保存済み';entryResult=previous.startsWith('✓ 同期完了')?'unchanged':'partial';setStatus(previous,entryResult==='unchanged'?'ok':'partial');return}
         checkpoint.pendingSave={payload,readRevision:captureRevision,readSignature:officialDataSignature(),saved:null};saveQueue.stage(saveKey,checkpoint.pendingSave);saveCheckpoint(checkpoint);
         }
       }
@@ -620,6 +622,9 @@
       const message=missingChart.length?`保存済み ${at}｜記事${verified.articleCount}件・日別PV ${count}日｜グラフの一部は未取得：${missingChart.map(f=>chartMetricLabels[f]).join('、')}`:complete?`✓ 同期完了 ${at}｜保存確認 記事${verified.articleCount}件・${count?'日別PV '+count+'日':'全期間グラフ '+chartCount+'点'}`:`保存済み ${at}｜記事${verified.articleCount}件・日別PV 0日（未取得：${missingDaily}）`;
       lastSnapshotSignature=JSON.stringify([connectionKey(),{...payload,contentSections:{article:payload.contentSections.article,unselectedChartMetrics:payload.contentSections.unselectedChartMetrics}}]);
       saveQueue.remember('mumei-dashboard-last-result:'+paired,message);
+      const periodSaveKey=saveKey+':period:'+JSON.stringify([payload.periodType,payload.periodStart,payload.periodEnd]);
+      saveQueue.remember(periodSaveKey,saveQueue.cached(saveKey+':last-saved'));
+      saveQueue.remember(periodSaveKey+':result',message);
       if(captureRevision!==pending.readRevision||officialDataSignature()!==pending.readSignature){entryResult='partial';if(autoOn()){setStatus('保存確認済み｜遅れて届いた公式データを追加読込中…');autoTimer=setTimeout(()=>void syncNow({automatic:true}),900)}else setStatus('保存確認済み｜追加データあり。読込で保存します','ok');return}
       setStatus(message,complete&&!missingChart.length?'ok':'partial');
       if(missingChart.length)reportDiagnostic('['+unselected[missingChart[0]]+']',checkpoint,scope,token);

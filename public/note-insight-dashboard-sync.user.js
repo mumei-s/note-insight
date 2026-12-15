@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         無名S note INSIGHT｜公式Dashboard同期
 // @namespace    https://mumei-s.github.io/note-insight/
-// @version      1.7.9
-// @description  INSIGHTを開いたときに、連携済みの公式ダッシュボードを自動同期。読み込み・一時停止・履歴・OFF対応。取得済みデータは画面を離れても保存します。ON/OFFはメイン🔔から変更できます。
+// @version      1.8.0
+// @description  取得ボタンから公式ダッシュボードを同期。読み込み・一時停止・履歴・OFF対応。取得済みデータは画面を離れても保存します。ON/OFFはメイン🔔から変更できます。
 // @match        https://note.com/*
 // @match        https://mumei-s.github.io/note-insight/*
 // @run-at       document-start
@@ -20,7 +20,7 @@
 // @connect      xxhaerjvrgmnadxjqetz.supabase.co
 // @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-dashboard-feature-bridge-v1.js?v=102
 // @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-dashboard-save-queue-v1.js?v=103
-// @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-dashboard-sync-core-v1.1.0.js?v=179
+// @require      https://raw.githubusercontent.com/mumei-s/note-insight/main/public/note-insight-dashboard-sync-core-v1.1.0.js?v=180
 // @updateURL    https://mumei-s.github.io/note-insight/note-insight-dashboard-sync.user.js
 // @downloadURL  https://mumei-s.github.io/note-insight/note-insight-dashboard-sync.user.js
 // ==/UserScript==
@@ -28,7 +28,7 @@
 (function startDashboardWrapper() {
   'use strict';
   if(!document.documentElement){const ready=new MutationObserver(()=>{if(document.documentElement){ready.disconnect();startDashboardWrapper()}});ready.observe(document,{childList:true});return}
-  const VERSION='1.7.9',CORE_VERSION='1.7.9';
+  const VERSION='1.8.0',CORE_VERSION='1.8.0';
   let featureEpoch=0,resumeBoot=false;
   const featureOn=()=>window.__mumeiDashboardFeatureV1?.isEnabled?.()!==false;
   const autoOn=()=>window.__mumeiDashboardFeatureV1?.isAutomatic?.()??(localStorage.getItem('mumei_insight_dashboard_auto_enabled_v1')!=='false');
@@ -175,7 +175,7 @@
     if(!x.ingestToken)throw new Error('PAIR_RESPONSE_INVALID');
     localStorage.setItem(TOKEN_KEY,String(x.ingestToken));localStorage.setItem(NOTE_KEY,current);
     const back=safeReturn(p.returnTo);if(back)localStorage.setItem(RETURN_KEY,back);
-    sessionStorage.setItem(FLOW_KEY,'1');if(['week','month','all'].includes(p.period))sessionStorage.setItem('mumei-dashboard-requested-period',JSON.stringify({period:p.period,noteId:current}));else sessionStorage.removeItem('mumei-dashboard-requested-period');markVersion();arrivalDirect=null;clearDirectParams();
+    sessionStorage.setItem(FLOW_KEY,p.period==='bundle'?'bundle':'1');if(['week','month','all','year'].includes(p.period))sessionStorage.setItem('mumei-dashboard-requested-period',JSON.stringify({period:p.period,noteId:current}));else sessionStorage.removeItem('mumei-dashboard-requested-period');markVersion();arrivalDirect=null;clearDirectParams();
     try{const pending=await loadPending();if(pending?.code===p.code)await gmDel(HANDOFF_KEY)}catch{}
     document.dispatchEvent(new Event('mumei-dashboard-connection-ready'));
     setCoreStatus(`✓ @${current} 連携済み｜読み込みます`,'ok','read');return true;
@@ -189,6 +189,37 @@
       if(back){const u=new URL(back);u.searchParams.set('dashboardSync','ok');u.searchParams.set('dashboardVersion',VERSION);u.searchParams.set('dashboardAt',new Date().toISOString());completionTimer=setTimeout(()=>{if(featureOn()&&looksDashboard()&&document.visibilityState!=='hidden'&&document.documentElement.getAttribute('data-mumei-dashboard-surface')!=='other')location.assign(u.href)},1800)}return true};
     if(done())return;const o=new MutationObserver(()=>{if(done())o.disconnect()});o.observe(panel(),{subtree:true,childList:true,characterData:true});setTimeout(()=>o.disconnect(),600000);
   }
+  // One explicit handoff reads two independent short-period snapshots.
+  async function readPeriodBundle(){
+    const epoch=featureEpoch,noteId=localStorage.getItem(NOTE_KEY),token=localStorage.getItem(TOKEN_KEY);
+    const periods=['month','week'],labels=['28日','7日'];
+    const active=()=>epoch===featureEpoch&&featureOn()&&looksDashboard()&&document.visibilityState!=='hidden'&&document.documentElement.getAttribute('data-mumei-dashboard-surface')!=='other'&&localStorage.getItem(NOTE_KEY)===noteId&&localStorage.getItem(TOKEN_KEY)===token;
+    const results=[];
+    sessionStorage.removeItem(FLOW_KEY);
+    for(let i=0;i<periods.length;i++){
+      if(!active())break;
+      sessionStorage.setItem('mumei-dashboard-requested-period',JSON.stringify({noteId,period:periods[i]}));
+      setCoreStatus('一括取得 '+(i+1)+' / '+periods.length+'｜'+labels[i],'','read');
+      const result=await new Promise(resolve=>{
+        let timer;
+        const done=e=>{clearTimeout(timer);document.removeEventListener('mumei-dashboard-entry-finished',done);resolve(e.detail?.result||'failed')};
+        document.addEventListener('mumei-dashboard-entry-finished',done,{once:true});
+        timer=setTimeout(()=>{if(panel()?.getAttribute('aria-busy')!=='true')done({detail:{result:'failed'}})},120000);
+        document.dispatchEvent(new CustomEvent('mumei-dashboard-read',{detail:{automatic:false,entry:true}}));
+      });
+      results.push(result);
+      const kind=panel()?.querySelector('.status')?.dataset.kind;
+      if(!active()||!['ok','unchanged','partial'].includes(result)||kind==='paused'||kind==='warn')break;
+    }
+    sessionStorage.removeItem('mumei-dashboard-requested-period');
+    const complete=results.length===periods.length&&results.every(r=>r==='ok'||r==='unchanged');
+    const saved=results.some(r=>['ok','unchanged','partial'].includes(r));
+    const result=complete?'ok':saved?'partial':'failed';
+    const back=safeReturn(localStorage.getItem(RETURN_KEY)||'');localStorage.removeItem(RETURN_KEY);
+    if(!active())return;
+    setCoreStatus(complete?'✓ 2期間の同期完了':'一括取得は一部未完了｜確認済みデータは保持',complete?'ok':'partial','read',true);
+    if(back){const u=new URL(back);u.searchParams.set('dashboardSync',result);u.searchParams.set('dashboardVersion',VERSION);u.searchParams.set('dashboardAt',new Date().toISOString());location.assign(u.href)}
+  }
   async function startRead({automatic=false}={}){
     const epoch=featureEpoch;
     if(!await waitPanel())throw new Error('DASHBOARD_TOOL_CORE_NOT_READY');showPanel();
@@ -198,6 +229,7 @@
       if(!document.getElementById('mumei-dash-update')){const a=document.createElement('a');a.id='mumei-dash-update';a.textContent='更新を確認';a.href='https://mumei-s.github.io/note-insight/dashboard-setup.html?v='+VERSION;a.style.cssText='color:#a5eaff;white-space:nowrap;padding:8px';panel()?.querySelector('.row')?.append(a)}
       return;
     }
+    if(!automatic&&sessionStorage.getItem(FLOW_KEY)==='bundle'){await readPeriodBundle();return;}
     watchCompletion();await sleep(1200);if(epoch!==featureEpoch||!featureOn()||(automatic&&!autoOn())||document.documentElement.getAttribute('data-mumei-dashboard-surface')==='other')return;document.dispatchEvent(new CustomEvent('mumei-dashboard-read',{detail:{automatic}}));
   }
   let running=false,lastAutoKey='';

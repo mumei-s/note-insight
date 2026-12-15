@@ -1,13 +1,16 @@
 {
-  "appVersion": "2026.12.15.2",
+  "appVersion": "2026.12.15.3",
   "notificationVersion": "3.6.84",
-  "dashboardVersion": "1.7.9",
+  "dashboardVersion": "1.8.0",
   "releasedAt": "2026-12-15",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "本人専用画面のヘッダーと作業カードを整理。拡張機能の更新は不要です。",
+  "note": "ダッシュボードの短期一括取得と長期の分離。同期ツールの更新が必要です。",
   "dmVersion": "1.4.21",
-  "dmInstall": { "version": "1.4.21", "ref": "31862441711d5fe6f22f23e7dc387aa4c0700ff0" },
+  "dmInstall": {
+    "version": "1.4.21",
+    "ref": "31862441711d5fe6f22f23e7dc387aa4c0700ff0"
+  },
   "dmLabel": "DM同期"
 }

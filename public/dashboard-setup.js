@@ -123,7 +123,7 @@
       if(get(MEMBER)!==member||get(ACTIVE)!==accountAtStart||(owner&&get(OWNER)!==owner))throw new Error('ACCOUNT_CHANGED');
       const id=accountId(p.noteId),code=String(p.pairingCode||'');if(!id||!/^\d{8}$/.test(code))throw new Error('PAIR_RESPONSE_INVALID');if(expected&&id!==expected)throw new Error('ACCOUNT_MISMATCH');
       readStatus('noteへ渡す連携情報を保存しています…');
-      const period=['week','month','all'].includes(q.get('period'))?q.get('period'):'';
+      const period=['week','month','all','year','bundle'].includes(q.get('period'))?q.get('period'):'';
       await saveReadHandoff({code,noteId:id,period,returnTo:back,createdAt:Date.now(),expiresAt:p.expiresAt||new Date(Date.now()+10*60*1000).toISOString()});
       ensureFeature();
       if(get(MEMBER)!==member||get(ACTIVE)!==accountAtStart||(owner&&get(OWNER)!==owner))throw new Error('ACCOUNT_CHANGED');
