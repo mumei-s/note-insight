@@ -82,16 +82,17 @@ export function tagPlan(r:Prepared,value:string){
   if(old){if(!old.reason.includes(reason))old.reason+="・"+reason;old.weight=Math.max(old.weight,weight);return;}
   out.set(key,{term,reason,weight});
  };
- if(r.keyword)add(r.keyword,"比較テーマと一致",6);
+ if(r.keyword)add(r.keyword,"無料範囲の主題・比較テーマと一致",12);
  const p=r.above;
  if(p&&p.tagSample>=3)for(const x of p.commonTags)if(x.n>=3)add(x.tag,"本人より前の "+x.n+"/"+p.tagSample+"本",8);
  const e=r.exposure;
- if(e?.official?.status==="observed")for(const k of e.official.terms)add(k,"公式急上昇で確認",5);
+ const trendAge=Date.now()-Date.parse(e?.official?.at||"");
+ if(e?.official?.status==="observed"&&trendAge>=0&&trendAge<=86400000)for(const k of e.official.terms)add(k,"公式急上昇で観測（"+stamp(e.official.at)+" JST）",2);
  const past=r.prior;
  if((!p||p.traits.n<3)&&past&&past.tagSample>=3)for(const x of past.commonTags)if(x.n>=3)add(x.tag,"過去に本人より前の "+x.n+"/"+past.tagSample+"本",7);
  const report=r.report;
  if(!p?.position&&!past?.position&&report&&report.tagSample>=3)for(const x of report.commonTags||[])if(x.n>=3)add(x.tag,(r.origin?.includes("保存")?"保存分":"一般の上位側")+" "+x.n+"/"+report.tagSample+"件",4);
- for(const x of e?.candidates||[])if(x.ok&&x.depth>0)add(x.keyword,"関連面を確認",3);
+ for(const x of e?.candidates||[])if(x.ok&&x.depth>0)add(x.keyword,"無料範囲と関連し、公開面の取得あり",5);
  for(const k of relevantTerms(source))add(k,"無料部分の語",1);
  const picks=[...out.values()].sort((a,b)=>b.weight-a.weight||b.term.length-a.term.length);
  // Avoid suggesting a shorter generic tag purely because it is part of a longer phrase.
@@ -146,7 +147,8 @@ function decide(r:Prepared,mode:StudioMode,access:Access,terms:string[],locked:s
  const d=published?r.impact:null,s=d?.selected;
  const span=d?.start&&d.end?(Date.parse(d.end)-Date.parse(d.start))/86400000+1:NaN;
  // Do not diagnose a new piece using the reference article or a year of totals.
- const usable=d&&s&&d.byTopic&&span>=1&&span<=31&&Date.now()-Date.parse(d.at)<=48*3600000;
+ const age=Date.now()-Date.parse(d?.at||"");
+ const usable=d&&s&&d.byTopic&&span>=1&&span<=31&&age>=0&&age<=48*3600000;
  const comparable=usable&&d.imp.n>=3&&d.imp.value!=null&&s.impressions!=null;
  const ratio=comparable&&s.impressions!>0&&s.views!=null&&s.rate!=null&&d.rate.n>=3&&d.rate.value!=null;
  if(s&&d)records.push((d.start||"期間不明")+"〜"+(d.end||"未確定")+"　表示"+number(s.impressions)+"、PV"+number(s.views)+(comparable?"。同テーマの表示中央値"+number(d.imp.value)+"（"+d.imp.n+"本）。"+(ratio?"PV÷表示 "+percent(s.rate)+"、中央値 "+percent(d.rate.value)+"（"+d.rate.n+"本）。":""):"。直近の同条件比較には使えません。"));
@@ -170,7 +172,7 @@ function decide(r:Prepared,mode:StudioMode,access:Access,terms:string[],locked:s
   locked?"固定タイトルに答える一文だけを冒頭に移す。":"無料部分の具体的な事実を一つ選び、題名の前半だけで伝える。画像・タグ・本文は維持。",
   "記事を開く前に自分に役立つか判断できる。","等しい期間の表示増とPV増を比較。PV÷表示はクリック率ではない。");
  if(paid)return step("購入前の判断材料",
-  "無料の範囲で得られる答えと有料部分の使い道を分けると選びやすい。",
+  "無料の範囲で得られる答えと有料部分の使い道を分けると選びやすい。購入不足を確認したわけではない。",
   "無料部分の末尾に、どんな人が続きで何を使えるかを提供済みの事実だけで一文にする。価格と境界は維持。",
   "無料範囲で一つ解決でき、続きが必要かも分かる。","同期間で購入の実測がなければ販売効果は保留。");
  if(published)return step("本文と約束を照合",
@@ -259,7 +261,11 @@ export function editBrief(r:Prepared,p:Plan,research?:Research){
   (x.start||"開始不明")+"〜"+(x.end||"終了不明")+"・"+x.count+unit+"（公式 "+stamp(x.at)+"、保存 "+stamp(x.savedAt)+" JST）":"未取得";
  return ["【結論と今回の一手・投稿本文には入れない】"+d.access+" ／ "+d.focus,
   ...d.records.map(x=>"観測　"+x),"仮説　"+d.hypothesis,"今回の一手　"+d.action,"読者の利点　"+d.benefit,"検証　"+d.test+conditions,
-  "公式仕様ではキーワードの人気順は同じ作者から1記事。検索・新着・企画・推薦は別条件。抽出順は実画面順位と分け、日数による一律終了、ログアウト側への移送、12月7日の評価式変更、固定加点はいずれも未確認。候補入り、面内順序、読者への配信、PV・読後反応、再露出を区別する。",
+  "【最新研究の使い方・編集メモ限定】公式：キーワード面は内容との関連性でも候補に入り、人気順は同じ作者から1記事。タグは候補への入口の一つで掲載・順位を保証しない。検索・急上昇・新着・個人向け推薦・企画は別。ログイン条件と並び順を記録し、抽出順と実画面の順位を区別する。",
+  "観測の解釈：表示上位とPV上位は一致しない例がある。長く掲載された記事もあり、一律28日終了を前提にしない。本人のデータは本人の診断に限る。外部の上位標本はジャンル差を比較する参考で、成功率・閲覧率・フォロワー外到達率には使わない。有料の高評価は欠測と0、無料の対象外を分け、通知数で補完しない。暫定式は同じ面の順序比較に限り、12月7日の変更、ログアウト面への移送、高評価の固定倍率・有料化の効果は未確認。",
+  "診断順：候補入り→面内順位→配信（表示）→PV→読後反応・回遊／有料の購入・購入後評価。継続と再浮上は別に確認。表示不足なら主題と掲載先、表示の割にPVが弱ければタイトルか見出し画像の片方、PVはあるが同期間・同テーマで反応が弱ければ導入か本文の一箇所を検討。購入は実測がある場合だけ診断し、無料範囲と有料部分の追加価値を分ける。根拠が足りなければ仮説または保留とし、一度に複数を試さない。",
+  p.mode==="new"?"新規：同テーマ・同公開区分の他者から、読者が知りたいことと未回答の問いを探す。本文で実際に答えられる問いを一つ選び、冒頭で答えの一部、本文で具体例・条件・限界を出す。本人の未提供の体験や実績は作らない。":"添削：本人の主旨・事実・固定タイトル・URL・KaTeX・公開区分と境界を維持。必要な箇所だけを直し、未取得の有料本文を補作しない。",
+  "タグ・掲載先：主題を表すタグを先頭にし、無料範囲で実質的に扱う隣接語だけ追加。実際に参加した企画は公式の対象・締切・指定タグまで確認。公式急上昇・関連面の観測は日付と条件を示し、今後1〜2週間の季節／企画候補は日時や関連する新着を根拠に別枠の仮説とする。語が一致するだけの流行語・同義語の水増しは除外。設定タグは重複なしで1行、通常28個以下、最大30個。",
   "アカウントの日別 "+scope(r.periods?.daily??null,"日")+" ／ 365日 "+scope(r.periods?.annual??null,"区間")+"。月別から日別や記事別の増分を作らない。",
   "【今回の優先順位】同じ掲載面で本人の記事より先に出た他者の共通点を最初に検討。本人の実績は差の点検だけに使う。掲載順の比較から実際の他者インプレッション、因果、売上を推定しない。サンプル不足なら一般例と区別する。",
   ...peerLines(r),"以下は比較用の候補。複数の変更を同時に採用せず、保留なら原稿を維持する。",...p.next,p.goal,
