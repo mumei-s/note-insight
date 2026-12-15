@@ -192,7 +192,7 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
   const valid=()=>!c.signal.aborted&&current(token);
   const accept=(lib:StudioLibrary)=>{
    if(!valid())return;
-   const notes=readEntries(lib.knowledge.map(normalizeEntry).filter((e):e is Entry=>e!==null)).filter(e=>["R-20261215-EXPOSURE-STRATEGY-V1","R-20261215-PRIVATE-OBS-V1","R-20261215-PRIVATE-WATCH-V1"].includes(e.id));
+   const notes=readEntries(lib.knowledge.map(normalizeEntry).filter((e):e is Entry=>e!==null)).filter(e=>["R-20261215-EXPOSURE-STRATEGY-V1","R-20261215-PRIVATE-OBS-V1","R-20261215-PRIVATE-WATCH-V1","R-20261215-PRIVATE-RATINGS-V2","R-20261215-RATINGS-METHOD-V2"].includes(e.id));
    setResearchNotes(notes);setKnowledgeState(notes.length?"":"新しい研究資料は未取得です");
   };
   setKnowledgeState("本人専用の保存資料を確認中");

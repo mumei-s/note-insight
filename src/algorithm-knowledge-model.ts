@@ -74,7 +74,7 @@ export function chooseKnowledge(entries: Entry[], topic: string, source: string)
     const titleHit = focus.length >= 2 && norm(entry.title).includes(focus);
     const editing = ["F02","N01","N02","N03","N04","N05"].includes(entry.id);
     const legacy = canonical && /^(method-|seed-)/.test(entry.id);
-    return {entry,index,score:entry.id==="R-20261215-EXPOSURE-STRATEGY-V1" ? 1510 : entry.id==="local-topic-v1-"+topic.normalize("NFKC").trim() ? 1500 : entry.id===exactPriority[topic] ? 1490 : entry.id.startsWith("R-XGEN-")&&norm(entry.title).startsWith(focus+"：") ? 1480 : entry.id==="local-priority-v1" && priority ? 1450 : priority&&entry.id==="R-PRIORITY-FOUR-20261207" ? 1440 : entry.id==="local-cross-v1" ? 1400 : entry.id==="R-RANK-MODEL-20261207" ? 1390 : entry.id==="R-ELIGIBILITY-20261207" ? 1380 : entry.always ? 1000 : legacy ? 0 : relevance + Math.min(6,bodyHits*2) + (titleHit ? 10 : 0) + (editing ? 1 : 0)};
+    return {entry,index,score:entry.id==="R-20261215-EXPOSURE-STRATEGY-V1" ? 1510 : entry.id==="R-20261215-RATINGS-METHOD-V2" ? 1505 : entry.id==="local-topic-v1-"+topic.normalize("NFKC").trim() ? 1500 : entry.id===exactPriority[topic] ? 1490 : entry.id.startsWith("R-XGEN-")&&norm(entry.title).startsWith(focus+"：") ? 1480 : entry.id==="local-priority-v1" && priority ? 1450 : priority&&entry.id==="R-PRIORITY-FOUR-20261207" ? 1440 : entry.id==="local-cross-v1" ? 1400 : entry.id==="R-RANK-MODEL-20261207" ? 1390 : entry.id==="R-ELIGIBILITY-20261207" ? 1380 : entry.always ? 1000 : legacy ? 0 : relevance + Math.min(6,bodyHits*2) + (titleHit ? 10 : 0) + (editing ? 1 : 0)};
   }).filter(x => x.score > 0).sort((a,b) => b.score-a.score || a.index-b.index).slice(0,12).map(x => x.entry);
 }
 
@@ -97,7 +97,7 @@ export function rankEditorialPlan(ctx:EditorialContext){
  const m=ctx.rankEvidence,lines=[
   "【暫定順位モデル・2026-12-08】S=(L+0.2C)×(1+0.05H)÷(1+D)^0.9。L=累計スキ、C=コメント、H=高評価、D=公開からの経過日数。無料記事では高評価は対象外なので倍率1。有料で高評価未取得なら計算不能。高評価1件ごとに基礎点の5%を加える仮定で、毎回1.05倍する複利ではない。",
   "この係数は同じ掲載面の4記事の順序に適合した仮定例であり、公式式・最適係数・順位保証ではない。反応取得に時間差があり、購入・PV・関連性・推薦面は未計算。無料記事の初期露出はこの式だけでは説明できない。本文・タイトル・実際に設定するタグの関連性による掲載候補の選定を、掲載後の順位評価から分けて考える。",
-  "無料記事の集客を主研究、有料記事の購入と高評価は次段階。スキやコメントを要求・交換する施策、無関係タグ、反応を増やす目的だけの改稿・再投稿は採用しない。新規記事に将来の反応を仮入力して順位予測しない。時間は公開時刻から計算し、編集による時計のリセットを仮定しない。"
+  "無料・有料記事を並行して研究する。無料記事は露出・閲覧・読後反応、有料記事は露出・無料部分の閲覧・購入・売上・購入後の高評価を別指標として扱う。note pro加入は提案しない。スキやコメントを要求・交換する施策、無関係タグ、反応を増やす目的だけの改稿・再投稿は採用しない。新規記事に将来の反応を仮入力して順位予測しない。時間は公開時刻から計算し、編集による時計のリセットを仮定しない。"
  ];
  if(m){
   lines.push("端末保存観測（最終 "+(m.at||"未取得")+"）：無料 "+m.freeArticles+"記事、有料 "+m.paidArticles+"記事、うち高評価未取得 "+m.paidRatingsMissing+"記事。最新の同一面内の他者記事同士のペア。面をまたぐ同じ記事は別観測、順位はDOM抽出順。");
@@ -119,11 +119,11 @@ export function rankEditorialPlan(ctx:EditorialContext){
   if(!f.low.sameTopic.length)lines.push("選択テーマで低反応の上位無料記事はまだ抽出できていない。存在しないとは判定しない。初心者の初期露出を説明できたとはしない。");
   for(const x of f.structure.sameTopic.filter(x=>x.n>=3))lines.push("無料・公開後日数が近い上位と比較側の構造差："+(FREE_FEATURES[x.key]||x.key)+"、"+x.n+"組中 上位大 "+x.higher+"／同値 "+x.ties+"／比較側大 "+x.lower+"。");
   if(!f.structure.sameTopic.some(x=>x.n>=3))lines.push("同テーマの構造比較は標本不足。別ジャンルの特徴をそのまま強制しない。");
-  lines.push("記事設計は無料記事の需要と内容の一致を第一にし、同テーマの構造差・低反応上位事例から判断材料を選ぶ。タイトル・導入・本文の文字列一致はAIの意味分類と別物。無関係語・タグの挿入、文字数や反応数の目標化はしない。");
+  lines.push("無料記事の設計では需要と内容の一致を第一にし、同テーマの構造差・低反応上位事例から判断材料を選ぶ。有料記事に無料記事専用の係数や構造差をそのまま適用しない。タイトル・導入・本文の文字列一致はAIの意味分類と別物。無関係語・タグの挿入、文字数や反応数の目標化はしない。");
  }
  if(ctx.mode==="new"&&ctx.intent!=="paid")lines.push("今回の制作目的：無料記事を伸ばす。記事全体を無料公開できる完成稿にする。購入・高評価を前提にせず、選択テーマに直接答える独自の論点、具体的な検証例、反例、読者が使える情報を設計する。関連する有料記事は文脈に合えばリンク候補とし、無料記事そのものの価値を損なわない。");
- else if(ctx.mode==="new")lines.push("今回の制作目的：有料記事。無料公開部分だけでも有益にし、有料側に追加の価値と具体的な提供内容がある場合だけ境界案を作る。本人の未提供の体験・数値・商品は創作しない。");
- else lines.push("改稿：元の無料・有料区分と本文の主旨を維持する。表示不足ならタイトル・本文・タグの内容一致と掲載の有無を先に検討。露出があって閲覧が少なければタイトルや見出し画像との整合性、閲覧があって反応が少なければ本文の価値を検討。改稿は一条件ずつ検証する。");
+ else if(ctx.mode==="new")lines.push("今回の制作目的：有料記事。無料公開部分だけでも有益にし、有料側に追加の価値と具体的な提供内容がある場合だけ境界案を作る。購入判断に必要な提供内容・対象読者・価格の根拠を明確にし、無料部分の閲覧と購入数・売上・高評価を区別する。同テーマの有料記事の実測を優先し、標本不足・購入数未取得は明示する。本人の未提供の体験・数値・商品は創作しない。");
+ else lines.push("改稿：元の無料・有料区分と本文の主旨を維持する。表示不足ならタイトル・本文・タグの内容一致と掲載の有無を先に検討。露出があって閲覧が少なければタイトルや見出し画像との整合性、閲覧があって反応が少なければ本文の価値を検討。有料記事では無料公開部分の購入導線と有料部分の追加価値も個別に確認し、購入数・売上・高評価は取得済みの値だけを使う。改稿は一条件ずつ検証する。");
  lines.push("無料記事で高評価ゼロではなく対象外という区別を守る。キーワード6面を個別に扱い、関連する場合のみ実際の設定タグ候補を原則28個以下（予備2枠）とする。本人指定を優先し、30個を埋めることを目標にしない。研究式は編集の診断に使い、ユーザーがアルゴリズムをテーマとして選んだ場合以外は投稿本文へ持ち込まない。");
  return lines.join("\n");
 }
