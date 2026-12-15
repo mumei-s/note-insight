@@ -882,7 +882,15 @@
           const receipt=reply?.data?.note ?? reply?.data ?? reply;
           if (receipt?.key && articlePattern.test(receipt.key) && receipt.key!==meta.article) return null;
           const [detail] = await Promise.all([articleDetail(meta.article,4000),checkNoteAccount()]);
-          if (likedFromDetail(detail)!==meta.liked) return null;
+          // Article metadata does not always include the viewer's current like flag.
+          // Use the same exact-article viewer projection as INSIGHT's like button.
+          let viewerState=likedFromDetail(detail);
+          if (typeof viewerState!=='boolean') {
+            const lookup=await note('/api/v3/notes/lookup?keys='+meta.article+'&fields=key,is_liked','GET',undefined,false,4000);
+            const row=Array.isArray(lookup?.data)?lookup.data.find(item=>item?.key===meta.article):null;
+            viewerState=firstBoolean(row?.is_liked,row?.isLiked);
+          }
+          if (viewerState!==meta.liked) return null;
           const row=detail.article, author=row.user||row.author||{};
           const creator=String(author.urlname||author.url_name||"").toLowerCase();
           if (!creatorPattern.test(creator) || creator===owner || creator!==meta.creator) return null;
