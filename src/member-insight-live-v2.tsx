@@ -27,6 +27,7 @@ import "./insight-launcher-v10.css";
 import "./insight-thumb-dock-v11.css";
 import "./insight-ux-v12";
 import "./member-insight-analysis-scene.css";
+import "./insight-owner-masthead.css";
 import { useVisibleMotion } from "./insight-visible-motion";
 import { loadInsightScreen } from "./insight-screen-loader";
 import { captureInsightReturn } from "./insight-update-return";
@@ -475,7 +476,7 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
   },[]);
   const ownerLayout=Boolean(accountScope==="ss_yr"&&official?.member?.noteId==="ss_yr"&&official.token&&!ownerClassic);
   const analysisEntry=(compact=false)=><div className={`miv5-launcher-item analysis ${compact?"ow-analysis-entry ":""}${mode==="analysis"?"active ":""}${dashboardUpdateAvailable||notificationUpdateAvailable?"needs-update":dashboardMissing?"needs-install":""}`}>
-    <button type="button" onClick={()=>openMode("analysis")} aria-label="分析を開く"><span className="icon" aria-hidden="true">📊</span><b>分析</b></button>
+    <button type="button" onClick={()=>openMode("analysis")} aria-label="分析を開く">{compact?<span className="ow-analysis-label"><b>分析</b><small>公式値と履歴</small></span>:<><span className="icon" aria-hidden="true">📊</span><b>分析</b></>}</button>
     <a className="gear" href={dashboardSetupHref} onClick={event=>{event.currentTarget.href=withCurrentReturn(event.currentTarget.href)}} aria-label="分析設定">⚙</a>
   </div>;
   const notificationEntry=(compact=false)=><div className={`miv5-launcher-item notification ${compact?"ow-notification-entry ":""}${mode==="notifications"?"active":""}`}>
@@ -493,15 +494,14 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
     analysis:{title:"分析",sub:"公式値と保存履歴を重ねて読む"},
   }[mode];
   return <div className={`miv5 mode-${mode}`}><div key={`light:${mode}:${navTab}`} className="miv5-page-light" aria-hidden="true"/>
-    <section ref={creatorMotion.ref} data-motion={creatorMotion.motion?"on":"off"} className="miv5-creator-first" aria-label="現在のクリエイター"><div key={`${mode}:${navTab}`} className="miv5-hero-signature" aria-hidden="true"><strong><span>無名 S note</span><span>INSIGHT</span></strong><i/></div>
+    <section ref={creatorMotion.ref} data-motion={creatorMotion.motion?"on":"off"} className={`miv5-creator-first${ownerLayout?" miv5-owner-hero":""}`} aria-label="現在のクリエイター">{ownerLayout?<div className="miv5-owner-masthead"><div className="miv5-owner-wordmark"><strong>INSIGHT</strong><small>無名S note</small></div><a className="miv5-top-caution" href="./insight-data-notice.html"><span aria-hidden="true">⚠</span> 注意</a></div>:<div key={`${mode}:${navTab}`} className="miv5-hero-signature" aria-hidden="true"><strong><span>無名 S note</span><span>INSIGHT</span></strong><i/></div>}
       <div className="miv5-creator-avatar"><CreatorAvatar name={creatorName} image={creatorImage} noteId={creatorId} eager/></div>
       <div className="miv5-creator-copy">
         <h1>{creatorName}</h1>
         {creatorId?<a href={`https://note.com/${creatorId}`} target="_blank" rel="noreferrer">@{creatorId} ↗</a>:null}
       </div>
       <div className="miv5-creator-actions">
-        {ownerLayout?<a className="miv5-top-caution" href="./insight-data-notice.html"><span aria-hidden="true">⚠</span> 注意</a>:null}
-        <div className="miv5-creator-brand"><span>◇</span><small>v{CURRENT_INSIGHT_APP_VERSION}</small></div>
+        <div className="miv5-creator-brand">{!ownerLayout&&<span>◇</span>}<small>v{CURRENT_INSIGHT_APP_VERSION}</small></div>
         <button type="button" onClick={()=>{sessionStorage.setItem("mumei-insight-account-switch-lock-v1","1");setAccessIntent("switch");location.hash="access/insight"}}>アカウント切替</button>
       </div>
     </section>

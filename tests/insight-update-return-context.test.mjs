@@ -113,8 +113,13 @@ test('owner default enters likes, with a compact bell, research/analysis group a
  assert.ok(d.querySelector('.ow-heading > strong + .ow-notification-entry button'));
  assert.ok(d.querySelector('.ow-research [aria-label="分析を開く"]'));
  assert.match(d.querySelector('.ow-research').textContent,/横断研究/);
- assert.equal(d.querySelector('.miv5-creator-actions .miv5-top-caution').getAttribute('href'),'./insight-data-notice.html');
+ assert.equal(d.querySelector('.miv5-owner-masthead .miv5-top-caution').getAttribute('href'),'./insight-data-notice.html');
  assert.equal(d.querySelector('.miv5-launcher'),null);
+ assert.match(d.querySelector('.miv5-owner-wordmark').textContent,/INSIGHT無名S note/);
+ assert.equal(d.querySelector('.miv5-owner-hero .miv5-hero-signature'),null);
+ assert.deepEqual(Array.from(d.querySelectorAll('.ow-tools > button > span'),e=>e.textContent),['履歴を探す','記事作成・添削','プロンプト作成','売上・PV']);
+ assert.ok(d.querySelector('.ow-tools .ow-research .ow-analysis-entry a[aria-label="分析設定"]'));
+ assert.equal(d.querySelector('.ow-display-options button').textContent,'従来表示に戻す');
  const notifications=d.querySelector('.ow-heading .ow-notification-entry button');
  assert.ok(notifications);
  await settle(()=>h.w.dispatchEvent(new h.w.CustomEvent('mumei-insight-select-item',{detail:'notifications'})));
@@ -134,6 +139,8 @@ test('participant and owner classic keep existing launcher outside the owner wor
  const d=h.w.document;
  assert.ok(d.querySelector('.miv5-launcher .caution'));assert.ok(d.querySelector('.miv5-launcher [aria-label="分析を開く"]'));
  assert.equal(d.querySelector('.miv5-top-caution'),null);
+ assert.equal(d.querySelector('.miv5-owner-masthead'),null);
+ assert.ok(d.querySelector('.miv5-hero-signature'));
  const classic=d.querySelector('.ow-classic button');
  await h.click(classic);await settle();
  assert.ok(d.querySelector('.ow-heading .ow-notification-entry'));assert.equal(d.querySelector('.miv5-launcher'),null);
