@@ -18,3 +18,13 @@ test("research notes are fetched only on demand behind the existing owner gate",
  assert.match(s,/R-20261215-EXPOSURE-STRATEGY-V1/);
  assert.match(s,/最新の仮説・結論・実行方針/);
 });
+
+test("new rating evidence is prioritized without using identifiable raw observations",()=>{
+ const base={title:"一般資料",body:"比較条件",tags:"研究",source:"資料",level:"仮説",always:true};
+ const strategy={...base,id:"R-20261215-EXPOSURE-STRATEGY-V1"};
+ const ratings={...base,id:"R-20261215-RATINGS-METHOD-V2",body:"無料では高評価は対象外"};
+ const raw={...base,id:"R-20261215-PRIVATE-RATINGS-V2",title:"研究対象 C：個人別観測"};
+ const chosen=chooseKnowledge([...Array.from({length:30},(_,i)=>({...base,id:"other-"+i})),strategy,ratings,raw].filter(generalEvidence),"日記","");
+ assert.deepEqual(chosen.slice(0,2).map(e=>e.id),[strategy.id,ratings.id]);
+ assert.ok(!chosen.some(e=>e.id===raw.id));
+});

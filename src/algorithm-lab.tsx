@@ -192,13 +192,13 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
   const valid=()=>!c.signal.aborted&&current(token);
   const accept=(lib:StudioLibrary)=>{
    if(!valid())return;
-   const notes=readEntries(lib.knowledge.map(normalizeEntry).filter((e):e is Entry=>e!==null)).filter(e=>["R-20261215-EXPOSURE-STRATEGY-V1","R-20261215-PRIVATE-OBS-V1","R-20261215-PRIVATE-WATCH-V1"].includes(e.id));
+   const notes=readEntries(lib.knowledge.map(normalizeEntry).filter((e):e is Entry=>e!==null)).filter(e=>["R-20261215-EXPOSURE-STRATEGY-V1","R-20261215-PRIVATE-OBS-V1","R-20261215-PRIVATE-WATCH-V1","R-20261215-PRIVATE-RATINGS-V2","R-20261215-RATINGS-METHOD-V2"].includes(e.id));
    setResearchNotes(notes);setKnowledgeState(notes.length?"":"新しい研究資料は未取得です");
   };
   setKnowledgeState("本人専用の保存資料を確認中");
   const cached=readSavedInsightView<StudioLibrary>("studio-shelf",scope);
   if(Array.isArray(cached?.value?.knowledge))accept(cached.value);
-  if(cached&&Date.now()-cached.savedAt<60000&&Array.isArray(cached.value.knowledge)&&cached.value.knowledge.some(e=>normalizeEntry(e)?.id==="R-20261215-EXPOSURE-STRATEGY-V1"))return()=>c.abort();
+  if(cached&&Date.now()-cached.savedAt<60000&&Array.isArray(cached.value.knowledge)&&cached.value.knowledge.some(e=>normalizeEntry(e)?.id==="R-20261215-RATINGS-METHOD-V2"))return()=>c.abort();
   void api({action:"studio-library"},c.signal,14000).then(lib=>{
    if(!valid()||!Array.isArray(lib.knowledge)||!Array.isArray(lib.articles)||!lib.inventory)return;
    writeSavedInsightView("studio-shelf",scope,lib);accept(lib);

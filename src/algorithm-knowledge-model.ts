@@ -74,7 +74,7 @@ export function chooseKnowledge(entries: Entry[], topic: string, source: string)
     const titleHit = focus.length >= 2 && norm(entry.title).includes(focus);
     const editing = ["F02","N01","N02","N03","N04","N05"].includes(entry.id);
     const legacy = canonical && /^(method-|seed-)/.test(entry.id);
-    return {entry,index,score:entry.id==="R-20261215-EXPOSURE-STRATEGY-V1" ? 1510 : entry.id==="local-topic-v1-"+topic.normalize("NFKC").trim() ? 1500 : entry.id===exactPriority[topic] ? 1490 : entry.id.startsWith("R-XGEN-")&&norm(entry.title).startsWith(focus+"：") ? 1480 : entry.id==="local-priority-v1" && priority ? 1450 : priority&&entry.id==="R-PRIORITY-FOUR-20261207" ? 1440 : entry.id==="local-cross-v1" ? 1400 : entry.id==="R-RANK-MODEL-20261207" ? 1390 : entry.id==="R-ELIGIBILITY-20261207" ? 1380 : entry.always ? 1000 : legacy ? 0 : relevance + Math.min(6,bodyHits*2) + (titleHit ? 10 : 0) + (editing ? 1 : 0)};
+    return {entry,index,score:entry.id==="R-20261215-RATINGS-METHOD-V2" ? 1509 : entry.id==="R-20261215-EXPOSURE-STRATEGY-V1" ? 1510 : entry.id==="local-topic-v1-"+topic.normalize("NFKC").trim() ? 1500 : entry.id===exactPriority[topic] ? 1490 : entry.id.startsWith("R-XGEN-")&&norm(entry.title).startsWith(focus+"：") ? 1480 : entry.id==="local-priority-v1" && priority ? 1450 : priority&&entry.id==="R-PRIORITY-FOUR-20261207" ? 1440 : entry.id==="local-cross-v1" ? 1400 : entry.id==="R-RANK-MODEL-20261207" ? 1390 : entry.id==="R-ELIGIBILITY-20261207" ? 1380 : entry.always ? 1000 : legacy ? 0 : relevance + Math.min(6,bodyHits*2) + (titleHit ? 10 : 0) + (editing ? 1 : 0)};
   }).filter(x => x.score > 0).sort((a,b) => b.score-a.score || a.index-b.index).slice(0,12).map(x => x.entry);
 }
 
