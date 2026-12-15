@@ -274,11 +274,12 @@ export function OwnerWorkspace({token,open,activeItem="likes",analysisEntry,noti
     .ow .ow-existing-nav button{text-align:center;padding:5px 2px;min-height:34px;font-size:12px}
     @media(min-width:720px){.ow .ow-existing-nav{grid-template-columns:repeat(5,minmax(0,1fr))}}
   `}</style>
-  <header className="ow-heading"><strong>今日の作業</strong>{notificationEntry}<div className="ow-header-tools"><button aria-pressed={!show&&activeItem==="dashboard"} onClick={()=>{setShow(false);open("dashboard")}}>売上・PV</button><button onClick={toggle}>従来表示に戻す</button></div></header>
+  <header className="ow-heading"><strong>今日の作業</strong>{notificationEntry}</header>
   <nav className="ow-tools">
    <button className="ow-search" aria-expanded={show} onClick={()=>setShow(!show)}><span>履歴を探す</span><small>{show?"履歴メニューを閉じる":(historyItems.find(([key])=>key===activeItem)?.[1]||"各履歴")+"・日付検索"}</small></button>
    <button aria-pressed={!show&&activeItem==="studio"} onClick={()=>{setShow(false);open("studio")}}><span>記事作成・添削</span><small>新規・下書き・公開済み</small></button>
    <button aria-pressed={!show&&activeItem==="prompt"} onClick={()=>{setShow(false);open("prompt")}}><span>プロンプト作成</span><small>目的・読者に合わせる</small></button>
+   <button aria-pressed={!show&&activeItem==="dashboard"} onClick={()=>{setShow(false);open("dashboard")}}><span>売上・PV</span><small>公式ダッシュボード</small></button>
    <div className="ow-research" role="group" aria-label="分析と研究">
    <button aria-pressed={!show&&activeItem==="algorithm"} onClick={()=>{setShow(false);open("algorithm")}}><span>横断研究</span><small>公開面の比較と傾向</small></button>
     {analysisEntry}
@@ -295,5 +296,6 @@ export function OwnerWorkspace({token,open,activeItem="likes",analysisEntry,noti
    <p>読まれ方は「売上・PV」、公開面の比較は「横断研究」。記事作成とプロンプト作成は同じ画面で切り替えられます。</p>
   </details>}
   {show&&<History token={token} onDenied={()=>setAllowed(false)}/>}
+  <footer className="ow-display-options"><button type="button" onClick={toggle}>従来表示に戻す</button></footer>
  </section>;
 }

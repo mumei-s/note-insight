@@ -1,0 +1,27 @@
+/* Only the authenticated owner's new layout has this class. */
+.miv5 .miv5-creator-first.miv5-owner-hero{
+  align-items:center!important;min-height:0!important;
+  padding:6px 10px 9px!important;gap:5px 8px!important;
+  background:radial-gradient(ellipse at 8% 0%,#153746,transparent 65%),linear-gradient(135deg,#081923,#0b1424)!important;
+}
+.miv5 .miv5-owner-hero .miv5-owner-masthead{
+  position:relative;z-index:3;grid-column:1/-1;display:flex;align-items:center;
+  justify-content:space-between;min-width:0;gap:6px;padding:0 0 3px;
+  border-bottom:1px solid #3c6476;
+}
+.miv5 .miv5-owner-hero .miv5-owner-wordmark{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 9px;min-width:0}
+.miv5 .miv5-owner-hero .miv5-owner-wordmark strong{
+  color:#eaf9ff;font:800 clamp(19px,5.7vw,29px)/1.1 system-ui,sans-serif;letter-spacing:.1em;
+}
+.miv5 .miv5-owner-hero .miv5-owner-wordmark small{color:#b6dbe8;font:650 11px/1.2 system-ui,sans-serif;white-space:nowrap}
+.miv5 .miv5-owner-hero .miv5-top-caution{
+  flex:none;display:inline-flex;align-items:center;gap:4px;min-height:44px;padding:0 8px;
+  color:#ffe5a1;text-decoration:none;font:700 11px/1.1 system-ui,sans-serif;white-space:nowrap
+}
+.miv5 .miv5-owner-hero .miv5-top-caution:hover{background:#25303c;border-radius:8px}
+.miv5 .miv5-owner-hero .miv5-top-caution:focus-visible{outline:2px solid #83ffcb;outline-offset:-2px}
+.miv5 .miv5-owner-hero .miv5-creator-actions{gap:2px!important;align-self:center}
+.miv5 .miv5-owner-hero .miv5-creator-brand{display:block;line-height:1;text-align:right}
+.miv5 .miv5-owner-hero .miv5-creator-brand small{color:#a1bed0!important}
+.miv5 .miv5-owner-hero .miv5-creator-copy h1{font-size:clamp(15px,4.8vw,24px)!important}
+.miv5 .miv5-owner-hero .miv5-creator-copy a{margin-top:2px!important}
