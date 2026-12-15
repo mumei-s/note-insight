@@ -105,7 +105,7 @@ function harness(options = {}) {
   }
   const grant = options.legacy ? {GM_xmlhttpRequest: note} : {GM: {xmlHttpRequest: note}};
   vm.runInNewContext(script + (options.both ? '\nInsightOwnerActions.install("notification");' : ''), {
-    window, self: window, top: window, location: page, localStorage, sessionStorage, InsightOwnerHandoff: options.handoff, InsightOwnerSession: options.relay, InsightOwnerDevice:options.device,
+    window, self: window, top: window, location: page, localStorage, sessionStorage, InsightOwnerHandoff: options.handoff, InsightOwnerSession: options.relay, InsightOwnerDevice:options.device, InsightOwnLikeCapture:options.capture, unsafeWindow:options.capture?window:undefined,
     URL, URLSearchParams, Headers, CustomEvent, AbortController, AbortSignal, fetch, console, crypto: globalThis.crypto, document:options.document,
     setTimeout: (fn, delay) => setTimeout(fn, delay < 5000 ? 0 : delay), clearTimeout, ...grant,
   });
@@ -765,4 +765,28 @@ test('owned magazine source order survives mixed editable groups and canonical m
   const r=await h.run('magazines',{article});
   assert.equal(r.ok,true);
   assert.deepEqual(r.result.magazines.map(m=>[m.key,m.owned]),[[first,true],[second,true],[shared,false]]);
+});
+
+
+test('Edge article capture reads the exact viewer flag only when article metadata omits it', async () => {
+  for (const [lane, accepted] of [['exact',true],['other',false],['wrong-account',false],['negative',false],['known',true]]) {
+    let capture;
+    const reads=[];
+    harness({path:'https://note.com/'+creator+'/n/'+article,both:true,
+      device:{install(){return {recordLike(){}}}}, capture:{install(_window,opts){capture=opts;}},
+      nativeFetch(raw,init){
+        const u=new URL(raw);
+        assert.equal(init.method,'GET');
+        reads.push(u.pathname);
+        if(u.pathname==='/api/v2/current_user')return Response.json({data:{user:{urlname:lane==='wrong-account'?'other':'ss_yr'}}});
+        if(u.pathname==='/api/v3/notes/'+article)return Response.json({data:{key:article,user:{urlname:creator},...(lane==='known'?{is_liked:true}:{})}});
+        assert.equal(u.pathname,'/api/v3/notes/lookup');
+        assert.equal(u.searchParams.get('keys'),article);
+        return Response.json({data:[{key:lane==='other'?'n111111111111':article,is_liked:lane!=='negative'}]});
+      }});
+    assert.ok(capture);
+    const result=await capture.confirm({article,creator,liked:true},{}).catch(()=>null);
+    assert.equal(Boolean(result),accepted,lane);
+    if(lane==='known')assert.equal(reads.length,2);
+  }
 });
