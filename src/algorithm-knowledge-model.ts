@@ -58,7 +58,11 @@ const terms = (s: string) => norm(s).split(/[、,・／/\s]+/u).filter(t => t.le
 // Preserve originals for private backup, while excluding historical person-specific
 // observations from the pool used for article work, even when marked "always".
 export function generalEvidence(e:Entry){
- const text=norm([e.id,e.title,e.tags,e.source,e.body].join(" "));
+ // Private observation records are never part of an external editing brief.
+ if(/(?:^|-)PRIVATE(?:-|$)|^R-\d{8}-(?:PAID-TRANSITION|COMMON-SURFACE-SHIFT|DECAY|SURFACES|COLLECTOR)(?:-|$)|^R-(?:OWNER-|MUSE-|AUTHOR-CONTROL-|A-|CMP-)|^E-MAKO-/i.test(e.id))return false;
+ if(/研究専用|保管のみ|個別追跡|本人観測|非公開資料/.test([e.title,e.source,e.tags].join(" ")))return false;
+ const raw=norm([e.id,e.title,e.tags,e.source,e.body].join(" "));
+ const text=e.level==="公式情報"?raw.replace(/https?:\/\/[^\s）)]+/g,""):raw;
  return !/(?:研究対象|比較対象)\s*[a-z](?![a-z])|固定比較|同一作者追跡|[@＠][a-z0-9_-]{3,}|(?:https?:\/\/)?note\.com\/[a-z0-9_-]+\/n\/n[0-9a-f]{12}/i.test(text);
 }
 export function chooseKnowledge(entries: Entry[], topic: string, source: string) {
@@ -67,7 +71,7 @@ export function chooseKnowledge(entries: Entry[], topic: string, source: string)
   const canonical = entries.some(e => e.id === "S0");
   const priority=/有料|アルゴリズム|収益化|note運用/i.test(topic);
   const exactPriority:Record<string,string>={"有料note":"R-PRIORITY-PAID-20261207","アルゴリズム":"R-PRIORITY-ALGO-20261207","noteアルゴリズム":"R-PRIORITY-NOTEALGO-20261207","収益化":"R-PRIORITY-REVENUE-20261207"};
-  return entries.map((entry,index) => {
+  return entries.filter(generalEvidence).map((entry,index) => {
     const tags = terms(entry.tags);
     const relevance = tags.reduce((n,t) => n + (focus.includes(t) ? 8 : material.includes(t) ? 3 : 0),0);
     const bodyHits=bodyTerms.filter(t=>norm(entry.body).includes(t)).length;
@@ -90,7 +94,13 @@ type FreeExample={topic:string;at:string;rank:number;likes:number;comments:numbe
 export type FreeStudy={version:number;articles:number;creators:number;topics:number;pairs:number;focused:number;baseline:FreeFit;adopted:FreeFit;heldout:{folds:number;baseline:FreeFit;adopted:FreeFit;learned:FreeFit};byTopic:FreeTopicFit[];selected:FreeTopicFit|null;low:{upperSample:number;le50:number;le100:number;le200:number;examples:FreeExample[];sameTopic:FreeExample[]};structure:{all:FreeStructure[];sameTopic:FreeStructure[]}};
 export const FREE_FEATURES:Record<string,string>={bodyChars:"公開本文字数",titleChars:"タイトル字数",headings:"見出し数",introChars:"導入字数",images:"画像数",tags:"タグ数",linkedNotes:"記事内リンク数",explicitTag:"明示タグ",keywordInTitle:"タイトル内の文字列一致",keywordInIntro:"導入内の文字列一致",keywordInBody:"本文内の文字列一致"};
 export type RankEvidence={version:number;freeStudy?:FreeStudy;coefficients:{commentWeight:number;ratingWeight:number;decay:number};at:string|null;freeArticles:number;paidArticles:number;paidRatingsMissing:number;free:ModelPair;freeMatched:ModelPair;paid:ModelPair;mixed?:ModelPair;byTopic?:{topic:string;free:ModelPair;paid:ModelPair;mixed:ModelPair}[];sameTopicFree:ModelPair;sameTopicPaid:ModelPair;selected:null|{at:string;topic:string;rank:number|null;likes:number|null;comments:number|null;age:number|null;price:number|null;ratings:number|null;calculation:null|{base:number;rating:number;time:number;score:number}}};
-export type EditorialContext={shortForm?:boolean;mode:"new"|"published"|"draft";topic:string;report?:EditorialComparison|null;archive?:EditorialComparison|null;rankEvidence?:RankEvidence|null;intent?:"free"|"paid"};
+export type Access="free"|"paid"|"unknown";
+export function articleAccess(mode:EditorialContext["mode"],intent:"free"|"paid",draftAccess:Access,marked:boolean,observed?:Access):Access{
+ if(mode==="new")return intent;
+ if(mode==="draft")return marked?"paid":draftAccess;
+ return observed==="free"||observed==="paid"?observed:"unknown";
+}
+export type EditorialContext={shortForm?:boolean;mode:"new"|"published"|"draft";topic:string;report?:EditorialComparison|null;archive?:EditorialComparison|null;rankEvidence?:RankEvidence|null;intent?:Access};
 const numeric=(x:unknown):x is number=>typeof x==="number"&&Number.isFinite(x)&&x>=0;
 const metricNames:Record<string,string>={likes:"公開スキ",comments:"コメント",bodyChars:"公開本文字数",titleChars:"タイトル字数",headings:"見出し数",introChars:"導入字数",price:"販売価格",ratings:"高評価",linkedNotes:"記事内リンク",tagCount:"タグ数"};
 export function rankEditorialPlan(ctx:EditorialContext){
@@ -102,12 +112,12 @@ export function rankEditorialPlan(ctx:EditorialContext){
  if(m){
   lines.push("端末保存観測（最終 "+(m.at||"未取得")+"）：無料 "+m.freeArticles+"記事、有料 "+m.paidArticles+"記事、うち高評価未取得 "+m.paidRatingsMissing+"記事。最新の同一面内の他者記事同士のペア。面をまたぐ同じ記事は別観測、順位はDOM抽出順。");
   for(const [label,x] of [["無料全テーマ",m.free],["無料・経過日数を合わせた上位比較",m.freeMatched],["無料・選択テーマ",m.sameTopicFree],["有料・高評価取得済み",m.paid],["有料・選択テーマ",m.sameTopicPaid],["無料・有料混在",m.mixed]] as const){
-   if(!x)continue;
+   if(!x||ctx.intent==="paid"&&!label.startsWith("有料")||ctx.intent==="free"&&!label.startsWith("無料")||ctx.intent==="unknown")continue;
    lines.push(label+"："+(x.n?x.n+"組で暫定式の順序一致 "+x.modelWins+"、同値 "+x.modelTies+"、スキのみの一致 "+x.likesWins+"、同値 "+x.likesTies+"。相関であり因果・将来予測ではない。":"比較可能な組なし。未検証。"));
   }
-  if(m.selected){const x=m.selected;lines.push("選択した本人記事の保存観測（"+x.at+"、"+x.topic+"面）：抽出位置 "+(x.rank??"未取得")+"、スキ "+(x.likes??"未取得")+"、コメント "+(x.comments??"未取得")+"、高評価 "+(x.price===0?"対象外":x.ratings??"未取得")+"、公開後日数 "+(x.age===null?"未取得":x.age.toFixed(2))+"、暫定点 "+(x.calculation?x.calculation.score.toFixed(2):"計算不能")+"。本人の点数は改稿の参考であり、他者の成功法則ではない。");}
+  if(m.selected&&ctx.mode==="published"&&(ctx.intent==null|| (ctx.intent==="free"?m.selected.price===0:ctx.intent==="paid"&&(m.selected.price??0)>0))){const x=m.selected;lines.push("選択した本人記事の保存観測（"+x.at+"、"+x.topic+"面）：抽出位置 "+(x.rank??"未取得")+"、スキ "+(x.likes??"未取得")+"、コメント "+(x.comments??"未取得")+"、高評価 "+(x.price===0?"対象外":x.ratings??"未取得")+"、公開後日数 "+(x.age===null?"未取得":x.age.toFixed(2))+"、暫定点 "+(x.calculation&&(x.price===0||numeric(x.ratings))?x.calculation.score.toFixed(2):"計算不能")+"。本人の点数は改稿の参考であり、他者の成功法則ではない。");}
  }else lines.push("今回の端末データによる順位再現テストは未取得。係数の正しさを主張しない。");
- const f=m?.freeStudy;
+ const f=ctx.intent==="free"?m?.freeStudy:undefined;
  if(f){
   lines.push("【無料記事専用・ジャンル横断検証】無料 "+f.articles+"記事、他者 "+f.creators+"人、"+f.topics+"テーマ、"+f.pairs+"比較組（無料優先抽出 "+f.focused+"面）。低反応記事を含め、価格0の確認済み記事に限定する。");
   const cv=f.heldout;lines.push("テーマ・作者を分けた検証："+cv.folds+"面／"+cv.adopted.n+"組。スキのみ "+cv.baseline.wins+"組、共通暫定式 "+cv.adopted.wins+"組、訓練標本で係数を選んだ式 "+cv.learned.wins+"組が一致。順位再現であり初期露出の因果ではない。");
@@ -129,12 +139,13 @@ export function rankEditorialPlan(ctx:EditorialContext){
 }
 export function editorialPlan(ctx:EditorialContext,entries:Entry[]){
  const topic=ctx.topic,priority=/有料|収益化|アルゴリズム|note運用/i.test(topic),lines:string[]=[rankEditorialPlan(ctx)];
- const samples=[["今回取得",ctx.report],["保存観測",ctx.archive]] as const;
+ const samples=[["主題の比較",ctx.report],["保存台帳（区分混在の参考）",ctx.archive]] as const;
  const qualified=samples.filter(([,v])=>v&&v.keyword===topic&&v.top.n>=3&&v.control.n>=3);
  lines.push("対象テーマ："+topic+"／"+(ctx.mode==="new"?"新規制作":ctx.mode==="published"?"公開記事の再編集":"下書きの再編集"));
  for(const [label,v] of qualified){if(!v)continue;
   lines.push(label+"（"+v.date+"、上位"+v.top.n+"件／比較"+v.control.n+"件、別標本なので合算しない）：");
   for(const key of Object.keys(metricNames)){
+   if((key==="price"||key==="ratings")&&(ctx.intent!=="paid"||v===ctx.archive))continue;
    const a=key==="tagCount"?v.top.tagCount:v.top.metrics[key],b=key==="tagCount"?v.control.tagCount:v.control.metrics[key];
    if(!a||!b||a.n<3||b.n<3||!numeric(a.median)||!numeric(b.median))continue;
    const direction=a.median>b.median?"上位が大":a.median<b.median?"比較側が大":"同じ";
@@ -150,15 +161,16 @@ export function editorialPlan(ctx:EditorialContext,entries:Entry[]){
   lines.push("重点テーマはnoteの実際の課題を中心にする。一般的な料理・生活の架空例を主役にしない。無料部分・価格・購入判断・再編集・掲載面など、選択テーマに直接関係する具体例、比較、失敗条件、実行手順を用意する。");
   lines.push("攻略・検証・収益化のノウハウ記事なら本文3000〜5000字を編集上の目安とする（順位の条件ではない）。無料公開部分の観測文字数と記事全体の長さを混同しない。短い方が適する場合は、具体性と価値を落とさず理由を編集メモに記す。研究・攻略記事では比較条件、実測、反例、限界、実行・再計測を含める。収益化記事では公開反応・PV・購入・利益を分ける。仮の価格や購入例は記入例と明示し、実績を創作しない。");
  }else lines.push("全ジャンルに同じ見出し・文字数・テンプレートを押し付けない。選択テーマで求められる情報の深さ、具体性、作品性を優先し、単なる一般論や別ジャンルの例で水増ししない。");
- lines.push("制作する前に、同テーマの他者データまたは横断研究から使える根拠を選び、根拠→具体的な変更→読者が得る価値→検証指標を最低3項目設計する。根拠不足は不足と示し、3項目の実測を捏造しない。研究対象の本文・タイトルを模倣せず、匿名集計を使う。");
+ lines.push("制作する前に、同テーマの他者データまたは横断研究から使える根拠を選び、根拠・改善の仮説・今回の一手・読者の利点・検証指標を対応させる。複数の案があっても、公開後に試す変更は一つまで。根拠が足りなければ保留する。研究対象の本文・タイトルを模倣せず、匿名集計を使う。");
  if(ctx.mode!=="new")lines.push("既存の題材・体験・主張・有料境界を保持し、根拠ごとに残す箇所と直す箇所を決める。取得できない有料本文を作り直したと偽らない。タイトル固定の指定は厳守し、原稿のKaTeX紹介コード・URL・プロフィール・改行を保持（色だけ変更可の指定があれば色のみ置換）。有料ライン前の本文、タイトル、タグ、挿絵、告知に有料内容のネタバレを出さない。");
  return lines.join("\n");
 }
-const finalContract="【納品・検閲（最終指示）】資料を並べただけの一般論を納品しない。新規では題材候補を内部で比較して独自の論点を選ぶ。公開記事・下書きでは元の主旨を変えない。最終回答は①投稿用の完成稿（独立した記事タイトル必須、自然な導入、#・##見出し、本文、必要なら挿絵位置、内容に一致するタグ。無料記事を勝手に有料化しない）②投稿本文と明確に分けた編集・検閲メモ（本文文字数の概算、採用根拠と対応する箇所を3項目以上、未検証事項、変更前後の確認方法）。根拠の数が足りなければ不足と仮説を明示する。本文には他者の特定情報・非公開情報・根拠のない売上・本人の架空体験・順位保証を入れない。記事として独自の価値があるか、タイトルの約束に本文が答えるか、具体例・比較・反例・使える判断基準が選択テーマに合うか、一般論や同じ説明の反復で終わっていないかを確認する。不合格の項目があれば回答前に原稿を修正する。単に文字数を増やすのではなく不足している内容を追加する。";
+const finalContract="【納品・検閲（最終指示）】資料を並べただけの一般論を納品しない。新規では題材候補を内部で比較して独自の論点を選ぶ。公開記事・下書きでは元の主旨を変えない。最終回答は①投稿用の完成稿（独立した記事タイトル必須、自然な導入、#・##見出し、本文、必要なら挿絵位置、内容に一致するタグ。無料記事を勝手に有料化しない）②投稿本文と明確に分けた編集・検閲メモ（本文文字数の概算、実測と仮説、今回の一手と読者の利点、未検証事項、変更前後の確認方法）。根拠の数が足りなければ不足と仮説を明示する。本文には他者の特定情報・非公開情報・根拠のない売上・本人の架空体験・順位保証を入れない。記事として独自の価値があるか、タイトルの約束に本文が答えるか、具体例・比較・反例・使える判断基準が選択テーマに合うか、一般論や同じ説明の反復で終わっていないかを確認する。不合格の項目があれば回答前に原稿を修正する。単に文字数を増やすのではなく不足している内容を追加する。";
 export function attachKnowledge(base: string, entries: Entry[], context?: EditorialContext) {
   const used: Entry[] = [], blocks: string[] = [];
   let left = 30000;
   for (const e of entries) {
+    if(!generalEvidence(e))continue;
     const label = [e.level,e.date,e.source].filter(Boolean).join(" ／ ");
     // Private source URLs remain in the research drawer. The writing brief needs only the evidence.
     const block = (e.id+" "+e.title+"（"+label+"）\n"+e.body).replace(/https?:\/\/[^\s）)]+/g,"［出典は資料庫に記録］");

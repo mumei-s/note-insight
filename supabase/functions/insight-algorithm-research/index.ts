@@ -1,4 +1,4 @@
-import {summarizePapers,compareImpact,higherOnPage,titleShape,type Papers,type PageSample,type Shape} from "./papers.ts";
+import {paidOrder,sameAccess,targetListing,chartBuckets,periodInfo,yearHistory,summarizePapers,compareImpact,higherOnPage,titleShape,type Papers,type PageSample,type Shape} from "./papers.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.112.4";
 import { load } from "npm:cheerio@1.0.0/slim";
 import { count, publicReport, type Feature, type Snapshot, type Surface } from "./diagnosis.ts";
@@ -193,15 +193,31 @@ async function dashboardEvidence(selectedIds:string[]=[],all=false){
   return (Array.isArray(source.metric_series)?source.metric_series:[]).filter((x:any)=>asDay(x?.date)&&x.date<cutoff&&(!source.period_start||x.date>=source.period_start)&&(!source.period_end||x.date<=source.period_end)).map((x:any)=>({date:x.date,impressions:flags.impressions===true?metric(x.impressions):null,views:flags.pageViews===true?metric(x.pageViews):null,likes:flags.likes===true?metric(x.likes):null})).filter((x:any)=>x.impressions!==null||x.views!==null||x.likes!==null).sort((a:any,b:any)=>a.date.localeCompare(b.date));
  };
  const daily=readDaily(s);
- const charts=(Array.isArray(s.raw_data?.chartSeries)?s.raw_data.chartSeries:[]).filter((x:any)=>["DAY","WEEK","MONTH","YEAR"].includes(x?.granularity)&&asDay(x.startDate)&&asDay(x.endDate)&&x.startDate<=x.endDate).map((x:any)=>({granularity:x.granularity,startDate:x.startDate,endDate:x.endDate,impressions:avail.impressions===true?metric(x.impressions):null,views:avail.pageViews===true?metric(x.pageViews):null,likes:avail.likes===true?metric(x.likes):null})).filter((x:any)=>x.impressions!==null||x.views!==null||x.likes!==null).sort((a:any,b:any)=>a.startDate.localeCompare(b.startDate));
- let dailySource:any=daily.length?s:null;
- if(all&&!dailySource){
-  const {data:prior,error:priorError}=await db.from("insight_dashboard_snapshots").select("id,captured_at,official_collected_at,period_type,period_start,period_end,metric_series,raw_data->availableTotals").eq("member_id","owner").eq("confirmed",true).eq("raw_data->>noteId","ss_yr").neq("metric_series","[]").order("captured_at",{ascending:false}).order("id",{ascending:false}).limit(5);
-  if(!priorError)for(const p of prior||[]){const candidate={...p,raw_data:{availableTotals:p.availableTotals}};if(readDaily(candidate).length){dailySource=candidate;break;}}
+ const charts=chartBuckets(s);
+ const currentYear=yearHistory(s);
+ // Reuse the latest snapshot when possible. Only read the missing series,
+ // selecting its timestamps and flags, not every article or the full payload.
+ const history=()=>db.from("insight_dashboard_snapshots")
+  .select("id,captured_at,official_collected_at,period_type,period_start,period_end,metric_series,raw_data->availableTotals,raw_data->chartSeries")
+  .eq("member_id","owner").eq("confirmed",true).eq("raw_data->>noteId","ss_yr")
+  .eq("content_sections->article->>scope","current-period-expanded")
+  .order("captured_at",{ascending:false}).order("id",{ascending:false});
+ const [prior,annual]=await Promise.all([
+  all&&!daily.length?history().neq("metric_series","[]").limit(5):null,
+  all&&!currentYear?history().neq("period_type","all").in("raw_data->chartSeries->0->>granularity",["MONTH","WEEK","YEAR"]).limit(5):null
+ ]);
+ let dailyHistory=daily.length?{...periodInfo(s),rows:daily}:null;
+ for(const p of prior?.data||[]){
+  const rows=readDaily({...p,raw_data:{availableTotals:p.availableTotals}});
+  if(rows.length){dailyHistory={...periodInfo(p),rows};break;}
  }
- const dailyHistory=dailySource?{at:dailySource.official_collected_at||dailySource.captured_at,savedAt:dailySource.captured_at,start:dailySource.period_start,end:dailySource.period_end,periodType:dailySource.period_type,rows:readDaily(dailySource)}:null;
+ let annualHistory=currentYear;
+ for(const p of annual?.data||[]){
+  annualHistory=yearHistory({...p,raw_data:{availableTotals:p.availableTotals,chartSeries:p.chartSeries}});
+  if(annualHistory)break;
+ }
  const traffic=Array.isArray(s.traffic_sources)?s.traffic_sources.filter((x:any)=>typeof x?.source==="string"&&count(x.pv)!==null).map((x:any)=>({source:x.source,pv:count(x.pv)})):[];
- return {at:s.official_collected_at||s.captured_at,savedAt:s.captured_at,periodType:s.period_type,start:s.period_start,end:s.period_end,articleCount:count(s.content_sections.article.count),totals:{impressions:avail.impressions===true?count(s.total_impressions):null,views:avail.pageViews===true?count(s.total_page_views):null,likes:avail.likes===true?count(s.total_likes):null},rows,daily,charts,dailyHistory,traffic,limits:"本人の確認済み・記事展開済み最新スナップショット（期間区分："+s.period_type+"、保存："+s.captured_at+"）。長期グラフは公式の月・週等の区間で保存し、日別履歴は別の取得日時・期間として参照する。当日途中値と未来日は日別研究から除外。異なる集計期間を合算しない。全期間で開始・終了日がない場合は期間不明として扱う。公開スキ累計とは別。PV/表示はクリック率と断定しない。記事単位の流入経路は未取得。個別のゼロは明示フラグがない場合未確定。最終日は途中集計の可能性。"};
+ return {at:s.official_collected_at||s.captured_at,savedAt:s.captured_at,periodType:s.period_type,start:s.period_start,end:s.period_end,articleCount:count(s.content_sections.article.count),totals:{impressions:avail.impressions===true?count(s.total_impressions):null,views:avail.pageViews===true?count(s.total_page_views):null,likes:avail.likes===true?count(s.total_likes):null},rows,daily,charts,dailyHistory,annualHistory,traffic,limits:"本人の確認済み・記事展開済み最新スナップショット（期間区分："+s.period_type+"、保存："+s.captured_at+"）。長期グラフは公式の月・週等の区間で保存し、日別履歴は別の取得日時・期間として参照する。当日途中値と未来日は日別研究から除外。異なる集計期間を合算しない。全期間で開始・終了日がない場合は期間不明として扱う。公開スキ累計とは別。PV/表示はクリック率と断定しない。記事単位の流入経路は未取得。個別のゼロは明示フラグがない場合未確定。最終日は途中集計の可能性。"};
 }
 // One small, rotating public sample per field. Cache only numeric aggregates.
 async function field({genre,keyword}:{genre:string;keyword:string}){
@@ -413,7 +429,8 @@ async function studio(b:any){
   keyword=sub;
  }else if(mode==="draft"){
   source=text(b.draft);if(!source||source.length>30000)return out({ok:false,error:"INVALID_DRAFT"},400);
-  keyword=inferGenre(source,text(b.draftTitle))?.sub||"";sourceScope="本人の下書き";
+  const readable=b.draftAccess==="free"||publicDraft(source)!==source?publicDraft(source):"";
+  keyword=inferGenre(readable,text(b.draftTitle))?.sub||"";sourceScope="本人の下書き";
  }else{
   const row=ownRows.find(x=>x.article_key===b.articleId);
   if(!row)return out({ok:false,error:"ARTICLE_NOT_FOUND"},404);
@@ -427,6 +444,11 @@ async function studio(b:any){
  }
  const custom=text(b.topic).normalize("NFKC").replace(/^#/,"");
  if(custom&&custom!=="."&&custom!==".."&&custom.length<=60&&!/[\p{Cc}\s/?#@]/u.test(custom))keyword=custom;
+ const boundary=mode==="draft"?{intent:publicDraft(source)!==source||b.draftAccess==="paid"?"paid":b.draftAccess==="free"?"free":"unknown",marked:publicDraft(source)!==source}:mode==="published"?{intent:own?.price===0?"free":typeof own?.price==="number"&&own.price>0?"paid":"unknown",marked:false}:{intent:b.intent==="paid"?"paid":"free",marked:false};
+ const access=boundary.intent;
+ const subset=(row:Feature)=>access==="unknown"||sameAccess(row,access);
+ const label=access==="paid"?"有料":access==="free"?"無料":"区分混在";
+ let paidCheck:ReturnType<typeof paidOrder>|null=null;
  const requested=mode==="published"?b.articleId:text(b.compareId);
  const target=requested?canonical(ownRows.find(x=>x.article_key===requested)?.url):"";
  if(requested&&!target)return out({ok:false,error:"COMPARISON_ARTICLE_NOT_FOUND"},400);
@@ -447,23 +469,24 @@ async function studio(b:any){
   const partial:{rank:number;item:Feature}[]=[];
   const collected=await studioWithin(parallel(tasks,5,async x=>{const row={rank:l.urls.indexOf(x.url)+1,item:await details(x.url,x.group,undefined,x.metadataOnly)};partial.push(row);return row;}),14000,partial);
   for(const x of collected)samples.set(l.urls[x.rank-1],x.item);
-  order=compareOrder(collected,l.surface.at);
+  if(access==="paid")paidCheck=paidOrder(collected,l.surface.at);
+  if(access==="free")order=compareOrder(collected,l.surface.at);
   const top=collected.map(r=>r.item).filter(x=>x.group==="top"),control=collected.map(r=>r.item).filter(x=>x.group==="control");
   const observed=(x:Feature)=>x.metadataAt!==null||x.bodyChars!==null||x.tags!==null;
-  report=evidenceSummary({keyword,at:l.surface.at,depth:l.surface.depth,top:top.filter(observed),control:control.filter(observed)});
-  origin="今回取得したキーワード面";
+  report=evidenceSummary({keyword,at:l.surface.at,depth:l.surface.depth,top:top.filter(observed).filter(subset),control:control.filter(observed).filter(subset)});
+  origin="今回取得したキーワード面・"+label;
  }
  const runs=await studioWithin(history(),2500,[]);
  const sameTopic=runs.find(r=>r.snapshot.surfaces.some(s=>s.ok&&s.keyword===keyword));
  if((!report||report.top.n<3)&&sameTopic){
   const s=sameTopic.snapshot, surface=s.surfaces.find(v=>v.ok&&v.keyword===keyword)!;
-  const atRank=(x:Feature,a:number,b:number)=>{const rank=x.positions[keyword];return typeof rank==="number"&&rank>=a&&rank<=b&&x.group!=="reference"&&(x.metadataAt!==null||x.bodyChars!==null);};
+  const atRank=(x:Feature,a:number,b:number)=>{const rank=x.positions[keyword];return subset(x)&&typeof rank==="number"&&rank>=a&&rank<=b&&x.group!=="reference"&&(x.metadataAt!==null||x.bodyChars!==null);};
   const cached=evidenceSummary({keyword,at:surface.at,depth:surface.depth,top:s.benchmark.filter(x=>atRank(x,1,8)),control:s.benchmark.filter(x=>atRank(x,16,23))});
-  if(cached&&cached.top.n>(report?.top.n??0)){report=cached;origin="保存済みの比較グラフ";}
+  if(cached&&cached.top.n>(report?.top.n??0)){report=cached;origin="保存済みの比較グラフ・"+label;}
  }
  let archive=null,prior=null,archiveAvailable=true;
  try{if(keyword){const v=await studioWithin(archivedTopic(keyword,target).then(value=>({value,ok:true})),2500,{value:null,ok:false});archive=v.value?.aggregate??null;prior=v.value?.prior??null;archiveAvailable=v.ok;}}catch{archiveAvailable=false;}
- const related=relatedArticles(ownRows,keyword,source+" "+text(b.memo),mode==="published"?b.articleId:"");
+ const related=relatedArticles(ownRows,keyword,mode==="draft"&&access==="unknown"?text(b.draftTitle):publicDraft(source),mode==="published"?b.articleId:"");
  // Use the selected article only. A different article's graph never becomes this article's evidence.
  const graphRun=mode==="published"?runs.find(r=>r.snapshot.own.some(x=>x.id===b.articleId)):null;
  const graph=graphRun?publicReport(graphRun.snapshot,b.articleId):null;
@@ -474,7 +497,7 @@ async function studio(b:any){
  const candidates=discoveryTopics(topic,publicSource,trends.status==="observed"?trends.terms:[],actualTags);
  // Bounded extra traffic: six listings, at most three top peer metadata reads each. No body/image downloads.
  const partialOpportunities:{keyword:string;at:string;ok:boolean;depth:number;topSample:unknown[];pairedCount:number;limits:string}[]=[];
- const opportunities=await studioWithin(parallel(candidates,3,async k=>{
+ const opportunities=await studioWithin<typeof partialOpportunities>(parallel(candidates,3,async k=>{
   const list=await listing(k);
   if(list.surface.ok&&publicSource.normalize("NFKC").toLowerCase().includes(k.normalize("NFKC").toLowerCase()))pages.push(list);
   const selected=distinctPeers(list.urls.slice(0,8)).map(url=>({url,rank:list.urls.indexOf(url)+1})).slice(0,3);
@@ -510,13 +533,14 @@ async function studio(b:any){
   const extraSamples=await studioWithin(parallel(extraPeers,3,async url=>({url,item:await details(url,"top")})),9500,[]);
   for(const x of extraSamples)samples.set(x.url,x.item);
   const peers=chosen.flatMap(u=>{const x=samples.get(u);return x&&(x.metadataAt!==null||x.bodyChars!==null)?[x]:[];});
-  const summary=evidenceSummary({keyword:best.summary.keyword,at:best.summary.at,depth:best.summary.depth,top:peers,control:[]});
+  const summary=evidenceSummary({keyword:best.summary.keyword,at:best.summary.at,depth:best.summary.depth,top:peers.filter(subset),control:[]});
   above={...best.summary,otherPages:comparisons.slice(1).map(({summary:x})=>({keyword:x.keyword,position:x.position,above:x.positions.length,at:x.at})),sample:summary?.top,commonTags:summary?.commonTags||[],tagSample:summary?.tagSample||0,
    referenceTitle:best.anchor?text(ownRows.find(x=>canonical(x.url)===best.anchor)?.title):""};
  }
  const primary=studioPrompt(mode,topic,report,source,own,related,text(b.memo).slice(0,2000));
- const boundary=mode==="draft"?{intent:b.draftAccess==="paid"?"paid":b.draftAccess==="free"?"free":"unknown",marked:publicDraft(source)!==source}:mode==="published"?{intent:own?.price===0?"free":typeof own?.price==="number"&&own.price>0?"paid":"unknown",marked:false}:{intent:b.intent==="paid"?"paid":"free",marked:false};
- const extra=[...(mode==="draft"&&text(b.draftTitle)?["【固定タイトル】",text(b.draftTitle),"本人指定タイトルは変更しない。"]:[]),"【露出候補の最新観測】",JSON.stringify(exposure),"【無料・有料区分】",JSON.stringify(boundary),"有料下書きで境界未指定の場合は無料稿へ機密・結末を移さない。境界を推測で確定せず確認対象にする。",origin,"【同テーマの収集台帳】",archive?JSON.stringify(archive)+"（同じキーワード面の保存観測。圧縮ファイルまたは従来の台帳。取得日時の違いに注意し、今回取得分と合算しない）":archiveAvailable?"該当する保存観測なし":"保存観測の読み込み未完了"];
+ const mainListing=mode==="published"?targetListing(l,target):null;
+
+ const extra=["【集計対象】主題の上位・比較群は"+label+"。先行者の題名傾向・保存台帳・横断比較は区分混在の参考。区分別の実測に合算しない。",...(mode==="draft"&&text(b.draftTitle)?["【固定タイトル】",text(b.draftTitle),"本人指定タイトルは変更しない。"]:[]),"【露出候補の最新観測】",JSON.stringify(exposure),"【無料・有料区分】",JSON.stringify(boundary),"有料下書きで境界未指定の場合は無料稿へ機密・結末を移さない。境界を推測で確定せず確認対象にする。",origin,"【同テーマの収集台帳】",archive?JSON.stringify(archive)+"（同じキーワード面の保存観測。圧縮ファイルまたは従来の台帳。取得日時の違いに注意し、今回取得分と合算しない）":archiveAvailable?"該当する保存観測なし":"保存観測の読み込み未完了"];
  if(prior&&prior.sample.n>=3&&(!above||above.traits.n<3))extra.push("【過去に自記事より前にいた他者の匿名集計】今回の位置が未確認でも、保存時点の比較例として参考にできる。今回分とは合算しない。"+JSON.stringify(prior));
  if(above)extra.push("【最優先の比較】同じ掲載面で本人より前にいた他者だけを抽出。positionは本人の位置。positionsは他者の位置。frontはタイトルの先頭16字内にテーマ語、digitは数字、questionは疑問符を含む件数。3件未満は傾向を断定しない。本人の位置が不明なら優劣は未確認。一般の上位群や本人実績をこの比較の代用にしない。他者の表示回数は非公開で、掲載順は代替指標。"+JSON.stringify(above));
  if(graph)extra.push("【選択した本人記事の保存診断】",JSON.stringify(graph));
@@ -524,15 +548,20 @@ async function studio(b:any){
  const usesCampaign=latest?.campaign&&/タイミー|コンテスト|スキのお釣り/.test([keyword,text(b.memo),source].join(" "));
  if(usesCampaign)extra.push("【企画に関する保存グラフ・観測 "+latest.at+"】",JSON.stringify(campaignWritingContext(latest.own,latest.benchmark,latest.surfaces,latest.campaign)));
  let impact:ReturnType<typeof compareImpact>|null=null;
+ let periods=null;
  try{
   const d=await studioWithin(dashboardEvidence([],true),2500,null);
   if(d){
    impact=compareImpact(d,keyword,target||best?.anchor||"");
-   const selected=mode==="published"?d.rows.find(x=>x.id===b.articleId):null;
-   const relatedIds=new Set(related.map(x=>canonical(x.url).split("/").pop()));
-   const matched=d.rows.filter(x=>relatedIds.has(x.id)&&x.id!==b.articleId);
-   // Other-topic owner successes must not become a blueprint for a new article.
-   extra.push("【本人公式ダッシュボード・期間別の実測】",JSON.stringify({at:d.at,savedAt:d.savedAt,periodType:d.periodType,start:d.start,end:d.end,articleCount:d.articleCount,totals:d.totals,selected:selected||null,related:matched,charts:d.charts,dailyHistory:d.dailyHistory,traffic:mode==="published"?d.traffic:[],limits:d.limits}),"選択記事の表示不足・PV/表示・スキの違いを切り分ける。本人の実績は適用・比較対象であり、他者の成功法則の根拠にしない。共同マガジンは本研究の要因に含めない。");
+   // Keep raw account traffic, related articles and graph rows in the owner's dashboard.
+   const range=(h:NonNullable<typeof d.dailyHistory>|NonNullable<typeof d.annualHistory>|null)=>{
+    if(!h)return null;
+    const {rows,...scope}=h;
+    return {...scope,count:rows.length};
+   };
+   periods={daily:range(d.dailyHistory),annual:range(d.annualHistory)};
+   extra.push("【本人公式ダッシュボード・期間別の実測】",JSON.stringify({periods,articlePeriod:{start:d.start,end:d.end,at:d.at,savedAt:d.savedAt}}),
+    "日別は途中日と未来日を除外。365日分の月別・週別から直近の増減を算出しない。アカウント全体の流入や売上を個別記事に配分しない。共同マガジンは順位要因に含めない。");
   }else extra.push("本人公式ダッシュボード：利用可能な確定観測なし");
  }catch{extra.push("本人公式ダッシュボード：取得未完了");}
  const wide=await widePending;
@@ -541,7 +570,7 @@ async function studio(b:any){
  if(order)extra.push("【同テーマの無料記事での検証】"+JSON.stringify({at,order}),"公開日差が3日または長い側の経過日数の25%以内のペアに限定。暫定式とスキ単独の一致数・同点数を比較。ペア間に重複があるため独立標本と扱わない。");
  if(!at)extra.push("今回の同テーマ面は未取得。保存観測を最新と呼ばず、効果は仮説とする。");
  const prompt=[primary,...extra].join("\n\n");
- return out({ok:true,status:"prepared",above,prior,impact,keyword:topic,report,archive,archiveAvailable,origin,related,prompt,wide,order,observedAt:at,original,campaignAt:usesCampaign?latest.at:null,graphAt:graphRun?.at??null,sourceScope,exposure,aiAvailable:false});
+ return out({ok:true,status:"prepared",above,prior,impact,boundary,listing:mainListing,paidCheck,periods,keyword:topic,report,archive,archiveAvailable,origin,related,prompt,wide,order,observedAt:at,original,campaignAt:usesCampaign?latest.at:null,graphAt:graphRun?.at??null,sourceScope,exposure,aiAvailable:false});
 }
 
 Deno.serve(async req=>{

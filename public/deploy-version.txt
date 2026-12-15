@@ -1,4 +1,4 @@
-INSIGHT 2026.12.15.3 / notification 3.6.84 / dashboard 1.8.0 / DM 1.4.21
+INSIGHT 2026.12.16.1 / notification 3.6.84 / dashboard 1.8.0 / DM 1.4.21
 Keep INSIGHT on the current screen at launch or resume; refresh saved data without opening the official note dashboard.
 Restore native bell context after article history navigation; preserve each tab's source entry and bounded scroll restoration.
 Suppress proven duplicate native notices and rearm a collapsed filtered page only on a downward gesture or explicit continuation.
@@ -97,3 +97,5 @@ Verify saved filter toggles and reapply to existing native rows; bound retries a
 Revalidate failed or superseded notification snapshots; retain stored rows during selected-category checks.
 
 Explicit short-period bundle; preserve long-term snapshots and avoid unchanged repeat saves.
+
+2026-12-16: Compare same-access articles, show one evidence-based editing choice and separate annual and daily owner research.

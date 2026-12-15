@@ -255,3 +255,29 @@ test("free-first research separates authors and time, keeps low-like samples and
  const html=await readFile(new URL("../public/algorithm-research.html",import.meta.url),"utf8"),server=await readFile(new URL("../supabase/functions/insight-algorithm-archive/index.ts",import.meta.url),"utf8");
  assert.ok(html.includes('action:"observe",topic,focus:"free"'));assert.ok(server.includes('num(data.price)!==0'));assert.ok(server.includes('m.keywordInBody'));assert.ok(server.includes('requests>=18'));assert.doesNotMatch(server,/\.upload\(|\.update\(/);
 });
+
+import {paidOrder,targetListing,yearHistory,sameAccess} from "../supabase/functions/insight-algorithm-research/papers.ts";
+test("the primary public page distinguishes replacement, absence and missing data",()=>{
+ const base="https://note.com/ss_yr/n/",target=base+"n000000000001";
+ const page={surface:{keyword:"読書",at:"2026-12-15T00:00:00Z",ok:true,depth:1},urls:[base+"n000000000002"]};
+ assert.equal(targetListing(page,target).position,null);
+ assert.equal(targetListing(page,target).otherPosition,1);
+ assert.equal(targetListing({...page,urls:[target]},target).position,1);
+ assert.equal(targetListing({...page,urls:["https://note.com/other/n/n000000000003"]},target).otherPosition,null);
+ assert.equal(targetListing(null,target),null);
+});
+test("paid pairs exclude free, unknown, missing and unmatched ages and retain real zeros",()=>{
+ const rank=(rank,price,ratings,likes,published="2026-12-13")=>({rank,item:{price,ratings,likes,published}});
+ const out=paidOrder([rank(1,150,12,10),rank(2,100,0,14),rank(3,100,null,10),rank(4,0,0,1),rank(5,null,12,20),rank(6,100,3,9,"2025-10-02")],"2026-12-15");
+ assert.equal(out.pairs,1);assert.equal(out.missing,1);
+ assert.deepEqual([out.likes,out.ratings,out.weighted],[0,1,1]);
+ assert.ok(sameAccess({price:0},"free"));assert.ok(!sameAccess({price:null},"free"));
+});
+test("official 365-day series stay independent of recent and all-time snapshots",()=>{
+ const source={period_start:"2025-12-16",period_end:"2026-12-15",period_type:"custom",captured_at:"2026-12-15T12:00:00Z",
+  raw_data:{availableTotals:{impressions:true,pageViews:false},chartSeries:[{granularity:"MONTH",startDate:"2026-11-01",endDate:"2026-11-30",impressions:0,pageViews:40}]}};
+ const annual=yearHistory(source);
+ assert.equal(annual.rows.length,1);assert.equal(annual.rows[0].impressions,0);assert.equal(annual.rows[0].views,null);
+ assert.equal(yearHistory({...source,period_start:"2026-12-09"}),null);
+ assert.equal(yearHistory({...source,period_type:"all"}),null);
+});

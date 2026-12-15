@@ -1,5 +1,6 @@
 import {GENRES,publicDraft,type StudioMode} from "./algorithm-lab-studio";
 import {stamp} from "./algorithm-lab-panorama";
+import type {Access} from "./algorithm-knowledge-model";
 import type {Prepared} from "./algorithm-article-studio";
 import type {Brief} from "./algorithm-lab-editor";
 import type {Impact,Papers} from "../supabase/functions/insight-algorithm-research/papers";
@@ -123,7 +124,66 @@ const plain=(s:string)=>!!s.trim()&&!/^\s*[#>*+\-]|https?:|\$|\x60|【|】|@|!\[
 function clauses(lines:string[]){
  return lines.map(x=>x.trim()).filter(plain).flatMap(s=>s.split(/(?<=[。！？!?])/)).map(tidy).filter(x=>[...x].length>=4&&[...x].length<=55);
 }
-export function planFor(r:Prepared,b:Brief,mode:StudioMode,value:string,locked="",unknown=false){
+const accessNames={free:"無料",paid:"有料",unknown:"区分未確認"};
+const conditions="同じキーワード・並び順・ログイン状態・公開区分で、公開後日数の近い他者と比較。3日・7日・14日・28日の掲載と再浮上を別々に確認。";
+function decide(r:Prepared,mode:StudioMode,access:Access,terms:string[],locked:string){
+ const published=mode==="published",paid=access==="paid";
+ const entry=terms.find(t=>fold(t)===fold(r.keyword))||terms[0];
+ const theme=entry?"「"+entry+"」":"無料部分の主題";
+ const page=published&&r.listing?.keyword===r.keyword?r.listing:null;
+ const records:string[]=[];
+ const matched=r.report;
+ if(matched&&matched.keyword===r.keyword){
+  const small=Math.min(matched.top.n,matched.control.n)<3;
+  records.push(matched.date+" "+r.origin+"「"+r.keyword+"」上位側"+matched.top.n+"本、比較側"+matched.control.n+"本"+(small?"。標本不足。":"。"));
+ }else records.push("同じテーマの比較は未取得。");
+ if(page)records.push(stamp(page.at)+" JST 公開面"+page.depth+"件のうち"+(page.position?"対象を"+page.position+"番目に抽出。":"対象は確認できず。")+(page.otherPosition?"別の自記事を"+page.otherPosition+"番目に抽出。":""));
+ else if(published)records.push("主題の公開面での位置は未確認。");
+ const order=paid?r.paidCheck:null;
+ if(order)records.push(stamp(order.at)+" JST 同じ面で公開時期の近い有料記事"+order.pairs+"組"+(order.pairs?"の順序一致は、スキのみ"+order.likes+"組、高評価のみ"+order.ratings+"組、スキ×(1＋0.05×高評価)で"+order.weighted+"組。重複を含み得る参考比較。":"。倍率の判断は保留。")+"高評価未取得"+order.missing+"本。");
+ const low=access==="free"?r.rankEvidence?.freeStudy?.low.sameTopic.filter(x=>x.topic===r.keyword):null;
+ if(low?.length)records.push("保存分でスキ200以下の無料上位例が"+low.length+"本。反応数だけで候補外と決めない。");
+ const d=published?r.impact:null,s=d?.selected;
+ const span=d?.start&&d.end?(Date.parse(d.end)-Date.parse(d.start))/86400000+1:NaN;
+ // Do not diagnose a new piece using the reference article or a year of totals.
+ const usable=d&&s&&d.byTopic&&span>=1&&span<=31&&Date.now()-Date.parse(d.at)<=48*3600000;
+ const comparable=usable&&d.imp.n>=3&&d.imp.value!=null&&s.impressions!=null;
+ const ratio=comparable&&s.impressions!>0&&s.views!=null&&s.rate!=null&&d.rate.n>=3&&d.rate.value!=null;
+ if(s&&d)records.push((d.start||"期間不明")+"〜"+(d.end||"未確定")+"　表示"+number(s.impressions)+"、PV"+number(s.views)+(comparable?"。同テーマの表示中央値"+number(d.imp.value)+"（"+d.imp.n+"本）。"+(ratio?"PV÷表示 "+percent(s.rate)+"、中央値 "+percent(d.rate.value)+"（"+d.rate.n+"本）。":""):"。直近の同条件比較には使えません。"));
+ const verify=paid?"表示・PVと購入数・売上・公開高評価を分ける。通知件数で補わず、購入率は分母と購入数が確認できる場合だけ。":
+  access==="free"?"表示・PV・新規反応・回遊を別々に見る。高評価は対象外。":"区分が確定するまで価格と有料境界を維持する。";
+ const step=(focus:string,hypothesis:string,action:string,benefit:string,test:string)=>({
+  focus,access:accessNames[access],records,hypothesis,action,benefit,test:test+verify
+ });
+ if(access==="unknown")return step("公開範囲を確認","無料で示せる材料が不足している可能性。","公開済みの範囲と指定タイトルを守り、未確認の本文を題名やタグに使わない。","限定した内容を明かさず、読める範囲が分かる。","原稿の区分と公開範囲を照合。");
+ if(page&&!page.position&&page.otherPosition)return step("同じ作者の別記事を確認",
+  "別の自記事が選ばれた可能性。対象記事の順位低下は未確認。",
+  "今回は改稿を保留し、同じ画面で選ばれた自記事の主題を照合する。",
+  "記事ごとの役割を保ち、似た題名への変更を避けられる。",
+  "同時刻に本垢・サブ垢・ログアウトを別々に確認し、記事の入れ替わりと上位全体の違いを分ける。");
+ if(page&&!page.position||comparable&&s.impressions!<d.imp.value!)return step("掲載先を点検",
+  page&&!page.position?"抽出範囲外、候補の違い、表示条件の差が考えられる。":"表示差には公開期間や配信先の違いも影響し得る。",
+  theme+"で探す人の疑問に無料部分が答えるか確認し、合わない掲載先だけを候補から外す。",
+  "探していた話題と冒頭の食い違いを減らせる。","同じ面での掲載有無と表示の差を別に追う。");
+ if(ratio&&s.rate!<d.rate.value!)return step("表示から閲覧へ",
+  "題名だけでは誰のどんな疑問に答えるか伝わりにくい可能性。",
+  locked?"固定タイトルに答える一文だけを冒頭に移す。":"無料部分の具体的な事実を一つ選び、題名の前半だけで伝える。画像・タグ・本文は維持。",
+  "記事を開く前に自分に役立つか判断できる。","等しい期間の表示増とPV増を比較。PV÷表示はクリック率ではない。");
+ if(paid)return step("購入前の判断材料",
+  "無料の範囲で得られる答えと有料部分の使い道を分けると選びやすい。",
+  "無料部分の末尾に、どんな人が続きで何を使えるかを提供済みの事実だけで一文にする。価格と境界は維持。",
+  "無料範囲で一つ解決でき、続きが必要かも分かる。","同期間で購入の実測がなければ販売効果は保留。");
+ if(published)return step("本文と約束を照合",
+  "今の比較だけでは表示減や読み飛ばしの原因は決められない。",
+  "題名の問いに答える最初の箇所を確認し、前置きで隠れている場合だけ一文を前へ移す。",
+  "読み始めてすぐに記事の要点をつかめる。","変更しなければ現状を基準にする。");
+ return step(mode==="new"?"読者の入口を決める":"導入を点検",
+  theme+"で読者が知りたい場面を一つ示すと、本文の価値が伝わりやすい。",
+  mode==="new"?"本人の材料から一場面を選び、最初の段落で読者の疑問に一つ答える。":
+   (locked?"指定タイトルを残し、":"")+"本文にある具体的な一文を冒頭に置く。実体験を補作しない。",
+  "本文を読むと何が分かるかを早く判断できる。","新しい記事の実績を基準記事から推定しない。");
+}
+export function planFor(r:Prepared,b:Brief,mode:StudioMode,value:string,locked="",unknown=false,access:Access=unknown?"unknown":"free"){
  const p=r.above,t=p?.traits,enough=!!t&&t.n>=3;
  const favored=(k:"front"|"digit"|"question")=>!!t&&enough&&t[k]*2>t.n;
  const pub=unknown&&publicDraft(value)===value?locked:publicDraft(value);
@@ -170,10 +230,8 @@ export function planFor(r:Prepared,b:Brief,mode:StudioMode,value:string,locked="
  if(!next.length)next.push(enough?"先行記事に寄せる理由が弱いため、本文の具体例が伝わる題名を優先。":"本人より前の掲載例が少ないため、以下は原稿に基づく編集案です。");
  if(unknown&&pub===locked)next.push("公開区分が未指定です。無料と確認できるタイトルだけで候補を作ります。");
  if(locked)next.push("指定タイトルは固定し、導入と本文を点検します。");
- const d=r.impact,s=d?.selected;
- const diagnostic=s&&d?.byTopic&&s.impressions!=null&&d.imp.value!=null&&s.impressions<d.imp.value?"基準記事は同テーマの中央値より表示が少なめ。主題と掲載先の一致を先に確認。":
- s&&d?.byTopic&&s.rate!=null&&d.rate.value!=null&&s.rate<d.rate.value?"基準記事は同テーマの中央値よりPV÷表示が低め。題名で約束した内容を冒頭で示す。":"";
- return {titles,lead,next,diagnostic,topics,goal:goals[b.goal],locked,mode,knownTitle,tagLine:topics.map(x=>"#"+x.term).join(" ")};
+ const decision=decide(r,mode,access,topics.map(x=>x.term),locked);
+ return {titles,lead,next,decision,topics,goal:goals[b.goal],locked,mode,knownTitle,tagLine:topics.map(x=>"#"+x.term).join(" ")};
 }
 export type Plan=ReturnType<typeof planFor>;
 export function editTitle(value:string,title:string,plan:Plan){
@@ -196,9 +254,16 @@ export function moveLead(value:string,plan:Plan){
  return lines.join("")+value.slice(pub.length);
 }
 export function editBrief(r:Prepared,p:Plan,research?:Research){
- const stats=research?.last;
- return ["【今回の優先順位】同じ掲載面で本人の記事より先に出た他者の共通点を最初に検討。本人の実績は差の点検だけに使う。掲載順の比較から実際の他者インプレッション、因果、売上を推定しない。サンプル不足なら一般例と区別する。",
-  ...peerLines(r),...p.next,p.diagnostic,p.goal,...impactLines(r.impact),
+ const stats=research?.last,d=p.decision;
+ const scope=(x:NonNullable<Prepared["periods"]>["daily"],unit:string)=>x?
+  (x.start||"開始不明")+"〜"+(x.end||"終了不明")+"・"+x.count+unit+"（公式 "+stamp(x.at)+"、保存 "+stamp(x.savedAt)+" JST）":"未取得";
+ return ["【結論と今回の一手・投稿本文には入れない】"+d.access+" ／ "+d.focus,
+  ...d.records.map(x=>"観測　"+x),"仮説　"+d.hypothesis,"今回の一手　"+d.action,"読者の利点　"+d.benefit,"検証　"+d.test+conditions,
+  "公式仕様ではキーワードの人気順は同じ作者から1記事。検索・新着・企画・推薦は別条件。抽出順は実画面順位と分け、日数による一律終了、ログアウト側への移送、12月7日の評価式変更、固定加点はいずれも未確認。候補入り、面内順序、読者への配信、PV・読後反応、再露出を区別する。",
+  "アカウントの日別 "+scope(r.periods?.daily??null,"日")+" ／ 365日 "+scope(r.periods?.annual??null,"区間")+"。月別から日別や記事別の増分を作らない。",
+  "【今回の優先順位】同じ掲載面で本人の記事より先に出た他者の共通点を最初に検討。本人の実績は差の点検だけに使う。掲載順の比較から実際の他者インプレッション、因果、売上を推定しない。サンプル不足なら一般例と区別する。",
+  ...peerLines(r),"以下は比較用の候補。複数の変更を同時に採用せず、保留なら原稿を維持する。",...p.next,p.goal,
+  ...(p.mode==="published"?impactLines(r.impact):[]),
   ...p.titles.map(t=>"原稿から組み直した題名案　"+t),p.lead?"導入の候補　"+p.lead:"",
   "無料範囲に合うタグの候補　"+(p.tagLine||"未確認。水増ししない。"),...p.topics.map(x=>x.term+"　"+x.reason),
   synthesis,stats?"別集計の自動抽出。数値の記載数であり、効果の裏付けには使わない。"+autoSummary(stats):""
@@ -206,17 +271,24 @@ export function editBrief(r:Prepared,p:Plan,research?:Research){
 }
 export function Advice({r,plan}:{r:Prepared;plan:Plan}){
  const [head,...lines]=peerLines(r);
- const comparison=r.above;
+ const comparison=r.above,d=plan.decision;
  const common=(comparison?.commonTags||[]).filter(x=>x.n>=3);
  const absent=common.filter(x=>!plan.topics.some(c=>fold(c.term)===fold(x.tag))).length;
  return <section className="alab-section ai-advice">
-  <h4>自記事より前に出た記事</h4>
+  <div className="alab-highlight">
+   <b>{d.access} ／ {d.focus}</b><span>{d.action}</span>
+   <details className="alab-drawer"><summary>根拠・仮説・検証方法</summary>
+    {d.records.map(line=><p key={line}>{line}</p>)}
+    <p>仮説　{d.hypothesis}</p><p>読者の利点　{d.benefit}</p><p>検証　{d.test}{conditions}</p>
+   </details>
+  </div>
+  <details className="alab-drawer"><summary>自記事より前に出た記事と別の案</summary>
   <div className="alab-record"><small>{head}</small>{lines.map(x=><span key={x}>{x}</span>)}
    {comparison?.position&&comparison.positions.length>0?<small>タグを読めた記事 {comparison.tagSample}本。3本以上で共通した語 {common.length}個{absent?"。本文との照合や重複の整理で "+absent+"個を見送り":""}。</small>:null}
    <small>同じ掲載面で1人1本、最大8人。他の人の実際の表示回数は非公開です。</small>
    {!!r.above?.otherPages?.length&&<details><summary>ほかの掲載面</summary>{r.above.otherPages.map(s=><p key={s.keyword}>{s.keyword}　{s.position?s.position+"番目・前に"+s.above+"人を抽出":"自記事を確認できず"}（{stamp(s.at)}）</p>)}</details>}
   </div>
-  <div className="alab-highlight"><b>最初に試すこと</b>{plan.next.map(x=><span key={x}>{x}</span>)}{plan.diagnostic&&<small>{plan.diagnostic}</small>}<small>{plan.goal}</small></div>
-  <details className="alab-drawer"><summary>本人の表示・PVと集計期間</summary><ImpactView data={r.impact}/></details>
+  <div className="alab-highlight"><b>比較用の候補</b>{plan.next.map(x=><span key={x}>{x}</span>)}<small>{plan.goal}</small></div></details>
+  <details className="alab-drawer"><summary>{plan.mode==="published"?"本人の表示・PVと集計期間":"参考記事の実績（今回の原稿とは別）"}</summary><ImpactView data={r.impact}/></details>
  </section>;
 }

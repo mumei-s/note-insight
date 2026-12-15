@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.15.3",
+  "appVersion": "2026.12.16.1",
   "notificationVersion": "3.6.84",
   "dashboardVersion": "1.8.0",
-  "releasedAt": "2026-12-15",
+  "releasedAt": "2026-12-16",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ダッシュボードの短期一括取得と長期の分離。同期ツールの更新が必要です。",
+  "note": "記事メーカーで公開区分別の比較と改善案を表示。研究画面では日別と365日を別々に参照します。",
   "dmVersion": "1.4.21",
   "dmInstall": {
     "version": "1.4.21",

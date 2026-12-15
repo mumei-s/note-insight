@@ -4,6 +4,7 @@ import {readSavedInsightView,writeSavedInsightView} from "./insight-saved-view";
 import {INSIGHT_TOKEN_KEY} from "./insight-account-store";
 import {publicDraft,type StudioMode} from "./algorithm-lab-studio";
 import {stamp,type Wide,type RankCheck} from "./algorithm-lab-panorama";
+import type {Access} from "./algorithm-knowledge-model";
 import type {Prepared} from "./algorithm-article-studio";
 
 const goals={
@@ -77,14 +78,15 @@ export function writeDraft(topic:string,b:Brief,_memo:string,paid:boolean,plan?:
  const materials=[main,...facts.filter(x=>clean(x)!==clean(main))].filter(Boolean);
  // Use a separate, supplied detail to open the piece. Never invent one.
  const isTitle=(s:string)=>clean(title)===clean(s)||clean(title).split("|").includes(clean(s));
- const lead=materials.find(x=>!isTitle(x))||main;
+ const firstDetail=materials.filter(x=>!isTitle(x));
+ const lead=firstDetail.find(x=>clean(x).includes(clean(subject)))||firstDetail[0]||main;
  if(lead&&isTitle(lead))title=question;
  const detail=materials.filter(x=>x!==lead);
  const first=reader&&!title.includes(reader)&&!lead.includes(reader)?reader.replace(/へ[。.]?$/,"")+"へ。":"";
  const specific=detail.find(x=>/[0-9０-９]/.test(x));
  const questionLine=detail.find(x=>/[?？]$/.test(x)&&x.length<45&&!isTitle(x)&&detail.length>1);
  const label=questionLine||(story?"そのときのこと":b.goal==="検索から読者を集める"?"最初に確かめたこと":specific?"数字で見る"+subject:subject+"の具体例");
- const guide=b.goal==="有料記事の購入につなぐ"||paid?"【読める内容と向かない人を、無料範囲で具体的に】":b.goal==="メンバー募集につなぐ"?"【どんな活動を一緒にできるか、実例を一つ】":"";
+ const guide=paid?"【無料で解決できることを示し、続きで誰が何を使えるかを一文で紹介】":b.goal==="有料記事の購入につなぐ"?"【読める内容と向かない人を、無料範囲で具体的に】":b.goal==="メンバー募集につなぐ"?"【どんな活動を一緒にできるか、実例を一つ】":"";
  const body=detail.filter(x=>x!==questionLine);
  const lines=[title,first,lead||"【"+subject+"について読者に最初に伝えたい答え】",
   "## "+label,body.shift()||"【実際の場面や数字を一つ】",guide,
@@ -113,15 +115,16 @@ export function proof(text:string,topic:string,r:Prepared){
  return {notes,edit:edit+text.slice(pub.length),visible:[...pub].length};
 }
 const shelf="owner-draft-pad-v1";
-export type SavedDraft={at:number;topic:string;text:string};
+export type SavedDraft={at:number;topic:string;text:string;access?:Access};
 export function draftCopies(token:string){
  if(!token||localStorage.getItem(INSIGHT_TOKEN_KEY)!==token)return [];
  const list=readSavedInsightView<SavedDraft[]>(shelf,{account:"ss_yr",token})?.value;
  return Array.isArray(list)?list.filter(x=>Number.isFinite(x?.at)&&typeof x.text==="string"&&typeof x.topic==="string").slice(0,8):[];
 }
-export function DraftPad({original,result,token="",onSave,plan,onEdit}:{plan?:Plan;onEdit?:(text:string)=>void;original:string;result:Prepared;token?:string;onSave?:(v:SavedDraft[])=>void}){
+export function DraftPad({original,result,token="",onSave,plan,onEdit,access="unknown"}:{access?:Access;plan?:Plan;onEdit?:(text:string)=>void;original:string;result:Prepared;token?:string;onSave?:(v:SavedDraft[])=>void}){
  const [text,setText]=useState(original),[previous,setPrevious]=useState(""),[status,setStatus]=useState("");
- const check=proof(text,result.keyword,result);
+ const limited=plan?.mode==="draft"&&access==="unknown"||access==="paid"&&plan?.mode!=="published"&&publicDraft(text)===text;
+ const check=limited?{notes:["境界が確認できないので本文を無料部分として点検しません。"],edit:text,visible:0}:proof(text,result.keyword,result);
  function change(value:string){setText(value);onEdit?.(value);setStatus("");}
  function apply(value:string){setPrevious(text);change(value);}
  const moved=plan?moveLead(text,plan):text;
@@ -129,14 +132,14 @@ export function DraftPad({original,result,token="",onSave,plan,onEdit}:{plan?:Pl
  const scope={account:"ss_yr",token};
  function save(){
   if(!token||localStorage.getItem(INSIGHT_TOKEN_KEY)!==token)return;
-  const item={at:Date.now(),topic:result.keyword,text},list=[item,...draftCopies(token)].slice(0,8);
+  const item={at:Date.now(),topic:result.keyword,text,access},list=[item,...draftCopies(token)].slice(0,8);
   writeSavedInsightView(shelf,scope,list);
   if(readSavedInsightView<SavedDraft[]>(shelf,scope)?.value?.[0]?.at===item.at){onSave?.(list);setStatus("この端末に原稿を保存しました");}
   else setStatus("保存できませんでした。原稿をコピーしてください。");
  }
  if(!original)return <p>公開本文が取得できませんでした。元の記事の本文を「下書きを直す」に貼り付けると添削できます。</p>;
  return <section className="alab-section ae-pad"><h4>編集用の原稿</h4>
-  <small>無料部分 {check.visible}字 ・ 元の下書きと公開記事は変更されません。機械的な点検で、事実確認は別途必要です。</small>
+  <small>{limited?"無料範囲未確認":"無料部分 "+check.visible+"字"} ・ 元の下書きと公開記事は変更されません。機械的な点検で、事実確認は別途必要です。</small>
   {plan&&<div className="alab-record">
    {!!alternatives.length&&<b>原稿から組み立てた題名案</b>}
    {alternatives.map(x=><button key={x} onClick={()=>apply(editTitle(text,x,plan))}>{plan.mode==="draft"?"先頭に追加":"題名を変更"}　{x}</button>)}
