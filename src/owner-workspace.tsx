@@ -28,7 +28,7 @@ const same=(a:Search,b:Search)=>a.kind===b.kind&&(a.group||"")===(b.group||"")&&
 const validRows=(v:unknown):v is Row[]=>Array.isArray(v)&&v.length<=40&&v.every(r=>r&&typeof r.title==="string"&&typeof r.detail==="string"&&typeof r.at==="string"&&typeof r.url==="string");
 type Destination="algorithm"|"studio"|"prompt"|"dashboard";
 
-const imagesKey="insight-owner-light-images-v2", sharedCovers="mumei-insight-self-thumbs-v1";
+const imagesKey="insight-owner-light-images-v2";
 const imageAddress=(source:unknown,width:number)=>{
  if(typeof source!=="string"||!/^https:\/\/assets\.st-note\.com\//i.test(source)||source.length>1200)return "";
  try{
@@ -78,9 +78,9 @@ function rowsForDisplay(p:Page){
 function PageContent({page,token,images}:{page:Page;token:string;images:boolean}){
  const [covers,setCovers]=useState<Record<string,string>>(()=>{
   try{
-   const local=readSavedInsightView<Record<string,{at:number;src:string}>>("owner-history-small-covers",{account:"ss_yr",token})?.value||{};
+   const local=readSavedInsightView<Record<string,{at:number;src:string}>>("owner-history-small-covers-v2",{account:"ss_yr",token})?.value||{};
    const recent=Object.entries(local).filter(([,v])=>v.src&&Date.now()-v.at<7*86400000).map(([key,v])=>[key,v.src]);
-   return {...JSON.parse(localStorage.getItem(sharedCovers)||"{}"),...Object.fromEntries(recent)};
+   return Object.fromEntries(recent);
   }catch{return {};}
  });
  const [notice,setNotice]=useState<Record<string,string>>({});
@@ -88,7 +88,7 @@ function PageContent({page,token,images}:{page:Page;token:string;images:boolean}
  useEffect(()=>()=>{inflight.current?.abort();},[]);
  async function preview(key:string,link:string){
   if(!current(token)||inflight.current||!key||key!==articleOf(link))return;
-  const scope={account:"ss_yr",token},shelf="owner-history-small-covers";
+  const scope={account:"ss_yr",token},shelf="owner-history-small-covers-v2";
   const controller=new AbortController();inflight.current=controller;
   setNotice(v=>({...v,[key]:"確認中…"}));
   try{
