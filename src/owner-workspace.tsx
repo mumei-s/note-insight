@@ -1,6 +1,7 @@
 import {OwnerDelivery} from "./owner-note-delivery";
 import {OwnerNoteActions} from "./owner-note-actions";
 import {CreatorAvatar} from "./creator-avatar";
+import {MemberInsightOwnLikes} from "./member-insight-own-likes";
 import {noticeGroups,noticeInfo} from "../supabase/functions/insight-owner-history/history";
 import {useEffect,useRef,useState,type ReactNode} from "react";
 import {EXPLICIT_LOGOUT_KEY_PREFIX,INSIGHT_TOKEN_KEY,currentStoredInsightAccount} from "./insight-account-store";
@@ -294,6 +295,7 @@ export function OwnerWorkspace({token,open,activeItem="likes",analysisEntry,noti
     <button key={key} type="button" aria-pressed={activeItem===key} onClick={()=>{setShow(false);window.dispatchEvent(new CustomEvent("mumei-insight-select-item",{detail:key}));}}>{label}</button>
    )}
   </nav>}
+  {show&&<div className="ow-own-like-entry"><MemberInsightOwnLikes active={show}/></div>}
   <OwnerDelivery token={token}/>
   {!show&&<details className="ow-help"><summary>どこから始める？</summary>
    <p>「履歴を探す」を開くと各専用画面と日付・キーワード検索が選べます。専用画面を選択するとメニューを閉じ、従来の画面を表示します。本人通知の設定と新着は「今日の作業」の右側から開けます。</p>
