@@ -309,6 +309,8 @@
     const get = gm.getValue?.bind(gm) || (typeof GM_getValue === 'function' && GM_getValue);
     const set = gm.setValue?.bind(gm) || (typeof GM_setValue === 'function' && GM_setValue);
     const listen = gm.addValueChangeListener?.bind(gm) || (typeof GM_addValueChangeListener === 'function' && GM_addValueChangeListener);
+    const listValues = gm.listValues?.bind(gm) || (typeof GM_listValues === 'function' && GM_listValues);
+    const deleteValue = gm.deleteValue?.bind(gm) || (typeof GM_deleteValue === 'function' && GM_deleteValue);
     const unlisten = gm.removeValueChangeListener?.bind(gm) || (typeof GM_removeValueChangeListener === 'function' && GM_removeValueChangeListener);
     const send = gm.xmlHttpRequest?.bind(gm) || (typeof GM_xmlhttpRequest === 'function' && GM_xmlhttpRequest);
     if (!get || !set || (!api.appPage && !send)) return;
@@ -422,6 +424,7 @@
       if (!remote || !jobId.test(value?.id)) return;
       if (value.type==='ready') engine.wake();
       else if (value.type==='done' && api.appPage) announce(value.id);
+      else if (value.type==='like-saved' && api.appPage) document.dispatchEvent(new Event('insight-owner-native-like-saved'));
     });
     // BFCache suspends timers. The resumed tab can reacquire a fresh lease normally.
     window.addEventListener('pagehide',event=>{ if (!event.persisted) {
@@ -434,7 +437,46 @@
       const mark = () => document.documentElement?.setAttribute('data-insight-owner-device','1');
       if (document.documentElement) mark(); else document.addEventListener('DOMContentLoaded',mark,{once:true});
     }
-    return engine;
+    const likeOutbox=slot+':own-like:';
+    let drainingLikes=false;
+    async function drainLikes() {
+      if(api.appPage||!listValues||!deleteValue||drainingLikes||stopped)return;
+      drainingLikes=true;
+      try {
+        const pair=await token();
+        if(!pair)return;
+        const keys=(await listValues()).filter(key=>key.startsWith(likeOutbox)).slice(0,16);
+        if(!keys.length)return;
+        await api.checkNoteAccount();
+        for(const key of keys){
+          if(stopped||pair!==await token())break;
+          const saved=await get(key,null);
+          if(!saved)continue;
+          if(saved.pair!==pair||!(Date.parse(saved.event?.event?.at)>Date.now()-7*86400000)){
+            await deleteValue(key);continue;
+          }
+          try{await engine.recordLike(saved.event,pair);}
+          catch(error){if(error?.status===400)await deleteValue(key);else break;}
+        }
+      }finally{drainingLikes=false;}
+    }
+    if(!api.appPage&&listValues&&deleteValue){
+      const drain=()=>{if(!stopped&&document.visibilityState!=='hidden')void drainLikes().catch(()=>{});};
+      window.addEventListener('pageshow',drain);
+      window.addEventListener('online',drain);
+    }
+    return Object.assign(engine,{
+      likePair:token,
+      async recordLike(event,pair) {
+        if(stopped||!pair||pair!==await token())throw sessionError();
+        const outboxKey=likeOutbox+event.id;
+        if(listValues&&deleteValue)await set(outboxKey,{event,pair});
+        const response=await rpc(pair,{op:'record-like',...event});
+        if(response.id!==event.id)throw new Error('スキ履歴の保存を確認できませんでした。');
+        if(listValues&&deleteValue)await deleteValue(outboxKey);
+        emit('like-saved',event.id);
+      }
+    });
   }
   globalThis.InsightOwnerDevice = Object.freeze({start,install});
 })();

@@ -1,7 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.112.4";
 import { ownerWake } from './wake.ts';
 import { newPushSigner, pushEndpoint, sendPush } from './push.ts';
-import { Fault, check, observation, reads, request, statusFields, uuid } from './protocol.ts';
+import { Fault, check, observation, outgoingLikeEvent, reads, request, statusFields, uuid } from './protocol.ts';
 
 const secret=Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const db=createClient(Deno.env.get('SUPABASE_URL')!,secret,{auth:{persistSession:false}});
@@ -168,12 +168,27 @@ Deno.serve(async req=>{
         if(!current)throw new Fault(409,'LEASE_LOST');
         finishedWrite=!reads.has(current.request.action);
         if(typeof b.error==='string'&&b.error)error=b.error.slice(0,350);
-        else ({result,items}=observation(current.request,b.result));
+        else {
+          ({result,items}=observation(current.request,b.result));
+          const event=outgoingLikeEvent(current.request,b.result,b.id);
+          if(event)items[event.key]=event.value;
+        }
       }
       const ok=data(await db.rpc('insight_owner_action_ack',{p_op:b.op,p_worker:who,p_id:b.id,p_lease:b.lease,p_result:result,p_error:error,p_items:items,p_at:observed(b.observedAt)}));
       if(!ok)throw new Fault(409,'LEASE_LOST');
       if (finishedWrite) announce(wake.config().then(channel=>wake.broadcast('settled',channel)));
       return out({ok:true});
+    }
+    if(b.op==='record-like'){
+      await worker(req);
+      check(typeof b.liked==='boolean'&&typeof b.id==='string'&&uuid.test(b.id));
+      const q=request({action:b.liked?'like':'unlike',article:b.article});
+      const event=outgoingLikeEvent(q,{already:false,likeEvent:b.event},b.id,Date.now(),7*86400000);
+      check(event?.value.creator,'INVALID_LIKE_EVENT');if(!event)throw new Fault(400,'INVALID_LIKE_EVENT');
+      // Inserting the event once is enough; retries cannot mark a manually restored item again.
+      data(await db.from(snapTable).upsert({key:event.key,value:{...event.value,source:"native"},observed_at:event.value.at},
+        {onConflict:'key',ignoreDuplicates:true}));
+      return out({ok:true,id:b.id});
     }
     const session=await owner(req);
     if(b.op==='pair'){
@@ -203,6 +218,26 @@ Deno.serve(async req=>{
       if (b.op==='push-enable') data(await db.from(endpointTable).upsert({endpoint_hash:hash,endpoint,session_id:session.id},{onConflict:'endpoint_hash'}));
       else data(await db.from(endpointTable).delete().eq('endpoint_hash',hash).eq('session_id',session.id));
       return out({ok:true});
+    }
+    if(b.op==='outgoing-likes'){
+      const page=b.page??1;
+      check(Number.isSafeInteger(page)&&page>0&&page<=10000);
+      let query=db.from(snapTable).select('key,value',{count:'exact'}).like('key','outgoing-like/%');
+      let from=b.from;
+      if(b.afterArticle!==undefined){
+        check(typeof b.afterArticle==='string'&&/^n[0-9a-f]{12}$/.test(b.afterArticle)&&from===undefined);
+        const saved=data(await db.from('insight_public_articles').select('publish_at')
+          .eq('member_id','owner').eq('article_key',b.afterArticle)
+          .eq('url','https://note.com/ss_yr/n/'+b.afterArticle).maybeSingle());
+        if(!saved?.publish_at||!Number.isFinite(Date.parse(saved.publish_at)))throw new Fault(404,'PUBLISHED_ARTICLE_NOT_FOUND');
+        from=new Date(saved.publish_at).toISOString();
+      }
+      if(from!==undefined){
+        check(typeof from==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(from)&&Number.isFinite(Date.parse(from)));
+        query=query.gte('value->>at',from);
+      }
+      const rows=await query.order('value->>at',{ascending:false}).order('key').range((page-1)*30,page*30-1);
+      return out({ok:true,rows:data(rows)?.map(r=>({id:r.key.slice('outgoing-like/'.length),...r.value})),total:rows.count??0,since:from??null});
     }
     if(b.op==='archive')return out({ok:true,...await archive(request(b.request))});
     if(b.op==='read'){const q=request(b.request);check(reads.has(q.action));return out({ok:true,...await readSnapshot(q)});}

@@ -133,3 +133,16 @@ export function observation(q:Row,value:unknown) {
   }
   return {result,items};
 }
+
+// Only the authenticated, leased device's verified write can create an event.
+// Older devices and observations without a known before/after transition do not backfill.
+export function outgoingLikeEvent(q:Row, value:unknown, id:string, now=Date.now(), maxAgeMs=15*60*1000) {
+  if (!uuid.test(id) || !article.test(q.article) || !['like','unlike'].includes(q.action) ||
+      !plain(value) || value.already!==false || value.verified===false || value.pending===true ||
+      !plain(value.likeEvent)) return null;
+  const e=value.likeEvent, at=typeof e.at==='string'?Date.parse(e.at):NaN;
+  if (!Number.isFinite(at) || at>now+30000 || at<now-maxAgeMs) return null;
+  const creator=typeof e.creator==='string' && handle.test(e.creator) && e.creator!=='ss_yr'?e.creator:'';
+  return {key:'outgoing-like/'+id,value:{article:q.article,creator,name:message(e.name,150),
+    title:message(e.title,300),at:new Date(Math.min(at,now)).toISOString(),liked:q.action==='like'}};
+}
