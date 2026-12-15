@@ -112,3 +112,13 @@ body:has(.ow-history) .app-bottom-item-toggle small,body:has(.miah .alab) .app-b
 .miv5 .ow .ow-analysis-entry .gear::after{top:7px;right:7px}
 .miv5 .miv5-top-caution{display:inline-flex;align-items:center;gap:4px;min-height:30px;padding:0 8px;border:1px solid #7b6e46;border-radius:999px;background:#1e2530;color:#ffe5a1!important;font:700 11px/1.1 system-ui;text-decoration:none;white-space:nowrap}
 .miv5 .miv5-top-caution:focus-visible,.miv5 .ow .ow-analysis-entry .gear:focus-visible{outline:2px solid #83ffcb;outline-offset:2px}
+
+/* Actual article card preview, independent of the action control. */
+.ow .ow-mark .ow-face-avatar{position:absolute;inset:0;width:100%;height:100%;border-radius:50%;object-fit:cover;display:grid;place-items:center;background:#245260;overflow:hidden}
+.ow .ow-mark i{z-index:1}
+.ow .ow-article-preview{margin:7px 0 3px;max-width:200px;width:100%}
+.ow .ow-article-preview .ow-cover{width:100%;height:auto;aspect-ratio:16/9;overflow:hidden;border:1px solid #42616c;border-radius:8px;box-sizing:border-box;background:#091e2a}
+.ow .ow-article-preview .ow-cover img{width:100%;height:100%;object-fit:contain;display:block}
+.ow .ow-links{justify-content:flex-start;gap:8px}
+.ow .ow-links a{margin-left:auto}
+.ow .ow-history{padding-bottom:92px}

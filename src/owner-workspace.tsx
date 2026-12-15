@@ -1,5 +1,6 @@
 import {OwnerDelivery} from "./owner-note-delivery";
 import {OwnerNoteActions} from "./owner-note-actions";
+import {CreatorAvatar} from "./creator-avatar";
 import {noticeGroups,noticeInfo} from "../supabase/functions/insight-owner-history/history";
 import {useEffect,useRef,useState,type ReactNode} from "react";
 import {EXPLICIT_LOGOUT_KEY_PREFIX,INSIGHT_TOKEN_KEY,currentStoredInsightAccount} from "./insight-account-store";
@@ -110,17 +111,18 @@ function PageContent({page,token,images}:{page:Page;token:string;images:boolean}
  }
  const compact=rowsForDisplay(page);
  return <>
-  {compact.some(x=>x.row.actor||articleOf(x.row.url))&&<small>アイコンで相手の記事一覧、「記事を操作」で該当記事を開けます。スキ・マガジン追加・フォローは操作画面で選びます。</small>}
+  {compact.some(x=>x.row.actor||articleOf(x.row.url))&&<small>アイコンでクリエイターの記事一覧を開きます。自記事と相手の記事を区別して表示します。</small>}
   {compact.length!==page.rows.length&&<small>同じ種類・人物・発生日時・文面・リンクの記録を、このページで{compact.length}件にまとめました。元の保存記録は残ります。</small>}
   {compact.map(({row:r,copies},i)=>{
    const kind=page.filter.kind,meta=kind==="notifications"?noticeInfo(r.code||""):{icon:types[kind],label:names[kind]};
    const key=articleOf(r.url),cover=images&&key?imageAddress(covers[key]||covers[r.url],144):"";
    const icon=images?imageAddress(r.icon,64):"";
+   const profileId=kind==="articles"?"ss_yr":r.actor||"";
    const long=r.detail.length>125,actor=typeof r.actor==="string"&&/^[a-z0-9_-]{1,80}$/i.test(r.actor)?r.actor:"";
    const title=kind==="articles"?r.title:kind==="likes"||kind==="comments"?r.detail.split("\n")[0]:r.target||"";
-   const mark=<span className="ow-mark" aria-hidden="true"><b>{[...r.title][0]||"•"}</b><SmallPicture src={icon} shape="face"/><i>{meta.icon}</i></span>;
+   const mark=<span className="ow-mark" aria-hidden="true"><b>{[...r.title][0]||"•"}</b>{images&&(profileId?<CreatorAvatar noteId={profileId} name={kind==="articles"?"無名S note":r.title} image={icon} className="ow-face-avatar"/>:<SmallPicture src={icon} shape="face"/>)}<i>{meta.icon}</i></span>;
    return <article className="ow-event" key={i}>
-    {actor||key?<OwnerNoteActions creator={actor} creatorName={actor?r.title:""} article={key?r.url:""} articleTitle={title} articleThumbnail={cover} className="ow-open-person">{mark}</OwnerNoteActions>:mark}
+    {actor||key?<OwnerNoteActions creator={actor} creatorName={actor?r.title:""} article={key&&kind!=="likes"&&kind!=="comments"?r.url:""} articleTitle={title} articleThumbnail={cover} className="ow-open-person">{mark}</OwnerNoteActions>:mark}
     <div className="ow-body">
      <div className="ow-meta"><strong>{meta.label}</strong><time>{time(r.at)}</time></div>
      <b>{r.title}</b>
@@ -128,8 +130,10 @@ function PageContent({page,token,images}:{page:Page;token:string;images:boolean}
      {r.detail&&(long?<details><summary>{r.detail.slice(0,90)}… 続き</summary><p>{r.detail}</p></details>:<p>{r.detail}</p>)}
      {r.occurred&&time(r.occurred)!==time(r.at)&&<small>発生 {time(r.occurred)} ／ 上記は保存時刻</small>}
      {copies.length>0&&<details><summary>同じ内容の保存記録 {copies.length+1}件</summary>{[r,...copies].map((v,j)=><small key={j}>保存 {time(v.at)}</small>)}</details>}
+     {cover&&<div className="ow-article-preview"><SmallPicture shape="cover" src={cover}/></div>}
      <div className="ow-links">
-      {key&&<OwnerNoteActions article={r.url} articleTitle={title} articleThumbnail={cover} className="ow-open-article">{cover&&<SmallPicture shape="cover" src={cover}/>}記事を操作</OwnerNoteActions>}
+      {key&&kind!=="likes"&&kind!=="comments"&&<OwnerNoteActions article={r.url} articleTitle={title} articleThumbnail={cover} className="ow-open-article">{kind==="articles"?"自記事を確認":"記事を操作"}</OwnerNoteActions>}
+      {(kind==="likes"||kind==="comments")&&actor&&<OwnerNoteActions creator={actor} creatorName={r.title} className="ow-open-article">相手の記事一覧</OwnerNoteActions>}
       {images&&key&&!cover&&<button type="button" disabled={Object.values(notice).includes("確認中…")||notice[key]==="画像なし"} onClick={()=>void preview(key,r.url)}>{notice[key]||"▧ サムネ"}</button>}
       {/^https:\/\/note\.com\//i.test(r.url)&&<a href={r.url} target="_blank" rel="noreferrer">noteで開く ↗</a>}
      </div>
@@ -148,12 +152,12 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
  }
  const [images,setImages]=useState(shownImages);
  const [copies,setCopies]=useState(stored);
- const [filter,setFilter]=useState<Filter>(copies[0]?.filter||empty),[result,setResult]=useState<Page|null>(copies[0]||null);
+ const [filter,setFilter]=useState<Filter>(()=>copies.find(p=>p.filter.kind==="likes")?.filter||empty),[result,setResult]=useState<Page|null>(()=>copies.find(p=>p.filter.kind==="likes")||null);
  const [back,setBack]=useState<Search[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const retry=useRef<{filter:Search;stack:Search[]}|null>(null);
  const controller=useRef<AbortController|null>(null),top=useRef<HTMLDivElement>(null);
  useEffect(()=>{
-  const hydrate=()=>{const cache=stored();if(!controller.current&&cache.length){setCopies(old=>old.length?old:cache);setResult(p=>p||cache[0]);}};
+  const hydrate=()=>{const cache=stored();if(!controller.current&&cache.length){setCopies(old=>old.length?old:cache);setResult(p=>p||cache.find(x=>x.filter.kind==="likes")||null);}};
   window.addEventListener("mumei-insight-storage-hydrated",hydrate);
   return()=>{controller.current?.abort();window.removeEventListener("mumei-insight-storage-hydrated",hydrate);};
  },[token]);
@@ -231,7 +235,7 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
   </form>
   <div className="ow-media"><button aria-pressed={images} onClick={()=>{setImages(!images);try{localStorage.setItem(imagesKey,images?"hide":"show");}catch{}}}>画像 {images?"ON":"OFF"}</button>
    <small>{images?"アイコン・保存済み画像を小さく表示。未取得のサムネは押した記事だけ確認。":"画像通信を停止。種類マークと先頭文字で表示。"}</small></div>
-  {copies.length>1&&<details><summary>最近開いた履歴</summary>{copies.map(p=><button key={p.at} onClick={()=>void search(p.filter)}>{desc(p.filter)} ・ {p.rows[0]?time(p.rows[0].at):"0件"}</button>)}</details>}
+  {copies.length>0&&<details><summary>最近開いた履歴</summary>{copies.map(p=><button key={p.at} onClick={()=>void search(p.filter)}>{desc(p.filter)} ・ {p.rows[0]?time(p.rows[0].at):"0件"}</button>)}</details>}
   <div role="status">{error|| (busy?"保存先を確認中…":!result?"期間を選ぶか、検索を押してください。":"")}</div>
   {result&&<><div className="ow-row"><div><b>{desc(result.filter)}</b><small>{time(result.at)} 確認分 ・ このページ {result.rows.length}件</small></div><button disabled={busy} onClick={()=>void search(result.filter,back,true)}>再確認</button></div>
    {!result.rows.length&&<p>この条件で保存された履歴はありません。</p>}
