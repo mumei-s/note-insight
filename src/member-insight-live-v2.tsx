@@ -52,6 +52,14 @@ const QUIET_MS=5_000;
 const PUBLIC_SYNC_TIMEOUT=60_000;
 const MANUAL_UI_TIMEOUT=32_000;
 const ENTRY_MODE_KEY="mumei-insight-entry-mode";
+const OWNER_LAYOUT_KEY="insight-layout:ss_yr:v1";
+function isOwnerDefaultEntry(){
+  if(String(currentStoredInsightAccount()?.noteId||"").toLowerCase()!=="ss_yr")return false;
+  const q=new URLSearchParams(window.location.search),state=window.history.state;
+  // Explicit notice/deep-link navigation, in-app back and settings returns keep their destination.
+  return !q.has("insightMode")&&!q.has("insightTab")&&!q.has("analysisPanel")&&!q.has("notificationSync")
+    &&!state?.insightSelectedInApp&&!validNavTab(state?.insightPendingTab);
+}
 const APP_UPDATE_RESULT_KEY="mumei-insight-app-update-result";
 const AUTO_SYNC_KEY="mumei-insight-last-auto-public-sync";
 const AUTO_SYNC_ENABLED_KEY="mumei-insight-auto-sync-enabled";
@@ -93,11 +101,13 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
     if(validNavTab(tab))return tab;
     if(query.get("insightMode")==="dm")return"dm";
     if(query.has("insightMode"))return"";
+    if(isOwnerDefaultEntry())return"likes";
     const previous=window.history.state?.insightTab;
     return validNavTab(previous)?previous:"";
   });
   const[explicitMode]=useState(()=>{
     if(validNavTab(window.history.state?.insightPendingTab))return modeForTab(entryTab);
+    if(isOwnerDefaultEntry())return"normal";
     const requested=requestedMode();
     return requested==="analysis"?"analysis":entryTab?modeForTab(entryTab):requested;
   });
@@ -133,7 +143,7 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
     if(to==="prompt")url.searchParams.set("studioTask","prompt");else url.searchParams.delete("studioTask");
     const state={...window.history.state,insightScrollY:window.scrollY};delete state.insightPendingTab;
     window.history.replaceState(state,"",window.location.href);
-    window.history.pushState({...state,route:"dashboard",insightMode:"analysis",analysisPanel:to==="prompt"?"studio":to},"",url.href);
+    window.history.pushState({...state,route:"dashboard",insightMode:"analysis",insightSelectedInApp:true,analysisPanel:to==="prompt"?"studio":to},"",url.href);
     setMode("analysis");window.dispatchEvent(new Event("mumei-insight-navigation"));
   }
   function openMode(next:Mode){
@@ -148,7 +158,7 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
     window.history.replaceState({...window.history.state,insightScrollY:y},"",window.location.href);
     const modeUrl=new URL(window.location.href);modeUrl.searchParams.delete("analysisPanel");modeUrl.searchParams.delete("insightMode");
     const state={...window.history.state};delete state.analysisPanel;
-    window.history.pushState({...state,route:"dashboard",insightMode:next,insightTab:["comments","favorites","social","notifications"].includes(next)?next:state.insightTab||"likes",insightScrollY:y},"",modeUrl.href);
+    window.history.pushState({...state,route:"dashboard",insightMode:next,insightSelectedInApp:true,insightTab:["comments","favorites","social","notifications"].includes(next)?next:state.insightTab||"likes",insightScrollY:y},"",modeUrl.href);
     if(["comments","favorites","social","notifications"].includes(next))setNavTab(next);setMode(next);window.dispatchEvent(new Event("mumei-insight-navigation"));
     if(next!=="notifications")requestAnimationFrame(()=>window.scrollTo({top:y,behavior:"auto"}));
   }
@@ -159,7 +169,7 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
     if(mode===next&&current.insightTab===tab){window.history.replaceState(current,"",window.location.href);setNavTab(tab);return}
     window.history.replaceState({...current,insightScrollY:window.scrollY},"",window.location.href);
     const nextUrl=new URL(window.location.href);for(const key of ["insightMode","analysisPanel","studioTask","studioArticle","insightTab"])nextUrl.searchParams.delete(key);
-    window.history.pushState({...current,route:"dashboard",insightMode:next,insightTab:tab,insightScrollY:window.scrollY},"",nextUrl.href);
+    window.history.pushState({...current,route:"dashboard",insightMode:next,insightSelectedInApp:true,insightTab:tab,insightScrollY:window.scrollY},"",nextUrl.href);
     setNavTab(tab);setMode(next);window.dispatchEvent(new Event("mumei-insight-close-items"));window.dispatchEvent(new Event("mumei-insight-navigation"));
   }
   async function loadOfficial(){
@@ -346,7 +356,7 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
   }
   useEffect(()=>{
     const requested=explicitMode;
-    if(requested){sessionStorage.removeItem(ENTRY_MODE_KEY);const u=new URL(window.location.href);u.searchParams.delete("insightMode");u.searchParams.delete("insightTab");const tab=entryTab||(["comments","favorites","social","notifications"].includes(requested)?requested:"likes");const state={...window.history.state,route:"dashboard",insightMode:requested,insightTab:tab,insightScrollY:0};delete state.insightPendingTab;window.history.replaceState(state,"",u.href);setNavTab(tab);setMode(requested);window.dispatchEvent(new Event("mumei-insight-navigation"))}
+    if(requested){sessionStorage.removeItem(ENTRY_MODE_KEY);const u=new URL(window.location.href);u.searchParams.delete("insightMode");u.searchParams.delete("insightTab");const tab=entryTab||(["comments","favorites","social","notifications"].includes(requested)?requested:"likes");const state={...window.history.state,route:"dashboard",insightMode:requested,insightTab:tab,insightScrollY:0,insightSelectedInApp:!isOwnerDefaultEntry()};delete state.insightPendingTab;window.history.replaceState(state,"",u.href);setNavTab(tab);setMode(requested);window.dispatchEvent(new Event("mumei-insight-navigation"))}
     else{window.history.replaceState({...window.history.state,route:"dashboard",insightMode:"normal",insightTab:"likes",insightScrollY:0},"",window.location.href);setNavTab("likes");setMode("normal");window.dispatchEvent(new Event("mumei-insight-navigation"))}
     const pop=()=>{const next=history.state?.insightMode;const tab=validNavTab(history.state?.insightTab)?history.state.insightTab:(["comments","favorites","social","notifications"].includes(next)?next:"likes");const y=Number(history.state?.insightScrollY);setNavTab(tab);setMode(MODES.has(next)?next:"normal");if(Number.isFinite(y))requestAnimationFrame(()=>requestAnimationFrame(()=>window.scrollTo({top:y,behavior:"auto"})))};
     window.addEventListener("popstate",pop);return()=>window.removeEventListener("popstate",pop)
@@ -456,6 +466,21 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
   function withCurrentReturn(href:string){const target=new URL(href,window.location.href);target.searchParams.set("return",captureInsightReturn({...navigation.current,account:String(currentStoredInsightAccount()?.noteId||noteId).toLowerCase()}));return target.href}
   const dashboardCardContent=<><strong>📊 分析</strong><small>{dashboardInstalled?`ダッシュボード v${dashboardInstalled}`:"ダッシュボード同期は未導入"}{dashboardUpdateAvailable&&dashboardLatest?` → v${dashboardLatest}`:""}</small><span>{releaseError?"更新確認に失敗｜再確認できます":"公式ダッシュボード＋INSIGHT"}</span></>;
   const account=currentStoredInsightAccount();
+  const [ownerClassic,setOwnerClassic]=useState(()=>localStorage.getItem(OWNER_LAYOUT_KEY)==="classic");
+  useEffect(()=>{
+    const change=()=>setOwnerClassic(localStorage.getItem(OWNER_LAYOUT_KEY)==="classic");
+    window.addEventListener("mumei-insight-owner-layout",change);
+    window.addEventListener("storage",change);
+    return()=>{window.removeEventListener("mumei-insight-owner-layout",change);window.removeEventListener("storage",change)};
+  },[]);
+  const ownerLayout=Boolean(accountScope==="ss_yr"&&official?.member?.noteId==="ss_yr"&&official.token&&!ownerClassic);
+  const analysisEntry=(compact=false)=><div className={`miv5-launcher-item analysis ${compact?"ow-analysis-entry ":""}${mode==="analysis"?"active ":""}${dashboardUpdateAvailable||notificationUpdateAvailable?"needs-update":dashboardMissing?"needs-install":""}`}>
+    <button type="button" onClick={()=>openMode("analysis")} aria-label="分析を開く"><span className="icon" aria-hidden="true">📊</span><b>分析</b></button>
+    <a className="gear" href={dashboardSetupHref} onClick={event=>{event.currentTarget.href=withCurrentReturn(event.currentTarget.href)}} aria-label="分析設定">⚙</a>
+  </div>;
+  const notificationEntry=(compact=false)=><div className={`miv5-launcher-item notification ${compact?"ow-notification-entry ":""}${mode==="notifications"?"active":""}`}>
+    <button type="button" onClick={()=>{window.location.href=withCurrentReturn(notificationConnectionHref)}} aria-label="本人通知の連携と履歴を開く"><span className="icon" aria-hidden="true">🔔</span><b>本人通知</b></button>
+  </div>;
   const creatorId=String(official?.member?.noteId||account?.noteId||noteId||"").replace(/^@/,"");
   const creatorName=String(official?.member?.displayName||official?.member?.nickname||account?.displayName||creatorId||"noteクリエイター");
   const creatorImage=String(official?.member?.imageUrl||official?.member?.profileImageUrl||account?.imageUrl||"");
@@ -475,29 +500,24 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
         {creatorId?<a href={`https://note.com/${creatorId}`} target="_blank" rel="noreferrer">@{creatorId} ↗</a>:null}
       </div>
       <div className="miv5-creator-actions">
+        {ownerLayout?<a className="miv5-top-caution" href="./insight-data-notice.html"><span aria-hidden="true">⚠</span> 注意</a>:null}
         <div className="miv5-creator-brand"><span>◇</span><small>v{CURRENT_INSIGHT_APP_VERSION}</small></div>
         <button type="button" onClick={()=>{sessionStorage.setItem("mumei-insight-account-switch-lock-v1","1");setAccessIntent("switch");location.hash="access/insight"}}>アカウント切替</button>
       </div>
     </section>
-    <section className={`miv5-command-stage ${mode==="normal"?"main":""}`} aria-label="INSIGHT主要機能">
+    {(!ownerLayout||mode!=="normal")?<section className={`miv5-command-stage ${mode==="normal"?"main":""}`} aria-label="INSIGHT主要機能">
       {mode!=="normal"?<header className="miv5-mode-label"><h2>{modeMeta.title}</h2><p>{modeMeta.sub}</p></header>:null}
-      <nav className="miv5-launcher" aria-label="INSIGHTランチャー"><div key={`${mode}:${navTab}`} className="miv5-launcher-halo" aria-hidden="true"><i/><i/></div>
+      {!ownerLayout?<nav className="miv5-launcher" aria-label="INSIGHTランチャー"><div key={`${mode}:${navTab}`} className="miv5-launcher-halo" aria-hidden="true"><i/><i/></div>
         <a className="miv5-launcher-item caution" href="./insight-data-notice.html"><span className="icon">⚠</span><b>注意</b></a>
-        <div className={`miv5-launcher-item analysis ${mode==="analysis"?"active ":""}${dashboardUpdateAvailable||notificationUpdateAvailable?"needs-update":dashboardMissing?"needs-install":""}`}>
-          <button type="button" onClick={()=>openMode("analysis")} aria-label="分析を開く"><span className="icon">📊</span><b>分析</b></button>
-          <a className="gear" href={dashboardSetupHref} onClick={event=>{event.currentTarget.href=withCurrentReturn(event.currentTarget.href)}} aria-label="分析設定">⚙</a>
-        </div>
-        <div className={`miv5-launcher-item notification ${mode==="notifications"?"active":""}`}>
-          <button type="button" onClick={()=>{window.location.href=withCurrentReturn(notificationConnectionHref)}} aria-label="本人通知の連携と履歴を開く"><span className="icon">🔔</span><b>本人通知</b></button>
-        </div>
-      </nav>
-    </section>
+        {analysisEntry()}{notificationEntry()}
+      </nav>:null}
+    </section>:null}
     <OwnerNoteActionProvider token={official?.member?.noteId==="ss_yr" ? official.token : ""}
       pendingOwnerToken={!official && accountScope==="ss_yr" ? localStorage.getItem(INSIGHT_TOKEN_KEY) || "" : ""}
       recheckOwner={() => { if (!officialRequest.current.controller) void loadOfficial(); }}>
     <div className="owner-panel-shell">
     {accountScope==="ss_yr"&&official?.member?.noteId==="ss_yr"&&official.token?
-     <Suspense fallback={<p role="status">本人専用メニューを読み込んでいます…</p>}><OwnerWorkspace key={official.token} token={official.token} open={openOwnerPanel} activeItem={mode==="analysis"?(new URLSearchParams(window.location.search).get("studioTask")==="prompt"?"prompt":window.history.state?.analysisPanel||"dashboard"):navTab}/></Suspense>:
+     <Suspense fallback={<p role="status">本人専用メニューを読み込んでいます…</p>}><OwnerWorkspace key={official.token} token={official.token} open={openOwnerPanel} analysisEntry={ownerLayout?analysisEntry(true):undefined} notificationEntry={ownerLayout?notificationEntry(true):undefined} activeItem={mode==="analysis"?(new URLSearchParams(window.location.search).get("studioTask")==="prompt"?"prompt":window.history.state?.analysisPanel||"dashboard"):navTab}/></Suspense>:
      accountScope==="ss_yr"&&!official&&account?.memberToken===localStorage.getItem(INSIGHT_TOKEN_KEY)&&localStorage.getItem("insight-layout:ss_yr:v1")!=="classic"?
      <section className="ow ow-pending" aria-label="本人メニュー確認中" style={{margin:"10px 0",padding:12,border:"1px solid #30505a",borderRadius:16}}>
       <strong>今日の作業</strong><p role="status">本人専用機能は認証確認後に表示します。</p>

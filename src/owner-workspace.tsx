@@ -1,7 +1,7 @@
 import {OwnerDelivery} from "./owner-note-delivery";
 import {OwnerNoteActions} from "./owner-note-actions";
 import {noticeGroups,noticeInfo} from "../supabase/functions/insight-owner-history/history";
-import {useEffect,useRef,useState} from "react";
+import {useEffect,useRef,useState,type ReactNode} from "react";
 import {EXPLICIT_LOGOUT_KEY_PREFIX,INSIGHT_TOKEN_KEY,currentStoredInsightAccount} from "./insight-account-store";
 import {readSavedInsightView,writeSavedInsightView,removeSavedInsightView} from "./insight-saved-view";
 import {fetchInsightResource} from "./insight-view-lifecycle";
@@ -243,7 +243,7 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
 }
 
 const historyItems=([["likes","スキ履歴"],["supporters","スキ順位"],["comments","コメント"],["commentRanking","コメント順位"],["magazines","マガジン"],["favorites","お気に入り"],["social","フォロー"],["notifications","本人通知"],["dm","DM"],["articles","記事"]] as const);
-export function OwnerWorkspace({token,open,activeItem="likes"}:{token:string;open:(to:Destination)=>void;activeItem?:string}){
+export function OwnerWorkspace({token,open,activeItem="likes",analysisEntry,notificationEntry}:{token:string;open:(to:Destination)=>void;activeItem?:string;analysisEntry?:ReactNode;notificationEntry?:ReactNode}){
  const [classic,setClassic]=useState(()=>localStorage.getItem(STYLE)==="classic");
  const [allowed,setAllowed]=useState(()=>current(token)),[show,setShow]=useState(false);
  useEffect(()=>setShow(false),[activeItem]);
@@ -274,12 +274,15 @@ export function OwnerWorkspace({token,open,activeItem="likes"}:{token:string;ope
     .ow .ow-existing-nav button{text-align:center;padding:5px 2px;min-height:34px;font-size:12px}
     @media(min-width:720px){.ow .ow-existing-nav{grid-template-columns:repeat(5,minmax(0,1fr))}}
   `}</style>
-  <header><strong>今日の作業</strong><button aria-pressed={!show&&activeItem==="dashboard"} onClick={()=>{setShow(false);open("dashboard")}}>売上・PV</button><button onClick={toggle}>従来表示に戻す</button></header>
-  <nav>
+  <header className="ow-heading"><strong>今日の作業</strong>{notificationEntry}<div className="ow-header-tools"><button aria-pressed={!show&&activeItem==="dashboard"} onClick={()=>{setShow(false);open("dashboard")}}>売上・PV</button><button onClick={toggle}>従来表示に戻す</button></div></header>
+  <nav className="ow-tools">
    <button className="ow-search" aria-expanded={show} onClick={()=>setShow(!show)}><span>履歴を探す</span><small>{show?"履歴メニューを閉じる":(historyItems.find(([key])=>key===activeItem)?.[1]||"各履歴")+"・日付検索"}</small></button>
    <button aria-pressed={!show&&activeItem==="studio"} onClick={()=>{setShow(false);open("studio")}}><span>記事作成・添削</span><small>新規・下書き・公開済み</small></button>
    <button aria-pressed={!show&&activeItem==="prompt"} onClick={()=>{setShow(false);open("prompt")}}><span>プロンプト作成</span><small>目的・読者に合わせる</small></button>
+   <div className="ow-research" role="group" aria-label="分析と研究">
    <button aria-pressed={!show&&activeItem==="algorithm"} onClick={()=>{setShow(false);open("algorithm")}}><span>横断研究</span><small>公開面の比較と傾向</small></button>
+    {analysisEntry}
+   </div>
   </nav>
   {show&&<nav className="ow-existing-nav" aria-label="従来の各機能">
    {historyItems.map(([key,label])=>
@@ -288,7 +291,7 @@ export function OwnerWorkspace({token,open,activeItem="likes"}:{token:string;ope
   </nav>}
   <OwnerDelivery token={token}/>
   {!show&&<details className="ow-help"><summary>どこから始める？</summary>
-   <p>「履歴を探す」を開くと各専用画面と日付・キーワード検索が選べます。専用画面を選択するとメニューを閉じ、従来の画面を表示します。本人通知の設定と新着の操作は上のベルから開けます。</p>
+   <p>「履歴を探す」を開くと各専用画面と日付・キーワード検索が選べます。専用画面を選択するとメニューを閉じ、従来の画面を表示します。本人通知の設定と新着は「今日の作業」の右側から開けます。</p>
    <p>読まれ方は「売上・PV」、公開面の比較は「横断研究」。記事作成とプロンプト作成は同じ画面で切り替えられます。</p>
   </details>}
   {show&&<History token={token} onDenied={()=>setAllowed(false)}/>}
