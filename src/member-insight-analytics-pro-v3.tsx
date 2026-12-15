@@ -142,6 +142,26 @@ function AnalysisView({revision=0,onBack,view="dashboard"}:AnalysisProps){
     return()=>window.removeEventListener("mumei-insight-storage-hydrated",restore);
   },[period]);
   useEffect(()=>{const resume=(event:Event)=>{if(document.visibilityState==='visible'&&!refreshState.current.busy)void refresh(Boolean(dataRef.current),event.type!=='online',event.type==='online')};for(const name of ['focus','pageshow','online'])window.addEventListener(name,resume);document.addEventListener('visibilitychange',resume);return()=>{for(const name of ['focus','pageshow','online'])window.removeEventListener(name,resume);document.removeEventListener('visibilitychange',resume)}},[period,view]);
+  // Reuse the already installed entry bridge only for the owner's dashboard.
+  // Viewing a fresh snapshot is read-only; a stale/missing short-period snapshot
+  // can request one official refresh, subject to the wrapper's ON/OFF and 2h gates.
+  const autoAttempt=useRef("");
+  useEffect(()=>{
+    if(view!=="dashboard"||loading||refreshing||error||!data||accessDenied.current||document.visibilityState==="hidden")return;
+    const account=cacheScope();
+    if(account.account!=="ss_yr"||!account.token||data.noteId!=="ss_yr")return;
+    const now=Date.now(),saved=Date.parse(data.latestDashboard?.capturedAt||"");
+    const recent=Number.isFinite(saved)&&saved<=now&&now-saved<24*3600000;
+    const day=jstDay(new Date(now-86400000));
+    const history=normalizeMetrics(data.dailyHistory||[]);
+    const hasYesterday=history.some(r=>r.date===day&&r.pageViews!==null&&r.impressions!==null);
+    const requested:Period|null=!recent?period:!hasYesterday?"month":null;
+    if(!requested)return;
+    const href=location.href,key=account.account+":"+requested+":"+Math.floor(now/(2*3600000));
+    if(autoAttempt.current===key)return;
+    autoAttempt.current=key;
+    document.dispatchEvent(new CustomEvent("mumei-dashboard-entry-refresh",{detail:{noteId:account.account,period:requested,returnTo:href,from:href}}));
+  },[data,loading,refreshing,error,period,view]);
   const articles=useMemo(()=>normalizeArticles((data?.topArticles||[]).filter((r:Row)=>!r.contentType||r.contentType==='article')),[data?.topArticles]);
 
 
@@ -168,11 +188,11 @@ function AnalysisView({revision=0,onBack,view="dashboard"}:AnalysisProps){
   const openAll=(open:boolean)=>root.current?.querySelectorAll<HTMLDetailsElement>("details.mipro-fold").forEach(x=>x.open=open);
   const cacheAge=cachedAt?Date.now()-cachedAt:0,cacheStale=Boolean(cachedAt&&cacheAge>6*60*60*1000);
   return <section className={`mipro mipro-view-${view}`} ref={root}>
-    <header className="mipro-head"><div><small>YOUR NOTE / INSIGHT</small><h2>{view==="verdict"?"総合判定":<>数字を、<br/>次のアイデアに。</>}</h2><p><strong>@{noteId||"—"}</strong> の保存済みデータから分析を表示します。分析を開く・期間を切り替えるだけでは、noteの全記事を読み直しません。</p>{cachedAt?<span className={`mipro-cache-state ${cacheStale?"stale":""}`}>{refreshing?"↻ サーバーの保存済みデータを確認中":`公式データ保存 ${jtime(latest.capturedAt)}`}</span>:null}</div><div className="mipro-head-actions">{onBack?<button onClick={onBack}>←戻る</button>:null}<a href={syncHref}>⚙ 設定・数値の更新</a><button disabled={refreshing} onClick={()=>void refresh(true,false,true)}>{refreshing?"確認中…":"保存データを再表示"}</button></div></header>
+    <header className="mipro-head"><div><small>YOUR NOTE / INSIGHT</small><h2>{view==="verdict"?"総合判定":<>数字を、<br/>次のアイデアに。</>}</h2><p><strong>@{noteId||"—"}</strong> の保存済みデータから分析を表示します。保存値を優先します。本人の自動取得がONの場合のみ、古い期間・不足する日別データを公式画面から補います。</p>{cachedAt?<span className={`mipro-cache-state ${cacheStale?"stale":""}`}>{refreshing?"↻ サーバーの保存済みデータを確認中":`公式データ保存 ${jtime(latest.capturedAt)}`}</span>:null}</div><div className="mipro-head-actions">{onBack?<button onClick={onBack}>←戻る</button>:null}<a href={syncHref}>⚙ 設定・数値の更新</a><button disabled={refreshing} onClick={()=>void refresh(true,false,true)}>{refreshing?"確認中…":"保存データを再表示"}</button></div></header>
     <div className="mipro-period-picker" role="group" aria-label="分析全体の期間"><div><span>分析する期間</span><small>集計・記事・グラフを一緒に切替</small></div><div>{(Object.keys(PERIODS) as Period[]).map(p=><button key={p} aria-pressed={period===p} onClick={()=>changePeriod(p)}>{PERIODS[p]}{data?.availablePeriods&&!data.availablePeriods.includes(p)?<small>未取得</small>:null}</button>)}</div></div>
     {loading?<p className="mipro-note" role="status">{PERIODS[period]}の保存済みデータを確認中…</p>:!data?.latestDashboard?<div className="mipro-empty-period"><small>{PERIODS[period]}</small><h3>この期間は、まだ取り込まれていません。</h3><p>{error||"期間を混ぜず、この期間の公式集計・記事別数値・推移を取得します。"}</p><a href={syncHref}>{PERIODS[period]}を自動で取り込む</a></div>:null}
     {data?.latestDashboard?<>
-    <div className="mipro-note mipro-saved-scope"><b>保存済み：{articles.length}件 ／ {jtime(latest.capturedAt)}</b><span>集計対象：{savedPeriod}</span><span>全記事を最新にする時は、過去記事に増えたビューも含めて全件取得します。記事数とnoteの応答によって時間がかかります。分析を見るだけなら再取得は不要です。</span></div>
+    <div className="mipro-note mipro-saved-scope"><b>保存済み：{articles.length}件 ／ {jtime(latest.capturedAt)}</b><span>集計対象：{savedPeriod}</span><span>全記事を最新にする時は、過去記事に増えたビューも含めて全件取得します。記事数とnoteの応答によって時間がかかります。最新の保存値がある場合は再取得しません。</span></div>
     {error?<p className="mipro-warning">更新失敗・保存済みの分析を表示中：{error}</p>:null}
     {noticesLoading?<p className="mipro-note" role="status">通知との照合を更新中… ダッシュボードは操作できます。</p>:null}
     <div className="mipro-release"><span>本体 {CURRENT_INSIGHT_APP_VERSION}</span><span>Dashboard {CURRENT_DASHBOARD_VERSION}</span><span>本人通知 {CURRENT_NOTIFICATION_VERSION}</span><span>照合 @{noteId||"—"}</span></div>
