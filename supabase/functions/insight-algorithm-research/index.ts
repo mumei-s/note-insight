@@ -184,9 +184,24 @@ async function dashboardEvidence(selectedIds:string[]=[],all=false){
  // Do not turn historical zero placeholders into actual zeros unless explicitly flagged.
  const measured=(v:unknown,flag:unknown,enabled:unknown)=>flag===true?count(v):flag===false?null:s.dashboard_schema_version>=5&&enabled===true&&typeof v==="number"&&v>0?count(v):null;
  const rows=(rs||[]).flatMap(x=>{const id=idOf(x.article_key);if(!id)return [];const flags=x.extra?.availableMetrics||{};return [{id,title:text(x.title),impressions:measured(x.impressions,flags.impressions,avail.impressions),views:measured(x.page_views,flags.pageViews,avail.pageViews),likes:measured(x.likes,flags.likes,avail.likes),comments:measured(x.comments,flags.comments,avail.comments)}];});
- const daily=Array.isArray(s.metric_series)?s.metric_series.filter((x:any)=>typeof x?.date==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(x.date)).map((x:any)=>({date:x.date,impressions:avail.impressions===true?count(x.impressions):null,views:avail.pageViews===true?count(x.pageViews):null,likes:avail.likes===true?count(x.likes):null})):[];
+ const metric=(x:unknown)=>typeof x==="number"&&Number.isFinite(x)&&x>=0?x:null;
+ const asDay=(v:unknown)=>typeof v==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(v)?v:"";
+ const readDaily=(source:any)=>{
+  const official=source.official_collected_at||source.captured_at;
+  const cutoff=new Date(Date.parse(official)+9*3600000).toISOString().slice(0,10);
+  const flags=source.raw_data?.availableTotals||{};
+  return (Array.isArray(source.metric_series)?source.metric_series:[]).filter((x:any)=>asDay(x?.date)&&x.date<cutoff&&(!source.period_start||x.date>=source.period_start)&&(!source.period_end||x.date<=source.period_end)).map((x:any)=>({date:x.date,impressions:flags.impressions===true?metric(x.impressions):null,views:flags.pageViews===true?metric(x.pageViews):null,likes:flags.likes===true?metric(x.likes):null})).filter((x:any)=>x.impressions!==null||x.views!==null||x.likes!==null).sort((a:any,b:any)=>a.date.localeCompare(b.date));
+ };
+ const daily=readDaily(s);
+ const charts=(Array.isArray(s.raw_data?.chartSeries)?s.raw_data.chartSeries:[]).filter((x:any)=>["DAY","WEEK","MONTH","YEAR"].includes(x?.granularity)&&asDay(x.startDate)&&asDay(x.endDate)&&x.startDate<=x.endDate).map((x:any)=>({granularity:x.granularity,startDate:x.startDate,endDate:x.endDate,impressions:avail.impressions===true?metric(x.impressions):null,views:avail.pageViews===true?metric(x.pageViews):null,likes:avail.likes===true?metric(x.likes):null})).filter((x:any)=>x.impressions!==null||x.views!==null||x.likes!==null).sort((a:any,b:any)=>a.startDate.localeCompare(b.startDate));
+ let dailySource:any=daily.length?s:null;
+ if(all&&!dailySource){
+  const {data:prior,error:priorError}=await db.from("insight_dashboard_snapshots").select("id,captured_at,official_collected_at,period_type,period_start,period_end,metric_series,raw_data->availableTotals").eq("member_id","owner").eq("confirmed",true).eq("raw_data->>noteId","ss_yr").neq("metric_series","[]").order("captured_at",{ascending:false}).order("id",{ascending:false}).limit(5);
+  if(!priorError)for(const p of prior||[]){const candidate={...p,raw_data:{availableTotals:p.availableTotals}};if(readDaily(candidate).length){dailySource=candidate;break;}}
+ }
+ const dailyHistory=dailySource?{at:dailySource.official_collected_at||dailySource.captured_at,savedAt:dailySource.captured_at,start:dailySource.period_start,end:dailySource.period_end,periodType:dailySource.period_type,rows:readDaily(dailySource)}:null;
  const traffic=Array.isArray(s.traffic_sources)?s.traffic_sources.filter((x:any)=>typeof x?.source==="string"&&count(x.pv)!==null).map((x:any)=>({source:x.source,pv:count(x.pv)})):[];
- return {at:s.official_collected_at||s.captured_at,savedAt:s.captured_at,periodType:s.period_type,start:s.period_start,end:s.period_end,articleCount:count(s.content_sections.article.count),totals:{impressions:avail.impressions===true?count(s.total_impressions):null,views:avail.pageViews===true?count(s.total_page_views):null,likes:avail.likes===true?count(s.total_likes):null},rows,daily,traffic,limits:"本人の確認済み・記事展開済み最新スナップショット（期間区分："+s.period_type+"、保存："+s.captured_at+"）。異なる集計期間を合算しない。全期間で開始・終了日がない場合は期間不明として扱う。公開スキ累計とは別。PV/表示はクリック率と断定しない。記事単位の流入経路は未取得。個別のゼロは明示フラグがない場合未確定。最終日は途中集計の可能性。"};
+ return {at:s.official_collected_at||s.captured_at,savedAt:s.captured_at,periodType:s.period_type,start:s.period_start,end:s.period_end,articleCount:count(s.content_sections.article.count),totals:{impressions:avail.impressions===true?count(s.total_impressions):null,views:avail.pageViews===true?count(s.total_page_views):null,likes:avail.likes===true?count(s.total_likes):null},rows,daily,charts,dailyHistory,traffic,limits:"本人の確認済み・記事展開済み最新スナップショット（期間区分："+s.period_type+"、保存："+s.captured_at+"）。長期グラフは公式の月・週等の区間で保存し、日別履歴は別の取得日時・期間として参照する。当日途中値と未来日は日別研究から除外。異なる集計期間を合算しない。全期間で開始・終了日がない場合は期間不明として扱う。公開スキ累計とは別。PV/表示はクリック率と断定しない。記事単位の流入経路は未取得。個別のゼロは明示フラグがない場合未確定。最終日は途中集計の可能性。"};
 }
 // One small, rotating public sample per field. Cache only numeric aggregates.
 async function field({genre,keyword}:{genre:string;keyword:string}){
@@ -517,7 +532,7 @@ async function studio(b:any){
    const relatedIds=new Set(related.map(x=>canonical(x.url).split("/").pop()));
    const matched=d.rows.filter(x=>relatedIds.has(x.id)&&x.id!==b.articleId);
    // Other-topic owner successes must not become a blueprint for a new article.
-   extra.push("【本人公式ダッシュボード・期間別の実測】",JSON.stringify({at:d.at,savedAt:d.savedAt,periodType:d.periodType,start:d.start,end:d.end,articleCount:d.articleCount,totals:d.totals,selected:selected||null,related:matched,traffic:mode==="published"?d.traffic:[],limits:d.limits}),"選択記事の表示不足・PV/表示・スキの違いを切り分ける。本人の実績は適用・比較対象であり、他者の成功法則の根拠にしない。共同マガジンは本研究の要因に含めない。");
+   extra.push("【本人公式ダッシュボード・期間別の実測】",JSON.stringify({at:d.at,savedAt:d.savedAt,periodType:d.periodType,start:d.start,end:d.end,articleCount:d.articleCount,totals:d.totals,selected:selected||null,related:matched,charts:d.charts,dailyHistory:d.dailyHistory,traffic:mode==="published"?d.traffic:[],limits:d.limits}),"選択記事の表示不足・PV/表示・スキの違いを切り分ける。本人の実績は適用・比較対象であり、他者の成功法則の根拠にしない。共同マガジンは本研究の要因に含めない。");
   }else extra.push("本人公式ダッシュボード：利用可能な確定観測なし");
  }catch{extra.push("本人公式ダッシュボード：取得未完了");}
  const wide=await widePending;
