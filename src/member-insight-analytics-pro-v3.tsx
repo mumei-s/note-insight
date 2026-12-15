@@ -64,11 +64,16 @@ function snapshotRows(data:any){return normalizeMetrics(data?.dashboard||[])}
 function calendarWindow(rows:Row[],days:number,offset=0){const end=rows.at(-1)?.date;if(!end)return[];const max=Date.parse(end+'T00:00:00Z')-offset*86400000,min=max-(days-1)*86400000;return rows.filter(r=>{const t=Date.parse(r.date+'T00:00:00Z');return t>=min&&t<=max})}
 function TrendChart({rows,period="month",latest={}}:{rows:Row[];period?:Period;latest?:Row}){
  const scene=useVisibleMotion();
- const[metric,setMetric]=useState<"pageViews"|"salesYen"|"likes"|"comments">("pageViews"),[focus,setFocus]=useState<number|null>(null),uid=useId().replace(/:/g,"");
- const labels={pageViews:"ページビュー",salesYen:"売上",likes:"スキ",comments:"コメント"},units={pageViews:"PV",salesYen:"円",likes:"件",comments:"件"},label=labels[metric],unit=units[metric];
- const buckets:Row[]=latest.chartSeries?.length?latest.chartSeries:rows.map(r=>({...r,startDate:r.date,endDate:r.date,granularity:"DAY"}));
- const view=[...buckets].sort((a,b)=>a.startDate.localeCompare(b.startDate)),granularity=view[0]?.granularity||"DAY",stepLabel=granularity==="MONTH"?"月別":granularity==="WEEK"?"週別":"日別";
- const vals=view.filter(r=>r[metric]!=null),max=Math.max(1,...vals.map(r=>Number(r[metric]))),power=10**Math.floor(Math.log10(max)),high=Math.ceil(max/power/2)*power*2;
+ const[metric,setMetric]=useState<"pageViews"|"impressions"|"salesYen"|"likes"|"comments">("pageViews"),[focus,setFocus]=useState<number|null>(null),uid=useId().replace(/:/g,"");
+ const labels={pageViews:"ページビュー",impressions:"インプレッション",salesYen:"売上",likes:"スキ",comments:"コメント"},units={pageViews:"PV",impressions:"回",salesYen:"円",likes:"件",comments:"件"},label=labels[metric],unit=units[metric];
+ const chart:Row[]=Array.isArray(latest.chartSeries)?latest.chartSeries:[];
+ const hasValue=(r:Row)=>metricValue(r[metric])!==null;
+ const granularity=chart.find(hasValue)?.granularity||"DAY";
+ const officialBuckets=chart.filter(r=>r.granularity===granularity);
+ const buckets:Row[]=officialBuckets.some(hasValue)?officialBuckets:rows.map(r=>({...r,startDate:r.date,endDate:r.date,granularity:"DAY"}));
+ const cutoff=jstDay(latest.officialCollectedAt||latest.capturedAt)||jstDay(new Date());
+ const view=buckets.filter(r=>r.startDate&&r.endDate&&r.startDate<=cutoff).sort((a,b)=>a.startDate.localeCompare(b.startDate)),stepLabel=granularity==="MONTH"?"月別":granularity==="WEEK"?"週別":"日別";
+ const vals=view.filter(hasValue),max=Math.max(1,...vals.map(r=>Number(r[metric]))),power=10**Math.floor(Math.log10(max)),high=Math.ceil(max/power/2)*power*2;
  const W=480,H=252,left=57,right=459,top=26,bottom=213,first=latest.periodStart||view[0]?.startDate,last=latest.periodEnd||view.at(-1)?.endDate,firstTime=Date.parse(first),span=Math.max(86400000,Date.parse(last)-firstTime),x=(r:Row)=>left+(Date.parse(r.startDate)-firstTime)/span*(right-left),y=(v:number)=>bottom-v/high*(bottom-top);
  const fmt=(v:any)=>v==null?'未取得':metric==='salesYen'?money(v):n(v),picked=view[focus==null?view.length-1:Math.min(focus,view.length-1)],selectedTotal=latest.availableTotals?.[metric]===false?null:latest[metric],expected=first&&last?granularity==="MONTH"?(Number(last.slice(0,4))-Number(first.slice(0,4)))*12+Number(last.slice(5,7))-Number(first.slice(5,7))+1:granularity==="WEEK"?Math.ceil((Date.parse(last)-Date.parse(first)+86400000)/(7*86400000)):Math.round((Date.parse(last)-Date.parse(first))/86400000)+1:0;
  const segments:Row[][]=[];for(const row of view){if(row[metric]==null){segments.push([]);continue}let segment=segments.at(-1);if(!segment||segment.length&&Date.parse(row.startDate)>Date.parse(segment.at(-1)!.endDate)+86400000){segment=[];segments.push(segment)}segment.push(row)}
@@ -86,7 +91,7 @@ function TrendChart({rows,period="month",latest={}}:{rows:Row[];period?:Period;l
    {[...new Set([0,Math.floor((view.length-1)/2),view.length-1])].map((idx,i)=><text key={idx} x={x(view[idx])} y="241" textAnchor={i===0?'start':i===2?'end':'middle'} className="xlabel">{granularity==='DAY'?view[idx].startDate.slice(5).replace('-','/'):view[idx].startDate.slice(0,7).replace('-','/')}</text>)}
   </svg></div><div className="mipro-chart-tip" aria-live="polite"><span>{picked?rangeLabel(picked):'—'}</span><b>{fmt(picked?.[metric])} <small>{unit}</small></b></div>
   <label className="mipro-date-slider">日付を選択<input aria-label="グラフの日付" type="range" min="0" max={Math.max(0,view.length-1)} value={focus==null?view.length-1:Math.min(focus,view.length-1)} onChange={e=>setFocus(Number(e.target.value))}/></label><div className="mipro-date-actions"><button disabled={!view.length||(focus??view.length-1)===0} onClick={()=>setFocus(Math.max(0,(focus??view.length-1)-1))}>← 前の点</button><button disabled={!view.length||(focus??view.length-1)>=view.length-1} onClick={()=>setFocus(Math.min(view.length-1,(focus??view.length-1)+1))}>次の点 →</button></div></>:null}
-  <p className={vals.length<expected||!view.length?'mipro-warning mipro-coverage':'mipro-note mipro-coverage'}>{!view.length?'この期間の推移は未取得です。期間合計があっても、推移は補完しません。':`${stepLabel} ${vals.length} / ${expected} ${granularity==='DAY'?'日':'点'}を保存済み。`}{vals.length<expected?' 未取得を0とは扱いません。':''}{granularity!=='DAY'?' 公式が返した週・月の集計を表示しています。日別や曜日の数値には分解しません。':''}{last&&last>=jstDay(new Date())?' 末尾の期間は保存時点の途中値です。':''}</p>
+  <p className={vals.length<expected||!view.length?'mipro-warning mipro-coverage':'mipro-note mipro-coverage'}>{!view.length?'この期間の推移は未取得です。期間合計があっても、推移は補完しません。':`${stepLabel} ${vals.length} / ${expected} ${granularity==='DAY'?'日':'点'}を保存済み。`}{vals.length<expected?' 未取得を0とは扱いません。':''}{granularity!=='DAY'?' 公式が返した週・月の集計を表示しています。日別や曜日の数値には分解しません。':''}{last&&last>=cutoff?' 末尾の期間は保存時点の途中値です。':''}</p>
  </div>
 }
 function Bars({items,title,unit}:{items:{label:string;value:number|null;sub?:string;article?:Row}[];title:string;unit:string}){const scene=useVisibleMotion<HTMLElement>();const mx=Math.max(1,...items.map(x=>x.value??0));return <figure ref={scene.ref} className="mipro-bars insight-chart-scene" data-motion={scene.motion?"on":"off"}><figcaption><b>{title}</b><small>横の長さ＝{unit}・最大 {n(mx)}{unit}</small></figcaption>{items.map((x,i)=><div key={`${x.label}-${i}`}>{x.article && x.article.status !== "draft"
@@ -142,14 +147,14 @@ function AnalysisView({revision=0,onBack,view="dashboard"}:AnalysisProps){
     return()=>window.removeEventListener("mumei-insight-storage-hydrated",restore);
   },[period]);
   useEffect(()=>{const resume=(event:Event)=>{if(document.visibilityState==='visible'&&!refreshState.current.busy)void refresh(Boolean(dataRef.current),event.type!=='online',event.type==='online')};for(const name of ['focus','pageshow','online'])window.addEventListener(name,resume);document.addEventListener('visibilitychange',resume);return()=>{for(const name of ['focus','pageshow','online'])window.removeEventListener(name,resume);document.removeEventListener('visibilitychange',resume)}},[period,view]);
-  // Reuse the already installed entry bridge only for the owner's dashboard.
+  // Reuse the installed entry bridge for each authenticated member.
   // Viewing a fresh snapshot is read-only; a stale/missing short-period snapshot
   // can request one official refresh, subject to the wrapper's ON/OFF and 2h gates.
   const autoAttempt=useRef("");
   useEffect(()=>{
     if(view!=="dashboard"||loading||refreshing||error||!data||accessDenied.current||document.visibilityState==="hidden")return;
     const account=cacheScope();
-    if(account.account!=="ss_yr"||!account.token||data.noteId!=="ss_yr")return;
+    if(!/^[a-z0-9_-]+$/.test(account.account)||!account.token||String(data.noteId||"").toLowerCase()!==account.account)return;
     const now=Date.now(),saved=Date.parse(data.latestDashboard?.capturedAt||"");
     const recent=Number.isFinite(saved)&&saved<=now&&now-saved<24*3600000;
     const day=jstDay(new Date(now-86400000));
@@ -158,10 +163,13 @@ function AnalysisView({revision=0,onBack,view="dashboard"}:AnalysisProps){
     const requested:Period|null=!recent?period:!hasYesterday?"month":null;
     if(!requested)return;
     const href=location.href,key=account.account+":"+requested+":"+Math.floor(now/(2*3600000));
+    // The bridge returns to this exact analysis view. Never chain a second visit on that return.
+    if(new URL(href).searchParams.has("dashboardSync"))return;
     if(autoAttempt.current===key)return;
     autoAttempt.current=key;
     document.dispatchEvent(new CustomEvent("mumei-dashboard-entry-refresh",{detail:{noteId:account.account,period:requested,returnTo:href,from:href}}));
   },[data,loading,refreshing,error,period,view]);
+  useEffect(()=>{const u=new URL(location.href);if(u.searchParams.has("dashboardSync")){const clear=()=>{const current=new URL(location.href);if(current.href===u.href){current.searchParams.delete("dashboardSync");current.searchParams.delete("dashboardVersion");history.replaceState(history.state,"",current.href)}};const timer=setTimeout(clear,120000);return()=>clearTimeout(timer)}},[]);
   const articles=useMemo(()=>normalizeArticles((data?.topArticles||[]).filter((r:Row)=>!r.contentType||r.contentType==='article')),[data?.topArticles]);
 
 
@@ -170,13 +178,14 @@ function AnalysisView({revision=0,onBack,view="dashboard"}:AnalysisProps){
   const improvementPv=comparable.length>=5?Math.round(sum(comparable.map(r=>Math.max(0,r.impressions*convMed/100-r.pageViews)))):null;
   const impMed=median(comparable.map(r=>r.impressions)),leaks=comparable.filter(r=>r.impressions>=impMed&&(r.conversion as number)<convMed).sort((a,b)=>(b.impressions*(convMed-(b.conversion as number)))-(a.impressions*(convMed-(a.conversion as number)))).slice(0,6),gems=articles.filter(r=>r.pageViews>0&&r.pageViews<=pvMed&&(r.reactionsPer1k??0)>=react75).sort((a,b)=>(b.reactionsPer1k??0)-(a.reactionsPer1k??0)).slice(0,6);
   const totalPv=sum(articles.map(r=>r.pageViews)),top5Pv=sum([...articles].sort((a,b)=>b.pageViews-a.pageViews).slice(0,5).map(r=>r.pageViews)),pvConcentration=totalPv?top5Pv/totalPv*100:0,totalSales=sum(articles.map(r=>r.salesYen)),top5Sales=sum([...articles].sort((a,b)=>b.salesYen-a.salesYen).slice(0,5).map(r=>r.salesYen)),salesConcentration=totalSales?top5Sales/totalSales*100:0;
-  const last7=calendarWindow(metrics,7),prev7=calendarWindow(metrics,7,7),pv7=sum(last7.map(r=>r.pageViews)),pvPrev=sum(prev7.map(r=>r.pageViews)),sales7=sum(last7.map(r=>r.salesYen)),salesPrev=sum(prev7.map(r=>r.salesYen));
-  const completeMetrics=metrics.filter(r=>r.date<jstDay(new Date())),weekdays=weekdayMetrics(completeMetrics);
+  const finishedMetrics=metrics.filter(r=>r.date<jstDay(new Date()));
+  const last7=calendarWindow(finishedMetrics,7),prev7=calendarWindow(finishedMetrics,7,7),pv7=sum(last7.map(r=>r.pageViews)),pvPrev=sum(prev7.map(r=>r.pageViews)),sales7=sum(last7.map(r=>r.salesYen)),salesPrev=sum(prev7.map(r=>r.salesYen));
+  const completeMetrics=finishedMetrics,weekdays=weekdayMetrics(completeMetrics);
   const pvDays7=last7.filter(r=>r.pageViews!=null),previousPvDays=prev7.filter(r=>r.pageViews!=null),salesDays7=last7.filter(r=>r.salesYen!=null),previousSalesDays=prev7.filter(r=>r.salesYen!=null);
   const pvChange=pvDays7.length===7&&previousPvDays.length===7&&pvPrev>0?pct(deltaPct(pv7,pvPrev),0):"比較待ち";
   const salesChange=salesDays7.length===7&&previousSalesDays.length===7&&salesPrev>0?pct(deltaPct(sales7,salesPrev),0):"比較待ち";
   const groups:Record<string,number>=data?.traffic?.groups||{},shares=Object.entries(groups).map(([k,v])=>({k,value:num(v)})).filter(x=>x.value>0),hhi=trafficTotal?sum(shares.map(x=>Math.pow(x.value/trafficTotal,2))):1,diversity=shares.length>1?Math.max(0,Math.min(100,(1-hhi)/(1-1/shares.length)*100)):0,groupLabel:Record<string,string>={note:"note内",notification:"通知",search:"検索",social:"SNS",direct:"直接/不明",external:"外部"};
-  const notifByDay=new Map<string,number>((data?.notifications?.dailyCounts||[]).map((r:Row)=>[String(r.date),num(r.count)]));for(const r of notifications){const d=jstDay(r.occurred_at||r.captured_at);if(d)notifByDay.set(d,(notifByDay.get(d)||0)+1)}const pairs=metrics.filter(r=>r.pageViews!=null).map(r=>({date:r.date,pv:r.pageViews,notif:notifByDay.get(r.date)||0})).filter(r=>notifByDay.has(r.date)),corr=pearson(pairs.map(x=>x.notif),pairs.map(x=>x.pv)),notifMedian=median(pairs.map(x=>x.notif)),highNotif=pairs.filter(x=>x.notif>notifMedian),lowNotif=pairs.filter(x=>x.notif<=notifMedian),highPv=avg(highNotif.map(x=>x.pv)),lowPv=avg(lowNotif.map(x=>x.pv));
+  const notifByDay=new Map<string,number>((data?.notifications?.dailyCounts||[]).map((r:Row)=>[String(r.date),num(r.count)]));for(const r of notifications){const d=jstDay(r.occurred_at||r.captured_at);if(d)notifByDay.set(d,(notifByDay.get(d)||0)+1)}const pairs=finishedMetrics.filter(r=>r.pageViews!=null).map(r=>({date:r.date,pv:r.pageViews,notif:notifByDay.get(r.date)||0})).filter(r=>notifByDay.has(r.date)),corr=pearson(pairs.map(x=>x.notif),pairs.map(x=>x.pv)),notifMedian=median(pairs.map(x=>x.notif)),highNotif=pairs.filter(x=>x.notif>notifMedian),lowNotif=pairs.filter(x=>x.notif<=notifMedian),highPv=avg(highNotif.map(x=>x.pv)),lowPv=avg(lowNotif.map(x=>x.pv));
   const hasOfficial=(key:string,value:any)=>latest.availableTotals?.[key]!==false&&metricValue(value)!==null;
   const qualityChecks=[hasOfficial('pageViews',latest.pageViews??latest.views),articles.length>0,metrics.filter(r=>r.pageViews!=null).length>=7,trafficRows.length>0,Boolean(latestFollower),num(data?.notifications?.total)>0],quality=qualityChecks.filter(Boolean).length;
   const ranked=[...articles].sort((a,b)=>b.score-a.score);
