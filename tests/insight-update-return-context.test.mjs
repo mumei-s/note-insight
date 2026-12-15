@@ -10,12 +10,12 @@ import {sceneFixture,pause} from './react-scene-fixture.mjs';
 const helper=()=>readFileSync('public/insight-update-return.js','utf8');
 const compile=source=>ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText;
 async function settle(work=()=>{}){await React.act(async()=>{work();for(let i=0;i<8;i++)await pause()})}
-async function shell(t,{query='',state={},beforeRender}={}){
+async function shell(t,{query='',state={},beforeRender,account='tester'}={}){
  const globals={},calls=[];
  const stub=()=>React.createElement('div',{'data-feature-stub':true});
- const h=await sceneFixture(t,{globals,fetch:async(url,init)=>{calls.push({url:String(url),body:JSON.parse(init?.body||'{}')});return Response.json({ok:true,application:{noteId:'tester',status:'active',displayName:'架空の本人'}})},dependencies:{
+ const h=await sceneFixture(t,{globals,fetch:async(url,init)=>{calls.push({url:String(url),body:JSON.parse(init?.body||'{}')});return Response.json({ok:true,application:{noteId:account,status:'active',displayName:'架空の本人'}})},dependencies:{
   './creator-avatar':{CreatorAvatar:()=>null},
-  './insight-account-store':{INSIGHT_TOKEN_KEY:'fixture-token',currentStoredInsightAccount:()=>({noteId:'tester'}),setAccessIntent(){}},
+  './insight-account-store':{INSIGHT_TOKEN_KEY:'fixture-token',currentStoredInsightAccount:()=>({noteId:account,memberToken:'fixture'}),setAccessIntent(){}},
   './insight-release':{CURRENT_INSIGHT_APP_VERSION:'1',CURRENT_DASHBOARD_VERSION:'1',CURRENT_NOTIFICATION_VERSION:'1',NOTIFICATION_VERSION_STORAGE_KEY:'notice-version',DASHBOARD_VERSION_STORAGE_KEY:'dash-version',fetchInsightRelease:async()=>({appVersion:'1',dashboardVersion:'1',notificationVersion:'1'}),versionDiffers:()=>false},
   './insight-visible-motion':{useVisibleMotion:()=>({ref:null,motion:false})},'./insight-ux-v11':{},'./insight-ux-v12':{},'./insight-ux-v13':{},
   ...Object.fromEntries([['unified-v4','UnifiedV4'],['social-v2','SocialV2'],['notifications-final','NotificationsFinal'],['analysis-hub','AnalysisHub'],['comments-final','CommentsFinal'],['favorites-final','FavoritesFinal']].map(([file,name])=>['./member-insight-'+file,{['MemberInsight'+name]:stub}])),
@@ -24,7 +24,7 @@ async function shell(t,{query='',state={},beforeRender}={}){
  h.w.scrollTo=()=>{};h.w.HTMLElement.prototype.scrollIntoView=()=>{};h.w.localStorage.setItem('fixture-token','fixture');
  h.w.history.replaceState(state,'',query+'#dashboard');vm.runInNewContext(helper(),{window:h.w,document:h.w.document,history:h.w.history,location:h.w.location,localStorage:h.w.localStorage,sessionStorage:h.w.sessionStorage,URL});
  beforeRender?.(h);
- const Component=h.load('src/member-insight-live-v2.tsx').MemberInsightLiveV2;await h.render(Component,{});await settle();
+ const Component=h.load('src/member-insight-live-v2.tsx').MemberInsightLiveV2;await h.render(Component,account==='ss_yr'?{initialSession:{token:'fixture',scope:'ss_yr',checkedAt:Date.now(),member:{noteId:'ss_yr',displayName:'架空の本人'}}}:{});await settle();
  return{...h,calls};
 }
 
@@ -102,4 +102,39 @@ test('DM更新リンクは外側の履歴にかかわらずnormal/dmと本人を
  await h.render(h.load('src/member-insight-dm.tsx').MemberInsightDm,{});await settle();
  const install=new URL(h.w.document.querySelector('a[href*="dm-browser-install.html"]').href),back=new URL(install.searchParams.get('return'));
  assert.equal(install.searchParams.get('account'),'tester');assert.equal(back.searchParams.get('insightMode'),'normal');assert.equal(back.searchParams.get('insightTab'),'dm');assert.equal(back.searchParams.get('account'),'tester');assert.equal(back.searchParams.has('token'),false);
+});
+
+test('owner default enters likes, with a compact bell, research/analysis group and top caution',async t=>{
+ const h=await shell(t,{account:'ss_yr',query:'?v=20261213-owner',state:{insightMode:'notifications',insightTab:'notifications'},beforeRender:h=>h.w.sessionStorage.setItem('mumei-insight-entry-mode','notifications')});
+ const d=h.w.document;
+ assert.equal(h.w.history.state.insightTab,'likes');assert.equal(h.w.history.state.insightMode,'normal');
+ assert.match(d.querySelector('.ow-search').textContent,/スキ履歴/);
+ assert.equal(d.querySelectorAll('[aria-label="本人通知の連携と履歴を開く"]').length,1);
+ assert.ok(d.querySelector('.ow-heading > strong + .ow-notification-entry button'));
+ assert.ok(d.querySelector('.ow-research [aria-label="分析を開く"]'));
+ assert.match(d.querySelector('.ow-research').textContent,/横断研究/);
+ assert.equal(d.querySelector('.miv5-creator-actions .miv5-top-caution').getAttribute('href'),'./insight-data-notice.html');
+ assert.equal(d.querySelector('.miv5-launcher'),null);
+ const notifications=d.querySelector('.ow-heading .ow-notification-entry button');
+ assert.ok(notifications);
+ await settle(()=>h.w.dispatchEvent(new h.w.CustomEvent('mumei-insight-select-item',{detail:'notifications'})));
+ assert.equal(h.w.history.state.insightSelectedInApp,true);
+ assert.ok(d.querySelector('.miv5.mode-notifications'));
+});
+test('owner explicit notification return and browser history are not forcibly redirected to likes',async t=>{
+ const h=await shell(t,{account:'ss_yr',query:'?v=20261213-owner&insightMode=notifications&insightTab=notifications'});
+ assert.equal(h.w.history.state.insightTab,'notifications');assert.equal(h.w.history.state.insightSelectedInApp,true);
+ await settle(()=>h.w.dispatchEvent(new h.w.CustomEvent('mumei-insight-select-item',{detail:'likes'})));
+ assert.equal(h.w.history.state.insightTab,'likes');
+ await React.act(async()=>{h.w.history.back();await new Promise(resolve=>setTimeout(resolve,35))});
+ assert.ok(h.w.document.querySelector('.miv5.mode-notifications'));
+});
+test('participant and owner classic keep existing launcher outside the owner workspace',async t=>{
+ const h=await shell(t,{account:'ss_yr',beforeRender:h=>h.w.localStorage.setItem('insight-layout:ss_yr:v1','classic')});
+ const d=h.w.document;
+ assert.ok(d.querySelector('.miv5-launcher .caution'));assert.ok(d.querySelector('.miv5-launcher [aria-label="分析を開く"]'));
+ assert.equal(d.querySelector('.miv5-top-caution'),null);
+ const classic=d.querySelector('.ow-classic button');
+ await h.click(classic);await settle();
+ assert.ok(d.querySelector('.ow-heading .ow-notification-entry'));assert.equal(d.querySelector('.miv5-launcher'),null);
 });
