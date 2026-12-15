@@ -12,7 +12,7 @@
 // @require      https://mumei-s.github.io/note-insight/insight-owner-session-v1.js?v=120
 // @require      https://mumei-s.github.io/note-insight/insight-owner-wake-v1.js?v=102
 // @require      https://mumei-s.github.io/note-insight/insight-owner-device-v1.js?v=107
-// @require      https://mumei-s.github.io/note-insight/insight-owner-actions-runtime-v2.js?v=156
+// @require      https://mumei-s.github.io/note-insight/insight-owner-actions-runtime-v2.js?v=157
 // @noframes
 // @connect      note.com
 // @connect      xxhaerjvrgmnadxjqetz.supabase.co
