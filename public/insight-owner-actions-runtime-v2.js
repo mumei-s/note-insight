@@ -31,7 +31,7 @@
   const writes = new Set(['like', 'unlike', 'add', 'remove', 'follow', 'unfollow']);
   const isFollow = action => action === 'follow' || action === 'unfollow';
   const isMagazine = action => action === 'add' || action === 'remove';
-  const pending = new Map();
+  const pending = new Map(), trackedRequests = new Set();
 
   function localToken() {
     const active = localStorage.getItem('mumei-insight-active-account-v3') || '';
@@ -597,6 +597,19 @@
       readback = async () => (await relationship(creator)).following;
     }
 
+    const likeAction = action === 'like' || action === 'unlike';
+    async function changed(record) {
+      if (!deviceRead || !likeAction || typeof before !== 'boolean' || before === positive) return {already:false};
+      const at = new Date().toISOString();
+      let item = record;
+      if (!item?.user && !item?.author) {
+        item = (await articleDetail(article,1200).catch(()=>null))?.article;
+      }
+      const author = item?.user || item?.author;
+      const creator = String(author?.urlname || author?.url_name || '').toLowerCase();
+      const name = author?.nickname || author?.name || '';
+      return {already:false, likeEvent:{at,creator,name,title:item?.name || item?.title || ''}};
+    }
     await assertCurrent();
     if (before === positive) return { already:true };
     if (typeof before !== 'boolean' && (!positive || isFollow(action))) {
@@ -606,11 +619,14 @@
     await checkNoteAccount();
     await assertCurrent();
     try {
-      const receipt = await note(path, method, body);
+      if(likeAction)trackedRequests.add(article);
+      let receipt;
+      try { receipt = await note(path, method, body); }
+      finally { if(likeAction)trackedRequests.delete(article); }
       if (action === 'like' || action === 'unlike') {
         const record = receipt?.data?.note ?? receipt?.data ?? receipt;
         if ((record?.key ?? record?.note_key ?? record?.noteKey) === article &&
-            firstBoolean(record.is_liked,record.isLiked) === positive) return {already:false};
+            firstBoolean(record.is_liked,record.isLiked) === positive) return changed(record);
       }
       if (isMagazine(action)) {
         const record = receipt?.data ?? receipt;
@@ -640,7 +656,7 @@
       try {
         const [value] = await Promise.all([readback(),checkNoteAccount()]);
         await assertCurrent();
-        if (value === positive) return { already:false };
+        if (value === positive) return changed();
       } catch (error) {
         if (error.code === 'NOTE_ACCOUNT_CHANGED' || error.code === 'NOTE_FIRST_PARTY_REQUIRED') throw error;
         break;
@@ -856,6 +872,24 @@
   });
   if (ordinaryNote) {
     globalThis.InsightOwnerSession?.listen(channel,{act});
+    if (bundled && device?.recordLike && typeof unsafeWindow !== 'undefined') {
+      globalThis.InsightOwnLikeCapture?.install(unsafeWindow,{
+        tracked:key=>trackedRequests.has(key),
+        paired:device.likePair,
+        upload:device.recordLike,
+        async confirm(meta,reply) {
+          if (reply?.error || reply?.errors?.length || reply?.success===false) return null;
+          const receipt=reply?.data?.note ?? reply?.data ?? reply;
+          if (receipt?.key && articlePattern.test(receipt.key) && receipt.key!==meta.article) return null;
+          const [detail] = await Promise.all([articleDetail(meta.article,4000),checkNoteAccount()]);
+          if (likedFromDetail(detail)!==meta.liked) return null;
+          const row=detail.article, author=row.user||row.author||{};
+          const creator=String(author.urlname||author.url_name||"").toLowerCase();
+          if (!creatorPattern.test(creator) || creator===owner || creator!==meta.creator) return null;
+          return {at:meta.at,creator,name:author.nickname||author.name||'',title:row.name||row.title||''};
+        }
+      });
+    }
     return;
   }
   const relayWork = new Map(), appWrites = new Map();
@@ -866,7 +900,7 @@
   if (!appPage) return;
 
   async function handle(request) {
-    if (request.action === 'probe') return { installed: true, version: '1.5.5' };
+    if (request.action === 'probe') return { installed: true, version: '1.5.6' };
     const token = localToken();
     const controller = relayWork.get(request.id);
     const current = () => {

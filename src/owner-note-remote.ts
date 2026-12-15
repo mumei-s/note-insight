@@ -432,3 +432,8 @@ export function observeOwnerQueue(token:string) {
 export function ownerPush(token:string,op:"push-key"|"push-enable"|"push-disable"|"push-status",endpoint:string|undefined,signal:AbortSignal) {
   return send<{enabled?:boolean;publicKey?:string}>(token,{op,...(endpoint?{endpoint}:{})},signal);
 }
+
+export type OwnerOutgoingLike={id:string;article:string;creator:string;name:string;title:string;at:string;liked:boolean};
+export function readOwnerOutgoingLikes(page:number,from:string|undefined,token:string,signal:AbortSignal,afterArticle?:string) {
+  return send<{rows:OwnerOutgoingLike[];total:number;since?:string|null}>(token,{op:"outgoing-likes",page,from,afterArticle},signal);
+}
