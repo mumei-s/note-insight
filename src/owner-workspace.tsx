@@ -27,6 +27,10 @@ const desc=(f:Filter)=>[names[f.kind],groupName(f),f.from===f.to?(f.from||"全�
 const same=(a:Search,b:Search)=>a.kind===b.kind&&(a.group||"")===(b.group||"")&&(a.subtype||"")===(b.subtype||"")&&a.from===b.from&&a.to===b.to&&a.query===b.query&&a.cursor?.at===b.cursor?.at&&a.cursor?.skip===b.cursor?.skip;
 const validRows=(v:unknown):v is Row[]=>Array.isArray(v)&&v.length<=40&&v.every(r=>r&&typeof r.title==="string"&&typeof r.detail==="string"&&typeof r.at==="string"&&typeof r.url==="string");
 type Destination="algorithm"|"studio"|"prompt"|"dashboard";
+// Preserve explicit searches while the same document stays open, but never
+// resurrect a search result from a previous launch as the startup screen.
+const openHistoryPages=new Map<string,Page>();
+const historyDocumentKey=(token:string)=>token;
 
 const imagesKey="insight-owner-light-images-v2";
 const imageAddress=(source:unknown,width:number)=>{
@@ -153,12 +157,13 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
  }
  const [images,setImages]=useState(shownImages);
  const [copies,setCopies]=useState(stored);
- const [filter,setFilter]=useState<Filter>(()=>copies.find(p=>p.filter.kind==="likes")?.filter||empty),[result,setResult]=useState<Page|null>(()=>copies.find(p=>p.filter.kind==="likes")||null);
+ const [initial]=useState(()=>openHistoryPages.get(historyDocumentKey(token))||null);
+ const [filter,setFilter]=useState<Filter>(initial?.filter||empty),[result,setResult]=useState<Page|null>(initial);
  const [back,setBack]=useState<Search[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const retry=useRef<{filter:Search;stack:Search[]}|null>(null);
  const controller=useRef<AbortController|null>(null),top=useRef<HTMLDivElement>(null);
  useEffect(()=>{
-  const hydrate=()=>{const cache=stored();if(!controller.current&&cache.length){setCopies(old=>old.length?old:cache);setResult(p=>p||cache.find(x=>x.filter.kind==="likes")||null);}};
+  const hydrate=()=>{const cache=stored();if(!controller.current&&cache.length){setCopies(old=>old.length?old:cache);}};
   window.addEventListener("mumei-insight-storage-hydrated",hydrate);
   return()=>{controller.current?.abort();window.removeEventListener("mumei-insight-storage-hydrated",hydrate);};
  },[token]);
@@ -188,14 +193,14 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
   try{
    const r=await fetchInsightResource(API,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify(f),cache:"no-store",signal:c.signal},15000);
    if(!valid())return;
-   if(r.status===401||r.status===403){removeSavedInsightView(KEY,scope);setCopies([]);setResult(null);onDenied();return;}
+   if(r.status===401||r.status===403){openHistoryPages.delete(historyDocumentKey(token));removeSavedInsightView(KEY,scope);setCopies([]);setResult(null);onDenied();return;}
    if(r.status===400)throw Error("日付と検索語を確認してください。＊は使えません。");
    const b=await r.json().catch(()=>null);
    if(!r.ok||b?.ok!==true||!validRows(b.rows))throw Error();
    if(!valid())return;
    const page={filter:f,at:Date.now(),rows:b.rows,next:b.next};
    const next=[page,...copies.filter(p=>!same(p.filter,f))].slice(0,8);
-   setResult(page);setBack(stack);setCopies(next);
+   openHistoryPages.set(historyDocumentKey(token),page);setResult(page);setBack(stack);setCopies(next);
    // Limit display copies only. No change to the server archive.
    const compact:Page[]=[];let bytes=0;
    for(const p of next){bytes+=JSON.stringify(p).length;if(bytes>360000)break;compact.push(p);}
@@ -252,13 +257,20 @@ export function OwnerWorkspace({token,open,activeItem="likes",analysisEntry,noti
  const [classic,setClassic]=useState(()=>localStorage.getItem(STYLE)==="classic");
  const [allowed,setAllowed]=useState(()=>current(token)),[show,setShow]=useState(false);
  useEffect(()=>setShow(false),[activeItem]);
+ useEffect(()=>{
+  const close=()=>setShow(false);
+  const root=()=>{openHistoryPages.delete(historyDocumentKey(token));close();};
+  window.addEventListener("mumei-insight-root",root);
+  window.addEventListener("mumei-insight-close-items",close);
+  return()=>{window.removeEventListener("mumei-insight-root",root);window.removeEventListener("mumei-insight-close-items",close)};
+ },[token]);
  function toggle(){
   try{localStorage.setItem(STYLE,classic?"tools":"classic");}catch{}
   setClassic(!classic);setShow(false);
   window.dispatchEvent(new Event("mumei-insight-owner-layout"));
  }
  useEffect(()=>{
-  const invalidate=()=>{if(!current(token))setAllowed(false);};
+  const invalidate=()=>{if(!current(token)){openHistoryPages.delete(historyDocumentKey(token));setAllowed(false);}};
   const events=["storage","focus","pageshow","mumei-insight-accounts"];
   for(const event of events)window.addEventListener(event,invalidate);
   return()=>{for(const event of events)window.removeEventListener(event,invalidate);};

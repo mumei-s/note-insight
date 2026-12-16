@@ -145,3 +145,19 @@ test('participant and owner classic keep existing launcher outside the owner wor
  await h.click(classic);await settle();
  assert.ok(d.querySelector('.ow-heading .ow-notification-entry'));assert.equal(d.querySelector('.miv5-launcher'),null);
 });
+
+test('legacy bell link overrides previous owner notification tab and clears old history panel on root',async t=>{
+ const h=await shell(t,{account:'ss_yr',query:'?insightMode=notifications&notificationAccount=ss_yr',state:{insightMode:'notifications',insightTab:'notifications',insightSelectedInApp:true}});
+ assert.equal(h.w.history.state.insightTab,'likes');
+ assert.ok(h.w.document.querySelector('.miv5.mode-normal'));
+ const search=h.w.document.querySelector('.ow-search');await h.click(search);
+ assert.equal(search.getAttribute('aria-expanded'),'true');
+ await settle(()=>h.w.dispatchEvent(new h.w.Event('mumei-insight-root')));
+ assert.equal(search.getAttribute('aria-expanded'),'false');
+ assert.equal(h.w.history.state.insightTab,'likes');
+});
+test('owner reload with stale selected history state starts from likes',async t=>{
+ const h=await shell(t,{account:'ss_yr',state:{insightMode:'notifications',insightTab:'notifications',insightSelectedInApp:true}});
+ assert.equal(h.w.history.state.insightTab,'likes');
+ assert.ok(h.w.document.querySelector('.miv5.mode-normal'));
+});

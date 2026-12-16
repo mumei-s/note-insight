@@ -57,9 +57,16 @@ const OWNER_LAYOUT_KEY="insight-layout:ss_yr:v1";
 function isOwnerDefaultEntry(){
   if(String(currentStoredInsightAccount()?.noteId||"").toLowerCase()!=="ss_yr")return false;
   const q=new URLSearchParams(window.location.search),state=window.history.state;
-  // Explicit notice/deep-link navigation, in-app back and settings returns keep their destination.
-  return !q.has("insightMode")&&!q.has("insightTab")&&!q.has("analysisPanel")&&!q.has("notificationSync")
-    &&!state?.insightSelectedInApp&&!validNavTab(state?.insightPendingTab);
+  // A legacy bell link carried insightMode=notifications. It is an entry,
+  // not a request to open the saved-notification screen. Explicit settings
+  // returns carry insightTab and keep their destination.
+  const legacyBell=q.get("insightMode")==="notifications"&&!q.has("insightTab")&&!q.has("analysisPanel");
+  if(legacyBell)return true;
+  if(q.has("insightMode")||q.has("insightTab")||q.has("analysisPanel")||validNavTab(state?.insightPendingTab))return false;
+  // A previous selection in history.state survives reloads, and must not
+  // override the owner's startup screen. Real browser back/forward is exempt.
+  const navigation=window.performance.getEntriesByType?.("navigation")?.[0] as PerformanceNavigationTiming|undefined;
+  return navigation?.type!=="back_forward";
 }
 const APP_UPDATE_RESULT_KEY="mumei-insight-app-update-result";
 const AUTO_SYNC_KEY="mumei-insight-last-auto-public-sync";
@@ -95,20 +102,21 @@ const sleep=(ms:number)=>new Promise<void>(resolve=>window.setTimeout(resolve,ms
 
 export function MemberInsightLiveV2({initialSession=null}:{initialSession?:InsightSessionIdentity|null}={}){
   const creatorMotion=useVisibleMotion<HTMLElement>();
+  const[ownerDefault]=useState(isOwnerDefaultEntry);
   const[entryTab]=useState(()=>{
+    if(ownerDefault)return"likes";
     const pending=window.history.state?.insightPendingTab;
     if(validNavTab(pending))return pending;
     const query=new URLSearchParams(window.location.search),tab=query.get("insightTab");
     if(validNavTab(tab))return tab;
     if(query.get("insightMode")==="dm")return"dm";
     if(query.has("insightMode"))return"";
-    if(isOwnerDefaultEntry())return"likes";
     const previous=window.history.state?.insightTab;
     return validNavTab(previous)?previous:"";
   });
   const[explicitMode]=useState(()=>{
+    if(ownerDefault)return"normal";
     if(validNavTab(window.history.state?.insightPendingTab))return modeForTab(entryTab);
-    if(isOwnerDefaultEntry())return"normal";
     const requested=requestedMode();
     return requested==="analysis"?"analysis":entryTab?modeForTab(entryTab):requested;
   });
@@ -303,6 +311,7 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
     if(manualRefreshRunning.current){setStatus("更新処理は進行中です。保存済みデータはそのまま操作できます。");return}
     manualRefreshRunning.current=true;setDataBusy(true);
     try{
+      lastSavedCheck.current=Date.now();setRevision(v=>v+1);void loadOfficial();
       const result=await Promise.race([
         publicSync(true).then(ok=>({settled:true,ok})),
         sleep(MANUAL_UI_TIMEOUT).then(()=>({settled:false,ok:false})),
@@ -357,8 +366,14 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
   }
   useEffect(()=>{
     const requested=explicitMode;
-    if(requested){sessionStorage.removeItem(ENTRY_MODE_KEY);const u=new URL(window.location.href);u.searchParams.delete("insightMode");u.searchParams.delete("insightTab");const tab=entryTab||(["comments","favorites","social","notifications"].includes(requested)?requested:"likes");const state={...window.history.state,route:"dashboard",insightMode:requested,insightTab:tab,insightScrollY:0,insightSelectedInApp:!isOwnerDefaultEntry()};delete state.insightPendingTab;window.history.replaceState(state,"",u.href);setNavTab(tab);setMode(requested);window.dispatchEvent(new Event("mumei-insight-navigation"))}
+    if(requested){sessionStorage.removeItem(ENTRY_MODE_KEY);const u=new URL(window.location.href);u.searchParams.delete("insightMode");u.searchParams.delete("insightTab");const tab=entryTab||(["comments","favorites","social","notifications"].includes(requested)?requested:"likes");const state={...window.history.state,route:"dashboard",insightMode:requested,insightTab:tab,insightScrollY:0,insightSelectedInApp:!ownerDefault};delete state.insightPendingTab;window.history.replaceState(state,"",u.href);setNavTab(tab);setMode(requested);window.dispatchEvent(new Event("mumei-insight-navigation"))}
     else{window.history.replaceState({...window.history.state,route:"dashboard",insightMode:"normal",insightTab:"likes",insightScrollY:0},"",window.location.href);setNavTab("likes");setMode("normal");window.dispatchEvent(new Event("mumei-insight-navigation"))}
+    if(ownerDefault){
+      // Prevent an old browser scroll offset from revealing a previously
+      // opened history panel before the likes view has loaded.
+      window.history.scrollRestoration="manual";
+      requestAnimationFrame(()=>window.scrollTo({top:0,behavior:"auto"}));
+    }
     const pop=()=>{const next=history.state?.insightMode;const tab=validNavTab(history.state?.insightTab)?history.state.insightTab:(["comments","favorites","social","notifications"].includes(next)?next:"likes");const y=Number(history.state?.insightScrollY);setNavTab(tab);setMode(MODES.has(next)?next:"normal");if(Number.isFinite(y))requestAnimationFrame(()=>requestAnimationFrame(()=>window.scrollTo({top:y,behavior:"auto"})))};
     window.addEventListener("popstate",pop);return()=>window.removeEventListener("popstate",pop)
   },[]);
@@ -368,8 +383,10 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
   },[mode]);
   useEffect(()=>{
     const root=()=>{
-      const state={...window.history.state,route:"dashboard",insightMode:"normal",insightTab:"likes",insightScrollY:0};delete state.insightPendingTab;
-      window.history.replaceState(state,"",window.location.href);
+      const state={...window.history.state,route:"dashboard",insightMode:"normal",insightTab:"likes",insightScrollY:0,insightSelectedInApp:false};delete state.insightPendingTab;
+      const url=new URL(window.location.href);
+      for(const key of ["insightMode","insightTab","analysisPanel","studioTask","studioArticle"])url.searchParams.delete(key);
+      window.history.replaceState(state,"",url.href);
       setNavTab("likes");setMode("normal");
       window.dispatchEvent(new Event("mumei-insight-navigation"));
       requestAnimationFrame(()=>requestAnimationFrame(()=>document.querySelector<HTMLElement>(".miu")?.scrollIntoView({block:"start",behavior:"auto"})));
