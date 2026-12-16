@@ -7,7 +7,7 @@ function safeAppReturn(v){try{const u=new URL(String(v||''));return u.origin===l
 const originalReturn=safeAppReturn(q.get('return'));
 let switched=false,missing=false;
 try{
-  sessionStorage.setItem(ENTRY,'notifications');sessionStorage.setItem('mumei-insight-entry-at',String(Date.now()));
+  sessionStorage.setItem(ENTRY,'normal');sessionStorage.setItem('mumei-insight-entry-at',String(Date.now()));
   if(requested){
     sessionStorage.setItem(ENTRY_ACCOUNT,requested);
     const rows=JSON.parse(localStorage.getItem(STORE)||'[]'),account=Array.isArray(rows)?rows.find(x=>String(x?.noteId||'').trim().replace(/^@/,'').toLowerCase()===requested):null;
@@ -21,7 +21,7 @@ try{
 }catch{missing=Boolean(requested)}
 function enterInsight(){
   const u=originalReturn?new URL(originalReturn):new URL('./',location.href);
-  if(!originalReturn){u.searchParams.set('insightMode','notifications');u.hash='dashboard'}
+  if(!originalReturn){u.searchParams.set('insightMode','normal');u.searchParams.set('insightTab','likes');u.hash='dashboard'}
   if(requested)u.searchParams.set('notificationAccount',requested);
   if(missing)u.searchParams.set('notificationAccountMissing','1');
   if(syncState)u.searchParams.set('notificationSync',syncState);
@@ -31,7 +31,7 @@ function enterInsight(){
   const noteAccount=String(q.get('notificationNoteAccount')||'');
   if(noteAccount)u.searchParams.set('notificationNoteAccount',noteAccount);
   try{sessionStorage.setItem(RESULT,JSON.stringify({state:syncState||'unknown',error:syncError,at:Number(syncedAt||Date.now()),noteAccount}))}catch{}
-  if(syncState==='done'){title.textContent='✅ 🔔通知を保存しました';detail.textContent='INSIGHT【通知】へ反映して戻ります。'}
+  if(syncState==='done'){title.textContent='✅ 🔔通知を保存しました';detail.textContent='INSIGHTへ反映して戻ります。'}
   else{title.textContent='⚠️ 🔔通知の自動同期を完了できませんでした';detail.textContent=syncError==='PAIR_REQUIRED'?'本人通知の連携を確認してください。INSIGHT自体はそのまま開きます。':'INSIGHTはそのまま開きます。次回起動時に再試行します。'}
   setTimeout(()=>location.replace(u.href),syncState==='done'?120:650);
 }
