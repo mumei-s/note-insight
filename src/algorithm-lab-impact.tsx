@@ -194,7 +194,7 @@ export function planFor(r:Prepared,b:Brief,mode:StudioMode,value:string,locked="
  const p=r.above,t=p?.traits,enough=!!t&&t.n>=3;
  const narrative=isNarrativeTopic(r.keyword);
  const matched=r.report;
- const preserve=mode!=="new"&&(narrative||!matched||matched.keyword!==r.keyword||Math.min(matched.top.n,matched.control.n)<3);
+ const preserve=mode!=="new"&&(narrative||(!(enough&&p?.keyword===r.keyword)&&(!matched||matched.keyword!==r.keyword||Math.min(matched.top.n,matched.control.n)<3)));
  const favored=(k:"front"|"digit"|"question")=>!!t&&enough&&t[k]*2>t.n;
  const pub=unknown&&publicDraft(value)===value?locked:publicDraft(value);
  const basis=mode==="new"&&!value?[b.facts,b.takeaway].join("\n"):pub;
