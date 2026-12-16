@@ -59,3 +59,33 @@ test('return restores the same notification ID at the same viewport offset',asyn
  await React.act(async()=>{await new Promise(r=>setTimeout(r,70))});
  assert.equal(calls.at(-1),550);
 });
+
+test('owner notification freshness reuses the verified delta, deduplicates and leaves instant reactions alone',async t=>{
+ const noteId='ss_yr', at=new Date().toISOString(), old=new Date(Date.now()-25*3600000).toISOString();
+ const notice=(id,kind,atOverride=at)=>({...records(id,at),raw_text:kind,occurred_at:atOverride,notification_type:kind,display_category:kind,target_title:'対象 '+id});
+ const first=[notice('a','my_article_magazine_added'),notice('old','membership_join',old),notice('like','like'),notice('comment','comment')];
+ const extra=['buzz','tip','purchase','membership_join','rating'].map((kind,i)=>notice('new'+i,kind));
+ const requests=[];
+ let changed=false;
+ const h=await sceneFixture(t,{fetch:async(url,init)=>{
+   const b=JSON.parse(init.body||'{}');
+   if(!String(url).includes('insight-notification-feed-final'))return Response.json({ok:true,checked:0,nextCursor:null});
+   requests.push(b);
+   return Response.json({ok:true,noteId,rows:b.action==='recent'?(changed?[...extra,extra[1],first[2]]:[]):first,total:first.length});
+ }});
+ h.w.localStorage.setItem('mumei-insight-access-token','fixture');
+ h.w.localStorage.setItem('mumei-notification-reclassify-version:'+noteId,'action-v28-context:evidence-v2-articles');
+ const C=h.load('src/member-insight-notifications-final.tsx').MemberInsightNotificationsFinal;
+ await h.render(C,{noteId});
+ const d=h.w.document,preview=()=>d.querySelector('.minf-personal-fresh'),items=()=>[...preview().querySelectorAll('li')].map(x=>x.textContent);
+ assert.equal(items().length,1);assert.match(items()[0],/自分の記事追加/);
+ const before=requests.length;
+ changed=true;
+ await React.act(async()=>{h.w.dispatchEvent(new h.w.Event('focus'));await pause()});
+ assert.equal(requests.length,before+1);
+ assert.equal(items().length,6);
+ assert.match(items().join(' '),/話題.*|チップ・サポート/);
+ for(const label of ['話題','チップ・サポート','購入','メンシプ参加','高評価'])assert.ok(items().some(x=>x.includes(label)),label);
+ assert.equal(preview().open,false);
+ assert.deepEqual([...d.querySelectorAll('.minf-list [data-notification-row]')].map(x=>x.dataset.notificationRow).sort(),first.map(x=>x.id).sort());
+});

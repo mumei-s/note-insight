@@ -153,6 +153,14 @@ test('自分の記事追加 opens the identified operator’s articles from save
  const owner='ss_yr',full=deferred(),reads=[],globals={URLSearchParams};
  const h=await sceneFixture(t,{globals,fetch:async(url,init)=>{
   const body=JSON.parse(init.body||'{}');
+  if(String(url).endsWith('/insight-owner-patrol')){
+   assert.equal(body.action,'list');
+   assert.equal(body.page,1);
+   reads.push(body.creator);
+   return Response.json({ok:true,page:1,pages:1,hasMore:false,checkedAt:new Date().toISOString(),articles:[
+    {author:body.creator,key:'nab0123456789',url:'https://note.com/'+body.creator+'/n/nab0123456789',title:body.creator+' の公開記事'}
+   ]});
+  }
   if(body.action==='favorite_articles'){
    reads.push(body.creatorKey);
    return Response.json({ok:true,creatorUrlname:body.creatorKey,rows:[{url:'https://note.com/'+body.creatorKey+'/n/nab0123456789',title:body.creatorKey+' の公開記事'}]});

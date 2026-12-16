@@ -42,6 +42,31 @@ function retainBoard(account:string,rows:Row[]){if(!account||!rows.length)return
  for(const [key,view] of NOTIFICATION_VIEW_CACHE){if(!key.startsWith(account+"|"))continue;const[,kind,day,page,status="all"]=key.split("|"),values=new Map(view.rows.map(r=>[String(r.id||rowKey(r)),r]));for(const r of rows){const id=String(r.id||rowKey(r));if(page!=="1"&&!values.has(id))continue;const match=boardRow(r)&&matchesHandling(r,status)&&(kind==="all"||displayType(r)===kind)&&(!day||new Date(r.occurred_at||r.captured_at).toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"})===day);if(match)values.set(id,keepIcon(r,values.get(id)||map.get(id)));else values.delete(id)}NOTIFICATION_VIEW_CACHE.set(key,{...view,rows:[...values.values()].sort(notificationBoardOrder).slice(0,PAGE)})}
  try{const key=`mumei-notification-board:${account}`,value=JSON.stringify(merged);if(localStorage.getItem(key)!==value)localStorage.setItem(key,value)}catch{}return merged}
 function matchesHandling(r:Row,status:string){return status==="completed"?Boolean(r.confirmed):status==="pending"?!r.confirmed:true}
+// A compact owner-only preview of already-synced notices, not another reader.
+const LIVE_REACTION_NOTICES=new Set(["like","comment","reply","reply_self","reply_other","reply_unknown","comment_like"]);
+const PERSONAL_FRESH_WINDOW=24*60*60*1000;
+function personalFreshAt(row:Row){
+  return Date.parse(row.occurred_at||row.captured_at||"");
+}
+function mergePersonalFresh(previous:Row[],incoming:Row[],now=Date.now()){
+  const found=new Map<string,Row>();
+  for(const row of [...previous,...incoming]){
+    if(!boardRow(row)||row.meta?.source==="canonical-public-comments")continue;
+    if(LIVE_REACTION_NOTICES.has(String(row.notification_type))||LIVE_REACTION_NOTICES.has(displayType(row)))continue;
+    const event=String(row.meta?.event_identity||""),id=event.startsWith("notice:")?event:String(row.id||"");
+    const at=personalFreshAt(row);
+    if(!id||!Number.isFinite(at)||at<now-PERSONAL_FRESH_WINDOW||at>now+60000)continue;
+    found.set(id,row);
+  }
+  return [...found.values()].sort((a,b)=>personalFreshAt(b)-personalFreshAt(a)||notificationBoardOrder(a,b)).slice(0,8);
+}
+function personalFreshHref(row:Row){
+  for(const value of [row.meta?.article_url,row.target_url,row.source_url,row.actor_url]){
+    if(typeof value!=="string"||!value)continue;
+    try{const u=new URL(value);if(u.origin==="https://note.com"&&!u.username&&!u.password)return u.href}catch{}
+  }
+  return "";
+}
 function notificationRevision(r:Row){return JSON.stringify([r.notification_type,displayType(r),r.raw_text,r.actor_name,r.actor_url,r.action_actor_url,magazineOperatorProfile(r),r.target_url,r.target_title,r.source_url,r.occurred_at,r.captured_at,Boolean(r.confirmed),Boolean(r.favorite),r.favorite_creator_key,r.context_label,r.article_context,r.article_owner,r.membership_owner,r.meta?.classification_status,r.meta?.comment_body||r.comment_body||"",r.meta?.reply_body||r.reply_body||"",r.meta?.source==="canonical-public-comments"?r.meta?.body||"":"",r.meta?.comment_key||"",r.meta?.comment_author||r.comment_author||"",r.meta?.comment_body_source||"",r.meta?.comment_resolved_at||"",r.comment_identity?.articleKey,r.comment_identity?.commentKey,r.comment_identity?.url,r.meta?.comment_conversation])}
 function filterBoard(account:string,kind:string,day:string,status="all"){
  const token=localStorage.getItem(INSIGHT_TOKEN_KEY)||"",verified=new Map<string,{row:Row;checkedAt:number}>();
@@ -242,6 +267,16 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   const initialView=initial.cached||initial.saved?.value;
   const[rows,setRows]=useState<Row[]>(initial.rows),[kind,setKind]=useState(initial.selection.kind),[handlingStatus,setHandlingStatus]=useState(initial.selection.handlingStatus),[statusCounts,setStatusCounts]=useState<Record<string,number>>(initialView?.statusCounts||{}),[selectedDay,setSelectedDay]=useState(initial.selection.selectedDay),[page,setPage]=useState(initial.selection.page),[total,setTotal]=useState(initialView?.total??initial.rows.length),[loading,setLoading]=useState(!initialView),[error,setError]=useState(""),[updatedAt,setUpdatedAt]=useState<string>(initialView?.updatedAt||""),[checkedAt,setCheckedAt]=useState<Date|null>(null),[syncAt,setSyncAt]=useState<string>(initialView?.syncAt||"");
   const[pendingRows,setPendingRows]=useState(0),pendingIds=useRef(new Set<string>());
+  const [personalFresh,setPersonalFresh]=useState<{scope:string;rows:Row[]}>({scope:"",rows:[]});
+  function rememberPersonalFresh(incoming:Row[],token:string){
+    if(account!=="ss_yr"||memberNoteId.toLowerCase()!=="ss_yr"||!token||token!==sessionToken)return;
+    setPersonalFresh(state=>{
+      const before=state.scope===selectionKey?state.rows:[];
+      const next=mergePersonalFresh(before,incoming);
+      if(next.length===before.length&&next.every((row,i)=>notificationRevision(row)===notificationRevision(before[i])))return state;
+      return {scope:selectionKey,rows:next};
+    });
+  }
   const[visibleSelection,setVisibleSelection]=useState(initialView?selectionId(initial.selection):""),[visibleOwner,setVisibleOwner]=useState(selectionKey),[savedDisplayAt,setSavedDisplayAt]=useState(initial.cached?0:initial.saved?.savedAt||0);
   const [historyOpen, setHistoryOpen] = useState(true);
   const historyToggle = useRef<HTMLButtonElement>(null);
@@ -323,7 +358,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     passiveDisplay.current.blocked=true;
     removeSavedInsightView("notifications",{account,token});NOTIFICATION_SELECTION_CACHE.delete(`${account}|${token}`);lastSnapshot.current="";
     for(const [key,cached] of NOTIFICATION_VIEW_CACHE)if(key.startsWith(account+"|")&&cached.token===token)NOTIFICATION_VIEW_CACHE.delete(key);
-    pendingIds.current.clear();setPendingRows(0);setRows([]);setTotal(0);setStatusCounts({});setCategoryCounts({});setUpdatedAt("");setSyncAt("");setServerSync({received:0,confirmed:0,source:""});setVisibleSelection("");setSavedDisplayAt(0);
+    pendingIds.current.clear();setPendingRows(0);setPersonalFresh({scope:"",rows:[]});setRows([]);setTotal(0);setStatusCounts({});setCategoryCounts({});setUpdatedAt("");setSyncAt("");setServerSync({received:0,confirmed:0,source:""});setVisibleSelection("");setSavedDisplayAt(0);
   }
   const activeScrollKey=JSON.stringify([selectionKey,kind,selectedDay,handlingStatus,page]);
   const restoredScroll=useRef("");
@@ -401,7 +436,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
         const previewKey=`${cacheAccount}|${category}|${day||""}|1|${handlingStatus}`,prior=NOTIFICATION_VIEW_CACHE.get(previewKey);if(previewKey===cacheKey||prior?.complete&&prior.token===token)continue;
         NOTIFICATION_VIEW_CACHE.set(previewKey,{rows:entries,total:Number(nextCounts[category]||0),categoryCounts:nextCounts,updatedAt:String(x.lastUpdatedAt||""),syncAt:String(x.lastSyncAt||""),serverSync:nextServer,cachedAt:Date.now(),complete:entries.length>=Math.min(Number(nextCounts[category]||0),PAGE),revision,token});
       }
-      retainBoard(cacheAccount,boardIncoming);markBoardFresh(cacheAccount,String(x.lastUpdatedAt||""),String(x.lastSyncAt||""));
+      retainBoard(cacheAccount,boardIncoming);rememberPersonalFresh(boardIncoming,token);markBoardFresh(cacheAccount,String(x.lastUpdatedAt||""),String(x.lastSyncAt||""));
       if(pageChanged&&!silent&&!retained)document.querySelector("#minf-notifications .minf-filter-panel")?.scrollIntoView?.({block:"start"});
       if(Number(x.reclassifyPending)>0&&!repairRunning.current&&lastRepairSync.current!==String(x.lastSyncAt||"initial")){lastRepairSync.current=String(x.lastSyncAt||"initial");void reclassify(true)}
       // Identity enrichment never delays the notification text.
@@ -430,6 +465,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
        // A no-change recent response must not sort 2,000 cached notices,
        // rewrite the board, run image enrichment, or rerender every row.
        if(!serverIncoming.length){return}
+       rememberPersonalFresh(serverIncoming,token||"");
        const incoming=overlayEdits(serverIncoming),prior=new Map([...readBoard(account),...rows].map(row=>[String(row.id||rowKey(row)),row]));paginationChanged=serverIncoming.some(row=>{const before=prior.get(String(row.id||rowKey(row)));return !before||displayType(before)!==displayType(row)||Boolean(before.confirmed)!==Boolean(row.confirmed)||Boolean(request.current.controller)&&notificationRevision(before)!==notificationRevision(row)});if(paginationChanged){changedRows=serverIncoming.filter(row=>{const before=prior.get(String(row.id||rowKey(row)));return matchesNotificationSelection(row,view.current)||Boolean(before&&matchesNotificationSelection(before,view.current))});for(const [key,cached] of NOTIFICATION_VIEW_CACHE)if(key.startsWith(account+"|"))NOTIFICATION_VIEW_CACHE.set(key,{...cached,complete:false})}retainBoard(account,serverIncoming);
       // Keep the visible row order during background delta checks. Existing
       // reply text and icons can still update, but new rows/page shifts wait.
@@ -550,6 +586,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     return()=>{window.removeEventListener("message",receive);window.removeEventListener("focus",ask)}
   },[memberNoteId,revision,kind,selectedDay]);
   const pages=Math.max(1,Math.ceil(total/PAGE)),selfId=String(memberNoteId||"").toLowerCase(),latest=syncAt||updatedAt;
+  const freshRows=personalFresh.scope===selectionKey?personalFresh.rows.filter(row=>personalFreshAt(row)>=Date.now()-PERSONAL_FRESH_WINDOW):[];
   const hasNotificationFilters=kind!=="all"||handlingStatus!=="all"||Boolean(selectedDay);
   const notificationScopeLabel=[kind!=="all"?(LABEL[kind]||kind):"全分類",selectedDay?"日付 "+dayLabel(selectedDay):"全期間",handlingStatus==="pending"?"未対応のみ":handlingStatus==="completed"?"対応済みのみ":"対応状況すべて"].join("・");
   function showEveryNotification(){
@@ -568,6 +605,15 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   if(visibleOwner!==selectionKey)return <section id="minf-notifications" className="minf" aria-busy="true"><p className="minf-empty">通知を読み込み中…</p></section>;
   return <section id="minf-notifications" className="minf" aria-busy={loading||checking}>
     <header className="minf-head"><div><small>PRIVATE NOTIFICATION HISTORY</small><h2>本人通知</h2><p>保存済み通知を即表示。分類・日付・精度確認は1パネルにまとめています。</p></div><div className="minf-actions"><button ref={historyToggle} type="button" className="minf-history-toggle" aria-expanded={historyOpen} onClick={() => historyOpen ? closeHistory() : setHistoryOpen(true)}>{historyOpen ? "履歴を閉じる" : "履歴を開く"}</button><button type="button" onClick={()=>void load(pendingRows?1:page,kind,true,selectedDay,true)}>{pendingRows?`新着・変更 ${pendingRows}件を表示`:"今すぐ更新"}</button><a className="minf-note" href="https://note.com/">🔔 note通知</a></div></header>
+    {account==="ss_yr"&&selfId==="ss_yr"&&sessionToken && <details className="minf-personal-fresh">
+      <summary className="minf-personal-fresh-head"><span>本人通知の新着</span><small role="status">{freshRows.length>=8?"直近24時間から8件":freshRows.length?"取得分 "+freshRows.length+"件":"直近24時間"}</small></summary>
+      {!freshRows.length&&<p className="minf-personal-fresh-empty">取得できた範囲では、新着はまだ表示されていません。</p>}
+      <ol>{freshRows.map(row=>{
+        const type=displayType(row),notice=presentation(row),label=LABEL[type]||"その他",link=personalFreshHref(row);
+        const line=<><span>{label}</span><strong>{notice.subject||row.target_title||notice.title}</strong><time>{date(new Date(personalFreshAt(row)).toISOString())}</time></>;
+        return <li key={String(row.id||row.meta?.event_identity||rowKey(row))}>{link?<a href={link} target="_blank" rel="noopener noreferrer">{line}</a>:<div>{line}</div>}</li>
+      })}</ol>
+    </details>}
     <MemberInsightOutgoingComments noteId={selfId} revision={revision}/>
     {historyOpen && <>
     {selfId==="ss_yr"?<OwnerMagazineArchive key={sessionToken} account={selfId} token={sessionToken}/>:null}

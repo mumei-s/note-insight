@@ -203,3 +203,20 @@ dialog.minf-category-dialog footer{
 .minf .minf-all-history-scope button:disabled{opacity:.6}
 
 .minf .minf-history-toggle{min-height:40px;color:#d6edf1;background:#132b36;border:1px solid #466674;border-radius:9px;padding:.35rem .65rem;font:inherit;cursor:pointer}.minf .minf-history-end{display:block;margin:.55rem auto 0}
+
+/* Show saved personal notices without shifting the history list on refresh. */
+.minf-personal-fresh{border:1px solid #426873;border-radius:.8rem;background:#132933;padding:.65rem .8rem;margin:.65rem 0;color:#eef7f9}
+.minf-personal-fresh-head{display:flex;align-items:baseline;justify-content:space-between;gap:.5rem;flex-wrap:wrap}
+.minf-personal-fresh-head h3{font-size:1rem;margin:0}
+.minf-personal-fresh-head small,.minf-personal-fresh time{color:#b3cdd5;font-size:.74rem}
+.minf-personal-fresh ol{list-style:none;margin:.35rem 0 0;padding:0;max-height:13rem;overflow:auto;overscroll-behavior:contain}
+.minf-personal-fresh li+li{border-top:1px solid #426873}
+.minf-personal-fresh li>a,.minf-personal-fresh li>div{display:grid;grid-template-columns:minmax(4.2rem,max-content) minmax(0,1fr);gap:.05rem .5rem;align-items:center;padding:.35rem .1rem;min-height:2.45rem;color:inherit;text-decoration:none}
+.minf-personal-fresh li>a:focus-visible{outline:2px solid #a2e3d9;outline-offset:-2px}
+.minf-personal-fresh li>a:hover strong{text-decoration:underline}
+.minf-personal-fresh li span{color:#bde9e5;font-size:.75rem;max-width:8rem;overflow-wrap:anywhere}
+.minf-personal-fresh li strong{font-size:.88rem;min-width:0;overflow-wrap:anywhere;line-height:1.4}
+.minf-personal-fresh li time{grid-column:2}
+.minf-personal-fresh-head{cursor:pointer;min-height:1.35rem}
+.minf-personal-fresh-head>span{font-weight:700}
+.minf-personal-fresh-empty{font-size:.84rem;color:#b3cdd5;margin:.5rem 0}
