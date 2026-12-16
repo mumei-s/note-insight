@@ -603,7 +603,7 @@
       const at = new Date().toISOString();
       let item = record;
       if (!item?.user && !item?.author) {
-        item = (await articleDetail(article,1200).catch(()=>null))?.article;
+        item = (await articleDetail(article,8000).catch(()=>null))?.article;
       }
       const author = item?.user || item?.author;
       const creator = String(author?.urlname || author?.url_name || '').toLowerCase();
@@ -881,19 +881,23 @@
           if (reply?.error || reply?.errors?.length || reply?.success===false) return null;
           const receipt=reply?.data?.note ?? reply?.data ?? reply;
           if (receipt?.key && articlePattern.test(receipt.key) && receipt.key!==meta.article) return null;
-          const [detail] = await Promise.all([articleDetail(meta.article,4000),checkNoteAccount()]);
+          const receiptKey=receipt?.key ?? receipt?.note_key ?? receipt?.noteKey;
+          const receiptState=firstBoolean(receipt?.is_liked,receipt?.isLiked);
+          const receiptAuthor=receipt?.user||receipt?.author;
+          const exactReceipt=receiptKey===meta.article&&receiptState===meta.liked&&creatorPattern.test(String(receiptAuthor?.urlname||receiptAuthor?.url_name||""));
+          const [detail] = await Promise.all([exactReceipt?Promise.resolve({article:receipt,data:receipt,json:reply}):articleDetail(meta.article,10000),checkNoteAccount()]);
           // Article metadata does not always include the viewer's current like flag.
           // Use the same exact-article viewer projection as INSIGHT's like button.
           let viewerState=likedFromDetail(detail);
           if (typeof viewerState!=='boolean') {
-            const lookup=await note('/api/v3/notes/lookup?keys='+meta.article+'&fields=key,is_liked','GET',undefined,false,4000);
+            const lookup=await note('/api/v3/notes/lookup?keys='+meta.article+'&fields=key,is_liked','GET',undefined,false,10000);
             const row=Array.isArray(lookup?.data)?lookup.data.find(item=>item?.key===meta.article):null;
             viewerState=firstBoolean(row?.is_liked,row?.isLiked);
           }
           if (viewerState!==meta.liked) return null;
           const row=detail.article, author=row.user||row.author||{};
           const creator=String(author.urlname||author.url_name||"").toLowerCase();
-          if (!creatorPattern.test(creator) || creator===owner || creator!==meta.creator) return null;
+          if (!creatorPattern.test(creator) || creator===owner || (meta.creator&&creator!==meta.creator)) return null;
           return {at:meta.at,creator,name:author.nickname||author.name||'',title:row.name||row.title||''};
         }
       });

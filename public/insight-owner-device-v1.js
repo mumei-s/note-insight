@@ -443,10 +443,10 @@
       if(api.appPage||!listValues||!deleteValue||drainingLikes||stopped)return;
       drainingLikes=true;
       try {
-        const pair=await token();
-        if(!pair)return;
         const keys=(await listValues()).filter(key=>key.startsWith(likeOutbox)).slice(0,16);
         if(!keys.length)return;
+        const pair=await token();
+        if(!pair)return;
         await api.checkNoteAccount();
         for(const key of keys){
           if(stopped||pair!==await token())break;
@@ -464,6 +464,8 @@
       const drain=()=>{if(!stopped&&document.visibilityState!=='hidden')void drainLikes().catch(()=>{});};
       window.addEventListener('pageshow',drain);
       window.addEventListener('online',drain);
+      // Some managers install after pageshow; check the local outbox once.
+      setTimeout(drain,0);
     }
     return Object.assign(engine,{
       likePair:token,

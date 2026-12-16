@@ -22,6 +22,7 @@ test('native observer only recognizes the current note article write with exact 
   const root={URL,Date};runInNewContext(await readFile(new URL('../public/insight-own-like-capture-v1.js',import.meta.url),'utf8'),root);
   const {target,install}=root.InsightOwnLikeCapture, page='https://note.com/alice/n/'+article, route='/api/v3/notes/'+article+'/likes';
   assert.equal(target(route,'POST',page).article,article);
+  assert.equal(target(route,'POST','https://note.com/n/'+article).creator,'');
   assert.equal(target(route,'DELETE',page).liked,false);
   for(const [url,method,href] of [[route,'GET',page],[route+'?x=1','POST',page],['https://evil.example'+route,'POST',page],
     [route+'/comment','POST',page],[route,'POST','https://note.com/alice'],[route,'POST',page.replace('alice','ss_yr')]])assert.equal(target(url,method,href),null);
@@ -43,6 +44,18 @@ test('native observer only recognizes the current note article write with exact 
   assert.equal(surface.fetch(route,{method:'POST'}),native);
   await new Promise(r=>setImmediate(r)); assert.equal(results.length,1);
   assert.equal(results[0].article,article);assert.equal(results[0].liked,true);
+});
+test('native timeline capture binds a trusted card click to one exact article',async()=>{
+  const root={URL,Date,crypto:{randomUUID:()=>job}};runInNewContext(await readFile(new URL('../public/insight-own-like-capture-v1.js',import.meta.url),'utf8'),root);
+  const route='/api/v3/notes/'+article+'/likes',other='/api/v3/notes/n000000000002/likes';
+  let clicked,links=[{href:'https://note.com/alice/n/'+article}],saved=[];
+  const card={querySelectorAll:()=>links,parentElement:null};
+  const button={parentElement:card};
+  const surface={location:new URL('https://note.com/'),document:{body:{},addEventListener:(name,fn)=>clicked=fn},fetch:input=>Promise.resolve({ok:true,url:'https://note.com'+input,clone:()=>({json:async()=>({success:true})})})};
+  root.InsightOwnLikeCapture.install(surface,{tracked:()=>false,paired:async()=>'owner',confirm:async meta=>({creator:meta.creator,at}),upload:async e=>saved.push(e)});
+  clicked({isTrusted:true,target:{closest:()=>button}});surface.fetch(other,{method:'POST'});await new Promise(r=>setImmediate(r));assert.equal(saved.length,0);
+  links.push({href:'https://note.com/bob/n/n000000000002'});clicked({isTrusted:true,target:{closest:()=>button}});surface.fetch(route,{method:'POST'});await new Promise(r=>setImmediate(r));assert.equal(saved.length,0);
+  links=links.slice(0,1);clicked({isTrusted:true,target:{closest:()=>button}});surface.fetch(route,{method:'POST'});await new Promise(r=>setImmediate(r));assert.equal(saved.length,1);assert.equal(saved[0].article,article);
 });
 test('SQL saves the history and completes only the latest matching prior owner row; manual reset survives retries',async()=>{
   const db=new PGlite();

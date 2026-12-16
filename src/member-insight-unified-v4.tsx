@@ -220,13 +220,14 @@ function Likes({revision,active=true}:{revision:number;active?:boolean}){
  currentStatus.current=status;
  const range=useMemo(()=>likeRange({status,scope,day,month,year,sort,query,page}),[scope,day,month,year]);
  const currentSelection=():LikesSelection=>({status,scope,day,month,year,sort,query,page});
- async function load(p=requestedPage.current){
+ async function load(p=requestedPage.current,force=false){
+  if(force){invalidateDocumentViews("likes");verified.current=null;}
   const version=mutationVersion.current,token=localStorage.getItem(INSIGHT_TOKEN_KEY),account=cachedAccountId(),nextSelection={...currentSelection(),page:p},params=likeParams(nextSelection),signature=viewSignature(revision,params),flight=JSON.stringify([signature,version]);
-  if(loadFlight.current===flight&&loadController.current&&!loadController.current.signal.aborted)return;
+  if(!force&&loadFlight.current===flight&&loadController.current&&!loadController.current.signal.aborted)return;
   requestedPage.current=p;const id=++loadId.current;
   verified.current=null;loadController.current?.abort();const controller=new AbortController();loadController.current=controller;
   const valid=()=>id===loadId.current&&!controller.signal.aborted&&localStorage.getItem(INSIGHT_TOKEN_KEY)===token&&cachedAccountId()===account;
-  const overlay=(list:Row[])=>list.map(r=>pending.current.get(r.article_key+":"+r.liker_key)||r),cached=readDataCache(HISTORY,"likes",params),remembered=documentViewVerification("likes",signature),reuse=Boolean(cached&&retainedVerifiedView(remembered,signature));
+  const overlay=(list:Row[])=>list.map(r=>pending.current.get(r.article_key+":"+r.liker_key)||r),cached=readDataCache(HISTORY,"likes",params),remembered=documentViewVerification("likes",signature),reuse=Boolean(!force&&cached&&retainedVerifiedView(remembered,signature));
   if(cached){const sameSnapshot=savedSnapshot.current&&JSON.stringify(stable(likeParams(savedSnapshot.current.selection)))===JSON.stringify(stable(params)),at=remembered?.at||(sameSnapshot?savedSnapshotAt.current:Number(cached.__cachedAt||0)),snapshot={selection:nextSelection,rows:cached.rows||[],total:Number(cached.total||0)};setRows(overlay(likeRows(snapshot.rows)));setTotal(snapshot.total);setPage(p);setLoading(false);setCheckedAt(at);setSavedDisplay(!reuse);savedSnapshot.current=snapshot;savedSnapshotAt.current=at;saveLikesView(snapshot,at)}else if(likeSelectionKey(nextSelection)!==loadedSelection.current){setRows([]);setTotal(0);setPage(p);setSavedDisplay(false);setLoading(true)}else{setLoading(!rows.length&&!savedSnapshot.current);if(rows.length||savedSnapshot.current)setSavedDisplay(true)}
   if(reuse){verified.current=remembered;loadController.current=null;loadFlight.current="";setChecking(false);setError("");return}
   loadFlight.current=flight;setChecking(true);setError("");
@@ -261,23 +262,34 @@ function Likes({revision,active=true}:{revision:number;active?:boolean}){
   window.addEventListener("mumei-insight-storage-hydrated",restore);return()=>window.removeEventListener("mumei-insight-storage-hydrated",restore);
  },[revision,status,scope,day,month,year,sort,query,page]);
  useEffect(()=>{if(!active)return;const selection=likeSelectionKey(currentSelection()),reset=loadedSelection.current!==selection;const p=reset?1:page,signature=viewSignature(revision,{page:p,pageSize:PAGE,status,sort,query,...range});if(!retainedVerifiedView(verified.current,signature)||!retainedVerifiedView(documentViewVerification("likes",signature),signature))void load(p);loadedSelection.current=selection;return()=>{loadId.current++;loadController.current?.abort()}},[status,scope,day,month,year,sort,query,revision,active]);
+ const receiptDirty=useRef(false);
  useEffect(()=>{
-  if(!active||cachedAccountId()!=="ss_yr")return;
+  if(cachedAccountId()!=="ss_yr")return;
+  const resume=()=>{
+    if(!receiptDirty.current||!active||document.visibilityState!=="visible")return;
+    receiptDirty.current=false;
+    void load(requestedPage.current,true);
+  };
   const sync=()=>{
     invalidateDocumentViews("likes");
     verified.current=null;
-    // Refresh a view that is currently at its beginning, without moving a reader on later pages.
-    if(requestedPage.current===1&&window.scrollY<100&&document.visibilityState==="visible")void load(1);
+    // A receipt is a change signal, not a completion guess. Re-read the current
+    // page even if the user is scrolled down; no scroll reset or bulk history load.
+    receiptDirty.current=true;resume();
   };
   const receipt=(e:Event)=>{
     const d=(e as CustomEvent).detail;
-    if(d?.action==="like"&&d.result?.verified&&!d.result?.already)sync();
+    if(d?.action==="like"&&d.result?.verified===true&&!d.result?.already)sync();
   };
   window.addEventListener(ownerSyncEvent,receipt);
   document.addEventListener("insight-owner-native-like-saved",sync);
-  return()=>{window.removeEventListener(ownerSyncEvent,receipt);document.removeEventListener("insight-owner-native-like-saved",sync)};
+  document.addEventListener("visibilitychange",resume);
+  window.addEventListener("pageshow",resume);
+  // On activating another tab the normal load effect checks invalidation.
+  if(active&&document.visibilityState==="visible")receiptDirty.current=false;
+  return()=>{window.removeEventListener(ownerSyncEvent,receipt);document.removeEventListener("insight-owner-native-like-saved",sync);document.removeEventListener("visibilitychange",resume);window.removeEventListener("pageshow",resume)};
  },[active,status,scope,day,month,year,sort,query,revision]);
- return <section className="miu-panel" onClickCapture={()=>{passiveTouched.current=true}} onInputCapture={()=>{passiveTouched.current=true}}> <SectionHead k="LIKE HISTORY" title="スキ全履歴" count={`${n(total)}件`}/>{cachedAccountId()==="ss_yr"?<MemberInsightOwnLikes active={active}/>:null}<div className="miu-tabs">{[["all","すべて"],["pending","未対応"],["completed","対応済み"]].map(x=><button key={x[0]} className={status===x[0]?"active":""} onClick={()=>setStatus(x[0])}>{x[1]}</button>)}</div><div className="miu-tools"><div className="miu-tabs mini">{[["all","全期間"],["day","日ごと"],["month","月ごと"],["year","年ごと"]].map(x=><button key={x[0]} className={scope===x[0]?"active":""} onClick={()=>setScope(x[0])}>{x[1]}</button>)}</div>{scope==="day"?<input type="date" value={day} onChange={e=>setDay(e.target.value)}/>:scope==="month"?<input type="month" value={month} onChange={e=>setMonth(e.target.value)}/>:scope==="year"?<input type="number" value={year} onChange={e=>setYear(e.target.value)}/>:null}<select value={sort} onChange={e=>setSort(e.target.value)}><option value="newest">新しい順</option><option value="oldest">古い順</option><option value="name">名前順</option></select><input value={draft} onChange={e=>setDraft(e.target.value)} placeholder="名前・ID・記事" onKeyDown={e=>{if(e.key==="Enter")setQuery(draft)}}/><button onClick={()=>setQuery(draft)}>検索</button></div>{savedDisplay?<p className="miu-source" data-insight-saved-view="likes">前回表示分（確認 {date(checkedAt)}）{checking?"・最新を確認中":""}</p>:null}{error?<p className="miu-error">{error}<button onClick={()=>void load()}>再確認</button></p>:null}{loading&&!rows.length?<div className="miu-load-scene"><b>スキ履歴を確認中</b><span>最新の保存データを取得</span><i/></div>:<div className="miu-card-grid">{rows.filter(r=>status==="all"||(status==="completed")===Boolean(r.confirmed)).map(r=><article className="miu-like" key={`${r.article_key}:${r.liker_key}`}><div className="miu-like-person"><Person row={r} article={r.article_url || r.article_key} articleTitle={r.article_title}/></div><div className="miu-like-actions"><FavoriteStar row={r} onChange={favorite=>{mutationVersion.current++;verified.current=null;updateDefaultLikesRows(rows=>rows.map(x=>x.liker_key===r.liker_key?{...x,favorite}:x));setRows(v=>v.map(x=>x.liker_key===r.liker_key?{...x,favorite}:x));const snapshot=savedSnapshot.current;if(snapshot){const next={...snapshot,rows:snapshot.rows.map(x=>x.liker_key===r.liker_key?{...x,favorite}:x)};savedSnapshot.current=next;saveLikesView(next,savedSnapshotAt.current)}}}/><button className={`miu-handled ${r.confirmed?"active":""} ${completing.has(r.article_key+":"+r.liker_key)?"is-saving is-flashing":""}`} aria-pressed={Boolean(r.confirmed)} aria-busy={completing.has(r.article_key+":"+r.liker_key)} aria-label={r.confirmed?"未対応に戻す":"対応済みにする"} title={r.confirmed?"未対応に戻す":"対応済みにする"} onClick={()=>void complete(r)}>{r.confirmed?"✓ 対応済み":"対応済み"}</button></div><a href={r.article_url} target="_blank" rel="noreferrer">{r.article_title}</a><time>{date(r.liked_at)}</time>
+ return <section className="miu-panel" onClickCapture={()=>{passiveTouched.current=true}} onInputCapture={()=>{passiveTouched.current=true}}> <SectionHead k="LIKE HISTORY" title="スキ全履歴" count={`${n(total)}件`}/>{cachedAccountId()==="ss_yr"?<MemberInsightOwnLikes active={active}/>:null}<div className="miu-tabs">{[["all","すべて"],["pending","未対応"],["completed","対応済み"]].map(x=><button key={x[0]} className={status===x[0]?"active":""} onClick={()=>setStatus(x[0])}>{x[1]}</button>)}</div><div className="miu-tools"><div className="miu-tabs mini">{[["all","全期間"],["day","日ごと"],["month","月ごと"],["year","年ごと"]].map(x=><button key={x[0]} className={scope===x[0]?"active":""} onClick={()=>setScope(x[0])}>{x[1]}</button>)}</div>{scope==="day"?<input type="date" value={day} onChange={e=>setDay(e.target.value)}/>:scope==="month"?<input type="month" value={month} onChange={e=>setMonth(e.target.value)}/>:scope==="year"?<input type="number" value={year} onChange={e=>setYear(e.target.value)}/>:null}<select value={sort} onChange={e=>setSort(e.target.value)}><option value="newest">新しい順</option><option value="oldest">古い順</option><option value="name">名前順</option></select><input value={draft} onChange={e=>setDraft(e.target.value)} placeholder="名前・ID・記事" onKeyDown={e=>{if(e.key==="Enter")setQuery(draft)}}/><button onClick={()=>setQuery(draft)}>検索</button></div><div className="miu-tools"><span className="miu-source" data-insight-saved-view={savedDisplay?"likes":undefined}>{checkedAt?(savedDisplay?"前回表示分（確認） ":"最終確認 ")+date(checkedAt):"確認時刻未取得"}{checking?"・最新を確認中":""}</span><button type="button" disabled={checking} onClick={()=>void load(requestedPage.current,true)}>最新を確認</button></div>{error?<p className="miu-error">{error}<button onClick={()=>void load()}>再確認</button></p>:null}{loading&&!rows.length?<div className="miu-load-scene"><b>スキ履歴を確認中</b><span>最新の保存データを取得</span><i/></div>:<div className="miu-card-grid">{rows.filter(r=>status==="all"||(status==="completed")===Boolean(r.confirmed)).map(r=><article className="miu-like" key={`${r.article_key}:${r.liker_key}`}><div className="miu-like-person"><Person row={r} article={r.article_url || r.article_key} articleTitle={r.article_title}/></div><div className="miu-like-actions"><FavoriteStar row={r} onChange={favorite=>{mutationVersion.current++;verified.current=null;updateDefaultLikesRows(rows=>rows.map(x=>x.liker_key===r.liker_key?{...x,favorite}:x));setRows(v=>v.map(x=>x.liker_key===r.liker_key?{...x,favorite}:x));const snapshot=savedSnapshot.current;if(snapshot){const next={...snapshot,rows:snapshot.rows.map(x=>x.liker_key===r.liker_key?{...x,favorite}:x)};savedSnapshot.current=next;saveLikesView(next,savedSnapshotAt.current)}}}/><button className={`miu-handled ${r.confirmed?"active":""} ${completing.has(r.article_key+":"+r.liker_key)?"is-saving is-flashing":""}`} aria-pressed={Boolean(r.confirmed)} aria-busy={completing.has(r.article_key+":"+r.liker_key)} aria-label={r.confirmed?"未対応に戻す":"対応済みにする"} title={r.confirmed?"未対応に戻す":"対応済みにする"} onClick={()=>void complete(r)}>{r.confirmed?"✓ 対応済み":"対応済み"}</button></div><a href={r.article_url} target="_blank" rel="noreferrer">{r.article_title}</a><time>{date(r.liked_at)}</time>
     </article>)}</div>}<Pager page={page} total={total} onPage={p=>void load(p)}/></section>}
 
 type RankingKind="supporters"|"comment_ranking";
@@ -295,7 +307,8 @@ function useRankingPage(kind:RankingKind,revision:number,active:boolean){
  const validScope=()=>JSON.stringify(savedViewScope())===scope;
  function save(value:SavedRanking,at=snapshotAt.current){if(!validScope())return;snapshot.current=value;snapshotAt.current=at;writeSavedInsightView(`ranking-${kind}`,savedViewScope(),value,at)}
  function deny(){passiveDenied.current=true;denyDocumentView(kind);invalidateDocumentViews(kind==="supporters"?"supporter_articles":"commenter_comments");detailVerified.current.clear();verified.current=null;removeSavedInsightView(`ranking-${kind}`,savedViewScope());snapshot.current=null;setRows([]);setTotal(null);setCheckedAt(0);setDetails({});setOpen(null);setSavedDisplay(false);setDetailSaved(false)}
- async function load(p=requestedPage.current){
+ async function load(p=requestedPage.current,force=false){
+  if(force){invalidateDocumentViews("likes");verified.current=null;}
   const version=mutationVersion.current,params={page:p,pageSize:PAGE},signature=viewSignature(revision,params),flight=JSON.stringify([signature,version]);
   if(request.current.signature===flight&&request.current.controller&&!request.current.controller.signal.aborted)return;
   requestedPage.current=p;

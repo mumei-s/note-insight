@@ -14,10 +14,10 @@ const articleUrl='https://note.com/tester/n/narticle';
 const snapshot=(likes=901)=>({ok:true,latestDashboard:{likes,comments:12,summary:{articles:1}},topArticles:[{url:articleUrl,likes,comments:12}]});
 async function settle(fn=()=>{}){await React.act(async()=>{fn();for(let i=0;i<4;i++)await pause()})}
 
-async function fixture(t,{tab='likes',respond}={}){
+async function fixture(t,{tab='likes',respond,owner=false}={}){
   let now=Date.now(),h;const calls=[];
   class Clock extends Date{static now(){return now}}
-  const account=()=>h.w.localStorage.getItem('token')==='b'?'second':'tester';
+  const account=()=>h.w.localStorage.getItem('token')==='b'?'second':owner?'ss_yr':'tester';
   const dependencies={
     './insight-account-store':{INSIGHT_TOKEN_KEY:'token',currentStoredInsightAccount:()=>({noteId:account(),memberToken:'fixture',status:'active'}),setAccessIntent:()=>{}},
     './owner-note-actions': { OwnerNoteActions: () => null },
@@ -93,4 +93,14 @@ test('記事確認はrevision更新を反映し、本人切替後に前の遅延
 test('不正な公式応答を確認済みにせず保持値のまま次の訪問で再試行する',async t=>{
   let malformed=false;const h=await fixture(t,{tab:'articles',respond:c=>malformed&&c.action==='analysis'?Response.json({}):undefined});await h.show();malformed=true;await h.update();assert.equal(h.count('analysis'),2);assert.match(h.w.document.querySelector('.miu-self-article-grid').textContent,/公式 ♡ 901/);
   await h.go('likes');malformed=false;await h.go('articles');assert.equal(h.count('analysis'),3);
+});
+
+test('owner verified like refreshes a scrolled page and explicit refresh never reuses the old result',async t=>{
+ let done=false;const h=await fixture(t,{owner:true,respond:c=>c.action==='likes'?Response.json({ok:true,rows:[{article_key:'narticle',liker_key:'person',actor_name:'ss_yrのスキ',article_title:'記事',confirmed:done}],total:1}):undefined});
+ await h.show();assert.equal(h.count('likes'),1);
+ Object.defineProperty(h.w,'scrollY',{value:1500,configurable:true});
+ done=true;await settle(()=>h.w.dispatchEvent(new h.w.CustomEvent('insight-owner-sync',{detail:{action:'like',result:{verified:true,already:false}}})));
+ assert.equal(h.count('likes'),2);assert.equal(h.w.document.querySelector('.miu-handled').getAttribute('aria-pressed'),'true');
+ const refresh=[...h.w.document.querySelectorAll('button')].find(b=>b.textContent==='最新を確認');await h.click(refresh);
+ assert.equal(h.count('likes'),3);assert.match(h.text(),/最終確認/);
 });
