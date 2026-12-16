@@ -113,9 +113,10 @@ test('owner notification freshness reuses the verified delta, deduplicates and l
  assert.deepEqual([...d.querySelectorAll('.minf-list [data-notification-row]')].map(x=>x.dataset.notificationRow).sort(),first.map(x=>x.id).sort());
 });
 
-test('owner inbox shows at most 300 saved notices in 30-row steps without fetching more pages or missing icons',async t=>{
+test('owner inbox pages locally at 300, uses captured names and icons, and preserves the magazine filter',async t=>{
  const noteId='ss_yr',now=Date.now();
  const notices=Array.from({length:345},(_,i)=>({...records('n'+i,new Date(now-(i+0.5)*3600000).toISOString()),
+   ...(i===0?{actor_url:'https://note.com/personal',actor_name:'personal',raw_text:'ひまわりさんが参加しました'}:i===1||i===2?{actor_url:'https://note.com/hidden',actor_name:'hidden',notification_type:i===1?'magazine_article_added':'my_article_magazine_added',display_category:i===1?'magazine_article_added':'my_article_magazine_added'}:{}),
    actor_image_url:i===0?'https://assets.st-note.com/production/uploads/images/1122/picture.jpg?width=1200':i===1?'https://unrelated.example/icon.png':null}));
  const requests=[];
  const h=await sceneFixture(t,{fetch:async(url,init)=>{
@@ -128,20 +129,31 @@ test('owner inbox shows at most 300 saved notices in 30-row steps without fetchi
  h.w.localStorage.setItem('mumei-notification-board:'+noteId,JSON.stringify(notices));
  h.w.localStorage.setItem('mumei-notification-reclassify-version:'+noteId,'action-v28-context:evidence-v2-articles');
  const C=h.load('src/member-insight-notifications-final.tsx').MemberInsightNotificationsFinal;
- await h.render(C,{noteId});
+ await h.render(C,{noteId,primaryInbox:true});
  const d=h.w.document,panel=d.querySelector('.minf-personal-fresh'),rows=()=>[...panel.querySelectorAll('.minf-personal-fresh-entry')];
- assert.equal(panel.open,false);
- assert.equal(rows().length,30);
- assert.match(panel.querySelector('summary').textContent,/新着あり · 24件/);
+ assert.equal(panel.open,true);
+ assert.equal(rows().length,300);
+ assert.match(rows()[0].textContent,/ひまわり/);
+ assert.equal(rows()[0].querySelector('strong').textContent,'ひまわり');
+ assert.match(panel.querySelector('summary').textContent,/新着あり · 23件/);
+ assert.ok(!rows().some(row=>row.querySelector('summary').textContent.includes('マガジン記事追加')));
  const icon=rows()[0].querySelector('img');
  assert.equal(icon.getAttribute('loading'),'lazy');
  assert.match(icon.src,/width=80$/);
- assert.equal(rows()[1].querySelector('img'),null);
  const initial=requests.length;
- for(let i=1;i<=9;i++)await h.click(panel.querySelector('.minf-personal-more'));
+ const filter=async enabled=>React.act(async()=>{h.w.dispatchEvent(new h.w.MessageEvent('message',{origin:h.w.location.origin,data:{source:'mumei-notification-status-bridge-v1',type:'state',noteId,ownerInboxFilter:{enabled,ids:['hidden'],names:{hidden:'非表示対象'}}}}));await pause()});
+ await filter(false);
+ assert.match(panel.querySelector('.minf-personal-pages').textContent,/保存分 345件/);
+ assert.equal(rows()[1].querySelector('strong').textContent,'非表示対象');
+ assert.equal(rows()[1].querySelector('img'),null);
+ await filter(true);
+ assert.match(panel.querySelector('.minf-personal-pages').textContent,/保存分 344件/);
+ assert.match(rows()[1].querySelector('summary').textContent,/非表示対象/);
+ await h.click(panel.querySelector('.minf-personal-pages button:last-child'));
+ assert.equal(rows().length,44);
+ assert.match(rows().at(-1).textContent,/Creator n344/);
+ await h.click(panel.querySelector('.minf-personal-pages button:first-child'));
  assert.equal(rows().length,300);
- assert.equal(panel.querySelector('.minf-personal-more'),null);
- assert.match(rows().at(-1).textContent,/Creator n299/);
  assert.equal(requests.length,initial);
  assert.ok(requests.every(([url])=>!url.includes('creator-icons')));
 });

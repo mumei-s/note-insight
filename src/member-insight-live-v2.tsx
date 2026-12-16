@@ -522,6 +522,9 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
         <button type="button" onClick={()=>{sessionStorage.setItem("mumei-insight-account-switch-lock-v1","1");setAccessIntent("switch");location.hash="access/insight"}}>アカウント切替</button>
       </div>
     </section>
+    {ownerLayout&&mode!=="notifications"&&<button type="button" className="miv5-owner-notice-primary" onClick={()=>openMode("notifications")}>
+      <span aria-hidden="true">🔔</span><strong>本人通知を見る</strong><small>新着・保存済み</small><span aria-hidden="true">›</span>
+    </button>}
     {(!ownerLayout||mode!=="normal")?<section className={`miv5-command-stage ${mode==="normal"?"main":""}`} aria-label="INSIGHT主要機能">
       {mode!=="normal"?<header className="miv5-mode-label"><h2>{modeMeta.title}</h2><p>{modeMeta.sub}</p></header>:null}
       {!ownerLayout?<nav className="miv5-launcher" aria-label="INSIGHTランチャー"><div key={`${mode}:${navTab}`} className="miv5-launcher-halo" aria-hidden="true"><i/><i/></div>
@@ -534,7 +537,7 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
       recheckOwner={() => { if (!officialRequest.current.controller) void loadOfficial(); }}>
     <div className="owner-panel-shell">
     {accountScope==="ss_yr"&&official?.member?.noteId==="ss_yr"&&official.token?
-     <Suspense fallback={<p role="status">本人専用メニューを読み込んでいます…</p>}><OwnerWorkspace key={official.token} token={official.token} open={openOwnerPanel} analysisEntry={ownerLayout?analysisEntry(true):undefined} notificationEntry={ownerLayout?notificationEntry(true):undefined} activeItem={mode==="analysis"?(new URLSearchParams(window.location.search).get("studioTask")==="prompt"?"prompt":window.history.state?.analysisPanel||"dashboard"):navTab}/></Suspense>:
+     <Suspense fallback={<p role="status">本人専用メニューを読み込んでいます…</p>}><OwnerWorkspace key={official.token} token={official.token} open={openOwnerPanel} analysisEntry={ownerLayout?analysisEntry(true):undefined} activeItem={mode==="analysis"?(new URLSearchParams(window.location.search).get("studioTask")==="prompt"?"prompt":window.history.state?.analysisPanel||"dashboard"):navTab}/></Suspense>:
      accountScope==="ss_yr"&&!official&&account?.memberToken===localStorage.getItem(INSIGHT_TOKEN_KEY)&&localStorage.getItem("insight-layout:ss_yr:v1")!=="classic"?
      <section className="ow ow-pending" aria-label="本人メニュー確認中" style={{margin:"10px 0",padding:12,border:"1px solid #30505a",borderRadius:16}}>
       <strong>今日の作業</strong><p role="status">本人専用機能は認証確認後に表示します。</p>
@@ -550,7 +553,7 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
     {mode==="comments"?<div className="miv5-final-slot"><MemberInsightCommentsFinal revision={revision} noteId={noteId}/></div>:null}
     {mode==="favorites"?<div className="miv5-final-slot"><MemberInsightFavoritesFinal revision={revision}/></div>:null}
     {mode==="social"?<div className="miv5-final-slot"><MemberInsightSocialV2 revision={revision}/></div>:null}
-    {mode==="notifications"?<div className="miv5-final-slot"><MemberInsightNotificationsFinal revision={revision} noteId={String(official?.member?.noteId||"")}/></div>:null}
+    {mode==="notifications"?<div className="miv5-final-slot"><MemberInsightNotificationsFinal revision={revision} noteId={String(official?.member?.noteId||"")} primaryInbox={ownerLayout} connectionHref={ownerLayout?withCurrentReturn(notificationConnectionHref):undefined}/></div>:null}
     {mode==="analysis"?<div className="miv5-final-slot"><MemberInsightAnalysisHub revision={revision} onBack={backMode} noteId={noteId} algorithmToken={official?.member?.noteId==="ss_yr"?official.token:""} dashboardInstalled={dashboardInstalled} notificationInstalled={notificationInstalled} dashboardLatest={dashboardLatest} notificationLatest={notificationLatest}/></div>:null}
     </Suspense>
     </div>

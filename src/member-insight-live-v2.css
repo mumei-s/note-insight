@@ -15,3 +15,7 @@
 @media(max-width:760px){.miv5-source-card.notice .miv5-install-link{min-height:30px!important;font-size:8.6px!important}}
 
 .miv5-app-update{box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:8px;width:min(1120px,calc(100% - 8px));margin:4px auto;padding:8px 10px;border:1px solid #708349;border-radius:12px;background:#172014;color:#edf7e3}.miv5-app-update>div{display:grid;gap:3px;min-width:0}.miv5-app-update strong{font-size:12px}.miv5-app-update small{font-size:10px;color:#b3c2a6;line-height:1.4}.miv5-app-update button{flex-shrink:0;min-height:44px;border:1px solid #a5cc68;border-radius:9px;background:#b6ff38;color:#101700;padding:8px 10px;font:900 11px/1.3 system-ui;cursor:pointer}.miv5-app-update button:disabled{opacity:.6;cursor:wait}@media(max-width:360px){.miv5-app-update{align-items:stretch;flex-direction:column}}
+
+.miv5 .miv5-owner-notice-primary{box-sizing:border-box;width:100%;display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:.65rem;min-height:52px;margin:8px 0;padding:8px 12px;text-align:left;border:1px solid #548c91;border-radius:12px;background:#19424a;color:#f1fcfb;cursor:pointer}
+.miv5 .miv5-owner-notice-primary small{color:#c1e5e2;font-size:.72rem}
+.miv5 .miv5-owner-notice-primary:focus-visible{outline:2px solid #a2e3d9;outline-offset:2px}

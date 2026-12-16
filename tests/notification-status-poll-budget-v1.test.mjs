@@ -32,3 +32,26 @@ test('notification scene is bounded and empty recents avoid costly board work',(
  assert.match(screen,/signature!==lastReaderStatusSignature\.current/);
  assert.match(screen,/next\?\.lastRunComplete\|\|Date\.now\(\)-lastReaderRefreshAt\.current>=30000/);
 });
+test('owner dashboard reads existing enabled groups locally without exposing settings to other routes or accounts',async()=>{
+ const posted=[],subscriptions=new Map();
+ const values=new Map([
+  ['mumei_insight_magazine_filter_enabled_v3:ss_yr',true],
+  ['mumei_insight_notification_groups_v1:ss_yr',[{ids:['hidden']},{enabled:false,ids:['allowed']}]],
+  ['mumei_insight_magazine_mute_profiles_v5:ss_yr',[{id:'hidden',name:'表示名',image:'not serialized'},{id:'allowed',name:'対象外'}]]
+ ]);
+ let receive;
+ const location={hostname:'mumei-s.github.io',origin:'https://mumei-s.github.io',pathname:'/note-insight/',hash:'#dashboard'};
+ const win={postMessage:v=>posted.push(JSON.parse(JSON.stringify(v)))};
+ const ctx={window:win,location,addEventListener(_,fn){receive=fn},GM:{getValue:async(k,fallback)=>values.has(k)?values.get(k):fallback,addValueChangeListener(k,fn){subscriptions.set(k,fn);return k}}};
+ vm.runInNewContext(source,ctx);
+ const read=async(noteId,ownerInbox)=>{receive({origin:location.origin,data:{source:'mumei-notification-status-ui-v1',type:'read',noteId,ownerInbox}});await win.__mumeiNotificationStatusBridgeV1.send(noteId);return posted.at(-1)};
+ assert.equal((await read('tester',true)).ownerInboxFilter,undefined);
+ location.hash='#other';
+ assert.equal((await read('ss_yr',true)).ownerInboxFilter,undefined);
+ location.hash='#dashboard';
+ assert.deepEqual((await read('ss_yr',true)).ownerInboxFilter,{enabled:true,ids:['hidden'],names:{hidden:'表示名'}});
+ assert.equal((await read('tester',true)).ownerInboxFilter,undefined);
+ values.set('mumei_insight_magazine_filter_enabled_v3:ss_yr',false);
+ subscriptions.get('mumei_insight_magazine_filter_enabled_v3:ss_yr')();
+ assert.equal((await win.__mumeiNotificationStatusBridgeV1.send('ss_yr'),posted.at(-1)).ownerInboxFilter.enabled,false);
+});
