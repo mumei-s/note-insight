@@ -11,7 +11,7 @@ import "./owner-note-actions.css";
 
 type Props = { creator?: string | unknown[] | null; article?: string | null; creatorName?: string | null; articleTitle?: string | null; articleThumbnail?: string | null; children?: ReactNode; fallbackHref?: string | null; className?: string };
 type Target = { articleAuthor: string; creator: string; key: string; hasActor: boolean; name: string; title: string; thumbnail: string };
-type Choice = { owned?: boolean; relation?: string; author?: string; url?: string; excerpt?: string; key: string; title: string; added?: boolean; editable?: boolean; publishedAt?: number; thumbnail?: string };
+type Choice = { owned?: boolean; relation?: string; author?: string; url?: string; excerpt?: string; key: string; title: string; added?: boolean; editable?: boolean; publishedAt?: number; thumbnail?: string; likeCount?: number | null };
 const followFlag = "insight-owner-follow-enabled";
 const receiptAuthMessage = "操作結果を確認するには、ss_yr でINSIGHTにログインし直してください。";
 const OwnerContext = createContext<((item: Target) => void) | null>(null);
@@ -36,7 +36,7 @@ function coverOf(source: Record<string,unknown>, magazine = false) {
   return "";
 }
 
-function Cover({src,kind,onFailure}: {src?: string; kind:"article"|"magazine"; onFailure?: () => void}) {
+function Cover({src,kind,onFailure,patrol=false}: {src?: string; kind:"article"|"magazine"; onFailure?: () => void; patrol?: boolean}) {
   const [failed,setFailed] = useState("");
   const lowData = typeof document !== "undefined" && document.documentElement.dataset.insightLowData === "1";
   const size = kind === "magazine" ? 160 : 320;
@@ -45,8 +45,8 @@ function Cover({src,kind,onFailure}: {src?: string; kind:"article"|"magazine"; o
     srcSet = [size, size * 2].map(width => src + "?width=" + width + "&fit=bounds&format=jpeg&quality=82 " + width + "w").join(", ");
   }
   return <span className={"insight-owner-cover insight-owner-cover-" + kind} aria-hidden="true">
-    {!lowData && src && src !== failed ? <img src={src} srcSet={srcSet} sizes={srcSet ? kind === "magazine" ? "64px" : "144px" : undefined} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"
-      onError={() => { setFailed(src); onFailure?.(); }} /> : <i className="insight-owner-cover-symbol" />}
+    {(!lowData || patrol) && src && src !== failed ? <img src={src} srcSet={srcSet} sizes={srcSet ? kind === "magazine" ? "64px" : "144px" : undefined} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"
+      onError={() => { setFailed(src); onFailure?.(); }} /> : patrol ? <span className="insight-patrol-no-cover">{src ? "画像未取得" : "見出し画像なし"}</span> : <i className="insight-owner-cover-symbol" />}
   </span>;
 }
 
@@ -192,7 +192,7 @@ export function OwnerNoteActionProvider({ token, pendingOwnerToken = "", recheck
   } : null}>
     {children}
     {active && picked?.token === scope && <GalleryDialog key={picked.item.creator + ":" + picked.item.key} item={picked.item} close={() => setPicked(null)}>
-      {token && sameLogin(token) ? <Gallery item={picked.item} token={token} /> : <div className="insight-owner-gallery-scroll">
+      {token && sameLogin(token) ? <GalleryChoice item={picked.item} token={token} /> : <div className="insight-owner-gallery-scroll">
         <p role="status">ss_yr のログインを確認しています。</p>
         {recheckOwner && <button type="button" onClick={recheckOwner}>ログインを再確認</button>}
       </div>}
@@ -442,8 +442,8 @@ function mergeMagazineChoices(live: Choice[] | null, saved: Choice[]) {
   }).sort((a,b) => Number(b.owned === true) - Number(a.owned === true));
 }
 
-function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError }: {row: Choice; token: string; status:StatusView;
-  cache:PickerCache;catalog:CatalogChoice[];catalogBusy:boolean;onCoverError?: () => void}) {
+function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError,patrolHeading }: {row: Choice; token: string; status:StatusView;
+  cache:PickerCache;catalog:CatalogChoice[];catalogBusy:boolean;onCoverError?: () => void;patrolHeading?: ReactNode}) {
   const op = useOperation(token), listOp = useOperation(token);
   const [choices, setChoices] = useState<Choice[] | null>(null);
   const [selected,setSelected] = useState<string[]>([]), [outcomes,setOutcomes] = useState<Record<string,MagazineOutcome>>({});
@@ -607,7 +607,7 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
     return () => window.removeEventListener(ownerSyncEvent,receive);
   },[]);
   return <article className="insight-owner-article" data-owner-status-key={row.key}>
-    <ArticleHeading row={row} cover={cover} onCoverError={onCoverError} />
+    {patrolHeading ?? <ArticleHeading row={row} cover={cover} onCoverError={onCoverError} />}
     <div className="insight-owner-card-actions">
       <button type="button" aria-pressed={typeof liked==="boolean"?liked:"mixed"} aria-description={stateHint(liked)}
         title={liked===true?"スキを取り消す":stateHint(liked)} disabled={op.busy || likePending || checkLike}
@@ -830,4 +830,144 @@ function Gallery({ item, token }: { item: Target; token: string }) {
       {item.hasActor && (page > 0 || op.problem) && item.key && !rows.some(r => r.key === item.key) && <details className="insight-owner-history-choice">
         <summary>履歴に表示された記事</summary>{articleCard(history)}</details>}
   </div>;
+}
+
+type PatrolPage = { articles: Choice[]; page:number; pages:number | null; hasMore:boolean; checkedAt:string };
+type PatrolBlock = { kind:"heading"|"text"|"bullet"|"quote"|"code"; text:string };
+type PatrolText = { state:"readable"|"restricted"|"empty"; blocks:PatrolBlock[]; truncated:boolean };
+
+async function patrolRead<T extends object>(token:string, args:Record<string,unknown>, signal:AbortSignal):Promise<T> {
+  const response=await fetchInsightResource("https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-owner-patrol",{
+    method:"POST", headers:{"Content-Type":"application/json","X-Insight-Token":token},
+    body:JSON.stringify(args), signal,
+  });
+  if(response.status===401||response.status===403) throw new BridgeProblem("ss_yrでログインし直してください。","AUTH");
+  const data=await response.json().catch(()=>null);
+  if(!response.ok||data?.ok!==true) throw Error("省通信版で取得できませんでした。");
+  return data;
+}
+
+function PatrolReader({ row,token,close }: {row:Choice;token:string;close:()=>void}) {
+  const op=useOperation(token), [body,setBody]=useState<PatrolText | null>(null);
+  const title=useRef<HTMLHeadingElement>(null);
+  function read() {
+    op.run(async signal=>{
+      const x=await patrolRead<PatrolText & {key:string;creator:string}>(token,{action:"read",creator:row.author,key:row.key},signal);
+      if(x.key!==row.key||x.creator!==row.author||!Array.isArray(x.blocks)||!["readable","restricted","empty"].includes(x.state))
+        throw Error("この記事の本文を確認できませんでした。");
+      return x;
+    },setBody);
+  }
+  useEffect(()=>{read();title.current?.focus({preventScroll:true});},[]);
+  const href=articleLink(row);
+  return <section className="insight-patrol-reader" aria-labelledby={"insight-reader-"+row.key}>
+    <div className="insight-patrol-reader-head">
+      <h3 id={"insight-reader-"+row.key} tabIndex={-1} ref={title}>本文だけ読む</h3>
+      <button type="button" onClick={close}>本文を閉じる</button>
+    </div>
+    <p className="insight-patrol-note">記事内の画像・動画・カードは表示しません。</p>
+    {op.busy && <p role="status">本文を読み込み中…</p>}
+    {op.problem && <div role="status">本文を読み込めませんでした。 <button type="button" onClick={read}>再試行</button></div>}
+    {body?.state==="restricted" && <p>有料・限定など、本文をここでは表示できない記事です。</p>}
+    {body?.state==="empty" && <p>表示できる本文テキストがありません。</p>}
+    {body?.state==="readable" && <div className="insight-patrol-prose">{body.blocks.map(({kind,text},i)=>
+      kind==="heading"?<h4 key={i}>{text}</h4>:
+      kind==="bullet"?<p className="insight-patrol-bullet" key={i}>• {text}</p>:
+      kind==="quote"?<blockquote key={i}>{text}</blockquote>:
+      kind==="code"?<pre key={i}>{text}</pre>:<p key={i}>{text}</p>)}
+      {body.truncated && <p>続きはnoteで読めます。</p>}</div>}
+    {href && <a className="insight-patrol-original" href={href} target="_blank" rel="noopener noreferrer">noteで元の記事を開く ↗</a>}
+  </section>;
+}
+
+function PatrolGallery({item,token,classic}: {item:Target;token:string;classic:()=>void}) {
+  const cache=ownerPickerCache(token);
+  const [catalog,setCatalog]=useState(cache.catalog), [catalogBusy,setCatalogBusy]=useState(!cache.checkedAt);
+  const [data,setData]=useState<PatrolPage|null>(null), [unliked,setUnliked]=useState(false), [open,setOpen]=useState("");
+  const [targetPage,setTargetPage]=useState("1"), [requestedPage,setRequestedPage]=useState(1);
+  const op=useOperation(token);
+  const rows=data?.articles??[];
+  const status=useOwnerNoteStatus(token,item.creator==="ss_yr"?"":item.creator,rows.map(row=>row.key),readStatus,unliked);
+  useEffect(()=>{
+    let active=true;
+    void primeCatalog(cache).then(()=>{if(active&&sameLogin(token))setCatalog(cache.catalog);})
+      .catch(()=>{}).finally(()=>{if(active)setCatalogBusy(false);});
+    return ()=>{active=false;};
+  },[cache,token]);
+  function load(page:number) {
+    if(op.busy||!Number.isSafeInteger(page)||page<1||page>500||data?.pages&&page>data.pages) return;
+    setRequestedPage(page);
+    op.run(async signal=>{
+      const result=await patrolRead<PatrolPage>(token,{action:"list",creator:item.creator,page},signal);
+      if(result.page!==page||!Array.isArray(result.articles)||result.articles.length>10||typeof result.hasMore!=="boolean"||
+        !Number.isFinite(Date.parse(result.checkedAt))||
+        result.articles.some(row=>row.author!==item.creator||!keyPattern.test(row.key)||articleLink(row)!==row.url))
+        throw Error("記事一覧を確認できませんでした。");
+      return result;
+    },result=>{
+      setOpen("");setData(result);setTargetPage(String(page));
+      if(status.viewportRef.current) status.viewportRef.current.scrollTop=0;
+    });
+  }
+  useEffect(()=>{load(1);},[]);
+  const visible=unliked?rows.filter(row=>status.articles[row.key]?.liked===false):rows;
+  const pending=unliked?rows.filter(row=>typeof status.articles[row.key]?.liked!=="boolean").length:0;
+  function closeReader(key:string) {
+    setOpen("");
+    status.viewportRef.current?.querySelector<HTMLButtonElement>('[data-preview-button="'+key+'"]')?.focus({preventScroll:true});
+  }
+  return <div className="insight-owner-gallery-scroll insight-patrol" ref={status.viewportRef}>
+    {item.creator!=="ss_yr" && <FollowControl status={status} creator={item.creator} name={item.name} token={token} />}
+    <div className="insight-patrol-tools">
+      <div className="insight-patrol-filters" role="group" aria-label="スキで絞り込む">
+        <button type="button" aria-pressed={!unliked} onClick={()=>setUnliked(false)}>すべて</button>
+        <button type="button" aria-pressed={unliked} onClick={()=>{setUnliked(true);setOpen("");}}>スキしてない記事のみ</button>
+      </div>
+      <button type="button" className="insight-patrol-classic" onClick={classic}>従来の一覧</button>
+    </div>
+    {data && <p className="insight-patrol-note">
+      {data.page}ページ目{data.pages? "／"+data.pages:""}・最大10件　スキ数取得 {new Date(data.checkedAt).toLocaleTimeString("ja-JP",{timeZone:"Asia/Tokyo",hour:"2-digit",minute:"2-digit"})}
+    </p>}
+    {op.busy && <p role="status">記事一覧を読み込み中…</p>}
+    {op.problem && <div role="status">{op.problem.message} <button type="button" onClick={()=>load(requestedPage)}>再試行</button></div>}
+    {unliked && pending>0 && <p className="insight-patrol-note" role="status">スキ状態未確認：{pending}件。確認できた記事だけ表示します。</p>}
+    {unliked && data && !visible.length && <p role="status">このページに未スキと確認できた記事はありません。</p>}
+    {!unliked && data && !rows.length && <p role="status">このページに表示できる公開記事はありません。</p>}
+    <div className="insight-owner-article-list">
+      {visible.map(row=><ArticleCard key={row.key} row={row} status={status} token={token} cache={cache}
+        catalog={catalog} catalogBusy={catalogBusy} patrolHeading={<>
+          <div className="insight-patrol-story">
+            <div className="insight-owner-article-body">
+              <span className="insight-owner-article-title">{row.title}</span>
+              {row.excerpt && <p className="insight-patrol-excerpt">{row.excerpt}</p>}
+              <span className="insight-patrol-count">♡ {typeof row.likeCount==="number"?row.likeCount.toLocaleString("ja-JP"):"未取得"}
+                {row.publishedAt && <>・<time dateTime={new Date(row.publishedAt).toISOString()}>{new Date(row.publishedAt).toLocaleDateString("ja-JP",{timeZone:"Asia/Tokyo"})}</time></>}</span>
+            </div>
+            <Cover kind="article" src={imageUrl(row.thumbnail)||(row.key===item.key?item.thumbnail:"")} patrol />
+          </div>
+          <button className="insight-patrol-read" type="button" data-preview-button={row.key} aria-expanded={open===row.key}
+            onClick={()=>open===row.key?closeReader(row.key):setOpen(row.key)}>本文だけ読む</button>
+          {open===row.key && <PatrolReader row={row} token={token} close={()=>closeReader(row.key)} />}
+        </>} />)}
+    </div>
+    {data && <nav className="insight-patrol-pager" aria-label="記事のページ">
+      <button type="button" onClick={()=>load(data.page-1)} disabled={op.busy||data.page<=1}>前へ</button>
+      <form onSubmit={event=>{event.preventDefault();load(Number(targetPage));}}>
+        <label><span className="insight-patrol-note">ページ</span>
+          <input type="number" inputMode="numeric" min="1" max={Math.min(data.pages??500,500)} value={targetPage}
+            onChange={event=>setTargetPage(event.target.value)} /></label>
+        <button type="submit" disabled={op.busy||!targetPage}>移動</button>
+      </form>
+      <button type="button" onClick={()=>load(data.page+1)} disabled={op.busy||!data.hasMore||data.page>=500}>次へ</button>
+    </nav>}
+  </div>;
+}
+
+function GalleryChoice({item,token}: {item:Target;token:string}) {
+  const [classic,setClassic]=useState(()=>!item.hasActor||localStorage.getItem("insight-owner-patrol-classic")==="1");
+  if (!classic) return <PatrolGallery item={item} token={token} classic={()=>{localStorage.setItem("insight-owner-patrol-classic","1");setClassic(true);}} />;
+  return <>
+    {item.hasActor && <div className="insight-patrol-switch"><button type="button" onClick={()=>{localStorage.removeItem("insight-owner-patrol-classic");setClassic(false);}}>省通信で巡回</button></div>}
+    <Gallery item={item} token={token} />
+  </>;
 }

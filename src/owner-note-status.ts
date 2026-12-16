@@ -165,7 +165,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus) {
   };
 }
 
-export function useOwnerNoteStatus(token: string, creator: string, articleKeys: readonly string[], read: ReadStatus) {
+export function useOwnerNoteStatus(token: string, creator: string, articleKeys: readonly string[], read: ReadStatus, wholePage = false) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const reader = useMemo(() => galleryReader(token, creator, read), [token, creator, read]);
   const state = useSyncExternalStore(reader.subscribe, reader.snapshot, reader.snapshot);
@@ -198,6 +198,10 @@ export function useOwnerNoteStatus(token: string, creator: string, articleKeys: 
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
+    if (wholePage) {
+      reader.show(new Set(keys.split(",").filter(Boolean)));
+      return () => reader.show(new Set());
+    }
     const cards = Array.from(viewport.querySelectorAll<HTMLElement>("[data-owner-status-key]"));
     const visible = new Set<HTMLElement>();
     const publish = () => reader.show(new Set(Array.from(visible, card => card.dataset.ownerStatusKey!)));
@@ -234,7 +238,7 @@ export function useOwnerNoteStatus(token: string, creator: string, articleKeys: 
       window.removeEventListener("resize", measure);
       reader.show(new Set());
     };
-  }, [reader, keys]);
+  }, [reader, keys, wholePage]);
 
   return { ...state, viewportRef, setFollowing: reader.setFollowing, setArticle: reader.setArticle,
     refreshArticle: reader.refreshArticle, refreshFollowing: reader.refreshFollowing };

@@ -72,6 +72,7 @@ async function fixture(t, props, reply = () => ({}), options = {}) {
   };
   w.localStorage.setItem(INSIGHT_TOKEN_KEY, verifiedToken);
   w.localStorage.setItem(ACTIVE_ACCOUNT_KEY, "ss_yr");
+  if (!options.patrol) w.localStorage.setItem("insight-owner-patrol-classic","1");
   w.open = () => { throw new Error("the cloud gallery must stay inside INSIGHT"); };
   function Screen({ token }) {
     const href = props.creator && (props.creator.startsWith("https:") ? props.creator : profile(props.creator)) || props.article;
@@ -574,6 +575,7 @@ test("owner avatar stays inside the same gallery while the saved session is bein
   const {INSIGHT_TOKEN_KEY,ACTIVE_ACCOUNT_KEY} = h.load("src/insight-account-store.ts");
   h.w.localStorage.setItem(INSIGHT_TOKEN_KEY,verifiedToken);
   h.w.localStorage.setItem(ACTIVE_ACCOUNT_KEY,"ss_yr");
+  h.w.localStorage.setItem("insight-owner-patrol-classic","1");
   const item = React.createElement(OwnerNoteActions,{creator:actor,article:received,articleThumbnail:"https://assets.st-note.com/received.jpg",fallbackHref:profile(actor)},React.createElement(mockAvatar,{name:"読者"}));
   const render = token => h.render(OwnerNoteActionProvider,{token,pendingOwnerToken:token?"":verifiedToken,children:item});
   const before = h.w.location.href;
@@ -930,4 +932,65 @@ test("reopening the same creator immediately reuses the confirmed first page wit
  await h.render();await h.open();h.card("直前の記事");await h.close();await h.open();h.card("直前の記事");
  assert.equal(h.calls.filter(r=>r.action==="articles").length,1);
  assert.equal(h.writes().length,0);
+});
+
+test("ss_yr省通信巡回：サムネとスキ数・本文の一件取得・現在のページだけ・未スキの確認", async t=>{
+  const posts=[];
+  const newKey="nc33333333333", unknownKey="nd44444444444", otherKey="ne55555555555";
+  const row=(key,title,likeCount=28)=>({key,title,author:actor,url:articleUrl(actor,key),
+    thumbnail:"https://assets.st-note.com/production/uploads/images/test.jpg?width=440&fit=bounds",
+    excerpt:"短い導入",likeCount,publishedAt:Date.parse("2026-12-16T12:00:00Z")});
+  const h=await fixture(t,{creator:actor,creatorName:"公開作者"}, request=>{
+    if(request.action==="status") return {following:false,states:(request.articles||[]).map(key=>
+      key===unknownKey?{key}: {key,liked:key===received})};
+    return {};
+  },{patrol:true,fetch:async(url,init)=>{
+    if(!String(url).endsWith("/insight-owner-patrol")) return Response.json({ok:true,rows:[]});
+    const req=JSON.parse(init.body); posts.push(req);
+    if(req.action==="read") return Response.json({ok:true,key:req.key,creator:actor,state:"readable",blocks:[
+      {kind:"heading",text:"見出し"},{kind:"text",text:"1行目\n2行目 <img src='https://example.org/not-an-image'>"},{kind:"quote",text:"引用"}
+    ],truncated:false});
+    return Response.json({ok:true,page:req.page,pages:2,hasMore:req.page===1,checkedAt:"2026-12-16T12:00:00Z",
+      articles:req.page===1?[row(received,"スキ済み"),row(newKey,"未スキ",0),row(unknownKey,"状態未確認",null)]:[row(otherKey,"次ページ")]});
+  }});
+  await h.render(); await h.open(); await pause();
+  assert.deepEqual(posts,[{action:"list",creator:actor,page:1}]);
+  assert.equal(h.card("未スキ").querySelector(".insight-patrol-count").textContent.startsWith("♡ 0"),true);
+  assert.ok(h.card("未スキ").querySelector(".insight-owner-cover img"));
+  assert.ok(h.card("状態未確認").textContent.includes("♡ 未取得"));
+  await h.click(h.button(h.card("未スキ"),"本文だけ読む")); await pause();
+  assert.deepEqual(posts[1],{action:"read",creator:actor,key:newKey});
+  assert.equal(h.gallery().querySelector(".insight-patrol-reader h4")?.textContent,"見出し");
+  assert.equal(h.gallery().querySelector(".insight-patrol-reader img"),null);
+  assert.ok(h.gallery().querySelector(".insight-patrol-reader blockquote"));
+  await h.click(h.button(h.gallery(),"スキしてない記事のみ")); await pause();
+  assert.deepEqual([...h.gallery().querySelectorAll(".insight-owner-article-title")].map(x=>x.textContent),["未スキ"]);
+  assert.ok(h.gallery().textContent.includes("スキ状態未確認：1件"));
+  await h.click(h.button(h.gallery(),"次へ")); await pause();
+  assert.deepEqual(posts.map(p=>p.action==="list"?p.page:p.key),[1,newKey,2]);
+  assert.ok(h.card("次ページ"));
+  assert.equal([...h.gallery().querySelectorAll(".insight-owner-article-title")].length,1);
+  assert.equal(h.gallery().querySelector(".insight-patrol-reader"),null);
+  await h.click(h.button(h.card("次ページ"),"スキ")); await pause();
+  assert.deepEqual(h.writes().map(x=>[x.action,x.article]),[["like",otherKey]]);
+});
+
+test("本文取得中に別の記事を開いても取り違えず、通信を中断する", async t=>{
+  const second="nc33333333333";
+  let firstSignal,finish;
+  const h=await fixture(t,{creator:actor},undefined,{patrol:true,fetch:async(url,init)=>{
+    if(!String(url).endsWith("/insight-owner-patrol")) return Response.json({ok:true,rows:[]});
+    const req=JSON.parse(init.body);
+    if(req.action==="list")return Response.json({ok:true,page:1,pages:1,hasMore:false,checkedAt:"2026-12-16T12:00:00Z",articles:
+      [received,second].map((key,i)=>({key,author:actor,url:articleUrl(actor,key),title:"記事"+i}))});
+    if(req.key===received){firstSignal=init.signal;return await new Promise(resolve=>finish=resolve);}
+    return Response.json({ok:true,key:req.key,creator:actor,state:"restricted",blocks:[],truncated:false});
+  }});
+  await h.render();await h.open();await pause();
+  await h.click(h.button(h.card("記事0"),"本文だけ読む"));
+  await h.click(h.button(h.card("記事1"),"本文だけ読む")); await pause();
+  assert.ok(firstSignal.aborted);
+  finish(Response.json({ok:true,key:received,creator:actor,state:"readable",blocks:[{kind:"text",text:"旧記事の本文"}],truncated:false}));await pause();
+  assert.match(h.gallery().querySelector(".insight-patrol-reader").textContent,/限定/);
+  assert.doesNotMatch(h.gallery().textContent,/旧記事の本文/);
 });
