@@ -586,6 +586,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     return()=>{window.removeEventListener("message",receive);window.removeEventListener("focus",ask)}
   },[memberNoteId,revision,kind,selectedDay]);
   const pages=Math.max(1,Math.ceil(total/PAGE)),selfId=String(memberNoteId||"").toLowerCase(),latest=syncAt||updatedAt;
+  const ownerNoticeLayout=account==="ss_yr"&&selfId==="ss_yr"&&Boolean(sessionToken);
   const freshRows=personalFresh.scope===selectionKey?personalFresh.rows.filter(row=>personalFreshAt(row)>=Date.now()-PERSONAL_FRESH_WINDOW):[];
   const hasNotificationFilters=kind!=="all"||handlingStatus!=="all"||Boolean(selectedDay);
   const notificationScopeLabel=[kind!=="all"?(LABEL[kind]||kind):"全分類",selectedDay?"日付 "+dayLabel(selectedDay):"全期間",handlingStatus==="pending"?"未対応のみ":handlingStatus==="completed"?"対応済みのみ":"対応状況すべて"].join("・");
@@ -604,19 +605,33 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   const pageControls=()=>pages>1?<nav className="minf-pager" aria-label="本人通知のページ送り"><button disabled={page<=1||loading} onClick={()=>void load(page-1,kind,false,selectedDay)}>← 前</button><label><span>ページ</span><select value={page} disabled={loading} onChange={e=>void load(Number(e.target.value),kind,false,selectedDay)}>{Array.from({length:pages},(_,i)=><option key={i+1} value={i+1}>{i+1} / {pages}</option>)}</select></label><button disabled={page>=pages||loading} onClick={()=>void load(page+1,kind,false,selectedDay)}>次 →</button>{loading?<small role="status">ページを読み込み中…</small>:null}</nav>:null;
   if(visibleOwner!==selectionKey)return <section id="minf-notifications" className="minf" aria-busy="true"><p className="minf-empty">通知を読み込み中…</p></section>;
   return <section id="minf-notifications" className="minf" aria-busy={loading||checking}>
-    <header className="minf-head"><div><small>PRIVATE NOTIFICATION HISTORY</small><h2>本人通知</h2><p>保存済み通知を即表示。分類・日付・精度確認は1パネルにまとめています。</p></div><div className="minf-actions"><button ref={historyToggle} type="button" className="minf-history-toggle" aria-expanded={historyOpen} onClick={() => historyOpen ? closeHistory() : setHistoryOpen(true)}>{historyOpen ? "履歴を閉じる" : "履歴を開く"}</button><button type="button" onClick={()=>void load(pendingRows?1:page,kind,true,selectedDay,true)}>{pendingRows?`新着・変更 ${pendingRows}件を表示`:"今すぐ更新"}</button><a className="minf-note" href="https://note.com/">🔔 note通知</a></div></header>
-    {account==="ss_yr"&&selfId==="ss_yr"&&sessionToken && <details className="minf-personal-fresh">
-      <summary className="minf-personal-fresh-head"><span>本人通知の新着</span><small role="status">{freshRows.length>=8?"直近24時間から8件":freshRows.length?"取得分 "+freshRows.length+"件":"直近24時間"}</small></summary>
+    <header className="minf-head"><div>{!ownerNoticeLayout&&<small>PRIVATE NOTIFICATION HISTORY</small>}<h2>本人通知</h2>{!ownerNoticeLayout&&<p>保存済み通知を即表示。分類・日付・精度確認は1パネルにまとめています。</p>}</div><div className="minf-actions"><button ref={historyToggle} type="button" className="minf-history-toggle" aria-expanded={historyOpen} onClick={() => historyOpen ? closeHistory() : setHistoryOpen(true)}>{historyOpen ? "履歴を閉じる" : "履歴を開く"}</button><button type="button" onClick={()=>void load(pendingRows?1:page,kind,true,selectedDay,true)}>{pendingRows?`新着・変更 ${pendingRows}件を表示`:"今すぐ更新"}</button>{!ownerNoticeLayout&&<a className="minf-note" href="https://note.com/">🔔 note通知</a>}</div></header>
+    {ownerNoticeLayout && <details className="minf-personal-fresh">
+      <summary className="minf-personal-fresh-head"><span>本人通知の新着</span><small role="status">{freshRows.length?"新着あり · "+freshRows.length+"件"+(freshRows.length>=8?"表示":""):"直近24時間"}</small></summary>
       {!freshRows.length&&<p className="minf-personal-fresh-empty">取得できた範囲では、新着はまだ表示されていません。</p>}
       <ol>{freshRows.map(row=>{
         const type=displayType(row),notice=presentation(row),label=LABEL[type]||"その他",link=personalFreshHref(row);
         const line=<><span>{label}</span><strong>{notice.subject||row.target_title||notice.title}</strong><time>{date(new Date(personalFreshAt(row)).toISOString())}</time></>;
-        return <li key={String(row.id||row.meta?.event_identity||rowKey(row))}>{link?<a href={link} target="_blank" rel="noopener noreferrer">{line}</a>:<div>{line}</div>}</li>
+        const raw=canonical(row.raw_text),hasText=row.meta?.classification_status!=="insufficient_evidence"&&Boolean(raw);
+        return <li key={String(row.id||row.meta?.event_identity||rowKey(row))}><details className="minf-personal-fresh-entry">
+          <summary>{line}</summary>
+          <div className="minf-personal-fresh-detail">
+            {hasText?<p>{raw}</p>:<p>通知本文は保存されていません。</p>}
+            {link&&<a href={link} target="_blank" rel="noopener noreferrer">noteで開く ↗</a>}
+          </div>
+        </details></li>
       })}</ol>
     </details>}
-    <MemberInsightOutgoingComments noteId={selfId} revision={revision}/>
+    {ownerNoticeLayout?<details className="minf-detail minf-owner-tools">
+      <summary>コメント保存・履歴ツール <span>開く ▾</span></summary>
+      <div className="minf-detail-body">
+        <MemberInsightOutgoingComments noteId={selfId} revision={revision}/>
+        <OwnerMagazineArchive key={sessionToken} account={selfId} token={sessionToken}/>
+        <a className="minf-owner-note-link" href="https://note.com/">note通知を開く ↗</a>
+      </div>
+    </details>:<MemberInsightOutgoingComments noteId={selfId} revision={revision}/>}
     {historyOpen && <>
-    {selfId==="ss_yr"?<OwnerMagazineArchive key={sessionToken} account={selfId} token={sessionToken}/>:null}
+    {!ownerNoticeLayout&&selfId==="ss_yr"?<OwnerMagazineArchive key={sessionToken} account={selfId} token={sessionToken}/>:null}
     <div className={`minf-quick ${readerClass}`} role="status">
       <div className="minf-quick-save"><span>最終保存</span><strong>{latest?date(latest):"確認中…"}</strong><i>{readerLabel}</i></div>
       <div className="minf-quick-progress"><b>読込 {readerStatus?Number(readerStatus.lastRunReadCount||0):0}</b><b>保存 {readerStatus?Number(readerStatus.lastRunSavedCount||0):0}</b></div>

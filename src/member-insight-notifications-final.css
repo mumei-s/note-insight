@@ -211,12 +211,20 @@ dialog.minf-category-dialog footer{
 .minf-personal-fresh-head small,.minf-personal-fresh time{color:#b3cdd5;font-size:.74rem}
 .minf-personal-fresh ol{list-style:none;margin:.35rem 0 0;padding:0;max-height:13rem;overflow:auto;overscroll-behavior:contain}
 .minf-personal-fresh li+li{border-top:1px solid #426873}
-.minf-personal-fresh li>a,.minf-personal-fresh li>div{display:grid;grid-template-columns:minmax(4.2rem,max-content) minmax(0,1fr);gap:.05rem .5rem;align-items:center;padding:.35rem .1rem;min-height:2.45rem;color:inherit;text-decoration:none}
-.minf-personal-fresh li>a:focus-visible{outline:2px solid #a2e3d9;outline-offset:-2px}
-.minf-personal-fresh li>a:hover strong{text-decoration:underline}
+.minf-personal-fresh-entry>summary{cursor:pointer;list-style:none;display:grid;grid-template-columns:minmax(4.2rem,max-content) minmax(0,1fr);gap:.05rem .5rem;align-items:center;padding:.35rem .1rem;min-height:44px;color:inherit;text-decoration:none;position:relative;padding-right:1.25rem}
+.minf-personal-fresh-entry>summary:focus-visible{outline:2px solid #a2e3d9;outline-offset:-2px}
+.minf-personal-fresh-entry>summary::-webkit-details-marker{display:none}
+.minf-personal-fresh-entry>summary::after{content:"▾";position:absolute;right:.2rem;top:.65rem;color:#bde9e5}
+.minf-personal-fresh-entry[open]>summary::after{content:"▴"}
+.minf-personal-fresh-detail{padding:.2rem .4rem .6rem;font-size:.9rem;line-height:1.65;overflow-wrap:anywhere}
+.minf-personal-fresh-detail p{white-space:pre-wrap;margin:.1rem 0}
+.minf-personal-fresh-detail>a{display:inline-flex;align-items:center;min-height:44px;color:#bde9e5;text-decoration:underline}
 .minf-personal-fresh li span{color:#bde9e5;font-size:.75rem;max-width:8rem;overflow-wrap:anywhere}
 .minf-personal-fresh li strong{font-size:.88rem;min-width:0;overflow-wrap:anywhere;line-height:1.4}
 .minf-personal-fresh li time{grid-column:2}
 .minf-personal-fresh-head{cursor:pointer;min-height:1.35rem}
 .minf-personal-fresh-head>span{font-weight:700}
 .minf-personal-fresh-empty{font-size:.84rem;color:#b3cdd5;margin:.5rem 0}
+
+.minf .minf-owner-tools>summary{min-height:44px;box-sizing:border-box;align-items:center}
+.minf-owner-note-link{display:inline-flex;align-items:center;min-height:44px;color:#bde9e5;text-decoration:underline}

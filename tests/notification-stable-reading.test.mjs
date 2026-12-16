@@ -63,7 +63,7 @@ test('return restores the same notification ID at the same viewport offset',asyn
 test('owner notification freshness reuses the verified delta, deduplicates and leaves instant reactions alone',async t=>{
  const noteId='ss_yr', at=new Date().toISOString(), old=new Date(Date.now()-25*3600000).toISOString();
  const notice=(id,kind,atOverride=at)=>({...records(id,at),raw_text:kind,occurred_at:atOverride,notification_type:kind,display_category:kind,target_title:'対象 '+id});
- const first=[notice('a','my_article_magazine_added'),notice('old','membership_join',old),notice('like','like'),notice('comment','comment')];
+ const first=[{...notice('a','my_article_magazine_added'),raw_text:'記事をマガジンに追加しました。',target_url:'https://note.com/test/n/nab0123456789'},notice('old','membership_join',old),notice('like','like'),notice('comment','comment')];
  const extra=['buzz','tip','purchase','membership_join','rating'].map((kind,i)=>notice('new'+i,kind));
  const requests=[];
  let changed=false;
@@ -79,6 +79,29 @@ test('owner notification freshness reuses the verified delta, deduplicates and l
  await h.render(C,{noteId});
  const d=h.w.document,preview=()=>d.querySelector('.minf-personal-fresh'),items=()=>[...preview().querySelectorAll('li')].map(x=>x.textContent);
  assert.equal(items().length,1);assert.match(items()[0],/自分の記事追加/);
+ assert.match(preview().querySelector('summary').textContent,/新着あり/);
+ const tools=d.querySelector('.minf-owner-tools');
+ assert.equal(tools.open,false);
+ assert.equal(d.querySelector('.minf-head .minf-note'),null);
+ assert.match(tools.textContent,/自分のコメント保存/);
+ assert.match(tools.textContent,/自分のコメント履歴/);
+ assert.match(tools.textContent,/月別の圧縮履歴/);
+ assert.match(tools.textContent,/note通知を開く/);
+ assert.ok(!tools.contains(d.querySelector('.minf-quick')));
+ const beforeTools=requests.length;
+ tools.querySelector('summary').click();
+ assert.equal(tools.open,true);
+ assert.equal(requests.length,beforeTools);
+ const entry=preview().querySelector('.minf-personal-fresh-entry'),url=h.w.location.href;
+ assert.equal(entry.open,false);
+ assert.equal(entry.querySelector('summary a'),null);
+ assert.equal(entry.querySelector('.minf-personal-fresh-detail p').textContent,'記事をマガジンに追加しました。');
+ assert.equal(entry.querySelector('a').href,'https://note.com/test/n/nab0123456789');
+ const beforeOpen=requests.length;
+ entry.querySelector('summary').click();
+ assert.equal(entry.open,true);
+ assert.equal(h.w.location.href,url);
+ assert.equal(requests.length,beforeOpen);
  const before=requests.length;
  changed=true;
  await React.act(async()=>{h.w.dispatchEvent(new h.w.Event('focus'));await pause()});
