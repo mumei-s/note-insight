@@ -48,6 +48,21 @@ const PERSONAL_FRESH_WINDOW=24*60*60*1000;
 const PERSONAL_NOTICE_PAGE=300, PERSONAL_NOTICE_CACHE=2000;
 type PersonalFilter={enabled:boolean;ids:string[];names:Record<string,string>};
 function capturedActorId(row:Row){return noteId(row.action_actor_url||(!String(row.actor_name||"").startsWith("追加先の運営者 @")?row.actor_url:""))}
+// Display aliases can look up a saved name, but must not choose an action target.
+function personalActionCreator(row:Row,selfId:string){
+  const candidates=[row.action_actor_url,metaActor(row).url,magazineOperatorProfile(row),
+    row.action_actor_url===undefined&&!String(row.actor_name||"").startsWith("追加先の運営者 @")?row.actor_url:null];
+  for(const value of candidates){
+    if(typeof value!=="string")continue;
+    try{
+      const u=new URL(value),match=u.pathname.match(/^\/([a-z0-9_-]{1,80})\/?$/i);
+      if(u.origin!=="https://note.com"||u.username||u.password||!match)continue;
+      const id=noteId(u.href);
+      if(id)return id===selfId?"":"https://note.com/"+id;
+    }catch{/* Old saved rows may contain incomplete actor URLs. */}
+  }
+  return "";
+}
 function namedActor(row:Row){
   const raw=canonical(row.raw_text).match(/^(.{1,120}?)\s*さん(?:他[\d,]+名)?(?:が|の|から|より|に|、)/u)?.[1]?.trim()||"";
   const valid=(name:string)=>name&&name!=="note通知"&&!/^追加先の運営者 @/.test(name)&&name.replace(/^@/,"").toLowerCase()!==capturedActorId(row)&&!/^@[a-z0-9_-]+$/i.test(name);
@@ -662,9 +677,14 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
         const id=capturedActorId(row),known=personalPeople.scope===selectionKey?personalPeople.values.get(id):undefined;
         const actor=namedActor(row)||known?.name||ownerFilter?.names[id]||(id?"表示名の保存なし":"");const icon=personalNoticeIcon(row)||known?.image||"";
         const raw=canonical(row.raw_text),hasText=row.meta?.classification_status!=="insufficient_evidence"&&Boolean(raw);
-        return <li key={String(row.id||row.meta?.event_identity||rowKey(row))}><details className="minf-personal-fresh-entry">
+        const creator=personalActionCreator(row,selfId);
+        const avatar=<span className="minf-personal-icon" aria-hidden="true"><span>{(actor&&actor!=="表示名の保存なし"?[...actor][0]:"")||ICON_FALLBACK[type]||"🔔"}</span>{icon&&<img key={icon} src={icon} alt="" width={34} height={34} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={e=>{e.currentTarget.hidden=true}}/>}</span>;
+        return <li key={String(row.id||row.meta?.event_identity||rowKey(row))}>
+          <div className="minf-personal-avatar-slot">
+            {creator?<OwnerNoteActions creator={creator} creatorName={actor==="表示名の保存なし"?"":actor} className="minf-personal-creator-trigger">{avatar}</OwnerNoteActions>:avatar}
+          </div>
+          <details className="minf-personal-fresh-entry">
           <summary>
-            <span className="minf-personal-icon" aria-hidden="true"><span>{(actor&&actor!=="表示名の保存なし"?[...actor][0]:"")||ICON_FALLBACK[type]||"🔔"}</span>{icon&&<img key={icon} src={icon} alt="" width={34} height={34} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={e=>{e.currentTarget.hidden=true}}/>}</span>
             <span className="minf-personal-line"><strong>{actor||label}</strong><span>{notice.subject||row.target_title||notice.title}{actor&&notice.subject?" · "+label:""}</span></span>
             <time dateTime={new Date(personalFreshAt(row)).toISOString()}>{date(new Date(personalFreshAt(row)).toISOString())}</time>
           </summary>

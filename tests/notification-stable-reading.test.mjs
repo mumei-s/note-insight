@@ -137,7 +137,7 @@ test('owner inbox pages locally at 300, uses captured names and icons, and prese
  assert.equal(rows()[0].querySelector('strong').textContent,'ひまわり');
  assert.match(panel.querySelector('summary').textContent,/新着あり · 23件/);
  assert.ok(!rows().some(row=>row.querySelector('summary').textContent.includes('マガジン記事追加')));
- const icon=rows()[0].querySelector('img');
+ const icon=rows()[0].closest('li').querySelector('img');
  assert.equal(icon.getAttribute('loading'),'lazy');
  assert.match(icon.src,/width=80$/);
  const initial=requests.length;
@@ -145,7 +145,7 @@ test('owner inbox pages locally at 300, uses captured names and icons, and prese
  await filter(false);
  assert.match(panel.querySelector('.minf-personal-pages').textContent,/保存分 345件/);
  assert.equal(rows()[1].querySelector('strong').textContent,'非表示対象');
- assert.equal(rows()[1].querySelector('img'),null);
+ assert.equal(rows()[1].closest('li').querySelector('img'),null);
  await filter(true);
  assert.match(panel.querySelector('.minf-personal-pages').textContent,/保存分 344件/);
  assert.match(rows()[1].querySelector('summary').textContent,/非表示対象/);
@@ -156,4 +156,62 @@ test('owner inbox pages locally at 300, uses captured names and icons, and prese
  assert.equal(rows().length,300);
  assert.equal(requests.length,initial);
  assert.ok(requests.every(([url])=>!url.includes('creator-icons')));
+});
+
+test('owner inbox avatar opens a verified creator in the text-only reader without changing the notification',async t=>{
+ const noteId='ss_yr',token='avatar-fixture',at=new Date().toISOString(),key='nabcdef123456',patrol=[];
+ const base=records('owner-avatar',at);
+ const notices=[
+   {...base,actor_url:'https://note.com/hanako',actor_name:'はなこ',target_url:'https://note.com/ss_yr/n/n0123456789ab'},
+   {...base,id:'guessed',actor_url:'https://note.com/guessed',action_actor_url:null,actor_name:'別人かも'},
+   {...base,id:'self',actor_url:'https://note.com/ss_yr',actor_name:'自分'},
+   {...base,id:'wrong-target',actor_url:null,actor_name:'不明',target_url:'https://note.com/another/n/n0123456789ab'},
+ ];
+ const h=await sceneFixture(t,{fetch:async(url,init)=>{
+   const b=JSON.parse(init.body||'{}');
+   assert.notEqual(new URL(url).hostname,'note.com','stay within the INSIGHT reader');
+   if(String(url).endsWith('/insight-owner-patrol')){
+     patrol.push(b);
+     if(b.action==='list')return Response.json({ok:true,page:1,pages:1,hasMore:false,checkedAt:at,articles:[{author:'hanako',key,url:'https://note.com/hanako/n/'+key,title:'はなこの記事',likeCount:8}]});
+     if(b.action==='read')return Response.json({ok:true,key,creator:'hanako',state:'readable',blocks:[{kind:'text',text:'画像なしで読む本文'}]});
+   }
+   if(String(url).includes('insight-notification-feed-final')){
+     return Response.json({ok:true,noteId,rows:b.action==='recent'?[]:[notices[0]],total:1});
+   }
+   return Response.json({ok:true,rows:[]});
+ }});
+ const {w}=h,d=w.document;
+ const {ACTIVE_ACCOUNT_KEY,INSIGHT_TOKEN_KEY}=h.load('src/insight-account-store.ts');
+ w.localStorage.setItem(INSIGHT_TOKEN_KEY,token);
+ w.localStorage.setItem(ACTIVE_ACCOUNT_KEY,noteId);
+ w.localStorage.setItem('mumei-notification-board:'+noteId,JSON.stringify(notices));
+ w.localStorage.setItem('mumei-notification-reclassify-version:'+noteId,'action-v28-context:evidence-v2-articles');
+ d.documentElement.dataset.insightLowData='1';
+ const {OwnerNoteActionProvider}=h.load('src/owner-note-actions.tsx');
+ const {MemberInsightNotificationsFinal}=h.load('src/member-insight-notifications-final.tsx');
+ await h.render(OwnerNoteActionProvider,{token,children:React.createElement(MemberInsightNotificationsFinal,{noteId,primaryInbox:true})});
+ const inbox=d.querySelector('.minf-personal-fresh');
+ const buttons=inbox.querySelectorAll('button.minf-personal-creator-trigger');
+ assert.equal(buttons.length,1,'unverified, same-account and unrelated article links are not action targets');
+ const button=buttons[0],entry=button.closest('li').querySelector('.minf-personal-fresh-entry'),url=w.location.href;
+ assert.equal(button.getAttribute('aria-label'),'はなこの記事と操作');
+ assert.equal(button.closest('summary'),null);
+ assert.equal(patrol.length,0);
+ await h.click(button);
+ await React.act(async()=>{await pause()});
+ const dialog=d.querySelector('dialog[open]');
+ assert.ok(dialog);
+ assert.deepEqual(patrol.map(b=>[b.action,b.creator,b.key??null]),[['list','hanako',null]]);
+ assert.ok(dialog.textContent.includes('はなこの記事'));
+ assert.ok([...dialog.querySelectorAll('button')].some(b=>b.textContent.includes('スキ')));
+ assert.ok([...dialog.querySelectorAll('button')].some(b=>b.textContent==='マガジン一覧'));
+ assert.equal(entry.open,false);
+ await h.click(dialog.querySelector('[data-preview-button]'));
+ await React.act(async()=>{await pause()});
+ assert.ok(dialog.textContent.includes('画像なしで読む本文'));
+ assert.deepEqual(patrol.map(b=>[b.action,b.creator,b.key??null]),[['list','hanako',null],['read','hanako',key]]);
+ await h.click([...dialog.querySelectorAll('button')].find(b=>b.textContent.trim()==='閉じる'));
+ assert.equal(d.querySelector('dialog[open]'),null);
+ assert.ok(inbox.contains(button));
+ assert.equal(w.location.href,url);
 });

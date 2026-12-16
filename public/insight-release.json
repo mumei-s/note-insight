@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.17.1",
+  "appVersion": "2026.12.17.2",
   "notificationVersion": "3.6.86",
   "dashboardVersion": "1.8.0",
   "releasedAt": "2026-12-17",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ss_yrの本人通知をトップから開き、端末のフィルター設定を使って保存分を300件ずつ表示。",
+  "note": "ss_yrの本人通知でアイコンを押すと、クリエイターの記事一覧・本文・スキ・マガジン操作を開けます。",
   "dmVersion": "1.4.21",
   "dmInstall": {
     "version": "1.4.21",
