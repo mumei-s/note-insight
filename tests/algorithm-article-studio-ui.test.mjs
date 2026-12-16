@@ -139,7 +139,7 @@ test("実体験の有料下書きは標本不足なら書き換え・購入文�
  const r={keyword:"入院生活",origin:"fixture",report:{keyword:"入院生活",date:"2026-12-16",top:{n:2,metrics:{}},control:{n:0,metrics:{}}}};
  const plan=planFor(r,defaultBrief,"draft",body,"固定の題名",false,"paid");
  assert.equal(plan.decision.focus,"原文維持・掲載先を点検");
- assert.equal(plan.lead,"");assert.deepEqual(plan.titles,[]);
+ assert.equal(plan.lead,"");assert.equal(plan.titles.length,0);
  const prompt=configure(editBrief(r,plan)+"\n"+studioPrompt("draft","入院生活",null,body,null,[]),defaultBrief,"draft","入院生活",r.report);
  assert.ok(prompt.includes(body));assert.match(prompt,/実体験・作品系/);assert.match(prompt,/勝手に締めや教訓/);
  assert.doesNotMatch(prompt,/原稿が解決する具体的な悩みを一つに絞る|冒頭で読者が困る場面を具体化|無料部分の末尾に、どんな人が続きで何を使えるか/);
