@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      3.0.2.4
-// @description  極薄・中型サムネイル単独版。#・記事のスキ・マガジンを複合指定。名前・プロフィール・無料本文の抜粋、手直し対応・画面点灯維持・連続貼付・通知カードに対応。
+// @version      3.0.2.5
+// @description  ZIP専用貼付版。作成済み画像、原文のコード化、画像リンク・キャプション、カード、再開・削除に対応。
 // @match        https://editor.note.com/*
 // @noframes
 // @run-at       document-idle
@@ -720,9 +720,14 @@ function aboveLayout(row,widthPx=288,fontBasePx=20){
  // Thin: the introduction is a single, small, square-boxed TeX paragraph
  // immediately ABOVE the banner. No "profile", "summary" or "excerpt" label.
  const body=responsiveWrap(String(value.text||'').replace(/（抜粋）/g,'').trim(),cellBudget);
+ if(row.preparedSha256&&!row.preparedProfileTex&&body.lines.length>6){
+  body.lines.length=6;
+  const last=graphemes(body.lines[5]);while(last.length&&cells(last.join('')+'…')>cellBudget)last.pop();
+  body.lines[5]=last.join('')+'…';body.truncated=true;
+ }
  const segments=body.lines.map(line=>'\\text{'+tex(line)+'}');
  const formula='$$'+'{\\tiny\\boxed{\\begin{array}{l}'+segments.join('\\\\')+'\\end{array}}}$$';
- return{...contract,text:formula,lines:body.lines,lineCount:body.lines.length,wordSplitCandidate:body.wordSplitCandidate,kinsokuCandidate:body.kinsokuCandidate,truncated:Boolean(value.truncated)};
+ return{...contract,text:formula,lines:body.lines,lineCount:body.lines.length,wordSplitCandidate:body.wordSplitCandidate,kinsokuCandidate:body.kinsokuCandidate,truncated:Boolean(value.truncated||body.truncated)};
 }
 function aboveText(row,widthPx,fontBasePx){return aboveLayout(row,widthPx,fontBasePx).text}
 function layoutContract(layout){
@@ -896,7 +901,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='3.0.2.4';
+const VERSION='3.0.2.5';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -3421,7 +3426,7 @@ let preparedFiles=new Map();
  function goldenArchiveRow(row){return !!row?.preparedSha256&&goldenArchiveIds.has(row?.goldenArchiveId)}
  function goldenArchiveRun(run){return goldenArchiveIds.has(run?.preparedArchive)&&Array.isArray(run?.rows)&&run.rows.length>0&&run.rows.every(goldenArchiveRow)}
 async function readPreparedArchive(file){
- const invalid=message=>{throw new Error('ZIP検閲：'+message)};
+ const invalid=message=>{throw new Error('ZIP形式確認：'+message)};
  if(file.size>64*1024*1024)invalid('ファイルが大きすぎます');
  const bytes=new Uint8Array(await file.arrayBuffer()),view=new DataView(bytes.buffer);
  const u16=offset=>view.getUint16(offset,true),u32=offset=>view.getUint32(offset,true);
@@ -3456,18 +3461,23 @@ async function readPreparedArchive(file){
  const archiveId=await digest(manifestBytes),golden=goldenArchiveIds.has(archiveId);
  const localFirstNoteProfile=(archiveId==='ff2cd12dc4a39e0ff57dbe8e7971f01230fb3f09a78810a0d224697f1c4644b7'||archiveId==='01c8d03c97972f7a5a93215144d0dd1411c719c81f95d5552893f08b1f2d9aab')&&manifest.requiredContent==='profile';
  const usePreparedProfile=golden||localFirstNoteProfile;
+ const rawText=value=>typeof value==='string'?value.replace(/\r\n?/g,'\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,'').replace(/[ \t]+/g,' ').replace(/\n{3,}/g,'\n\n').trim():'';
+ const normalizeCaption=value=>{const name=String(value||'').trim();return name.endsWith('さん')?name:name+'さん'};
  const items=manifest.items,files=new Map(),rows=[],authors=new Set(),keys=new Set();
  if(!Array.isArray(items)||!items.length||items.length!==manifest.count||items.length!==[...entries.keys()].filter(n=>n.startsWith('cards/')&&n.endsWith('.png')).length)invalid('件数不一致');
  for(const [index,item] of items.entries()){
+  if(!item||typeof item!=='object')invalid((index+1)+'番の項目が不正です');
   const {image,url,article_id:key,author_id:author,display_name:creator,caption,title,sha256}=item;
+  const expectedCaption=normalizeCaption(creator);
+  const size=item.size==='medium'||manifest.size==='medium'?'medium':'thin';
   const check=(ok,field)=>{if(!ok)invalid((index+1)+'番 '+field+' が一致しません')};
   check(item.no===index+1&&image==='cards/'+String(index+1).padStart(3,'0')+'_'+key+'.png','番号・ファイル名');
   check(/^[a-z0-9_-]+$/i.test(author)&&/^n[a-f0-9]{12}$/.test(key)&&url==='https://note.com/'+author+'/n/'+key,'記事URL');
-  check(typeof creator==='string'&&creator.trim()&&caption===(creator.endsWith('さん')?creator:creator+'さん'),'名前');
-  check(!authors.has(author)&&!keys.has(key),'作者・記事の重複');authors.add(author);keys.add(key);
+  check(typeof creator==='string'&&creator.trim()&&typeof title==='string'&&title.trim()&&(caption==null||typeof caption==='string'&&caption.trim()===expectedCaption),'名前・タイトル');
+  check(!keys.has(key)&&(manifest.allowMultipleArticlesPerAuthor===true||!authors.has(author)),'作者・記事の重複');keys.add(key);authors.add(author);
   const png=await unpack(image),dv=new DataView(png.buffer,png.byteOffset,png.byteLength);
   check(await digest(png)===sha256,'SHA-256');
-  check(png.length>=33&&dv.getUint32(0)===0x89504e47&&dv.getUint32(4)===0x0d0a1a0a&&dv.getUint32(12)===0x49484452&&dv.getUint32(16)===860&&dv.getUint32(20)===220,'PNG寸法');
+  check(png.length>=33&&dv.getUint32(0)===0x89504e47&&dv.getUint32(4)===0x0d0a1a0a&&dv.getUint32(12)===0x49484452&&dv.getUint32(16)===860&&dv.getUint32(20)===(size==='medium'?360:220),'PNG寸法');
   const metadata=new Map();
   for(let at=8;at+12<=png.length;){
    const length=dv.getUint32(at),end=at+8+length;
@@ -3479,10 +3489,18 @@ async function readPreparedArchive(file){
    }
    at=end+4;
   }
-  check(metadata.get('ArticleID')===key&&metadata.get('ArticleURL')===url&&metadata.get('Caption')===caption&&metadata.get('Title')===title,'画像内の記事ID・リンク・名前・タイトル');
+  check(metadata.get('ArticleID')===key&&metadata.get('ArticleURL')===url&&(!metadata.has('Caption')||metadata.get('Caption').trim()===expectedCaption)&&metadata.get('Title')===title,'画像内の記事ID・リンク・名前・タイトル');
   const profileCode=usePreparedProfile?String(item.profile_tex||''):'';
   if(usePreparedProfile)check(profileCode.startsWith('$')&&profileCode.endsWith('$')&&profileCode.includes('\\begin{array}{l}')&&Array.isArray(item.profile_lines)&&item.profile_lines.length>=1&&item.profile_lines.length<=4,'プロフィールコード');
-  const row={index:index+1,key,urlname:author,url,title,creator:creator.trim(),preparedCaption:caption.trim(),preparedSha256:sha256,...(golden?{goldenArchiveId:archiveId}:{}),...(usePreparedProfile?{preparedProfileTex:profileCode,profileText:item.profile_lines.join('\n')}:{}),presentation:usePreparedProfile?{size:'thin',content:'profile',status:'available',text:item.profile_lines.join('\n')}:{size:'thin',content:'name'}};
+  const profileText=rawText(item.profile_text??(Array.isArray(item.profile_lines)?item.profile_lines.join('\n'):''));
+  const requested=item.content??manifest.requiredContent??(profileText?'profile':'name');
+  check(['name','profile','opening','summary'].includes(requested),'紹介形式');
+  const intro=usePreparedProfile?item.profile_lines.join('\n'):requested==='profile'?profileText:requested==='opening'?rawText(item.opening_text??item.intro_text):requested==='summary'?rawText(item.summary_text??item.intro_text):'';
+  const content=size==='thin'&&intro?(usePreparedProfile?'profile':requested):'name';
+  const shown=content==='name'?{text:'',truncated:false}:contentApi.excerpt(intro,118);
+  const presentation={version:1,size,content,status:'available',...shown,source:{kind:content==='profile'?'profile':'zip',account:author,key:content==='profile'?'':key,url:content==='profile'?'https://note.com/'+author:url}};
+  if(usePreparedProfile)Object.assign(presentation,{text:intro,truncated:false});
+  const row={index:index+1,key,urlname:author,url,title,creator:creator.trim(),preparedCaption:expectedCaption,preparedSha256:sha256,preparedZipVerified:true,profileText,...(golden?{goldenArchiveId:archiveId}:{}),...(usePreparedProfile?{preparedProfileTex:profileCode}:{}),presentation};
   assertCreatorAllowed(row);
   rows.push(row);files.set(sha256,new File([png],image.slice(6),{type:'image/png'}));
  }
@@ -3494,7 +3512,7 @@ async function importPreparedArchive(file,anchor){
  try{
   const view=anchor?.view,articleKey=editorArticleKey();
   if(!articleKey||!view||view!==findView())throw new Error('本文の貼る位置をタップしてください');
-  setStatus('作成済みZIPの画像・名前・URLを全件照合中…');
+  setStatus('ZIPの画像・名前・URLを確認中…（通信なし）');
   await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.hydrate?.();
   const batch=await readPreparedArchive(file),previous=readRun();
   if(stopRequested||view!==findView()||articleKey!==editorArticleKey()||!view.state.doc.eq(anchor.doc))throw new Error('本文が変わりました。貼る位置を選び直してください');
@@ -3552,14 +3570,9 @@ async function importPreparedArchive(file,anchor){
 async function makeFile(row){
  if(row.preparedSha256){
   const file=preparedFiles.get(row.preparedSha256);
-  if(!file)throw new Error('「作成済みZIPを貼る」で同じZIPを選ぶと続きから再開できます');
-   if(goldenArchiveRow(row))return file;
-  const response=await xhrJSON('https://note.com/api/v3/notes/'+encodeURIComponent(row.key));
-  const note=response?.data;
-  if(!note||note.key!==row.key||note.user?.urlname!==row.urlname||note.status&&note.status!=='published'||!(note.publishAt||note.publish_at||note.status==='published'))
-   throw new Error(row.index+'番の記事の公開状態・作者・記事IDを確認できません：'+row.url);
-  if(note.name!==row.title||(note.user.nickname||note.user.name)!==row.creator)
-   throw new Error(row.index+'番の現在の記事タイトルまたは作者名がZIPと一致しません：'+row.url);
+  if(!file)throw new Error('「① ZIPを選んで貼る」で同じZIPを選ぶと続きから再開できます');
+  // Archive bytes and identifying metadata were verified at ZIP import.
+  // Source review is the ZIP producer's responsibility; no duplicate HTTP lookups.
   return file;
  }
  const [avatar,thumb]=await Promise.all([continuousBitmap(speedAssetUrl(row.actorImageUrl,160)),continuousBitmap(speedAssetUrl(row.thumbUrl,720))]);
@@ -5270,7 +5283,7 @@ function choiceLabel(c){return c==='oldest'?'最初の記事':c==='pinned'?'固�
 function amountLabel(mode,count){return mode==='all'?'全数':String(count)+'件'}
 
 async function coreProfileAvailable(row){
- if(row?.finalMarker)return true;
+ if(row?.preparedSha256||row?.finalMarker)return true;
  if(String(row?.profileText||'').trim())return true;
  // No mode selected (name only), or article reading/summary: a creator's
  // profile is not needed to display the selected content.
@@ -5564,7 +5577,7 @@ async function pasteSavedSpecial(){
   let run=readRun();
   qualityCall('beginBatch',[{run,resume:true}]);
   run=await qualityPrepareRun(run);
-  run=await summaryRepairCompleted(view,run);
+  if(!run?.preparedArchive)run=await summaryRepairCompleted(view,run);
   const recoveredBoundary=await resumePendingCoreDivider(view,run);run=readRun()||run;
   const ownedImages=resolveOwnedImageHits(view).sort((a,b)=>a.pos-b.pos);
   validateCoreDividerBoundaries(view,ownedImages,run);
@@ -5601,7 +5614,7 @@ async function pasteSavedSpecial(){
    if(single.length!==rows.length){rows=single.map((row,i)=>({...row,index:i+1}));run={...run,rows,updatedAt:Date.now()};writeRun(run);}
   }
 
-  const summaryRows=await summaryRefreshRows(rows,run.items?.length||0);
+  const summaryRows=run.preparedArchive?rows:await summaryRefreshRows(rows,run.items?.length||0);
   if(summaryRows!==rows){rows=summaryRows;run={...run,rows,updatedAt:Date.now()};writeRun(run);await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();}
   const allowedRows=excludePendingCreatorRows(rows,run);
   if(allowedRows!==rows){rows=allowedRows;run={...run,rows,updatedAt:Date.now()};writeRun(run);await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.flush?.();}
@@ -5937,6 +5950,7 @@ async function createCardsAtTap({resume=false,magazineSource=null,clickedAnchor=
   const anchors={tappedAnchor:clickedAnchor?.view===view&&clickedAnchor.doc===view.state.doc?clickedAnchor.pos:notificationCardAnchorFromSelection(view),selection:view.state.selection};
   await page.__MUMEI_PROFILE_CARD_RUN_STORE__?.hydrate?.();
   if(stopRequested)throw new Error('手動停止');
+  if(magazineSource===null&&!readRun()?.rows?.length)throw new Error('先に① ZIPを選んで画像を貼ってください');
   if(magazineSource!==null){
    const articleKey=editorArticleKey(),previous=readRun(),key=magazineKey(magazineSource);
    if(!articleKey)throw new Error('下書きを保存して編集画面を開き直してください');
@@ -6379,7 +6393,9 @@ function mount(){
  #${PANEL} .choices button.on{background:#145c73;border-color:#63d7f1;color:#fff}
  #${PANEL} .hint{margin-top:2px;font-size:6.1px;color:#91b5c8;line-height:1.18}
  #${PANEL} .phase{display:grid;grid-template-columns:1fr 1fr;gap:2px;margin-top:2px}
- #${PANEL} [data-a="images"],#${PANEL} [data-a="special-images"]{background:#0b6176;border-color:#64d8ef}
+ #${PANEL} [data-a="prepared-zip"]{background:#0b6176;border-color:#64d8ef;width:100%;min-height:26px;font-size:8px}
+ #${PANEL} .zip-legacy,#${PANEL} .presentation,#${PANEL} [data-presentation-hint],#${PANEL} [data-article-selection],#${PANEL} [data-a="images"],#${PANEL} [data-a="magazine-articles"],#${PANEL} [data-a="magazine-cards-only"],#${PANEL} details[data-like300]{display:none!important}
+ #${PANEL} .zip-card-phase{grid-template-columns:1fr}
  #${PANEL} [data-a="cards"]{background:#34518a;border-color:#7897df}
  #${PANEL} .tools{display:grid;grid-template-columns:1fr 1fr;gap:2px;margin-top:2px}#${PANEL} [data-a="delete"]{background:#5d1b25;border-color:#b95b68}#${PANEL} [data-a="reset"]{background:#4a3514;border-color:#a9833e}
  #${PANEL} details{margin-top:2px;border:1px solid #29485b;border-radius:5px;background:#091923;padding:2px}
@@ -6391,28 +6407,28 @@ function mount(){
   #${PANEL},#${PANEL}-mini{right:auto;left:16px;left:max(16px,calc(env(safe-area-inset-left,0px) + 12px));top:92px;top:clamp(68px,26vh,176px)}
  }
  </style>
- <div class="head"><div class="title">極薄サム v${VERSION}</div><button data-ui="collapse">－</button><button data-ui="tiny">×</button></div>
+ <div class="head"><div class="title">極薄ZIP v${VERSION}</div><button data-ui="collapse">－</button><button data-ui="tiny">×</button></div>
  <div class="body">
-  <label>#・記事のスキ・マガジン（複合可／上から優先）</label>
+  <div class="zip-legacy" hidden aria-hidden="true"><label>#・記事のスキ・マガジン（複合可／上から優先）</label>
   <textarea data-sources placeholder="記事URL&#10;マガジンURL&#10;#タグ">${escAttr(g.sources||'')}</textarea>
   <div class="amount"><select data-mode><option value="number">件数</option><option value="all">全数</option></select><input data-count type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" value="${Number(g.count??200)}"></div>
   <div class="choices"><button data-choice="oldest">最古の記事</button><button data-choice="fixed">固定→最新</button><button data-choice="latest">最新</button><button data-choice="pinned">固定のみ</button></div>
   <button type="button" data-article-selection="listed" aria-pressed="false" hidden>掲載記事そのまま</button>
-  <div class="hint" data-amount-hint>指定件数＋最後に「実績の算数」1件（件数外）</div>
+  <div class="hint" data-amount-hint>指定件数＋最後に「実績の算数」1件（件数外）</div></div>
 
-  <input type="file" data-prepared-file accept=".zip,application/zip" hidden><button type="button" data-a="prepared-zip">作成済みZIPを貼る</button>
-  <div class="phase"><button data-a="images">① 画像を貼る</button><button data-a="cards">② 通知カード</button></div><button data-a="magazine-articles" hidden>マガジンの掲載記事を貼る</button><div class="tools"><button type="button" data-a="delete" style="grid-column:1/-1">通知カードだけ削除（画像は残す）</button></div>
+  <input type="file" data-prepared-file accept=".zip,application/zip" hidden><button type="button" data-a="prepared-zip">① ZIPを選んで貼る</button>
+  <div class="phase zip-card-phase"><button data-a="images" hidden>① 画像を貼る</button><button data-a="cards">② 通知カード</button></div><button data-a="magazine-articles" hidden>マガジンの掲載記事を貼る</button><div class="tools"><button type="button" data-a="delete" style="grid-column:1/-1">通知カードだけ削除（画像は残す）</button></div>
   <button type="button" data-a="magazine-cards-only" hidden>カードだけ貼る（極薄なし・1人1件）</button>
   <div class="phase"><button data-a="resume">再開</button><button type="button" data-a="pause">一時停止</button></div>
 
-  <details data-like300>
+  <details data-like300 hidden aria-hidden="true">
    <summary>＋ スキ履歴から紹介</summary>
    <div class="hint">新しい順｜同一人物除外｜最新記事サムネ＋アイコン｜プロフィール全文は画像の上｜極薄50種｜10人ごと見出し</div>
    <div class="special-actions"><button data-a="like300-images" style="background:#176b54;border-color:#5bd7a7">① スキ履歴から紹介</button></div>
   </details>
   <div class="tools"><button type="button" data-a="stop">停止</button></div>
   <details data-maintenance><summary>＋ 全削除</summary><div class="tools"><button data-a="reset" style="grid-column:1/-1">今回分を全削除</button><button type="button" data-a="reset-records" style="grid-column:1/-1">貼り付け記録だけ初期化</button></div></details>
-  <div id="${STATUS}">①画像一覧は自動。②は本文で置く場所をタップしてから押す。</div>
+  <div id="${STATUS}">① 本文の位置をタップ→ZIP選択。②カードは別位置に貼れます。</div>
  </div>`;
  document.getElementById(PANEL+'-mini')?.remove();
  const mini=document.createElement('button');mini.id=PANEL+'-mini';mini.type='button';mini.textContent='極薄';mini.title='極薄サムを開く（再開）';mini.setAttribute('aria-label',mini.title);
@@ -6791,7 +6807,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='3.0.2.4';
+const VERSION='3.0.2.5';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
@@ -8909,6 +8925,7 @@ async function resumeFixed300(){
  if(busy||exportWaiter||coreBusy()){setStatus('実行中です。先に「停止」を押してください',true);return;}
  try{
   await Promise.all([hydrateRunBackup(),hydratePrepBackup()]);
+  if(!readRun()?.rows?.length){setStatus('① ZIPを選んで貼ってください。同じZIPで続きから再開できます',true);return;}
   if(page.__MUMEI_PROFILE_CARD_RESUME_MIXED_TAGS__?.({appendOnly:true}))return;
   if(readRun()?.pendingTagAppend){setStatus('今回追加した画像は0件です。新着の取得は①から始められます');return}
   const view=findView();if(view&&!readRun()?.magazineCardsOnly)await repairTrackedRawFormulas(view);
@@ -9594,7 +9611,7 @@ function patchPanel(){
  // Old destructive "start over" duplicates deletion; remove it from UI.
  panel.querySelector('[data-fresh-phase]')?.remove();
  panel.querySelector('[data-gallery126]')?.remove();
- const title=panel.querySelector('.title');if(title&&title.textContent!=='極薄サム v'+VERSION)title.textContent='極薄サム v'+VERSION;
+ const title=panel.querySelector('.title');if(title&&title.textContent!=='極薄ZIP v'+VERSION)title.textContent='極薄ZIP v'+VERSION;
  const summary=detail.querySelector('summary');if(summary&&summary.textContent!=='＋ 自分のスキ履歴')summary.textContent='＋ 自分のスキ履歴';
  patchHistoryFilterPanel(panel,detail);
  const hint=detail.querySelector('.hint'),selectedChoice=panel.querySelector('button[data-choice].on')?.textContent||'最新';
