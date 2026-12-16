@@ -307,8 +307,7 @@ function useRankingPage(kind:RankingKind,revision:number,active:boolean){
  const validScope=()=>JSON.stringify(savedViewScope())===scope;
  function save(value:SavedRanking,at=snapshotAt.current){if(!validScope())return;snapshot.current=value;snapshotAt.current=at;writeSavedInsightView(`ranking-${kind}`,savedViewScope(),value,at)}
  function deny(){passiveDenied.current=true;denyDocumentView(kind);invalidateDocumentViews(kind==="supporters"?"supporter_articles":"commenter_comments");detailVerified.current.clear();verified.current=null;removeSavedInsightView(`ranking-${kind}`,savedViewScope());snapshot.current=null;setRows([]);setTotal(null);setCheckedAt(0);setDetails({});setOpen(null);setSavedDisplay(false);setDetailSaved(false)}
- async function load(p=requestedPage.current,force=false){
-  if(force){invalidateDocumentViews("likes");verified.current=null;}
+ async function load(p=requestedPage.current){
   const version=mutationVersion.current,params={page:p,pageSize:PAGE},signature=viewSignature(revision,params),flight=JSON.stringify([signature,version]);
   if(request.current.signature===flight&&request.current.controller&&!request.current.controller.signal.aborted)return;
   requestedPage.current=p;
