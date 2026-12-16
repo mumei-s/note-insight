@@ -666,7 +666,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   const serverLabel=syncAt?"サーバー反映済み":"サーバー反映 未確認";
   const pageControls=()=>pages>1?<nav className="minf-pager" aria-label="本人通知のページ送り"><button disabled={page<=1||loading} onClick={()=>void load(page-1,kind,false,selectedDay)}>← 前</button><label><span>ページ</span><select value={page} disabled={loading} onChange={e=>void load(Number(e.target.value),kind,false,selectedDay)}>{Array.from({length:pages},(_,i)=><option key={i+1} value={i+1}>{i+1} / {pages}</option>)}</select></label><button disabled={page>=pages||loading} onClick={()=>void load(page+1,kind,false,selectedDay)}>次 →</button>{loading?<small role="status">ページを読み込み中…</small>:null}</nav>:null;
   if(visibleOwner!==selectionKey)return <section id="minf-notifications" className="minf" aria-busy="true"><p className="minf-empty">通知を読み込み中…</p></section>;
-  return <section id="minf-notifications" className="minf" aria-busy={loading||checking}>
+  return <section id="minf-notifications" className={ownerNoticeLayout&&primaryInbox?"minf minf-owner-inbox":"minf"} aria-busy={loading||checking}>
     <header className="minf-head"><div>{!ownerNoticeLayout&&<small>PRIVATE NOTIFICATION HISTORY</small>}<h2>本人通知</h2>{!ownerNoticeLayout&&<p>保存済み通知を即表示。分類・日付・精度確認は1パネルにまとめています。</p>}</div><div className="minf-actions"><button ref={historyToggle} type="button" className="minf-history-toggle" aria-expanded={historyOpen} onClick={() => historyOpen ? closeHistory() : setHistoryOpen(true)}>{historyOpen ? "履歴を閉じる" : "履歴を開く"}</button><button type="button" onClick={()=>void load(pendingRows?1:page,kind,true,selectedDay,true)}>{pendingRows?`新着・変更 ${pendingRows}件を表示`:"今すぐ更新"}</button>{!ownerNoticeLayout&&<a className="minf-note" href="https://note.com/">🔔 note通知</a>}</div></header>
     {ownerNoticeLayout && <details className="minf-personal-fresh" open={primaryInbox||undefined}>
       <summary className="minf-personal-fresh-head"><span>本人通知の新着・保存分</span><small role="status">{freshCount?"新着あり · "+freshCount+"件":error?"新着未確認":loading?"確認中":"直近24時間の新着なし（保存分）"}</small></summary>
@@ -679,7 +679,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
         const raw=canonical(row.raw_text),hasText=row.meta?.classification_status!=="insufficient_evidence"&&Boolean(raw);
         const creator=personalActionCreator(row,selfId);
         const avatar=<span className="minf-personal-icon" aria-hidden="true"><span>{(actor&&actor!=="表示名の保存なし"?[...actor][0]:"")||ICON_FALLBACK[type]||"🔔"}</span>{icon&&<img key={icon} src={icon} alt="" width={34} height={34} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={e=>{e.currentTarget.hidden=true}}/>}</span>;
-        return <li key={String(row.id||row.meta?.event_identity||rowKey(row))}>
+        return <li key={String(row.id||row.meta?.event_identity||rowKey(row))} data-notice-marker={primaryInbox&&type!=="magazine_article_added"?"yes":undefined}>
           <div className="minf-personal-avatar-slot">
             {creator?<OwnerNoteActions creator={creator} creatorName={actor==="表示名の保存なし"?"":actor} className="minf-personal-creator-trigger">{avatar}</OwnerNoteActions>:avatar}
           </div>

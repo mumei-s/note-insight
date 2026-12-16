@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.17.2",
+  "appVersion": "2026.12.17.3",
   "notificationVersion": "3.6.86",
   "dashboardVersion": "1.8.0",
   "releasedAt": "2026-12-17",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ss_yrの本人通知でアイコンを押すと、クリエイターの記事一覧・本文・スキ・マガジン操作を開けます。",
+  "note": "ss_yrの🛎通知を薄く表示し、他の人の共同マガジンへの記事追加を除いて左に目印を表示します。アイコンから従来と同じクリエイター記事一覧を開けます。",
   "dmVersion": "1.4.21",
   "dmInstall": {
     "version": "1.4.21",

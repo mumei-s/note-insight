@@ -146,9 +146,13 @@ test('owner inbox pages locally at 300, uses captured names and icons, and prese
  assert.match(panel.querySelector('.minf-personal-pages').textContent,/保存分 345件/);
  assert.equal(rows()[1].querySelector('strong').textContent,'非表示対象');
  assert.equal(rows()[1].closest('li').querySelector('img'),null);
+ assert.equal(rows()[0].closest('li').dataset.noticeMarker,'yes');
+ assert.equal(rows()[1].closest('li').hasAttribute('data-notice-marker'),false);
+ assert.equal(rows()[2].closest('li').dataset.noticeMarker,'yes');
  await filter(true);
  assert.match(panel.querySelector('.minf-personal-pages').textContent,/保存分 344件/);
  assert.match(rows()[1].querySelector('summary').textContent,/非表示対象/);
+ assert.equal(rows()[1].closest('li').dataset.noticeMarker,'yes');
  await h.click(panel.querySelector('.minf-personal-pages button:last-child'));
  assert.equal(rows().length,44);
  assert.match(rows().at(-1).textContent,/Creator n344/);
