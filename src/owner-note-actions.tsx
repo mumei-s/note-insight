@@ -10,7 +10,7 @@ import { ACTIVE_ACCOUNT_KEY, EXPLICIT_LOGOUT_KEY_PREFIX, INSIGHT_TOKEN_KEY } fro
 import "./owner-note-actions.css";
 
 type Props = { creator?: string | unknown[] | null; article?: string | null; creatorName?: string | null; articleTitle?: string | null; articleThumbnail?: string | null; children?: ReactNode; fallbackHref?: string | null; className?: string };
-type Target = { articleAuthor: string; creator: string; key: string; hasActor: boolean; name: string; title: string; thumbnail: string };
+type Target = { compactNotice?: boolean; articleAuthor: string; creator: string; key: string; hasActor: boolean; name: string; title: string; thumbnail: string };
 type Choice = { owned?: boolean; relation?: string; author?: string; url?: string; excerpt?: string; key: string; title: string; added?: boolean; editable?: boolean; publishedAt?: number; thumbnail?: string; likeCount?: number | null };
 const followFlag = "insight-owner-follow-enabled";
 const receiptAuthMessage = "操作結果を確認するには、ss_yr でINSIGHTにログインし直してください。";
@@ -71,13 +71,13 @@ function ownerActionCreator(...candidates: unknown[]): string {
   }
   return "";
 }
-function targetFor({ creator, article, creatorName, articleTitle, articleThumbnail }: Props): Target {
+function targetFor({ creator, article, creatorName, articleTitle, articleThumbnail, className }: Props): Target {
   const value = String(article || "").trim(), path = noteUrl(value)?.pathname || "";
   const match = path.match(/^\/(?:([a-z0-9_-]+)\/)?n\/(n[\da-f]{12})\/?$/i);
   // Do not turn a magazine, dashboard, or notification destination into a person.
   const author = validHandle(match?.[1] || "");
   const actor = Array.isArray(creator) ? ownerActionCreator(...creator) : ownerActionCreator(creator);
-  return { articleAuthor:author, creator: actor || author, hasActor: !!actor, key: match?.[2] || (keyPattern.test(value) ? value : ""),
+  return { compactNotice: className?.split(/\s+/).includes("minf-personal-creator-trigger"), articleAuthor:author, creator: actor || author, hasActor: !!actor, key: match?.[2] || (keyPattern.test(value) ? value : ""),
     thumbnail: imageUrl(articleThumbnail), name: actor ? String(creatorName || "").trim() : "", title: String(articleTitle || "").trim() };
 }
 
@@ -442,8 +442,8 @@ function mergeMagazineChoices(live: Choice[] | null, saved: Choice[]) {
   }).sort((a,b) => Number(b.owned === true) - Number(a.owned === true));
 }
 
-function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError,patrolHeading }: {row: Choice; token: string; status:StatusView;
-  cache:PickerCache;catalog:CatalogChoice[];catalogBusy:boolean;onCoverError?: () => void;patrolHeading?: ReactNode}) {
+function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError,patrolHeading,patrolAction,patrolReader }: {row: Choice; token: string; status:StatusView;
+  cache:PickerCache;catalog:CatalogChoice[];catalogBusy:boolean;onCoverError?: () => void;patrolHeading?: ReactNode;patrolAction?: ReactNode;patrolReader?: ReactNode}) {
   const op = useOperation(token), listOp = useOperation(token);
   const [choices, setChoices] = useState<Choice[] | null>(null);
   const [selected,setSelected] = useState<string[]>([]), [outcomes,setOutcomes] = useState<Record<string,MagazineOutcome>>({});
@@ -608,13 +608,15 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
   },[]);
   return <article className="insight-owner-article" data-owner-status-key={row.key}>
     {patrolHeading ?? <ArticleHeading row={row} cover={cover} onCoverError={onCoverError} />}
-    <div className="insight-owner-card-actions">
+    <div className="insight-owner-card-actions" data-with-preview={patrolAction != null || undefined}>
+      {patrolAction}
       <button type="button" aria-pressed={typeof liked==="boolean"?liked:"mixed"} aria-description={stateHint(liked)}
         title={liked===true?"スキを取り消す":stateHint(liked)} disabled={op.busy || likePending || checkLike}
         onClick={()=>{op.clearProblem();setListOpen(false); if(liked===true)setConfirm("unlike");else like("like");}}>
         <Lamp value={liked}/>{liked===true?"スキ済み":"スキ"}</button>
       <button type="button" aria-expanded={listOpen} onClick={magazines}>マガジン一覧</button>
     </div>
+    {patrolReader}
     {likeRequest && <span className="insight-owner-message" role="status">{likeRequest.authRequired ? receiptAuthMessage : likeRequest.running?"スキの変更を処理中です（反映待ち）。":likeRequest.acknowledged ?
       "スキの変更は反映待ちです。" : op.busy ? "スキの変更を送信中…" : "スキの変更の受付を確認中…"}</span>}
     {likeNotice && <span className="insight-owner-message" role="status">{likeNotice}{checkLike && <button type="button"
@@ -686,7 +688,7 @@ function GalleryDialog({ item, close, children }: { item: Target; close: () => v
     return () => { document.body.style.overflow = previous; el?.close?.(); };
   }, []);
   const label = item.name || (item.creator ? "@" + item.creator : "記事");
-  return createPortal(<dialog className="insight-owner-dialog" ref={dialog} data-creator-gallery={item.hasActor || undefined} aria-labelledby="insight-gallery-title"
+  return createPortal(<dialog className="insight-owner-dialog" ref={dialog} data-creator-gallery={item.hasActor || undefined} data-notice-compact={item.compactNotice || undefined} aria-labelledby="insight-gallery-title"
     onCancel={event => {event.preventDefault(); close();}}>
     <div className="insight-owner-heading"><div><small>{item.hasActor ? "クリエイターの記事一覧" : "記事と操作"}</small><h2 id="insight-gallery-title">{label}</h2>
       {item.name && item.creator && <span>@{item.creator}</span>}</div><button type="button" autoFocus onClick={close}>閉じる</button></div>
@@ -935,19 +937,23 @@ function PatrolGallery({item,token,classic}: {item:Target;token:string;classic:(
     {!unliked && data && !rows.length && <p role="status">このページに表示できる公開記事はありません。</p>}
     <div className="insight-owner-article-list">
       {visible.map(row=><ArticleCard key={row.key} row={row} status={status} token={token} cache={cache}
-        catalog={catalog} catalogBusy={catalogBusy} patrolHeading={<>
+        catalog={catalog} catalogBusy={catalogBusy}
+        patrolAction={item.compactNotice ? <button className="insight-patrol-read" type="button" data-preview-button={row.key} aria-expanded={open===row.key}
+          onClick={()=>open===row.key?closeReader(row.key):setOpen(row.key)}>本文だけ読む</button> : undefined}
+        patrolReader={item.compactNotice && open===row.key ? <PatrolReader row={row} token={token} close={()=>closeReader(row.key)} /> : undefined}
+        patrolHeading={<>
           <div className="insight-patrol-story">
             <div className="insight-owner-article-body">
-              <span className="insight-owner-article-title">{row.title}</span>
-              {row.excerpt && <p className="insight-patrol-excerpt">{row.excerpt}</p>}
+              <span className="insight-owner-article-title" title={item.compactNotice ? row.title : undefined}>{row.title}</span>
+              {!item.compactNotice && row.excerpt && <p className="insight-patrol-excerpt">{row.excerpt}</p>}
               <span className="insight-patrol-count">♡ {typeof row.likeCount==="number"?row.likeCount.toLocaleString("ja-JP"):"未取得"}
                 {row.publishedAt && <>・<time dateTime={new Date(row.publishedAt).toISOString()}>{new Date(row.publishedAt).toLocaleDateString("ja-JP",{timeZone:"Asia/Tokyo"})}</time></>}</span>
             </div>
             <Cover kind="article" src={imageUrl(row.thumbnail)||(row.key===item.key?item.thumbnail:"")} patrol />
           </div>
-          <button className="insight-patrol-read" type="button" data-preview-button={row.key} aria-expanded={open===row.key}
-            onClick={()=>open===row.key?closeReader(row.key):setOpen(row.key)}>本文だけ読む</button>
-          {open===row.key && <PatrolReader row={row} token={token} close={()=>closeReader(row.key)} />}
+          {!item.compactNotice && <button className="insight-patrol-read" type="button" data-preview-button={row.key} aria-expanded={open===row.key}
+            onClick={()=>open===row.key?closeReader(row.key):setOpen(row.key)}>本文だけ読む</button>}
+          {!item.compactNotice && open===row.key && <PatrolReader row={row} token={token} close={()=>closeReader(row.key)} />}
         </>} />)}
     </div>
     {data && <nav className="insight-patrol-pager" aria-label="記事のページ">

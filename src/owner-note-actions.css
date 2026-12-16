@@ -137,3 +137,20 @@ dialog.insight-owner-dialog {
 .insight-patrol-original {display:inline-block;padding:.45rem 0}
 @media(max-width:360px){.insight-patrol-story{gap:.55rem;grid-template-columns:minmax(0,1fr) 7.2rem}.insight-patrol-reader{padding:.65rem}}
 .insight-patrol-no-cover {font-size:.73rem;color:#b6ccd4;padding:.25rem;text-align:center}
+
+/* Compact gallery opened from the owner's bell inbox. Existing history, body
+   reader and magazine picker retain their sizing and behavior. */
+.insight-owner-dialog[data-notice-compact="true"] .insight-owner-heading{gap:.45rem;padding:.28rem .55rem}
+.insight-owner-dialog[data-notice-compact="true"] .insight-owner-heading small{display:none}
+.insight-owner-dialog[data-notice-compact="true"] .insight-owner-heading h2{margin:0;font-size:1rem;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.insight-owner-dialog[data-notice-compact="true"] .insight-owner-heading span{font-size:.7rem;line-height:1.2}
+.insight-owner-dialog[data-notice-compact="true"] .insight-owner-heading>button{min-height:44px;padding:.2rem .55rem;font-size:.78rem}
+.insight-owner-dialog[data-notice-compact="true"] .insight-owner-gallery-scroll{padding:.35rem .42rem .6rem}
+.insight-owner-dialog[data-notice-compact="true"] .insight-patrol-note{margin:.15rem 0 .32rem;font-size:.75rem}
+.insight-owner-dialog[data-notice-compact="true"] .insight-patrol .insight-owner-article-list{gap:.25rem}
+.insight-owner-dialog[data-notice-compact="true"] .insight-patrol .insight-owner-article{padding:.35rem;gap:.28rem;border-radius:.5rem}
+.insight-owner-dialog[data-notice-compact="true"] .insight-patrol-story{grid-template-columns:minmax(0,1fr) clamp(5rem,25vw,6.7rem);gap:.5rem;align-items:center}
+.insight-owner-dialog[data-notice-compact="true"] .insight-patrol-story .insight-owner-article-title{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:.94rem;line-height:1.28}
+.insight-owner-dialog[data-notice-compact="true"] .insight-patrol-count{margin:.12rem 0 0;font-size:.74rem;line-height:1.2}
+.insight-owner-dialog[data-notice-compact="true"] .insight-owner-card-actions[data-with-preview="true"]{grid-template-columns:minmax(0,1.1fr) minmax(0,.78fr) minmax(0,1.12fr);gap:.25rem;padding:0;border:0}
+.insight-owner-dialog[data-notice-compact="true"] .insight-owner-card-actions[data-with-preview="true"]>button{box-sizing:border-box;justify-self:stretch;min-width:0;min-height:44px;padding:.12rem .15rem;font-size:.75rem;line-height:1.15}
