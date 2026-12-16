@@ -2,13 +2,13 @@
 'use strict';
 if(location.hostname!=='note.com')return;
 if(window.__mumeiNotificationControlsV1Loaded)return;window.__mumeiNotificationControlsV1Loaded=true;
-const VERSION='1.5.12';
+const VERSION='1.5.13';
 const featureOn=()=>window.__mumeiNotificationFeatureV1?.isEnabled?.()!==false;
 const TOOLBAR='mumei-inline-notification-controls-v1',STYLE=TOOLBAR+'-style';
 const FILTER_STATE=TOOLBAR+'-filter-state',FILTER_STATE_STYLE=FILTER_STATE+'-style';
 const FIL='mumei_insight_magazine_filter_enabled_v3:',PANEL='mumei_insight_notification_panel_enabled_v1';
 const SETTINGS='https://mumei-s.github.io/note-insight/notification-filter-settings.html?from=note';
-const INSIGHT='https://mumei-s.github.io/note-insight/?insightMode=notifications#dashboard';
+const INSIGHT='https://mumei-s.github.io/note-insight/?from=note&insightMode=normal&insightTab=likes#dashboard';
 const CONNECTION='https://mumei-s.github.io/note-insight/notification-connection.html?from=note';
 const ITEM='.m-navbarNoticeItem,[class*="navbarNoticeItem"],[class*="notificationItem" i],[class*="noticeItem" i],[data-testid*="notification-item" i],[data-testid*="notice-item" i]';
 const isDmRoute=()=>/^\/messages\/rooms(?:\/|$)/i.test(location.pathname)&&!findPanel();
@@ -114,11 +114,11 @@ async function act(action,bar){
   return
  }
  if(action==='settings'){const a=knownAccount||await account();if(!a){renderStatus({state:'error',message:'note本人IDを確認できません。もう一度設定を押してください'});return}const u=new URL(SETTINGS);u.searchParams.set('notificationAccount',a.id);leave(u.href,'設定を開いています…');return}
- if(action==='insight'){const a=knownAccount||await account();const u=new URL(INSIGHT);u.searchParams.set('insightMode','notifications');if(a)u.searchParams.set('notificationAccount',a.id);u.hash='dashboard';leave(u.href,'INSIGHT【通知】を開いています…');return}
+ if(action==='insight'){const a=knownAccount||await account();const u=new URL(INSIGHT);u.searchParams.set('insightMode','normal');u.searchParams.set('insightTab','likes');if(a)u.searchParams.set('notificationAccount',a.id);u.hash='dashboard';leave(u.href,'INSIGHT【スキ履歴】を開いています…');return}
 }
 function makeBar(){
  const bar=document.createElement('div');bar.id=TOOLBAR;bar.setAttribute('data-mumei-notification-controls','1');
- bar.innerHTML='<button type="button" data-action="read">一時停止</button><button type="button" data-action="filter">フィルター</button><button type="button" data-action="settings">設定</button><button type="button" data-action="filter-state" aria-haspopup="dialog">状態</button><button type="button" data-action="insight">INSIGHT<small>【通知】</small></button><button type="button" data-action="off" aria-label="公式🔔パネルをOFFにする">OFF</button><div class="panel-meta"><p class="read-status" role="status" aria-live="polite">新着を確認します</p><a class="panel-settings" data-action="panel-settings" href="'+CONNECTION+'">ON/OFFはメイン🔔から</a></div>';
+ bar.innerHTML='<button type="button" data-action="read">一時停止</button><button type="button" data-action="filter">フィルター</button><button type="button" data-action="settings">設定</button><button type="button" data-action="filter-state" aria-haspopup="dialog">状態</button><button type="button" data-action="insight">INSIGHT<small>【スキ履歴】</small></button><button type="button" data-action="off" aria-label="公式🔔パネルをOFFにする">OFF</button><div class="panel-meta"><p class="read-status" role="status" aria-live="polite">新着を確認します</p><a class="panel-settings" data-action="panel-settings" href="'+CONNECTION+'">ON/OFFはメイン🔔から</a></div>';
  return bar
 }
 function toolbarTarget(e){const t=e.target;return t instanceof Element?t.closest('#'+TOOLBAR+' [data-action]'):null}

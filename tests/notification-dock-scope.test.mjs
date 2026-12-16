@@ -34,7 +34,7 @@ test("V3.6.19 loads fully split notification modules",async()=>{
  assert.doesNotMatch(parent,/notification-autoscan-v2970\.js\?v=|notification-bootstrap-v2966\.js\?v=|runtime-v2939-filter\.js\?v=|note-insight-dm-reader-v1\.js\?v=/);
  assert.match(reader,/function scheduleAuto/);assert.match(reader,/async function scan/);
  assert.doesNotMatch(reader,/INSIGHT【通知】|フィルター ON|notification-filter-settings\.html|TOOLBAR_ID|mountToolbar/);
- assert.match(controls,/INSIGHT【通知】/);assert.match(controls,/フィルター ON|フィルター OFF/);assert.match(controls,/data-action="settings"/);
+ assert.match(controls,/INSIGHT【スキ履歴】/);assert.match(controls,/フィルター ON|フィルター OFF/);assert.match(controls,/data-action="settings"/);
  assert.doesNotMatch(controls,/insight-notification-ingest-v2|sendBatch|syncHistory\(/);
 });
 

@@ -12,7 +12,7 @@ test("V3.6.20 loads split notification architecture",async()=>{
   assert.doesNotMatch(v3,/notification-autoscan-v2970\.js\?v=|notification-bootstrap-v2966\.js\?v=|runtime-v2939-filter\.js\?v=/);
   has(reader,["function directPanel","function findPanel(){return directPanel()}","actor_image_url:img","function scheduleAuto","MAX_NOTICES=300","net.syncCurrent","automatic:true"]);
   assert.doesNotMatch(reader,/INSIGHT【通知】|フィルター ON|TOOLBAR_ID|notification-filter-settings\.html/);
-  has(controls,["INSIGHT【通知】","フィルター ON","フィルター OFF","data-action=\"settings\""]);
+  has(controls,["INSIGHT【スキ履歴】","フィルター ON","フィルター OFF","data-action=\"settings\""]);
 });
 
 test("automatic notification reading is Reader-only and does not require controls",async()=>{

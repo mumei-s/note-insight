@@ -35,7 +35,7 @@ test('Reader owns only detection, reading, persistence and checkpoints',()=>{
 
 test('Controls own navigation, status and filter toggle but never notification collection or saving',()=>{
   const c=read('public/note-insight-notification-controls-v1.js');
-  assert.match(c,/フィルター ON|フィルター OFF/);assert.match(c,/INSIGHT【通知】/);assert.match(c,/notification-filter-settings\.html/);
+  assert.match(c,/フィルター ON|フィルター OFF/);assert.match(c,/INSIGHT【スキ履歴】/);assert.match(c,/notification-filter-settings\.html/);
   assert.match(c,/mumei_insight_magazine_filter_enabled_v3:/);assert.match(c,/mumei-insight-filter-refresh-v2939/);
   assert.doesNotMatch(c,/insight-notification-ingest-v2|sendBatch|mumei_insight_notification_checkpoint_v2922:|mumei_insight_notification_saved_v2919:/);
 });

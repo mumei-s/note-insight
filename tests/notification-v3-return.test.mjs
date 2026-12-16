@@ -26,7 +26,7 @@ test("V3.6.20 preloads split runtime modules",async()=>{
   for(const p of ["note-insight-notification-network-v3300.js?v=36160","note-insight-notification-reader-v4.js?v=36160","note-insight-notification-controls-v1.js?v=140","note-insight-notification-filter-v4.js?v=419","note-insight-notification-return-v1.js?v=120","note-insight-notification-status-bridge-v1.js?v=110","note-insight-notification-settings-bridge-v1.js?v=110","note-insight-notification-account-pair-v1.js?v=100"])assert.ok(meta.includes(p),p);
   assert.doesNotMatch(meta,/notification-autoscan-v2970\.js\?v=|notification-bootstrap-v2966\.js\?v=|runtime-v2939-filter\.js\?v=|note-insight-dm-reader-v1\.js\?v=/);
   assert.match(network,/async function syncHistory/);assert.match(network,/ascending\(journal.rows\)/);assert.match(network,/MAX_NOTICES=300,MAX_PAGES=3/);assert.match(network,/direction:'bottom-up'/);assert.match(network,/writeJournal/);assert.match(reader,/function directPanel/);assert.match(reader,/function scheduleAuto/);assert.doesNotMatch(reader,/autoReadVisibleWindow|fastVisibleSync/);assert.match(reader,/net\.syncCurrent/);assert.match(reader,/actor_image_url:img/);
-  assert.match(controls,/INSIGHT【通知】/);assert.match(controls,/フィルター ON|フィルター OFF/);
+  assert.match(controls,/INSIGHT【スキ履歴】/);assert.match(controls,/フィルター ON|フィルター OFF/);
   assert.match(filterSettings,/https:\/\/note\.com\/\?mumei_filter_return=bell/);assert.doesNotMatch(filterSettings,/note\.com\/notifications/);
   assert.match(ret,/data-mumei-bell-return-cloak/);assert.match(ret,/function clickBell/);assert.match(ret,/location\.pathname==='\/notifications'/);
   assert.doesNotMatch(v3,/data-mumei-bell-return-cloak|function clickBell/);
@@ -38,7 +38,7 @@ test("notification Reader stays automatic while Controls are a separate module",
   assert.match(reader,/function scheduleAuto/);assert.match(reader,/scan\(\{automatic:true\}\)/);
   assert.doesNotMatch(reader,/mumei-inline-notification-controls-v1|INSIGHT【通知】|フィルター ON/);
   assert.match(controls,/mumei-inline-notification-controls-v1/);assert.match(controls,/document\.body\.appendChild\(bar\)/);assert.match(controls,/window\.addEventListener\(ev,interceptToolbar,\{capture:true,passive:ev!==\x27click\x27\}\)/);assert.match(controls,/data-action="read"/);assert.match(controls,/position:fixed/);
-  assert.match(controls,/INSIGHT【通知】/);assert.match(controls,/フィルター ON|フィルター OFF/);
+  assert.match(controls,/INSIGHT【スキ履歴】/);assert.match(controls,/フィルター ON|フィルター OFF/);
 });
 
 test("automatic reading is owned only by Reader",async()=>{

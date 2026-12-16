@@ -80,7 +80,7 @@ test('V3.6.19 wrapper activates only split modules',()=>{
   assert.doesNotMatch(meta,/notification-autoscan-v2970\.js\?v=|notification-bootstrap-v2966\.js\?v=|runtime-v2939-filter\.js\?v=|note-insight-dm-reader-v1\.js\?v=/);
   assert.match(splitReader,/function scheduleAuto/);assert.doesNotMatch(splitReader,/autoReadVisibleWindow/);assert.match(splitReader,/async function scan/);
   assert.doesNotMatch(splitReader,/INSIGHT【通知】|フィルター ON|notification-filter-settings\.html|TOOLBAR_ID/);
-  assert.match(controls,/INSIGHT【通知】/);assert.match(controls,/フィルター ON|フィルター OFF/);
+  assert.match(controls,/INSIGHT【スキ履歴】/);assert.match(controls,/フィルター ON|フィルター OFF/);
 });
 
 test('installer is isolated behind a redirect shell and stays versionless',async()=>{
