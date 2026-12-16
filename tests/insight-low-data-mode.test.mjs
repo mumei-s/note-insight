@@ -14,6 +14,10 @@ test('opt-in mode skips decorative fetch paths before requesting images',()=>{
  assert.match(read('src/creator-avatar.tsx'),/if \(lowData \|\| !id/);
  assert.match(read('src/creator-avatar.tsx'),/return !lowData && src \? <img/);
  assert.match(read('src/member-insight-notifications-final.tsx'),/dataset\.insightLowData==="1"\)return rows/);
- assert.match(read('src/owner-note-actions.tsx'),/!lowData && src && src !== failed \? <img/);
+ // Keep decorative covers suppressed in the old gallery. The owner's new patrol
+ // explicitly opts its one lazy, reduced-size story cover in for recognition.
+ assert.match(read('src/owner-note-actions.tsx'),/\(!lowData \|\| patrol\) && src && src !== failed \? <img/);
+ assert.match(read('src/owner-note-actions.tsx'),/patrol=false/);
+ assert.match(read('src/owner-note-actions.tsx'),/className="insight-patrol-story"[\s\S]+?<Cover kind="article"[^>]+ patrol \/>/);
  assert.match(read('src/owner-note-actions.tsx'),/dataset\.insightLowData === "1"\)\) return;\n    const keys/);
 });
