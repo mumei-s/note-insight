@@ -104,13 +104,14 @@ test('DM更新リンクは外側の履歴にかかわらずnormal/dmと本人を
  assert.equal(install.searchParams.get('account'),'tester');assert.equal(back.searchParams.get('insightMode'),'normal');assert.equal(back.searchParams.get('insightTab'),'dm');assert.equal(back.searchParams.get('account'),'tester');assert.equal(back.searchParams.has('token'),false);
 });
 
-test('owner default enters likes, with a compact bell, research/analysis group and top caution',async t=>{
+test('owner default enters likes, with a direct top-level inbox, research/analysis group and top caution',async t=>{
  const h=await shell(t,{account:'ss_yr',query:'?v=20261213-owner',state:{insightMode:'notifications',insightTab:'notifications'},beforeRender:h=>h.w.sessionStorage.setItem('mumei-insight-entry-mode','notifications')});
  const d=h.w.document;
  assert.equal(h.w.history.state.insightTab,'likes');assert.equal(h.w.history.state.insightMode,'normal');
  assert.match(d.querySelector('.ow-search').textContent,/スキ履歴/);
- assert.equal(d.querySelectorAll('[aria-label="本人通知の連携と履歴を開く"]').length,1);
- assert.ok(d.querySelector('.ow-heading > strong + .ow-notification-entry button'));
+ assert.equal(d.querySelectorAll('.miv5-owner-notice-primary').length,1);
+ assert.equal(d.querySelector('.ow-heading .ow-notification-entry'),null);
+ assert.match(d.querySelector('.miv5-owner-hero + button').textContent,/本人通知を見る/);
  assert.ok(d.querySelector('.ow-research [aria-label="分析を開く"]'));
  assert.match(d.querySelector('.ow-research').textContent,/横断研究/);
  assert.equal(d.querySelector('.miv5-owner-masthead .miv5-top-caution').getAttribute('href'),'./insight-data-notice.html');
@@ -120,9 +121,12 @@ test('owner default enters likes, with a compact bell, research/analysis group a
  assert.deepEqual(Array.from(d.querySelectorAll('.ow-tools > button > span'),e=>e.textContent),['履歴を探す','記事作成・添削','プロンプト作成','売上・PV']);
  assert.ok(d.querySelector('.ow-tools .ow-research .ow-analysis-entry a[aria-label="分析設定"]'));
  assert.equal(d.querySelector('.ow-display-options button').textContent,'従来表示に戻す');
- const notifications=d.querySelector('.ow-heading .ow-notification-entry button');
+ const notifications=d.querySelector('.miv5-owner-notice-primary');
  assert.ok(notifications);
- await settle(()=>h.w.dispatchEvent(new h.w.CustomEvent('mumei-insight-select-item',{detail:'notifications'})));
+ const before=h.w.location.href;
+ await h.click(notifications);await settle();
+ assert.equal(h.w.location.href,before);
+ assert.equal(h.w.history.state.insightTab,'notifications');
  assert.equal(h.w.history.state.insightSelectedInApp,true);
  assert.ok(d.querySelector('.miv5.mode-notifications'));
 });
@@ -141,9 +145,10 @@ test('participant and owner classic keep existing launcher outside the owner wor
  assert.equal(d.querySelector('.miv5-top-caution'),null);
  assert.equal(d.querySelector('.miv5-owner-masthead'),null);
  assert.ok(d.querySelector('.miv5-hero-signature'));
+ assert.equal(d.querySelector('.miv5-owner-notice-primary'),null);
  const classic=d.querySelector('.ow-classic button');
  await h.click(classic);await settle();
- assert.ok(d.querySelector('.ow-heading .ow-notification-entry'));assert.equal(d.querySelector('.miv5-launcher'),null);
+ assert.ok(d.querySelector('.miv5-owner-notice-primary'));assert.equal(d.querySelector('.miv5-launcher'),null);
 });
 
 test('legacy bell link overrides previous owner notification tab and clears old history panel on root',async t=>{
