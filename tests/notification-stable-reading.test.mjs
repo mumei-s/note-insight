@@ -78,8 +78,8 @@ test('owner notification freshness reuses the verified delta, deduplicates and l
  const C=h.load('src/member-insight-notifications-final.tsx').MemberInsightNotificationsFinal;
  await h.render(C,{noteId});
  const d=h.w.document,preview=()=>d.querySelector('.minf-personal-fresh'),items=()=>[...preview().querySelectorAll('li')].map(x=>x.textContent);
- assert.equal(items().length,1);assert.match(items()[0],/自分の記事追加/);
- assert.match(preview().querySelector('summary').textContent,/新着あり/);
+ assert.equal(items().length,2);assert.match(items()[0],/自分の記事追加/);
+ assert.match(preview().querySelector('summary').textContent,/新着あり · 1件/);
  const tools=d.querySelector('.minf-owner-tools');
  assert.equal(tools.open,false);
  assert.equal(d.querySelector('.minf-head .minf-note'),null);
@@ -106,9 +106,42 @@ test('owner notification freshness reuses the verified delta, deduplicates and l
  changed=true;
  await React.act(async()=>{h.w.dispatchEvent(new h.w.Event('focus'));await pause()});
  assert.equal(requests.length,before+1);
- assert.equal(items().length,6);
+ assert.equal(items().length,7);
  assert.match(items().join(' '),/話題.*|チップ・サポート/);
  for(const label of ['話題','チップ・サポート','購入','メンシプ参加','高評価'])assert.ok(items().some(x=>x.includes(label)),label);
  assert.equal(preview().open,false);
  assert.deepEqual([...d.querySelectorAll('.minf-list [data-notification-row]')].map(x=>x.dataset.notificationRow).sort(),first.map(x=>x.id).sort());
+});
+
+test('owner inbox shows at most 300 saved notices in 30-row steps without fetching more pages or missing icons',async t=>{
+ const noteId='ss_yr',now=Date.now();
+ const notices=Array.from({length:345},(_,i)=>({...records('n'+i,new Date(now-(i+0.5)*3600000).toISOString()),
+   actor_image_url:i===0?'https://assets.st-note.com/production/uploads/images/1122/picture.jpg?width=1200':i===1?'https://unrelated.example/icon.png':null}));
+ const requests=[];
+ const h=await sceneFixture(t,{fetch:async(url,init)=>{
+   const b=JSON.parse(init.body||'{}');
+   requests.push([String(url),b]);
+   return Response.json({ok:true,noteId,rows:b.action==='recent'?[]:notices.slice(0,1),total:1});
+ }});
+ h.w.document.documentElement.dataset.insightLowData='1';
+ h.w.localStorage.setItem('mumei-insight-access-token','fixture');
+ h.w.localStorage.setItem('mumei-notification-board:'+noteId,JSON.stringify(notices));
+ h.w.localStorage.setItem('mumei-notification-reclassify-version:'+noteId,'action-v28-context:evidence-v2-articles');
+ const C=h.load('src/member-insight-notifications-final.tsx').MemberInsightNotificationsFinal;
+ await h.render(C,{noteId});
+ const d=h.w.document,panel=d.querySelector('.minf-personal-fresh'),rows=()=>[...panel.querySelectorAll('.minf-personal-fresh-entry')];
+ assert.equal(panel.open,false);
+ assert.equal(rows().length,30);
+ assert.match(panel.querySelector('summary').textContent,/新着あり · 24件/);
+ const icon=rows()[0].querySelector('img');
+ assert.equal(icon.getAttribute('loading'),'lazy');
+ assert.match(icon.src,/width=80$/);
+ assert.equal(rows()[1].querySelector('img'),null);
+ const initial=requests.length;
+ for(let i=1;i<=9;i++)await h.click(panel.querySelector('.minf-personal-more'));
+ assert.equal(rows().length,300);
+ assert.equal(panel.querySelector('.minf-personal-more'),null);
+ assert.match(rows().at(-1).textContent,/Creator n299/);
+ assert.equal(requests.length,initial);
+ assert.ok(requests.every(([url])=>!url.includes('creator-icons')));
 });

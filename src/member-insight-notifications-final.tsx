@@ -45,6 +45,7 @@ function matchesHandling(r:Row,status:string){return status==="completed"?Boolea
 // A compact owner-only preview of already-synced notices, not another reader.
 const LIVE_REACTION_NOTICES=new Set(["like","comment","reply","reply_self","reply_other","reply_unknown","comment_like"]);
 const PERSONAL_FRESH_WINDOW=24*60*60*1000;
+const PERSONAL_NOTICE_LIMIT=300, PERSONAL_NOTICE_BATCH=30;
 function personalFreshAt(row:Row){
   return Date.parse(row.occurred_at||row.captured_at||"");
 }
@@ -55,10 +56,18 @@ function mergePersonalFresh(previous:Row[],incoming:Row[],now=Date.now()){
     if(LIVE_REACTION_NOTICES.has(String(row.notification_type))||LIVE_REACTION_NOTICES.has(displayType(row)))continue;
     const event=String(row.meta?.event_identity||""),id=event.startsWith("notice:")?event:String(row.id||"");
     const at=personalFreshAt(row);
-    if(!id||!Number.isFinite(at)||at<now-PERSONAL_FRESH_WINDOW||at>now+60000)continue;
+    if(!id||!Number.isFinite(at)||at>now+60000)continue;
     found.set(id,row);
   }
-  return [...found.values()].sort((a,b)=>personalFreshAt(b)-personalFreshAt(a)||notificationBoardOrder(a,b)).slice(0,8);
+  return [...found.values()].sort((a,b)=>personalFreshAt(b)-personalFreshAt(a)||notificationBoardOrder(a,b)).slice(0,PERSONAL_NOTICE_LIMIT);
+}
+function personalNoticeIcon(row:Row){
+  try{
+    const u=new URL(safeActorImage(row.actor_image_url));
+    if(u.origin!=="https://assets.st-note.com"||u.username||u.password||!u.pathname.startsWith("/production/uploads/images/"))return "";
+    u.search="";u.hash="";u.searchParams.set("width","80");
+    return u.href;
+  }catch{return ""}
 }
 function personalFreshHref(row:Row){
   for(const value of [row.meta?.article_url,row.target_url,row.source_url,row.actor_url]){
@@ -267,13 +276,14 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   const initialView=initial.cached||initial.saved?.value;
   const[rows,setRows]=useState<Row[]>(initial.rows),[kind,setKind]=useState(initial.selection.kind),[handlingStatus,setHandlingStatus]=useState(initial.selection.handlingStatus),[statusCounts,setStatusCounts]=useState<Record<string,number>>(initialView?.statusCounts||{}),[selectedDay,setSelectedDay]=useState(initial.selection.selectedDay),[page,setPage]=useState(initial.selection.page),[total,setTotal]=useState(initialView?.total??initial.rows.length),[loading,setLoading]=useState(!initialView),[error,setError]=useState(""),[updatedAt,setUpdatedAt]=useState<string>(initialView?.updatedAt||""),[checkedAt,setCheckedAt]=useState<Date|null>(null),[syncAt,setSyncAt]=useState<string>(initialView?.syncAt||"");
   const[pendingRows,setPendingRows]=useState(0),pendingIds=useRef(new Set<string>());
+  const [personalNoticeLimit,setPersonalNoticeLimit]=useState(PERSONAL_NOTICE_BATCH);
   const [personalFresh,setPersonalFresh]=useState<{scope:string;rows:Row[]}>({scope:"",rows:[]});
   function rememberPersonalFresh(incoming:Row[],token:string){
     if(account!=="ss_yr"||memberNoteId.toLowerCase()!=="ss_yr"||!token||token!==sessionToken)return;
     setPersonalFresh(state=>{
       const before=state.scope===selectionKey?state.rows:[];
       const next=mergePersonalFresh(before,incoming);
-      if(next.length===before.length&&next.every((row,i)=>notificationRevision(row)===notificationRevision(before[i])))return state;
+      if(next.length===before.length&&next.every((row,i)=>notificationRevision(row)===notificationRevision(before[i])&&row.actor_image_url===before[i].actor_image_url))return state;
       return {scope:selectionKey,rows:next};
     });
   }
@@ -358,7 +368,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     passiveDisplay.current.blocked=true;
     removeSavedInsightView("notifications",{account,token});NOTIFICATION_SELECTION_CACHE.delete(`${account}|${token}`);lastSnapshot.current="";
     for(const [key,cached] of NOTIFICATION_VIEW_CACHE)if(key.startsWith(account+"|")&&cached.token===token)NOTIFICATION_VIEW_CACHE.delete(key);
-    pendingIds.current.clear();setPendingRows(0);setPersonalFresh({scope:"",rows:[]});setRows([]);setTotal(0);setStatusCounts({});setCategoryCounts({});setUpdatedAt("");setSyncAt("");setServerSync({received:0,confirmed:0,source:""});setVisibleSelection("");setSavedDisplayAt(0);
+    pendingIds.current.clear();setPendingRows(0);setPersonalFresh({scope:"",rows:[]});setPersonalNoticeLimit(PERSONAL_NOTICE_BATCH);setRows([]);setTotal(0);setStatusCounts({});setCategoryCounts({});setUpdatedAt("");setSyncAt("");setServerSync({received:0,confirmed:0,source:""});setVisibleSelection("");setSavedDisplayAt(0);
   }
   const activeScrollKey=JSON.stringify([selectionKey,kind,selectedDay,handlingStatus,page]);
   const restoredScroll=useRef("");
@@ -436,7 +446,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
         const previewKey=`${cacheAccount}|${category}|${day||""}|1|${handlingStatus}`,prior=NOTIFICATION_VIEW_CACHE.get(previewKey);if(previewKey===cacheKey||prior?.complete&&prior.token===token)continue;
         NOTIFICATION_VIEW_CACHE.set(previewKey,{rows:entries,total:Number(nextCounts[category]||0),categoryCounts:nextCounts,updatedAt:String(x.lastUpdatedAt||""),syncAt:String(x.lastSyncAt||""),serverSync:nextServer,cachedAt:Date.now(),complete:entries.length>=Math.min(Number(nextCounts[category]||0),PAGE),revision,token});
       }
-      retainBoard(cacheAccount,boardIncoming);rememberPersonalFresh(boardIncoming,token);markBoardFresh(cacheAccount,String(x.lastUpdatedAt||""),String(x.lastSyncAt||""));
+      const savedBoard=retainBoard(cacheAccount,boardIncoming);rememberPersonalFresh(savedBoard,token);markBoardFresh(cacheAccount,String(x.lastUpdatedAt||""),String(x.lastSyncAt||""));
       if(pageChanged&&!silent&&!retained)document.querySelector("#minf-notifications .minf-filter-panel")?.scrollIntoView?.({block:"start"});
       if(Number(x.reclassifyPending)>0&&!repairRunning.current&&lastRepairSync.current!==String(x.lastSyncAt||"initial")){lastRepairSync.current=String(x.lastSyncAt||"initial");void reclassify(true)}
       // Identity enrichment never delays the notification text.
@@ -587,7 +597,8 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   },[memberNoteId,revision,kind,selectedDay]);
   const pages=Math.max(1,Math.ceil(total/PAGE)),selfId=String(memberNoteId||"").toLowerCase(),latest=syncAt||updatedAt;
   const ownerNoticeLayout=account==="ss_yr"&&selfId==="ss_yr"&&Boolean(sessionToken);
-  const freshRows=personalFresh.scope===selectionKey?personalFresh.rows.filter(row=>personalFreshAt(row)>=Date.now()-PERSONAL_FRESH_WINDOW):[];
+  const personalRows=personalFresh.scope===selectionKey?personalFresh.rows:[];
+  const freshCount=personalRows.filter(row=>personalFreshAt(row)>=Date.now()-PERSONAL_FRESH_WINDOW).length;
   const hasNotificationFilters=kind!=="all"||handlingStatus!=="all"||Boolean(selectedDay);
   const notificationScopeLabel=[kind!=="all"?(LABEL[kind]||kind):"全分類",selectedDay?"日付 "+dayLabel(selectedDay):"全期間",handlingStatus==="pending"?"未対応のみ":handlingStatus==="completed"?"対応済みのみ":"対応状況すべて"].join("・");
   function showEveryNotification(){
@@ -607,20 +618,25 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   return <section id="minf-notifications" className="minf" aria-busy={loading||checking}>
     <header className="minf-head"><div>{!ownerNoticeLayout&&<small>PRIVATE NOTIFICATION HISTORY</small>}<h2>本人通知</h2>{!ownerNoticeLayout&&<p>保存済み通知を即表示。分類・日付・精度確認は1パネルにまとめています。</p>}</div><div className="minf-actions"><button ref={historyToggle} type="button" className="minf-history-toggle" aria-expanded={historyOpen} onClick={() => historyOpen ? closeHistory() : setHistoryOpen(true)}>{historyOpen ? "履歴を閉じる" : "履歴を開く"}</button><button type="button" onClick={()=>void load(pendingRows?1:page,kind,true,selectedDay,true)}>{pendingRows?`新着・変更 ${pendingRows}件を表示`:"今すぐ更新"}</button>{!ownerNoticeLayout&&<a className="minf-note" href="https://note.com/">🔔 note通知</a>}</div></header>
     {ownerNoticeLayout && <details className="minf-personal-fresh">
-      <summary className="minf-personal-fresh-head"><span>本人通知の新着</span><small role="status">{freshRows.length?"新着あり · "+freshRows.length+"件"+(freshRows.length>=8?"表示":""):"直近24時間"}</small></summary>
-      {!freshRows.length&&<p className="minf-personal-fresh-empty">取得できた範囲では、新着はまだ表示されていません。</p>}
-      <ol>{freshRows.map(row=>{
-        const type=displayType(row),notice=presentation(row),label=LABEL[type]||"その他",link=personalFreshHref(row);
-        const line=<><span>{label}</span><strong>{notice.subject||row.target_title||notice.title}</strong><time>{date(new Date(personalFreshAt(row)).toISOString())}</time></>;
+      <summary className="minf-personal-fresh-head"><span>本人通知の新着</span><small role="status">{freshCount?"新着あり · "+freshCount+"件"+(freshCount===PERSONAL_NOTICE_LIMIT?"以上":""):error?"新着未確認":loading?"確認中":"直近24時間の新着なし（保存分）"}</small></summary>
+      {!personalRows.length&&<p className="minf-personal-fresh-empty">表示できる保存済み通知はありません。</p>}
+      <ol>{personalRows.slice(0,personalNoticeLimit).map(row=>{
+        const type=displayType(row),notice=presentation(row),label=LABEL[type]||"その他",link=personalFreshHref(row),icon=personalNoticeIcon(row),actor=actorName(row);
         const raw=canonical(row.raw_text),hasText=row.meta?.classification_status!=="insufficient_evidence"&&Boolean(raw);
         return <li key={String(row.id||row.meta?.event_identity||rowKey(row))}><details className="minf-personal-fresh-entry">
-          <summary>{line}</summary>
+          <summary>
+            <span className="minf-personal-icon" aria-hidden="true"><span>{ICON_FALLBACK[type]||"🔔"}</span>{icon&&<img key={icon} src={icon} alt="" width={34} height={34} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={e=>{e.currentTarget.hidden=true}}/>}</span>
+            <span className="minf-personal-line"><strong>{notice.subject||row.target_title||notice.title}</strong><span>{actor==="note通知"?label:actor+" · "+label}</span></span>
+            <time dateTime={new Date(personalFreshAt(row)).toISOString()}>{date(new Date(personalFreshAt(row)).toISOString())}</time>
+          </summary>
           <div className="minf-personal-fresh-detail">
             {hasText?<p>{raw}</p>:<p>通知本文は保存されていません。</p>}
             {link&&<a href={link} target="_blank" rel="noopener noreferrer">noteで開く ↗</a>}
           </div>
         </details></li>
-      })}</ol>
+      })}
+        {personalRows.length>personalNoticeLimit&&<li><button className="minf-personal-more" type="button" onClick={()=>setPersonalNoticeLimit(n=>Math.min(PERSONAL_NOTICE_LIMIT,n+PERSONAL_NOTICE_BATCH))}>保存分をさらに表示（残り {personalRows.length-personalNoticeLimit}件）</button></li>}
+      </ol>
     </details>}
     {ownerNoticeLayout?<details className="minf-detail minf-owner-tools">
       <summary>コメント保存・履歴ツール <span>開く ▾</span></summary>
