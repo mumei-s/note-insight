@@ -1,4 +1,4 @@
-import {GENRES,publicDraft,type StudioMode} from "./algorithm-lab-studio";
+import {GENRES,publicDraft,isNarrativeTopic,type StudioMode} from "./algorithm-lab-studio";
 import {stamp} from "./algorithm-lab-panorama";
 import type {Access} from "./algorithm-knowledge-model";
 import type {Prepared} from "./algorithm-article-studio";
@@ -167,10 +167,15 @@ function decide(r:Prepared,mode:StudioMode,access:Access,terms:string[],locked:s
   page&&!page.position?"抽出範囲外、候補の違い、表示条件の差が考えられる。":"表示差には公開期間や配信先の違いも影響し得る。",
   theme+"で探す人の疑問に無料部分が答えるか確認し、合わない掲載先だけを候補から外す。",
   "探していた話題と冒頭の食い違いを減らせる。","同じ面での掲載有無と表示の差を別に追う。");
- if(ratio&&s.rate!<d.rate.value!)return step("表示から閲覧へ",
+ if(ratio&&s.rate!<d.rate.value!&&!isNarrativeTopic(r.keyword))return step("表示から閲覧へ",
   "題名だけでは誰のどんな疑問に答えるか伝わりにくい可能性。",
   locked?"固定タイトルに答える一文だけを冒頭に移す。":"無料部分の具体的な事実を一つ選び、題名の前半だけで伝える。画像・タグ・本文は維持。",
   "記事を開く前に自分に役立つか判断できる。","等しい期間の表示増とPV増を比較。PV÷表示はクリック率ではない。");
+ if(mode!=="new"&&(isNarrativeTopic(r.keyword)||!matched||matched.keyword!==r.keyword||Math.min(matched.top.n,matched.control.n)<3))return step("原文維持・掲載先を点検",
+  "実体験・作品の語り、または比較標本の不足により、本文を書き換える十分な根拠がない。",
+  "本文と有料境界を維持。明確な誤字・誤読だけを校正し、主題に合う掲載先とタグを点検する。購入文句・教訓・締めを新たに作らない。",
+  "本人の体験や作品の魅力を損なわず、関心のある読者に届ける。","原文を基準にし、変更なしでも観測を続ける。");
+ if(isNarrativeTopic(r.keyword))return step("体験・作品の入口を点検","作品の味わいや体験の共有は、問題解決型の記事とは異なる。","本人の材料と語りを中心にし、掲載先・タグの一致と読みやすさだけを点検する。売り文句や結論を強制しない。","関心のある読者が内容を自然に判断できる。","本文の改変を前提にせず、公開後の反応を観測する。");
  if(paid)return step("購入前の判断材料",
   "無料の範囲で得られる答えと有料部分の使い道を分けると選びやすい。購入不足を確認したわけではない。",
   "無料部分の末尾に、どんな人が続きで何を使えるかを提供済みの事実だけで一文にする。価格と境界は維持。",
@@ -187,6 +192,9 @@ function decide(r:Prepared,mode:StudioMode,access:Access,terms:string[],locked:s
 }
 export function planFor(r:Prepared,b:Brief,mode:StudioMode,value:string,locked="",unknown=false,access:Access=unknown?"unknown":"free"){
  const p=r.above,t=p?.traits,enough=!!t&&t.n>=3;
+ const narrative=isNarrativeTopic(r.keyword);
+ const matched=r.report;
+ const preserve=mode!=="new"&&(narrative||!matched||matched.keyword!==r.keyword||Math.min(matched.top.n,matched.control.n)<3);
  const favored=(k:"front"|"digit"|"question")=>!!t&&enough&&t[k]*2>t.n;
  const pub=unknown&&publicDraft(value)===value?locked:publicDraft(value);
  const basis=mode==="new"&&!value?[b.facts,b.takeaway].join("\n"):pub;
@@ -210,30 +218,31 @@ export function planFor(r:Prepared,b:Brief,mode:StudioMode,value:string,locked="
  const readerAngle=reader&&plain(reader)&&reader.length<=22&&hook&&!contains(hook,reader)?reader+"へ　"+hook:"";
  const putFirst=favored("front")&&anchor&&hook&&contains(hook,anchor)&&!contains(hook.slice(0,16),anchor)&&other&&!contains(other,anchor)?anchor+"｜"+other:"";
  const options=locked?[]:[putFirst,hook,other,main,words.find(question),words.find(specific),example,readerAngle].filter((x):x is string=>!!x).map(wrap);
- const titles=[...new Set(options)].filter(x=>x!==current&&(mode==="new"||x!==tidy(lines[0]||""))&&[...x].length<=65).slice(0,2);
+ const titles=(preserve?[]:[...new Set(options)]).filter(x=>x!==current&&(mode==="new"||x!==tidy(lines[0]||""))&&[...x].length<=65).slice(0,2);
  const intro=p?.sample?.metrics?.introChars;
  const bodyLines=lines.slice(knownTitle&&!locked?1:0);
  const first=bodyLines.find(plain)||"";
- const lead=bodyLines.filter(plain).map(x=>x.trim()).filter(x=>x&&x!==first.trim()&&x!==current&&[...x].length<=200&&(!kw||contains(x,kw)))
+ const lead=preserve?"":bodyLines.filter(plain).map(x=>x.trim()).filter(x=>x&&x!==first.trim()&&x!==current&&[...x].length<=200&&(!kw||contains(x,kw)))
   .sort((a,c)=>{const score=(x:string)=>+(favored("digit")&&specific(x))*3+ +(favored("question")&&question(x))*3+(intro?.median!=null&&x.length<=intro.median?1:0);return score(c)-score(a);})[0]||"";
  const next:string[]=[];
- if(enough){
+ if(!preserve&&enough){
   if(favored("front"))next.push("先に表示された記事の過半数が題名の冒頭に「"+p!.keyword+"」を使用。"+(contains(current.slice(0,16),p!.keyword)?"現在の配置を維持する。":kw===p!.keyword?"主題と一致するので冒頭に置く案を試す。":"無料範囲にない場合は追加しない。"));
   if(favored("digit"))next.push("数字を含む題名が過半数。"+(words.some(specific)?"原稿で確認できる数字だけを候補にする。":"実測がなければ数字は足さない。"));
   if(favored("question"))next.push("疑問形が多いので、本文で答えられる問いがあれば題名に使う。");
   if(intro?.median!=null&&first.length>intro.median)next.push("最初の段落は"+first.length+"字。先行記事の中央値 "+intro.median+"字より長いので、答えを最初の一文に出す案を試す。");
  }
  const saved=r.prior;
- if(!enough&&saved&&saved.sample.n>=3){
+ if(!preserve&&!enough&&saved&&saved.sample.n>=3){
   const m=saved.sample.metrics;
   next.push("保存時点（"+stamp(saved.at)+"）の「"+saved.keyword+"」で本人は"+saved.position+"番目。前に出た他者"+saved.sample.n+"人の題名の中央値は"+(m.titleChars?.median!=null?m.titleChars.median+"字":"不明")+"。現在の位置とは分けて確認。");
   if(m.introChars?.median!=null&&first.length>m.introChars.median)next.push("過去の先行記事より冒頭が長め。結論を前へ移す方法を試す。");
  }
+ if(preserve)next.push("原文維持：実体験・作品の文体、または比較標本不足を理由に、題名・導入の自動改稿案を出さない。必要な校正と掲載先の調査のみ。");
  if(!next.length)next.push(enough?"先行記事に寄せる理由が弱いため、本文の具体例が伝わる題名を優先。":"本人より前の掲載例が少ないため、以下は原稿に基づく編集案です。");
  if(unknown&&pub===locked)next.push("公開区分が未指定です。無料と確認できるタイトルだけで候補を作ります。");
  if(locked)next.push("指定タイトルは固定し、導入と本文を点検します。");
  const decision=decide(r,mode,access,topics.map(x=>x.term),locked);
- return {titles,lead,next,decision,topics,goal:goals[b.goal],locked,mode,knownTitle,tagLine:topics.map(x=>"#"+x.term).join(" ")};
+ return {titles,lead,next,decision,topics,goal:narrative?"実体験・作品の流れと語りを尊重。読者の悩みや答えの前出しを強制しない。":preserve?"原文維持を基本とし、問題が確認できた場合だけ修正する。":goals[b.goal],locked,mode,knownTitle,tagLine:topics.map(x=>"#"+x.term).join(" ")};
 }
 export type Plan=ReturnType<typeof planFor>;
 export function editTitle(value:string,title:string,plan:Plan){
@@ -264,7 +273,7 @@ export function editBrief(r:Prepared,p:Plan,research?:Research){
   "【最新研究の使い方・編集メモ限定】公式：キーワード面は内容との関連性でも候補に入り、人気順は同じ作者から1記事。タグは候補への入口の一つで掲載・順位を保証しない。検索・急上昇・新着・個人向け推薦・企画は別。ログイン条件と並び順を記録し、抽出順と実画面の順位を区別する。",
   "観測の解釈：表示上位とPV上位は一致しない例がある。長く掲載された記事もあり、一律28日終了を前提にしない。本人のデータは本人の診断に限る。外部の上位標本はジャンル差を比較する参考で、成功率・閲覧率・フォロワー外到達率には使わない。有料の高評価は欠測と0、無料の対象外を分け、通知数で補完しない。暫定式は同じ面の順序比較に限り、12月7日の変更、ログアウト面への移送、高評価の固定倍率・有料化の効果は未確認。",
   "診断順：候補入り→面内順位→配信（表示）→PV→読後反応・回遊／有料の購入・購入後評価。継続と再浮上は別に確認。表示不足なら主題と掲載先、表示の割にPVが弱ければタイトルか見出し画像の片方、PVはあるが同期間・同テーマで反応が弱ければ導入か本文の一箇所を検討。購入は実測がある場合だけ診断し、無料範囲と有料部分の追加価値を分ける。根拠が足りなければ仮説または保留とし、一度に複数を試さない。",
-  p.mode==="new"?"新規：同テーマ・同公開区分の他者から、読者が知りたいことと未回答の問いを探す。本文で実際に答えられる問いを一つ選び、冒頭で答えの一部、本文で具体例・条件・限界を出す。本人の未提供の体験や実績は作らない。":"添削：本人の主旨・事実・固定タイトル・URL・KaTeX・公開区分と境界を維持。必要な箇所だけを直し、未取得の有料本文を補作しない。",
+  p.mode==="new"?(isNarrativeTopic(r.keyword)?"新規：同テーマの他者から掲載先と読者の関心を探す。実体験・作品の語りと出来事の流れを優先し、未提供の体験は作らない。":"新規：同テーマ・同公開区分の他者から、読者が知りたいことと未回答の問いを探す。本文で実際に答えられる問いを一つ選び、冒頭で答えの一部、本文で具体例・条件・限界を出す。本人の未提供の体験や実績は作らない。"):"添削：本人の主旨・事実・固定タイトル・URL・KaTeX・公開区分と境界を維持。必要な箇所だけを直し、未取得の有料本文を補作しない。本人の顔文字・絵文字・語り・オチを残し、改稿の必要性が未確認なら原文を全文採用する。",
   "タグ・掲載先：主題を表すタグを先頭にし、無料範囲で実質的に扱う隣接語だけ追加。実際に参加した企画は公式の対象・締切・指定タグまで確認。公式急上昇・関連面の観測は日付と条件を示し、今後1〜2週間の季節／企画候補は日時や関連する新着を根拠に別枠の仮説とする。語が一致するだけの流行語・同義語の水増しは除外。設定タグは重複なしで1行、通常28個以下、最大30個。",
   "アカウントの日別 "+scope(r.periods?.daily??null,"日")+" ／ 365日 "+scope(r.periods?.annual??null,"区間")+"。月別から日別や記事別の増分を作らない。",
   "【今回の優先順位】同じ掲載面で本人の記事より先に出た他者の共通点を最初に検討。本人の実績は差の点検だけに使う。掲載順の比較から実際の他者インプレッション、因果、売上を推定しない。サンプル不足なら一般例と区別する。",
