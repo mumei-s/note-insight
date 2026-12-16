@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.16.1",
+  "appVersion": "2026.12.16.2",
   "notificationVersion": "3.6.84",
   "dashboardVersion": "1.8.0",
   "releasedAt": "2026-12-16",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "記事メーカーで公開区分別の比較と改善案を表示。研究画面では日別と365日を別々に参照します。",
+  "note": "記事メーカーで実体験・作品の原文維持を優先。標本不足では改稿を保留し、掲載先とタグを点検します。",
   "dmVersion": "1.4.21",
   "dmInstall": {
     "version": "1.4.21",
