@@ -125,7 +125,25 @@ test("単独の年間値・参考記事・表示不足をPV低下と誤判定し
  assert.equal(decide({}).focus,"表示から閲覧へ");
  assert.equal(decide({imp:{n:5,value:700}}).focus,"掲載先を点検");
  for(const change of [{rate:{n:2,value:2}},{end:"2026-12-31"},{at:"2020-01-01"},{byTopic:false},{selected:null}])
-  assert.equal(decide(change).focus,"本文と約束を照合");
+  assert.equal(decide(change).focus,"原文維持・掲載先を点検");
  assert.equal(decide({},"new").focus,"読者の入口を決める");
- assert.equal(decide({},"draft").focus,"導入を点検");
+ assert.equal(decide({},"draft").focus,"原文維持・掲載先を点検");
+});
+
+test("実体験の有料下書きは標本不足なら書き換え・購入文句を強制しない",async t=>{
+ const h=await sceneFixture(t);
+ const {planFor,editBrief}=h.load("src/algorithm-lab-impact.tsx");
+ const {defaultBrief,configure}=h.load("src/algorithm-lab-editor.tsx");
+ const {studioPrompt}=h.load("src/algorithm-lab-studio.ts");
+ const body="炎症値は下がった‼️(๑•̀᎑•́)و✧\n\n【ここから有料】\nまぁ………\nもう…し～らない(๑ˇзˇ๑)〜♪\n\n$$x$$\nhttps://example.org/";
+ const r={keyword:"入院生活",origin:"fixture",report:{keyword:"入院生活",date:"2026-12-16",top:{n:2,metrics:{}},control:{n:0,metrics:{}}}};
+ const plan=planFor(r,defaultBrief,"draft",body,"固定の題名",false,"paid");
+ assert.equal(plan.decision.focus,"原文維持・掲載先を点検");
+ assert.equal(plan.lead,"");assert.deepEqual(plan.titles,[]);
+ const prompt=configure(editBrief(r,plan)+"\n"+studioPrompt("draft","入院生活",null,body,null,[]),defaultBrief,"draft","入院生活",r.report);
+ assert.ok(prompt.includes(body));assert.match(prompt,/実体験・作品系/);assert.match(prompt,/勝手に締めや教訓/);
+ assert.doesNotMatch(prompt,/原稿が解決する具体的な悩みを一つに絞る|冒頭で読者が困る場面を具体化|無料部分の末尾に、どんな人が続きで何を使えるか/);
+ assert.equal(planFor({...r,report:{...r.report,top:{n:8},control:{n:8}}},defaultBrief,"draft",body,"",false,"paid").lead,"");
+ const practical=configure("材料",defaultBrief,"new","税金",null);
+ assert.match(practical,/原稿が解決する具体的な悩みを一つに絞る/);
 });
