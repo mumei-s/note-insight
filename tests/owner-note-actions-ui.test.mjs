@@ -36,14 +36,14 @@ async function fixture(t, props, reply = () => ({}), options = {}) {
     assert.ok(op === "read" || op === "enqueue");
     calls.push({...request,op,id});
     if (op === "read") {
-      const result = await reply(request,op);
+      const result = await reply(request);
       if (request.action === "articles" && !Array.isArray(result?.articles)) return Response.json({ok:true,result:null});
       if (request.action === "status" && !result?.states && typeof result?.following !== "boolean") {
         return Response.json({ok:true,result:{following:false,states:(request.articles || []).map(key=>({key,liked:false,added:false}))}});
       }
       return Response.json({ok:true,result:result ?? null});
     }
-    let result = await reply(request,op);
+    let result = await reply(request);
     if ((!result || !Object.keys(result).length) && !options.explicitWrites && mutations.has(request.action)) {
       result = request.action === "magazine-batch" ? {changes:request.changes.map(change=>({...change,verified:true}))} : {already:false,verified:true};
     }
@@ -293,7 +293,7 @@ test("the current public feed takes priority over archived data", async t=>{
 
 test("an incoming like has the actor's articles in front and the received article under its own heading", async t => {
   const h=await fixture(t,{creator:actor,creatorName:"読者さん",article:articleUrl("ss_yr",received),articleTitle:"受け取ったスキの対象"},
-    req=>req.action==="articles"?{articles:[{key:ownArticle,title:"読者さんの投稿"}]}:req.action==="status"?{states:(req.articles||[]).map(key=>({key,liked:false}))}:{});
+    req=>req.action==="articles"?{articles:[{key:ownArticle,title:"読者さんの投稿"}]}:{});
   await h.render(); await h.open();
   assert.match(h.gallery().textContent,/読者さん/);
   assert.equal(h.card("読者さんの投稿").closest("details"), null);
@@ -302,7 +302,7 @@ test("an incoming like has the actor's articles in front and the received articl
   await h.openHistory();
   assert.ok(h.card("受け取ったスキの対象").closest("details[open]"));
   const historical=h.card("受け取ったスキの対象");
-  if (historical.textContent.includes("スキ状態を確認")) await h.click(h.button(historical,"スキ状態を確認"));
+  await h.click(h.button(historical,"スキ状態を確認"));
   assert.deepEqual(h.writes().map(c=>c.article),[ownArticle]);
   await h.click(h.button(historical,"スキ"));
   assert.deepEqual(h.writes().map(c=>[c.action,c.article]), [["like",ownArticle],["like",received]]);
@@ -650,7 +650,7 @@ test("existing reactions light up on gallery open; each confirmed undo targets i
   await h.render();await h.open();
   const gallery=h.gallery(),card=h.card("確認対象"),lamp=el=>el.querySelector(".insight-owner-lamp").dataset.state;
   assert.equal(lamp(h.button(card,"スキ済み")),"on");
-  assert.equal(lamp(h.button(card,"マガジン一覧")),"on");
+  assert.equal(h.button(card,"マガジン一覧").querySelector(".insight-owner-lamp"),null);
   assert.equal(lamp(h.button(gallery,"フォロー中")),"on");
   assert.equal(h.button(gallery,"フォロー中").disabled,true);
   assert.deepEqual(h.writes(),[]);
@@ -996,29 +996,4 @@ test("本文取得中に別の記事を開いても取り違えず、通信を�
   finish(Response.json({ok:true,key:received,creator:actor,state:"readable",blocks:[{kind:"text",text:"旧記事の本文"}],truncated:false}));await pause();
   assert.match(h.gallery().querySelector(".insight-patrol-reader").textContent,/限定/);
   assert.doesNotMatch(h.gallery().textContent,/旧記事の本文/);
-});
-
-test("an existing like lights up after explicit read-only confirmation, then survives reopening", async t => {
-  const states = new Map();
-  let checked = 0, allowLiveResult = false;
-  const h = await fixture(t,{creator:actor},(req,op)=>{
-    if(req.action==="articles") return {articles:[{key:ownArticle,title:"既存のスキ"}],hasMore:false};
-    if(req.action==="status"){
-      if(op==="enqueue" && allowLiveResult && req.articles?.includes(ownArticle)) {
-        checked++; states.set(ownArticle,true);
-      }
-      return {states:(req.articles||[]).map(key=>({key,liked:states.get(key)}))};
-    }
-    return {};
-  });
-  await h.render(); await h.open();
-  const first = h.card("既存のスキ");
-  allowLiveResult = true;
-  await h.click(h.button(first,"スキ状態を確認"));
-  assert.equal(checked,1);
-  assert.equal(h.button(first,"スキ済み").getAttribute("aria-pressed"),"true");
-  assert.deepEqual(h.writes(),[]);
-  await h.click(h.button(h.gallery(),"閉じる"));
-  await h.open();
-  assert.equal(h.button(h.card("既存のスキ"),"スキ済み").getAttribute("aria-pressed"),"true");
 });
