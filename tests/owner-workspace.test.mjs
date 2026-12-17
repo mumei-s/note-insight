@@ -27,8 +27,8 @@ test("no startup request, instant saved copy on return, offline failure and 403 
  await h.mount();await h.click(h.btn("履歴"));assert.equal(calls,0);
  await h.click(h.btn("7日"));assert.match(h.doc.body.textContent,/過去の内容/);
  await h.click(h.btn("履歴"));await h.click(h.btn("履歴"));assert.match(h.doc.body.textContent,/過去の内容/);
- await h.click(h.btn("検索"));assert.equal(calls,2);
- assert.match(h.doc.body.textContent,/取得できません/);assert.match(h.doc.body.textContent,/過去の内容/);
+ await h.click(h.btn("検索"));assert.equal(calls,1);
+ await h.click(h.btn("再確認"));assert.match(h.doc.body.textContent,/取得できません/);assert.match(h.doc.body.textContent,/過去の内容/);
  await h.click(h.btn("再確認"));assert.doesNotMatch(h.doc.body.textContent,/過去の内容/);
 });
 test("late results after account switch cannot populate previous session history",async t=>{
@@ -79,20 +79,4 @@ test("history shortcuts are folded by default and choosing an item closes the me
  await h.click(h.doc.querySelectorAll(".ow-existing-nav button")[1]);
  assert.equal(selected,"supporters");assert.equal(h.doc.querySelector(".ow-existing-nav"),null);
  assert.equal(h.btn("履歴").getAttribute("aria-expanded"),"false");
-});
-
-test("repeated explicit searches request fresh saved history and start on the newest page",async t=>{
- const calls=[];
- const h=await setup(t,async(_url,init)=>{
-  calls.push(JSON.parse(init.body));
-  return Response.json({ok:true,rows:[{at:"2026-12-17T09:00:00Z",title:calls.length===1?"以前の表示":"新しい履歴",detail:"保存した記録",url:""}],next:null});
- });
- await h.mount(); await h.click(h.btn("履歴"));
- await h.click(h.btn("全期間"));
- assert.match(h.doc.body.textContent,/以前の表示/);
- await h.click(h.btn("検索"));
- assert.equal(calls.length,2);
- assert.equal(calls[1].cursor,null);
- assert.match(h.doc.body.textContent,/新しい履歴/);
- assert.doesNotMatch(h.doc.body.textContent,/以前の表示/);
 });

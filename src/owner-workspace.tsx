@@ -189,7 +189,6 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
    setResult(previous);setBack(stack);
    if(!force&&previous.rows.every(r=>"icon" in r||f.kind!=="notifications")&&Date.now()-previous.at<60000){controller.current=null;return;}
   }
-  if (!previous) {setResult(null);setBack(stack);}
   setBusy(true);
   try{
    const r=await fetchInsightResource(API,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify(f),cache:"no-store",signal:c.signal},15000);
@@ -216,14 +215,14 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
  }
  function jump(days:number){
   const f={...filter,from:days<0?"":jst(-days),to:days<0?"":jst(),cursor:null};
-  void search(f,[],true);
+  void search(f);
  }
  function page(f:Search,stack:Search[]){
   top.current?.scrollIntoView?.({block:"start"});void search(f,stack);
  }
  const capture=["notifications","undated","dashboard"].includes(filter.kind);
  return <div className="ow-history" ref={top}>
-  <form onSubmit={e=>{e.preventDefault();void search({...filter,cursor:null},[],true);}}>
+  <form onSubmit={e=>{e.preventDefault();void search({...filter,cursor:null});}}>
    <label>履歴の種類<select value={filter.kind} onChange={e=>setFilter({...filter,kind:e.target.value as Kind,group:"",subtype:""})}>{Object.entries(names).map(([k,n])=><option key={k} value={k}>{n}</option>)}</select></label>
    <label>検索語<input type="search" value={filter.query} maxLength={80} onChange={e=>setFilter({...filter,query:e.target.value})} placeholder={filter.kind==="likes"?"名前・ID":filter.kind==="dashboard"?"month など":"名前・本文など"}/></label>
    {filter.kind==="notifications"&&<div className="ow-kinds">
@@ -244,7 +243,7 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
    <small>{images?"アイコン・保存済み画像を小さく表示。未取得のサムネは押した記事だけ確認。":"画像通信を停止。種類マークと先頭文字で表示。"}</small></div>
   {copies.length>0&&<details><summary>最近開いた履歴</summary>{copies.map(p=><button key={p.at} onClick={()=>void search(p.filter)}>{desc(p.filter)} ・ {p.rows[0]?time(p.rows[0].at):"0件"}</button>)}</details>}
   <div role="status">{error|| (busy?"保存先を確認中…":!result?"期間を選ぶか、検索を押してください。":"")}</div>
-  {result&&<><div className="ow-row"><div><b>{desc(result.filter)}</b><small>{busy?"更新確認中・保存分":time(result.at)+" 確認分"} ・ このページ {result.rows.length}件</small></div><button disabled={busy} onClick={()=>void search(result.filter,back,true)}>再確認</button></div>
+  {result&&<><div className="ow-row"><div><b>{desc(result.filter)}</b><small>{time(result.at)} 確認分 ・ このページ {result.rows.length}件</small></div><button disabled={busy} onClick={()=>void search(result.filter,back,true)}>再確認</button></div>
    {!result.rows.length&&<p>この条件で保存された履歴はありません。</p>}
    <PageContent key={result.at} page={result} token={token} images={images}/>
    <div className="ow-row">{back.length>0?<button disabled={busy} onClick={()=>page(back[back.length-1],back.slice(0,-1))}>新しいページ</button>:result.filter.cursor?<button disabled={busy} onClick={()=>page({...result.filter,cursor:null},[])}>最初のページ</button>:null}
