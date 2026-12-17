@@ -270,6 +270,6 @@ html[data-insight-layout] #minf-notifications.minf-owner-inbox .minf-head h2,
 .minf-owner-inbox .minf-history-heading h3{margin:0;scroll-margin-top:4rem;font-size:.9rem}
 .minf-owner-inbox .minf-history-heading button{min-height:36px;padding:.25rem .45rem}
 @media(max-width:620px){
-  #minf-notifications.minf-owner-inbox{margin-inline-end:12px}
+  #minf-notifications.minf-owner-inbox{box-sizing:border-box;max-width:calc(100% - 12px)!important;margin-inline-end:12px!important}
   .minf-owner-inbox .minf-personal-fresh ol{overscroll-behavior-y:auto}
 }
