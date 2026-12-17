@@ -123,7 +123,7 @@ export function remindOwnerDevice(token:string) {
   if(!receipt)return false;
   signalDevice(receipt.id);return true;
 }
-async function enqueue(request:OwnerRelayRequest,token:string,signal:AbortSignal) {
+async function enqueue(request:OwnerRelayRequest,token:string,signal:AbortSignal,nudgeRead=false) {
   guard(token,signal);
   const entries = receipts(token), signatureKey=signature(request);
   const previous = [...entries.values()].find(row => signature(row.request) === signatureKey);
@@ -141,9 +141,9 @@ async function enqueue(request:OwnerRelayRequest,token:string,signal:AbortSignal
       job = await send<Job>(token,{op:"job",id:receipt.id},deliverySignal);
     }
     const result = settle(receipt, job, token, signal.aborted && !reads.has(request.action));
-    if (result.pending && !reads.has(request.action)) {
-      if (job.wake) wakeConfigs.set(scopeKey(token),job.wake);
-      if(job.status==="queued")signalDevice(receipt.id);
+    if (result.pending) {
+      if (!reads.has(request.action) && job.wake) wakeConfigs.set(scopeKey(token),job.wake);
+      if(job.status==="queued" && (!reads.has(request.action) || nudgeRead)) signalDevice(receipt.id);
     }
     return result;
   } catch(error) {
@@ -163,6 +163,14 @@ function completeRead(request:OwnerRelayRequest, data:OwnerRelayReply) {
     data.states?.some(row=>row.key===key && fields.every(field=>typeof row[field]==="boolean")));
 }
 const refreshed = new Map<string,number>();
+// The creator gallery asks only for already recorded states here. It must not
+// start a note-side magazine scan just because an article is on screen.
+export async function readSavedOwnerArticleStatus(args:object,token:string,signal:AbortSignal) {
+  const {result,updatedAt}=await send<{result:OwnerRelayReply|null;updatedAt?:string|null}>(token,{op:"read",request:{...args,action:"status"}},signal);
+  const at=Date.parse(updatedAt || "");
+  return {...result,fresh:!Number.isFinite(at) || (Date.now()-at>=0 && Date.now()-at<300000)};
+}
+
 export async function readOwnerSnapshot(action:string,args:object,token:string,signal:AbortSignal) {
   const request={...args,action};
   const data = await send<{result:OwnerRelayReply|null;updatedAt?:string|null}>(token,{op:"read",request},signal);
@@ -189,7 +197,12 @@ export async function readOwnerArchive(creator:string,page:number,token:string,s
   return result;
 }
 export async function requestOwnerRefresh(action:"articles"|"magazines"|"status",args:object,token:string,signal:AbortSignal) {
-  return enqueue({...args,action},token,signal);
+  const request={...args,action};
+  if(action==="status") {
+    const active=[...receipts(token).values()].find(row=>row.acknowledged && !row.authRequired && signature(row.request)===signature(request));
+    if(active) { if(!active.running) signalDevice(active.id); return {pending:true,jobId:active.id}; }
+  }
+  return enqueue(request,token,signal,action==="status");
 }
 export async function callOwnerRelay(action:string,args:object,token:string,signal:AbortSignal):Promise<OwnerRelayReply> {
   if (reads.has(action)) {
