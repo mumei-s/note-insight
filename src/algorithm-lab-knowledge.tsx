@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { generalEvidence, decodeBackup, mergeImported, KNOWLEDGE_KEY, LIMIT, type Entry } from "./algorithm-knowledge-model";
+import { useRef, useState } from "react";
+import { METHOD_ID, DATA_ID, popularEstimate, generalEvidence, decodeBackup, mergeImported, KNOWLEDGE_KEY, LIMIT, type Entry } from "./algorithm-knowledge-model";
 
 function download(name:string,blob:Blob) {
   const url=URL.createObjectURL(blob),a=document.createElement("a");
@@ -72,7 +72,7 @@ export function AlgorithmKnowledge({entries,onChange}:{entries:Entry[];onChange:
   return <details className="alab-drawer"><summary>研究資料を管理（{entries.length}項目）</summary><div className="alab-section">
     <label>研究資料を検索<input type="search" value={search} onChange={e=>setSearch(e.target.value)} placeholder="項目名・キーワード・出典"/></label>
     <small>以前の個別比較や記事URLを含む資料は原本を保管し、記事制作から除外しています。バックアップには原本が入ります。</small>
-    {entries.filter(generalEvidence).filter(e=>[e.title,e.body,e.source,e.tags,e.id].join(" ").toLocaleLowerCase().includes(q)).map(e=><details key={e.id}>
+    {entries.filter(e=>e.id!==METHOD_ID).filter(generalEvidence).filter(e=>[e.title,e.body,e.source,e.tags,e.id].join(" ").toLocaleLowerCase().includes(q)).map(e=><details key={e.id}>
       <summary>{e.title}</summary><small>{[e.id,e.level,e.date,e.source].filter(Boolean).join(" ／ ")}</small><p className="alab-pre">{e.body}</p>
       <button onClick={()=>setEditing({...e})}>この資料を編集</button></details>)}
     {entries.some(e=>!generalEvidence(e))&&<details><summary>保管のみの旧資料を開く（制作には不使用）</summary>
@@ -94,4 +94,47 @@ export function AlgorithmKnowledge({entries,onChange}:{entries:Entry[];onChange:
     <div className="alab-tabs">{(["json","gz","md"] as const).map(f=><button key={f} onClick={()=>void backup(f)}>{f==="gz"?"gzip圧縮":f==="md"?"Markdown保存":"JSON保存"}</button>)}</div>
     <p role="status">{status}</p>
   </div></details>;
+}
+
+export function PopularStudy({entries}:{entries:Entry[]}){
+  const method=entries.find(e=>e.id===METHOD_ID);
+  const data=entries.find(e=>e.id===DATA_ID);
+  const [status,setStatus]=useState("");
+  const [likes,setLikes]=useState(""),[days,setDays]=useState(""),[ratings,setRatings]=useState("");
+  const [paid,setPaid]=useState(false);
+  const field=useRef<HTMLTextAreaElement>(null);
+  if(!method)return null;
+  const num=(v:string)=>v.trim()?Number(v):null;
+  const value=popularEstimate(method.weights,num(likes),num(days),paid?"paid":"free",num(ratings));
+  async function copy(){
+    if(!data)return;
+    try{
+      await navigator.clipboard.writeText(data.body);
+      setStatus("式と全データをコピーしました");
+    }catch{
+      const el=field.current;
+      if(!el)return;
+      el.hidden=false;
+      el.focus();el.select();el.setSelectionRange(0,el.value.length);
+      setStatus("全文を選択しました。端末のコピーを押してください。");
+    }
+  }
+  return <details className="alab-drawer">
+    <summary>公開人気の式と匿名データ（{method.date}）</summary>
+    <div className="alab-section">
+      <button type="button" disabled={!data} onClick={()=>void copy()}>式と全データをコピー</button>
+      <small role="status">{data?status:"全データは未取得です"}</small>
+      <textarea hidden readOnly ref={field} rows={6} aria-label="匿名研究データの全文" value={data?.body||""}/>
+      <p className="alab-pre" style={{overflowWrap:"anywhere"}}>{method.body}</p>
+      {method.weights&&<details><summary>公開人気の推定点を試算</summary>
+        <div className="alab-form">
+          <label>累計スキ<input type="number" min="0" value={likes} onChange={e=>setLikes(e.target.value)}/></label>
+          <label>公開後の日数（小数可）<input type="number" min="0" step="any" value={days} onChange={e=>setDays(e.target.value)}/></label>
+          <label><input type="checkbox" checked={paid} onChange={e=>setPaid(e.target.checked)}/>高評価対象</label>
+          {paid&&<label>高評価数<input type="number" min="0" value={ratings} onChange={e=>setRatings(e.target.value)}/></label>}
+        </div>
+        <output>{value===null?"必要な値を入力してください":"推定点 "+value.toFixed(2)}</output>
+      </details>}
+    </div>
+  </details>;
 }

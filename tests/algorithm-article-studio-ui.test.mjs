@@ -147,3 +147,22 @@ test("実体験の有料下書きは標本不足なら書き換え・購入文�
  const practical=configure("材料",defaultBrief,"new","税金",null);
  assert.match(practical,/原稿が解決する具体的な悩みを一つに絞る/);
 });
+
+test("anonymous study button copies only its snapshot, with manual fallback",async t=>{
+ let copied="";
+ const clipboard={writeText:async text=>{copied=text}};
+ const h=await sceneFixture(t,{globals:{navigator:{clipboard}}});
+ const {PopularStudy}=h.load("src/algorithm-lab-knowledge.tsx");
+ const {METHOD_ID,DATA_ID}=h.load("src/algorithm-knowledge-model.ts");
+ const body="集計値\n1,2,3";
+ await h.render(PopularStudy,{entries:[entry,{...entry,id:METHOD_ID,body:"編集基準"},{...entry,id:DATA_ID,body}]});
+ const doc=h.w.document;
+ await h.click(doc.querySelector("summary"));
+ await h.click(doc.querySelector("button"));
+ assert.equal(copied,body);
+ clipboard.writeText=async()=>{throw Error("clipboard unavailable")};
+ await h.click(doc.querySelector("button"));
+ const field=doc.querySelector("textarea");
+ assert.equal(field.hidden,false);
+ assert.equal(field.value.substring(field.selectionStart,field.selectionEnd),body);
+});

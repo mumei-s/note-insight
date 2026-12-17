@@ -3,7 +3,7 @@ import {BriefFields,configure,defaultBrief,DraftPad,draftCopies,type SavedDraft,
 import {type Wide,type RankCheck,stamp} from "./algorithm-lab-panorama";
 import {readSavedInsightView,writeSavedInsightView} from "./insight-saved-view";
 import {INSIGHT_TOKEN_KEY} from "./insight-account-store";
-import { AlgorithmKnowledge } from "./algorithm-lab-knowledge";
+import { AlgorithmKnowledge, PopularStudy } from "./algorithm-lab-knowledge";
 import { articleAccess, type Access, attachKnowledge, generalEvidence, chooseKnowledge, normalizeEntry, readEntries, type Entry, type RankEvidence } from "./algorithm-knowledge-model";
 import { GENRES, publicDraft, inferGenre, type StudioMode, type evidenceSummary } from "./algorithm-lab-studio";
 
@@ -90,7 +90,7 @@ export function AlgorithmArticleStudio({research,library,initialArticle,prepare,
   const shelf="owner-article-inputs-v1";
   const sourceSeed=useMemo(()=>library.knowledge.map(normalizeEntry).filter((e):e is Entry=>e!==null),[library]);
   const [entries,setEntries]=useState(()=>readEntries(sourceSeed));
-  useEffect(()=>{const sync=()=>setEntries(readEntries(sourceSeed));window.addEventListener("focus",sync);window.addEventListener("storage",sync);return()=>{window.removeEventListener("focus",sync);window.removeEventListener("storage",sync)}},[sourceSeed]);
+  useEffect(()=>{const sync=()=>setEntries(readEntries(sourceSeed));sync();window.addEventListener("focus",sync);window.addEventListener("storage",sync);return()=>{window.removeEventListener("focus",sync);window.removeEventListener("storage",sync)}},[sourceSeed]);
   const [mode,setMode]=useState<StudioMode>(initialArticle?"published":"new"),[genre,setGenre]=useState("note運用"),[sub,setSub]=useState("アルゴリズム");
   const [intent,setIntent]=useState<"free"|"paid">("free");
   const [draftAccess,setDraftAccess]=useState<"unknown"|"free"|"paid">("unknown"),[draftTitle,setDraftTitle]=useState("");
@@ -184,6 +184,7 @@ export function AlgorithmArticleStudio({research,library,initialArticle,prepare,
      <div className="alab-tabs"><button aria-pressed={!showPrompt} onClick={()=>setShowPrompt(false)}>原稿を編集</button><button aria-pressed={showPrompt} onClick={()=>setShowPrompt(true)}>プロンプトを調整</button></div>
      <small>{showPrompt?"読者と目的を選び、最新の公開面を確かめてから指示文を作れます。":"入力をもとにたたき台を作り、無料部分を点検します。noteへの自動投稿はありません。"}</small>
     </header>
+    <PopularStudy entries={sourceSeed}/>
     {sessionToken&&copies.length>0&&<label>保存した原稿を開く<select disabled={busy} value="" onChange={e=>{if(e.target.value)reopen(copies[Number(e.target.value)]);}}><option value="">原稿を選ぶと入力が切り替わります</option>{copies.map((x,i)=><option value={i} key={i}>{stamp(new Date(x.at).toISOString())}　{x.text.slice(0,32)}</option>)}</select></label>}
     <div className="alab-tabs" aria-label="記事の種類">{modes.map(([key,label])=><button key={key} disabled={busy} aria-pressed={mode===key} onClick={()=>{if(mode===key)return;setMode(key);setBrief({...brief,form:key==="new"?"記事全文":"添削と修正稿",topic:""});reset();}}>{label}</button>)}</div>
     {mode==="new"&&<div className="alab-form"><label>制作目的<select value={intent} disabled={busy} onChange={e=>{setIntent(e.target.value==="paid"?"paid":"free");reset();}}><option value="free">無料記事を伸ばす</option><option value="paid">有料記事を伸ばす・販売につなげる</option></select></label><label>ジャンル<select disabled={busy} value={genre} onChange={e=>{setGenre(e.target.value);setSub(GENRES[e.target.value][0]);reset();}}>{Object.keys(GENRES).map(g=><option key={g}>{g}</option>)}</select></label>

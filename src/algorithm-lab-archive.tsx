@@ -57,16 +57,16 @@ export function RankResearch(){
  const valid=[c,h,d].every(x=>x.trim()!==""&&Number.isFinite(Number(x))&&Number(x)>=0)&&Number(c)<=100&&Number(h)<=100&&Number(d)<=5;
  return <section className="alab-section" aria-label="暫定順位モデルの検証">
   <h4>暫定順位モデルの検証</h4>
-  <p><b>記事メーカー採用式</b><br/>S = (スキ + 0.2 × コメント) × (1 + 0.05 × 高評価) ÷ (1 + 公開後日数)^0.9</p>
+  <p><b>旧式の比較用（12月8日版）</b><br/>S = (スキ + 0.2 × コメント) × (1 + 0.05 × 高評価) ÷ (1 + 公開後日数)^0.9</p>
   <small>無料記事は高評価補正1倍。有料で高評価未取得は計算不能。4記事の順序に合わせた仮説で、公式式ではありません。</small>
   <div className="alab-form"><label>コメント係数<input type="number" min="0" max="100" step="0.1" value={c} onChange={e=>setC(e.target.value)}/></label><label>高評価補正（1件あたり％）<input type="number" min="0" max="100" step="0.1" value={h} onChange={e=>setH(e.target.value)}/></label><label>時間減衰<input type="number" min="0" max="5" step="0.05" value={d} onChange={e=>setD(e.target.value)}/></label></div>
-  <div className="alab-tabs"><button disabled={running||!valid} onClick={()=>void read({commentWeight:Number(c),ratingWeight:Number(h)/100,decay:Number(d)})}>試算する</button><button disabled={running} onClick={()=>{setC("0.2");setH("5");setD("0.9");void read()}}>採用式に戻す・再集計</button></div>
-  <small>試算は研究画面だけに適用。記事メーカーの採用係数は自動変更しません。</small>
+  <div className="alab-tabs"><button disabled={running||!valid} onClick={()=>void read({commentWeight:Number(c),ratingWeight:Number(h)/100,decay:Number(d)})}>試算する</button><button disabled={running} onClick={()=>{setC("0.2");setH("5");setD("0.9");void read()}}>旧式に戻す・再集計</button></div>
+  <small>試算は研究画面だけに適用。最新の試算は「公開人気の式と匿名データ」を開いてください。</small>
   {status&&<p role="status">{status}</p>}
-  {current&&<><small>観測最終 {current.at?new Date(current.at).toLocaleString("ja-JP",{timeZone:"Asia/Tokyo"}):"未取得"} JST ／ {trial?"試算":"採用式"}：コメント {current.coefficients.commentWeight}・高評価 {(current.coefficients.ratingWeight*100).toFixed(1)}％・時間 {current.coefficients.decay}</small>
+  {current&&<><small>観測最終 {current.at?new Date(current.at).toLocaleString("ja-JP",{timeZone:"Asia/Tokyo"}):"未取得"} JST ／ {trial?"試算":"旧式"}：コメント {current.coefficients.commentWeight}・高評価 {(current.coefficients.ratingWeight*100).toFixed(1)}％・時間 {current.coefficients.decay}</small>
   <p>他者の無料 {current.freeArticles}記事 ／ 有料 {current.paidArticles}記事（高評価未取得 {current.paidRatingsMissing}記事）</p>
   <label>テーマ別検証<select value={topic} onChange={e=>setTopic(e.target.value)}><option value="">全体</option>{current.byTopic?.map(x=><option key={x.topic}>{x.topic}</option>)}</select></label>
-  <div className="alab-table-scroll"><table><thead><tr><th>比較対象</th><th>暫定式 一致／組数</th><th>スキのみ 一致／組数</th></tr></thead><tbody>{groups.map(([label,value])=>{const x=value as RankEvidence["free"]|undefined;return <tr key={String(label)}><th>{String(label)}</th><td>{x?.n?x.modelWins+"/"+x.n+"（"+(100*x.modelWins/x.n).toFixed(1)+"%）":"未検証"}</td><td>{x?.n?x.likesWins+"/"+x.n+"（"+(100*x.likesWins/x.n).toFixed(1)+"%）":"未検証"}</td></tr>})}</tbody></table></div>
+  <div className="alab-table-scroll"><table><thead><tr><th>比較対象</th><th>比較式 一致／組数</th><th>スキのみ 一致／組数</th></tr></thead><tbody>{groups.map(([label,value])=>{const x=value as RankEvidence["free"]|undefined;return <tr key={String(label)}><th>{String(label)}</th><td>{x?.n?x.modelWins+"/"+x.n+"（"+(100*x.modelWins/x.n).toFixed(1)+"%）":"未検証"}</td><td>{x?.n?x.likesWins+"/"+x.n+"（"+(100*x.likesWins/x.n).toFixed(1)+"%）":"未検証"}</td></tr>})}</tbody></table></div>
   {current.freeStudy&&<FreeResearch study={current.freeStudy} topic={topic}/>}
   <small>最新の各面内の他者記事ペア。同値は一致に含めません。抽出順の再現であり、初期露出・因果・将来の順位は保証しません。テーマをまたぐ同じ記事は別観測です。</small></>}
  </section>

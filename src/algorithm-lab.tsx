@@ -4,7 +4,8 @@ import { readInsightSession, verifiedInsightSessionIdentity } from "./insight-se
 import { fetchInsightResource } from "./insight-view-lifecycle";
 import { diagnose, publicReport, type Snapshot } from "./algorithm-lab-diagnosis";
 import { AlgorithmArticleStudio, type StudioLibrary, type Prepared } from "./algorithm-article-studio";
-import { readEntries, normalizeEntry, type Entry } from "./algorithm-knowledge-model";
+import { PopularStudy } from "./algorithm-lab-knowledge";
+import { METHOD_ID, DATA_ID, readEntries, normalizeEntry, type Entry } from "./algorithm-knowledge-model";
 import { campaignWritingContext } from "./algorithm-lab-campaign";
 import { DashboardResearch } from "./algorithm-lab-dashboard";
 import { ArchiveComparison } from "./algorithm-lab-archive";
@@ -45,14 +46,14 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
  const [showKnowledge,setShowKnowledge]=useState(false),[researchNotes,setResearchNotes]=useState<Entry[]>([]),[knowledgeState,setKnowledgeState]=useState("");
  const scope={account:"ss_yr",token};
  async function check(){
-  if(!current(token))throw Error("ss_yrでログインしてください");
+  if(!current(token))throw Error("本人アカウントでログインしてください");
   const identity=verifiedInsightSessionIdentity(await readInsightSession(token));
   if(!current(token)||identity?.member.noteId!=="ss_yr"||identity.token!==token){setAuthorized(false);setLibrary(null);setRuns([]);throw Error("ss_yr本人の認証を確認できません");}
  }
  async function api(body:Record<string,unknown>,signal:AbortSignal,timeout=85000){
   const response=await fetchInsightResource(ENDPOINT,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify(body),cache:"no-store",signal},timeout);
   const p=await response.json().catch(()=>null);
-  if(response.status===401||response.status===403){removeSavedInsightView("studio-shelf",scope);setAuthorized(false);setLibrary(null);setRuns([]);setMessage("ss_yrでログインしてください");throw Error("本人の認証を確認できません");}
+  if(response.status===401||response.status===403){removeSavedInsightView("studio-shelf",scope);setAuthorized(false);setLibrary(null);setRuns([]);setMessage("本人アカウントでログインしてください");throw Error("本人の認証を確認できません");}
   if(!response.ok||p?.ok!==true)throw Error(p?.error==="AI_NOT_CONFIGURED"?"AI連携用のAPIキーが未設定です":p?.error==="AI_OUTPUT_INCOMPLETE"?"AIの回答が完了しませんでした。入力を短くして再試行してください":"取得または生成に失敗しました。既存の原稿・データは維持しています");
   return p;
  }
@@ -142,7 +143,7 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
      const copy=readSavedInsightView<StudioLibrary>("studio-shelf",scope);
      if(copy?.value?.inventory&&Array.isArray(copy.value.articles)&&Array.isArray(copy.value.knowledge)){
       setLibrary(copy.value);setAuthorized(true);
-      if(Date.now()-copy.savedAt<60000)return;
+      if(Date.now()-copy.savedAt<60000&&copy.value.knowledge.some(e=>normalizeEntry(e)?.id===DATA_ID))return;
      }
      const lib=await api({action:"studio-library"},c.signal);
      if(!valid())return;
@@ -192,13 +193,13 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
   const valid=()=>!c.signal.aborted&&current(token);
   const accept=(lib:StudioLibrary)=>{
    if(!valid())return;
-   const notes=readEntries(lib.knowledge.map(normalizeEntry).filter((e):e is Entry=>e!==null)).filter(e=>["R-20261215-EXPOSURE-STRATEGY-V1","R-20261215-PRIVATE-OBS-V1","R-20261215-PRIVATE-WATCH-V1","R-20261215-PRIVATE-RATINGS-V2","R-20261215-RATINGS-METHOD-V2"].includes(e.id));
+   const notes=readEntries(lib.knowledge.map(normalizeEntry).filter((e):e is Entry=>e!==null)).filter(e=>[METHOD_ID,DATA_ID,"R-20261215-EXPOSURE-STRATEGY-V1"].includes(e.id));
    setResearchNotes(notes);setKnowledgeState(notes.length?"":"新しい研究資料は未取得です");
   };
   setKnowledgeState("本人専用の保存資料を確認中");
   const cached=readSavedInsightView<StudioLibrary>("studio-shelf",scope);
   if(Array.isArray(cached?.value?.knowledge))accept(cached.value);
-  if(cached&&Date.now()-cached.savedAt<60000&&Array.isArray(cached.value.knowledge)&&cached.value.knowledge.some(e=>normalizeEntry(e)?.id==="R-20261215-EXPOSURE-STRATEGY-V1"))return()=>c.abort();
+  if(cached&&Date.now()-cached.savedAt<60000&&Array.isArray(cached.value.knowledge)&&cached.value.knowledge.some(e=>normalizeEntry(e)?.id===DATA_ID))return()=>c.abort();
   void api({action:"studio-library"},c.signal,14000).then(lib=>{
    if(!valid()||!Array.isArray(lib.knowledge)||!Array.isArray(lib.articles)||!lib.inventory)return;
    writeSavedInsightView("studio-shelf",scope,lib);accept(lib);
@@ -207,12 +208,12 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
  },[studio,showKnowledge,authorized,token]);
  if(!authorized||!current(token))return <section className="alab"><h3>{studio?"記事メーカー":"ALGORITHM LAB"}</h3><p role="status">{message}</p><button onClick={()=>location.reload()}>再確認</button></section>;
  if(studio&&library)return <AlgorithmArticleStudio research={studies} library={library} initialArticle={initialArticle} prepare={prepareArticle} sessionToken={token} promptFirst={new URL(location.href).searchParams.get("studioTask")==="prompt"}/>;
- return <section className="alab" aria-label="ss_yr専用アルゴリズム研究室">
-  <header><small>SS_YR / PRIVATE RESEARCH</small><h3>アルゴリズム研究</h3><p>公開面の表示順を検証し、自分の記事を見直す</p></header>
+ return <section className="alab" aria-label="本人専用アルゴリズム研究室">
+  <header><small>PRIVATE RESEARCH</small><h3>アルゴリズム研究</h3><p>公開面の表示順を検証し、自分の記事を見直す</p></header>
   <div className="alab-tabs">{([["research","比較グラフ"],["diagnosis","自記事の診断"]] as const).map(([id,label])=><button key={id} aria-pressed={tab===id} onClick={()=>setTab(id)}>{label}</button>)}<button onClick={()=>openStudio()}>記事メーカーを開く</button></div>
   <button disabled={busy} onClick={()=>void updateWide()}>{busy?"確認中…":"横断データを更新"}</button>
   <p role="status" aria-live="polite">{message}</p>
-  <details className="alab-drawer" onToggle={e=>setShowKnowledge(e.currentTarget.open)}><summary>最新の仮説・結論・実行方針</summary><div className="alab-section"><small>本人専用研究資料。個別の観測値は記事本文に転用しません。公式の順位式ではありません。</small>{knowledgeState&&<p role="status">{knowledgeState}</p>}{researchNotes.map(e=><article className="alab-record" key={e.id}><b>{e.title}</b><small>{e.date} ／ {e.level}</small><p className="alab-pre">{e.body}</p></article>)}<button onClick={()=>openStudio()}>この研究を使って記事メーカーを開く</button></div></details>
+  <details className="alab-drawer" onToggle={e=>setShowKnowledge(e.currentTarget.open)}><summary>最新の仮説・結論・実行方針</summary><div className="alab-section"><small>本人専用研究資料。個別の観測値は記事本文に転用しません。公式の順位式ではありません。</small>{knowledgeState&&<p role="status">{knowledgeState}</p>}<PopularStudy entries={researchNotes}/>{researchNotes.filter(e=>e.id!==METHOD_ID&&e.id!==DATA_ID).map(e=><article className="alab-record" key={e.id}><b>{e.title}</b><small>{e.date} ／ {e.level}</small><p className="alab-pre">{e.body}</p></article>)}<button onClick={()=>openStudio()}>この研究を使って記事メーカーを開く</button></div></details>
   <Method/><Reports data={studies}/>
   {tab==="diagnosis"&&<button disabled={busy} onClick={()=>void refreshResearch()}>自記事と比較グラフを再取得</button>}
   {tab==="diagnosis"&&(snap?<div className="alab-kpis"><b>自記事 {snap.own.length}件</b><b>比較 {snap.benchmark.length}件</b><b>掲載面 {snap.surfaces.filter(x=>x.ok).length}/{snap.surfaces.length}</b></div>:<p>初回取得前です。研究結果がない状態で順位や効果は推定しません。</p>)}
