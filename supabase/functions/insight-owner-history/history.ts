@@ -39,6 +39,30 @@ function day(value:unknown){
 }
 const safeLink=(s:unknown)=>typeof s==="string"&&/^https:\/\/note\.com\//i.test(s)?s:"";
 const value=(v:unknown)=>typeof v==="number"?v.toLocaleString("ja-JP"):"—";
+const actorId=(s:unknown)=>/^https:\/\/note\.com\/([a-z0-9_-]{1,80})\/?(?:[?#].*)?$/i.exec(safeLink(s))?.[1]?.toLowerCase();
+const ownerArticle=(s:unknown)=>/^https:\/\/note\.com\/ss_yr\/n\/(n[0-9a-f]{12})(?:[/?#]|$)/i.exec(safeLink(s))?.[1]?.toLowerCase();
+// Return bell evidence separately. A notice is not proof that the article is still liked.
+async function recentBellLikes(db:any,application:string,head:any,publicRows:any[],from:number|null,to:number|null,pattern:string){
+ let read=db.from("insight_notifications").select("id,actor_name,actor_url,actor_image_url,target_title,target_url,occurred_at")
+  .in("member_id",["owner",application]).eq("notification_type","like")
+  .not("fingerprint","like","public-like%").not("occurred_at","is",null);
+ if(head)read=read.gt("occurred_at",head);
+ if(from!=null)read=read.gte("occurred_at",new Date(from).toISOString());
+ if(to!=null)read=read.lt("occurred_at",new Date(to+86400000).toISOString());
+ if(pattern)read=read.or(["actor_name","actor_url","target_url"].map(k=>k+'.ilike."%'+pattern+'%"').join(","));
+ const {data,error}=await read.order("occurred_at",{ascending:false}).order("id",{ascending:false}).range(0,39);
+ if(error||!Array.isArray(data))return null;
+ const seen=new Set(publicRows.flatMap(r=>{const actor=actorId(r.actor_url);return actor?[r.article_key+":"+actor]:[];}));
+ return data.flatMap(r=>{
+  const actor=actorId(r.actor_url),article=ownerArticle(r.target_url);
+  if(!actor||actor==="ss_yr"||!article||!Number.isFinite(Date.parse(r.occurred_at)))return [];
+  const key=article+":"+actor;
+  if(seen.has(key))return [];
+  seen.add(key);
+  return [{at:r.occurred_at,actor,icon:iconUrl(r.actor_image_url),title:String(r.actor_name||actor).slice(0,300),
+   detail:String(r.target_title||article).slice(0,500),url:"https://note.com/ss_yr/n/"+article}];
+ });
+}
 export async function historyPage(db:any,application:string,body:any){
  if(!body||typeof body.kind!=="string"||!Object.hasOwn(sources,body.kind))throw Error("RANGE");
  const kind=body.kind as keyof typeof sources;
@@ -68,11 +92,12 @@ export async function historyPage(db:any,application:string,body:any){
  if(from!=null)query=query.gte(time,new Date(from).toISOString());
  if(to!=null)query=query.lt(time,new Date(to+86400000).toISOString());
  if(cursor)query=query.lte(time,cursor.at);
+ let pattern="";
  if(q){
   // Quote the PostgREST value and escape pattern wildcards. Literal * is
   // reserved by PostgREST even inside double quotes.
   if(q.includes("*"))throw Error("RANGE");
-  const pattern=q.replace(/[\\%_]/g,"\\$&").replace(/["\\]/g,"\\$&");
+  pattern=q.replace(/[\\%_]/g,"\\$&").replace(/["\\]/g,"\\$&");
   query=query.or(search.split(",").map(key=>key+'.ilike."%'+pattern+'%"').join(","));
  }
  for(const key of [time,...ties.split(",")])query=query.order(key,{ascending:false});
@@ -101,5 +126,6 @@ export async function historyPage(db:any,application:string,body:any){
    ...(kind==="notifications"?{code:r.notification_type||"",occurred:r.occurred_at||"",target:String(r.target_title||"").slice(0,180)}:{}),
    title:String(title||"").slice(0,300),detail:String(detail||""),url:safeLink(r.target_url||r.url||article||r.actor_url)};
  });
- return {ok:true,rows,next,checkedAt:Date.now()};
+ const bellLikes=kind==="likes"&&!cursor?await recentBellLikes(db,application,page[0]?.[time],page,from,to,pattern).catch(()=>null):undefined;
+ return {ok:true,rows,next,checkedAt:Date.now(),...(bellLikes!==undefined?{bellLikes}:{})};
 }
