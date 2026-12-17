@@ -67,6 +67,25 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
     snapshot = next;
     for (const listener of listeners) listener();
   }
+  function applySaved(savedKeys:string[],reply:OwnerStatusReply,start:number,at:number,askCreator:boolean) {
+    const articles={...snapshot.articles}, changes:SavedLamps={};
+    for (const key of savedKeys) {
+      const row=reply.states?.find(row=>row.key===key), value={...(articles[key] || empty)};
+      for (const field of fields) {
+        if (typeof row?.[field]==="boolean" && (versions.get(key+"/"+field)||0)<=start && (updatedAt.get(key+"/"+field)||0)<=at) {
+          value[field]=row[field]!;
+          (changes[key] ??= {})[field]={value:row[field]!,at};
+          updatedAt.set(key+"/"+field,at);
+        }
+      }
+      if (reply.fresh!==false && typeof row?.liked==="boolean" && !explicitReads.has(key)) attempted.add(key);
+      articles[key]=value;
+    }
+    const knownFollowing=askCreator && typeof reply.following==="boolean" && followRevision<=start;
+    if (knownFollowing) askedCreator=true;
+    saveLamps(token,changes);
+    publish({articles,following:knownFollowing?reply.following!:snapshot.following});
+  }
   function schedule() {
     if (!active || scheduled || current) return;
     scheduled = true;
@@ -86,23 +105,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
         try { reply=await savedRead({articles:savedKeys,...(askCreator?{creator}:{})},token,controller.signal); } catch { /* Leave unknowns unconfirmed. */ }
         if (controller.signal.aborted || current!==controller || !active) return;
         current=null; savedFlight=false;
-        const articles={...snapshot.articles}, changes:SavedLamps={};
-        for (const key of savedKeys) {
-          const row=reply.states?.find(row=>row.key===key), value={...(articles[key] || empty)};
-          for (const field of fields) {
-            if (typeof row?.[field]==="boolean" && (versions.get(key+"/"+field)||0)<=start) {
-              value[field]=row[field]!;
-              (changes[key] ??= {})[field]={value:row[field]!,at};
-              updatedAt.set(key+"/"+field,at);
-            }
-          }
-          if (reply.fresh!==false && typeof row?.liked==="boolean" && !explicitReads.has(key)) attempted.add(key);
-          articles[key]=value;
-        }
-        const knownFollowing=askCreator && typeof reply.following==="boolean" && followRevision<=start;
-        if (knownFollowing) askedCreator=true;
-        saveLamps(token,changes);
-        publish({articles,following:knownFollowing?reply.following!:snapshot.following});
+        applySaved(savedKeys,reply,start,at,askCreator);
         schedule();
         return;
       }
@@ -172,6 +175,29 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
       active = false;
       current?.abort(); current = null; savedFlight=false;
       visible.clear(); attempted.clear(); fullReads.clear(); explicitReads.clear(); snapshotChecked.clear(); askedCreator = false;
+    },
+    async preparePage(keys:readonly string[], signal:AbortSignal) {
+      if (!active || !savedRead || !ownerSessionActive(token) || signal.aborted) return;
+      const ids=[...new Set(keys)].filter(key=>articleKey.test(key) && !snapshotChecked.has(key));
+      const start=revision, at=Date.now();
+      // Read only confirmed states already stored in INSIGHT. The new page is
+      // published afterwards, so a saved lamp can be on on the first render.
+      for (let offset=0;offset<ids.length;offset+=savedBatch) {
+        const group=ids.slice(offset,offset+savedBatch);
+        const controller=new AbortController();
+        const abort=()=>controller.abort();
+        signal.addEventListener("abort",abort,{once:true});
+        const timer=setTimeout(abort,1500);
+        try {
+          const reply=await savedRead({articles:group},token,controller.signal);
+          if (!active || signal.aborted || controller.signal.aborted || !ownerSessionActive(token)) return;
+          for (const key of group) snapshotChecked.add(key);
+          applySaved(group,reply,start,at,false);
+        } catch { return; } finally {
+          clearTimeout(timer);
+          signal.removeEventListener("abort",abort);
+        }
+      }
     },
     show(keys: Set<string>) { visible = keys; schedule(); },
     refreshSaved() {
@@ -343,5 +369,5 @@ export function useOwnerNoteStatus(token: string, creator: string, articleKeys: 
     };
   }
   return { ...state, articles, confirmedArticles:state.articles, viewportRef, setFollowing: reader.setFollowing, setArticle: reader.setArticle,
-    refreshArticle: reader.refreshArticle, refreshFollowing: reader.refreshFollowing };
+    preparePage: reader.preparePage, refreshArticle: reader.refreshArticle, refreshFollowing: reader.refreshFollowing };
 }

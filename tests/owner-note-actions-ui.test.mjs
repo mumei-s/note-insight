@@ -1022,3 +1022,41 @@ test("an existing like lights up after explicit read-only confirmation, then sur
   await h.open();
   assert.equal(h.button(h.card("既存のスキ"),"スキ済み").getAttribute("aria-pressed"),"true");
 });
+test("patrol article cards first render with the already-saved like and magazine lamps", async t => {
+  let resolveStatus;
+  const waiting = new Promise(resolve => { resolveStatus=resolve; });
+  const neverObserved="nd44444444444";
+  const h=await fixture(t,{creator:actor,creatorName:"確認用"},req=>{
+    if(req.action==="status" && req.articles?.length && !req.fields) return waiting;
+    if(req.action==="status" && !req.articles?.length) return {following:false};
+    if(req.action==="status") return {states:[]};
+    return {};
+  },{patrol:true,fetch:async url=>{
+    if(String(url).endsWith("/insight-owner-patrol")) return Response.json({
+      ok:true,page:1,pages:1,hasMore:false,checkedAt:new Date().toISOString(),articles:[
+        {key:received,author:actor,url:articleUrl(actor,received),title:"前からスキ済み"},
+        {key:neverObserved,author:actor,url:articleUrl(actor,neverObserved),title:"履歴に未保存"},
+      ],
+    });
+    return Response.json({ok:true,rows:[]});
+  }});
+  await h.render();
+  await h.open();
+  assert.ok(h.calls.some(call=>call.action==="status" && call.articles?.includes(received)));
+  assert.equal(h.gallery().querySelector("article"),null);
+  const firstStates=[];
+  const observer=new h.w.MutationObserver(()=> {
+    const first=h.gallery()?.querySelector("article");
+    if(first && !firstStates.length) firstStates.push(first.querySelector("button[aria-pressed=true] i")?.dataset.state);
+  });
+  observer.observe(h.gallery(),{childList:true,subtree:true});
+  t.after(()=>observer.disconnect());
+  await React.act(async()=>{resolveStatus({states:[{key:received,liked:true,added:true}]});await pause();});
+  assert.deepEqual(firstStates,["on"]);
+  const known=h.card("前からスキ済み");
+  assert.equal(h.button(known,"スキ済み").querySelector("i").dataset.state,"on");
+  assert.equal(h.button(known,"マガジン一覧").querySelector("i").dataset.state,"on");
+  assert.notEqual(h.card("履歴に未保存").querySelector("button[aria-pressed] i")?.dataset.state,"off");
+  assert.equal(h.calls.filter(call=>call.action==="status" && call.articles?.includes(received)).length,1);
+  assert.deepEqual(h.writes(),[]);
+});

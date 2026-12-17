@@ -753,6 +753,7 @@ function Gallery({ item, token }: { item: Target; token: string }) {
   const op = useOperation(token);
   const savedPages=useRef(new Map<number,Choice[]>(hit?[[1,hit.rows]]:[]));
   const [waitingPage,setWaitingPage] = useState(0), [syncProblem,setSyncProblem] = useState("");
+  const status = useOwnerNoteStatus(token,item.creator === "ss_yr" ? "" : item.creator,[...rows.map(r=>r.key),item.key].filter(Boolean),readStatus,false,item.hasActor?readSavedOwnerArticleStatus:undefined);
   function acceptPage(data:Reply,next:number,background=false) {
     if (!background) {setWaitingPage(0);setSyncProblem("");}
     const articles=(data.articles||[]).filter(row=>keyPattern.test(row.key));
@@ -769,7 +770,7 @@ function Gallery({ item, token }: { item: Target; token: string }) {
   }
   function load(next: number) {
     setSyncProblem("");
-    op.run(async signal => {
+    async function fetchPage(signal:AbortSignal) {
       if (source.current === "archive") {
         const archive=await readOwnerArchive(item.creator,next,token,signal);
         if (!archive) throw new Error("保存済みの記事一覧を確認できませんでした。");
@@ -797,20 +798,31 @@ function Gallery({ item, token }: { item: Target; token: string }) {
       }
       source.current="tool";
       return requestOwnerRefresh("articles",{creator:item.creator,page:next},token,signal);
+    }
+    op.run(async signal => {
+      const data=await fetchPage(signal);
+      if (!data.pending) await status.preparePage([item.key,...(data.articles||[]).map(row=>row.key)],signal);
+      return data;
     }, data => {
       if (data.pending) setWaitingPage(next); else acceptPage(data,next);
     });
   }
   useEffect(()=>{
+    const controller=new AbortController();
     const sync=(event:Event)=>{
       const info=(event as CustomEvent<OwnerSyncDetail>).detail;
       if (!sameLogin(token) || info.action!=="articles" || info.creator!==item.creator || source.current!=="tool" || !info.page) return;
       if (info.page!==waitingPage && !savedPages.current.has(info.page)) return;
-      if (info.result && Array.isArray(info.result.articles)) acceptPage(info.result,info.page,info.page!==waitingPage);
+      if (info.result && Array.isArray(info.result.articles)) {
+        const {result,page:resolvedPage}=info;
+        void status.preparePage([item.key,...result.articles!.map(row=>row.key)],controller.signal).then(()=>{
+          if (!controller.signal.aborted && sameLogin(token)) acceptPage(result,resolvedPage,resolvedPage!==waitingPage);
+        });
+      }
       else if (info.page===waitingPage) {setWaitingPage(0);setSyncProblem(info.error || "記事一覧を確認できませんでした。");}
     };
-    window.addEventListener(ownerSyncEvent,sync);return ()=>window.removeEventListener(ownerSyncEvent,sync);
-  },[token,item.creator,waitingPage,page]);
+    window.addEventListener(ownerSyncEvent,sync);return ()=>{ controller.abort(); window.removeEventListener(ownerSyncEvent,sync); };
+  },[token,item.creator,item.key,waitingPage,page,status.preparePage]);
   useEffect(() => { if (item.hasActor&&!hit) load(1); }, []);
   useEffect(() => {
     if (!sameLogin(token) || (typeof document !== "undefined" && document.documentElement.dataset.insightLowData === "1")) return;
@@ -848,7 +860,6 @@ function Gallery({ item, token }: { item: Target; token: string }) {
       onCoverError={first && src === first ? () => setFailedCovers(previous => previous[row.key] === first ? previous : {...previous,[row.key]:first}) : undefined} />;
   }
   const history: Choice = {key:item.key,author:item.articleAuthor,title:item.title || item.key,thumbnail:item.thumbnail};
-  const status = useOwnerNoteStatus(token,item.creator === "ss_yr" ? "" : item.creator,[...rows.map(r=>r.key),item.key].filter(Boolean),readStatus,false,item.hasActor?readSavedOwnerArticleStatus:undefined);
   return <div className="insight-owner-gallery-scroll" ref={status.viewportRef}>
       {item.creator && item.creator !== "ss_yr" && <FollowControl status={status} creator={item.creator} name={item.name} token={token} />}
       {source.current==="archive" && <small>INSIGHTに保存済みの記事</small>}
@@ -935,6 +946,7 @@ function PatrolGallery({item,token,classic}: {item:Target;token:string;classic:(
         !Number.isFinite(Date.parse(result.checkedAt))||
         result.articles.some(row=>row.author!==item.creator||!keyPattern.test(row.key)||articleLink(row)!==row.url))
         throw Error("記事一覧を確認できませんでした。");
+      await status.preparePage(result.articles.map(row=>row.key),signal);
       return result;
     },result=>{
       setOpen("");setData(result);setTargetPage(String(page));

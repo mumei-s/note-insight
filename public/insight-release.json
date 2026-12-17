@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.17.10",
+  "appVersion": "2026.12.18.1",
   "notificationVersion": "3.6.87",
   "dashboardVersion": "1.8.0",
-  "releasedAt": "2026-12-17",
+  "releasedAt": "2026-12-18",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ss_yr専用の履歴検索に、本人通知で確認した新着スキを分けて表示します。",
+  "note": "ss_yr専用の記事一覧で、保存済みのスキとマガジン追加を初回表示から反映します。",
   "dmVersion": "1.4.21",
   "dmInstall": {
     "version": "1.4.21",
