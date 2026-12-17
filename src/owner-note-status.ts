@@ -1,28 +1,64 @@
 import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
+import { readSavedInsightView, writeSavedInsightView } from "./insight-saved-view";
 import { ownerSyncEvent, ownerSessionActive, type OwnerSyncDetail } from "./owner-note-remote";
 
 export type OwnerStatus = boolean | "unknown" | "loading" | "error";
 type ArticleStatus = { liked: OwnerStatus; added: OwnerStatus };
 type ArticlePatch = { liked?: boolean; added?: boolean };
 export type OwnerStatusRequest = { creator?: string; articles?: string[]; fields?: ["liked"] };
-export type OwnerStatusReply = { following?: boolean; states?: ({ key: string } & ArticlePatch)[] };
+export type OwnerStatusReply = { fresh?:boolean; following?: boolean; states?: ({ key: string } & ArticlePatch)[] };
 type ReadStatus = (args: OwnerStatusRequest, token: string, signal: AbortSignal) => Promise<OwnerStatusReply>;
 type Snapshot = { following: OwnerStatus; articles: Record<string, ArticleStatus> };
 const empty: ArticleStatus = { liked: "unknown", added: "unknown" };
 const fields = ["liked", "added"] as const;
 const maxBatch = 4;
+const savedBatch = 12;
+const savedKind = "owner-gallery-lamps";
+const articleKey = /^n[0-9a-f]{12}$/;
+type SavedLamp = {value:boolean; at:number};
+type SavedLamps = Record<string, Partial<Record<keyof ArticleStatus,SavedLamp>>>;
+const lampScope = (token:string) => ({account:"ss_yr",token});
+function readLamps(token:string): SavedLamps {
+  return (ownerSessionActive(token) && readSavedInsightView<SavedLamps>(savedKind,lampScope(token))?.value) || {};
+}
+function saveLamps(token:string, changes:SavedLamps) {
+  if (!ownerSessionActive(token) || !Object.keys(changes).length) return;
+  const saved=readLamps(token);
+  for (const [key,row] of Object.entries(changes)) {
+    const prior=saved[key] || {};
+    for (const field of fields) if (row[field] && (!prior[field] || row[field]!.at >= prior[field]!.at)) prior[field]=row[field];
+    saved[key]=prior;
+  }
+  const ordered=Object.entries(saved).filter(([key])=>articleKey.test(key))
+    .sort(([,a],[,b])=>Math.max(b.liked?.at||0,b.added?.at||0)-Math.max(a.liked?.at||0,a.added?.at||0));
+  writeSavedInsightView(savedKind,lampScope(token),Object.fromEntries(ordered.slice(0,500)));
+}
+function knownLamps(token:string,keys:readonly string[]) {
+  const saved=readLamps(token), articles:Snapshot["articles"]={};
+  for (const key of keys) {
+    if (!articleKey.test(key)) continue;
+    const row=saved[key];
+    const value={...empty};
+    for (const field of fields) if (typeof row?.[field]?.value==="boolean" &&
+        Date.now()-row[field]!.at>=0 && Date.now()-row[field]!.at<86400000) value[field]=row[field]!.value;
+    if (typeof value.liked==="boolean" || typeof value.added==="boolean") articles[key]=value;
+  }
+  return articles;
+}
+
 
 // One reader belongs to one verified owner session and one open gallery. A
 // confirmed write always wins over a read that was already in progress.
-function galleryReader(token: string, creator: string, read: ReadStatus) {
+function galleryReader(token: string, creator: string, read: ReadStatus, savedRead?: ReadStatus) {
   let snapshot: Snapshot = { following: "unknown", articles: {} };
   let active = false, scheduled = false, askedCreator = false, revision = 0, followRevision = 0;
-  let current: AbortController | null = null;
+  let current: AbortController | null = null, savedFlight=false;
   let visible = new Set<string>();
   const attempted = new Set<string>();
   const fullReads = new Set<string>();
   const explicitReads = new Set<string>();
+  const snapshotChecked = new Set<string>();
   const versions = new Map<string, number>();
   const updatedAt = new Map<string, number>();
   const listeners = new Set<() => void>();
@@ -39,6 +75,38 @@ function galleryReader(token: string, creator: string, read: ReadStatus) {
   async function flush() {
     scheduled = false;
     if (!active || current) return;
+    if (savedRead && !explicitReads.size) {
+      const savedKeys=[...visible].filter(key=>!snapshotChecked.has(key)).slice(0,savedBatch);
+      if (savedKeys.length) {
+        const start=revision, at=Date.now(), controller=new AbortController();
+        const askCreator=Boolean(creator && !askedCreator);
+        current=controller; savedFlight=true;
+        for (const key of savedKeys) snapshotChecked.add(key);
+        let reply:OwnerStatusReply={};
+        try { reply=await savedRead({articles:savedKeys,...(askCreator?{creator}:{})},token,controller.signal); } catch { /* Leave unknowns unconfirmed. */ }
+        if (controller.signal.aborted || current!==controller || !active) return;
+        current=null; savedFlight=false;
+        const articles={...snapshot.articles}, changes:SavedLamps={};
+        for (const key of savedKeys) {
+          const row=reply.states?.find(row=>row.key===key), value={...(articles[key] || empty)};
+          for (const field of fields) {
+            if (typeof row?.[field]==="boolean" && (versions.get(key+"/"+field)||0)<=start) {
+              value[field]=row[field]!;
+              (changes[key] ??= {})[field]={value:row[field]!,at};
+              updatedAt.set(key+"/"+field,at);
+            }
+          }
+          if (reply.fresh!==false && typeof row?.liked==="boolean" && !explicitReads.has(key)) attempted.add(key);
+          articles[key]=value;
+        }
+        const knownFollowing=askCreator && typeof reply.following==="boolean" && followRevision<=start;
+        if (knownFollowing) askedCreator=true;
+        saveLamps(token,changes);
+        publish({articles,following:knownFollowing?reply.following!:snapshot.following});
+        schedule();
+        return;
+      }
+    }
     const pending = Array.from(new Set([...explicitReads, ...visible])).filter(key => !attempted.has(key));
     // An explicit membership recheck can use the full legacy response. Visible
     // cards need only their like and never wait for a membership scan.
@@ -47,7 +115,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus) {
     const requested = full ? fields : ["liked"] as const;
     const askCreator = Boolean(creator && !askedCreator);
     if (!askCreator && !keys.length) return;
-    const start = revision;
+    const start = revision, at = Date.now();
     const controller = new AbortController();
     current = controller;
     if (askCreator) askedCreator = true;
@@ -74,19 +142,24 @@ function galleryReader(token: string, creator: string, read: ReadStatus) {
     }
     if (controller.signal.aborted || current !== controller || !active) return;
     const next = { ...snapshot, articles: { ...snapshot.articles } };
+    const changes:SavedLamps={};
     if (askCreator && followRevision <= start) next.following = typeof reply.following === "boolean" ? reply.following : missing;
     for (const key of keys) {
       const row = Array.isArray(reply.states) ? reply.states.find(value => value?.key === key) : undefined;
       const value = { ...next.articles[key] };
       for (const field of fields) {
         if ((versions.get(key + "/" + field) || 0) <= start) {
-          if (typeof row?.[field] === "boolean") value[field] = row[field];
+          if (typeof row?.[field] === "boolean") {
+            value[field] = row[field];
+            if (savedRead) (changes[key] ??= {})[field]={value:row[field]!,at};
+          }
           else if ((full || field === "liked") && typeof value[field] !== "boolean") value[field] = missing;
         }
       }
       next.articles[key] = value;
     }
     current = null;
+    if (savedRead) saveLamps(token,changes);
     publish(next);
     schedule();
   }
@@ -97,10 +170,17 @@ function galleryReader(token: string, creator: string, read: ReadStatus) {
     start() { active = true; schedule(); },
     stop() {
       active = false;
-      current?.abort(); current = null;
-      visible.clear(); attempted.clear(); fullReads.clear(); explicitReads.clear(); askedCreator = false;
+      current?.abort(); current = null; savedFlight=false;
+      visible.clear(); attempted.clear(); fullReads.clear(); explicitReads.clear(); snapshotChecked.clear(); askedCreator = false;
     },
     show(keys: Set<string>) { visible = keys; schedule(); },
+    refreshSaved() {
+      if (!savedRead) return;
+      snapshotChecked.clear();
+      // Don't lose a new native-like event to an older read still in flight.
+      if (savedFlight) { current?.abort(); current=null; savedFlight=false; }
+      schedule();
+    },
     setFollowing(value: boolean) {
       updatedAt.set("following",Date.now());
       followRevision = ++revision; askedCreator = true;
@@ -108,13 +188,16 @@ function galleryReader(token: string, creator: string, read: ReadStatus) {
     },
     setArticle(key: string, patch: ArticlePatch) {
       const value = { ...(snapshot.articles[key] || empty) };
+      const changes:SavedLamps={}, at=Date.now();
       for (const field of fields) {
         if (typeof patch[field] === "boolean") {
           updatedAt.set(key + "/" + field,Date.now());
           versions.set(key + "/" + field, ++revision);
           value[field] = patch[field];
+          if (savedRead) (changes[key] ??= {})[field]={value:patch[field]!,at};
         }
       }
+      if (savedRead) saveLamps(token,changes);
       publish({ ...snapshot, articles: { ...snapshot.articles, [key]: value } });
     },
     synchronized(detail: OwnerSyncDetail) {
@@ -122,9 +205,11 @@ function galleryReader(token: string, creator: string, read: ReadStatus) {
       const result=detail.result, requestTime=detail.requestedAt ?? Date.now();
       const next = {...snapshot, articles:{...snapshot.articles}};
       let changed=false;
+      const changes:SavedLamps={};
       const take=(key:string,field:keyof ArticleStatus,value?:boolean) => {
-        if (typeof value !== "boolean" || !(key in next.articles) || (updatedAt.get(key+"/"+field)||0)>requestTime) return;
-        next.articles[key]={...next.articles[key],[field]:value};
+        if (typeof value !== "boolean" || (!(key in next.articles) && !(savedRead && visible.has(key))) || (updatedAt.get(key+"/"+field)||0)>requestTime) return;
+        next.articles[key]={...(next.articles[key]||empty),[field]:value};
+        if (savedRead) (changes[key] ??= {})[field]={value,at:requestTime};
         updatedAt.set(key+"/"+field,requestTime); versions.set(key+"/"+field,++revision); changed=true;
       };
       const follow=(value?:boolean) => {
@@ -141,13 +226,14 @@ function galleryReader(token: string, creator: string, read: ReadStatus) {
         if (detail.action === "follow" || detail.action === "unfollow") follow(detail.action==="follow");
       }
       if (detail.action === "magazine-batch" && detail.article) take(detail.article,"added",result.added);
-      if (changed) publish(next);
+      if (changed) { if (savedRead) saveLamps(token,changes); publish(next); }
     },
     refreshFollowing() {
       askedCreator = false; followRevision = ++revision;
       publish({ ...snapshot, following: "unknown" }); schedule();
     },
     retryMissing() {
+      if (savedRead) snapshotChecked.clear();
       if (typeof snapshot.following !== "boolean") askedCreator = false;
       for (const key of visible) {
         if (typeof snapshot.articles[key]?.liked !== "boolean") attempted.delete(key);
@@ -168,11 +254,12 @@ function galleryReader(token: string, creator: string, read: ReadStatus) {
   };
 }
 
-export function useOwnerNoteStatus(token: string, creator: string, articleKeys: readonly string[], read: ReadStatus, wholePage = false) {
+export function useOwnerNoteStatus(token: string, creator: string, articleKeys: readonly string[], read: ReadStatus, wholePage = false, savedRead?: ReadStatus) {
   const viewportRef = useRef<HTMLDivElement>(null);
-  const reader = useMemo(() => galleryReader(token, creator, read), [token, creator, read]);
+  const reader = useMemo(() => galleryReader(token, creator, read,savedRead), [token, creator, read,savedRead]);
   const state = useSyncExternalStore(reader.subscribe, reader.snapshot, reader.snapshot);
   const keys = articleKeys.join(",");
+  const saved = useMemo(() => savedRead ? knownLamps(token,keys.split(",")) : {},[savedRead,token,keys]);
 
   useLayoutEffect(() => {
     reader.start();
@@ -185,18 +272,21 @@ export function useOwnerNoteStatus(token: string, creator: string, articleKeys: 
     function synchronized(event:Event) {
       if (ownerSessionActive(token)) reader.synchronized((event as CustomEvent<OwnerSyncDetail>).detail);
     }
+    const native = () => { if (ownerSessionActive(token)) reader.refreshSaved(); };
+    if (savedRead) document.addEventListener("insight-owner-native-like-saved",native);
     window.addEventListener(ownerSyncEvent,synchronized);
     window.addEventListener("blur",left);
     window.addEventListener("focus",returned);
     document.addEventListener("visibilitychange",visibility);
     return () => {
+      if (savedRead) document.removeEventListener("insight-owner-native-like-saved",native);
       window.removeEventListener(ownerSyncEvent,synchronized);
       window.removeEventListener("blur",left);
       window.removeEventListener("focus",returned);
       document.removeEventListener("visibilitychange",visibility);
       reader.stop();
     };
-  }, [reader,token]);
+  }, [reader,token,savedRead]);
 
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
@@ -243,6 +333,15 @@ export function useOwnerNoteStatus(token: string, creator: string, articleKeys: 
     };
   }, [reader, keys, wholePage]);
 
-  return { ...state, viewportRef, setFollowing: reader.setFollowing, setArticle: reader.setArticle,
+  const articles = {...saved,...state.articles};
+  for (const [key,last] of Object.entries(saved)) {
+    const current=state.articles[key];
+    if (!current) continue;
+    articles[key]={
+      liked:typeof current.liked==="boolean"?current.liked:typeof last.liked==="boolean"?last.liked:current.liked,
+      added:typeof current.added==="boolean"?current.added:typeof last.added==="boolean"?last.added:current.added,
+    };
+  }
+  return { ...state, articles, confirmedArticles:state.articles, viewportRef, setFollowing: reader.setFollowing, setArticle: reader.setArticle,
     refreshArticle: reader.refreshArticle, refreshFollowing: reader.refreshFollowing };
 }

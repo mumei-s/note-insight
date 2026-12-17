@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState
 import { readSavedInsightView, writeSavedInsightView } from "./insight-saved-view";
 import { fetchInsightResource } from "./insight-view-lifecycle";
 import { ownerNoteTransport, listenOwnerReply, sendOwnerEnvelope, type OwnerNoteWire } from "./owner-note-handoff";
-import { callOwnerRelay, readOwnerSnapshot, readOwnerArchive, requestOwnerRefresh, OwnerRelayProblem, pendingOwnerRequests, observeOwnerQueue, ownerReceiptEvent, ownerSyncEvent, type OwnerSyncDetail, type OwnerMagazineChange } from "./owner-note-remote";
+import { callOwnerRelay, readSavedOwnerArticleStatus, readOwnerSnapshot, readOwnerArchive, requestOwnerRefresh, OwnerRelayProblem, pendingOwnerRequests, observeOwnerQueue, ownerReceiptEvent, ownerSyncEvent, type OwnerSyncDetail, type OwnerMagazineChange } from "./owner-note-remote";
 import { useOwnerNoteStatus } from "./owner-note-status";
 import { createPortal } from "react-dom";
 import { ACTIVE_ACCOUNT_KEY, EXPLICIT_LOGOUT_KEY_PREFIX, INSIGHT_TOKEN_KEY } from "./insight-account-store";
@@ -442,8 +442,8 @@ function mergeMagazineChoices(live: Choice[] | null, saved: Choice[]) {
   }).sort((a,b) => Number(b.owned === true) - Number(a.owned === true));
 }
 
-function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError,patrolHeading,patrolAction,patrolReader }: {row: Choice; token: string; status:StatusView;
-  cache:PickerCache;catalog:CatalogChoice[];catalogBusy:boolean;onCoverError?: () => void;patrolHeading?: ReactNode;patrolAction?: ReactNode;patrolReader?: ReactNode}) {
+function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError,patrolHeading,patrolAction,patrolReader,showMagazineLamp=false }: {row: Choice; token: string; status:StatusView;
+  cache:PickerCache;catalog:CatalogChoice[];catalogBusy:boolean;onCoverError?: () => void;patrolHeading?: ReactNode; showMagazineLamp?:boolean;patrolAction?: ReactNode;patrolReader?: ReactNode}) {
   const op = useOperation(token), listOp = useOperation(token);
   const [choices, setChoices] = useState<Choice[] | null>(null);
   const [selected,setSelected] = useState<string[]>([]), [outcomes,setOutcomes] = useState<Record<string,MagazineOutcome>>({});
@@ -472,8 +472,24 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
     remove.length ? (remove.length === 1 ? "このマガジンから外す" : remove.length+"件のマガジンから外す") :
     addCount > 1 ? addCount+"件のマガジンに追加" : "このマガジンに追加";
   const liked = status.articles[row.key]?.liked;
+  const addedStatus = status.articles[row.key]?.added;
+  const added = typeof addedStatus==="boolean" ? addedStatus :
+    cache.articles.get(row.key)?.some(entry=>entry.added===true) ? true : addedStatus;
   const likeRequest = jobs.find(job => job.action === "like" || job.action === "unlike");
   const likePending = !!likeRequest;
+  const statusRequest = pendingOwnerRequests(token).find(job => job.action==="status" && job.articles?.includes(row.key));
+  useEffect(()=>{
+    if (!statusRequest || typeof liked==="boolean") return;
+    const timer=window.setTimeout(()=>setLikeNotice("反映待ちです。note側のスキは変更していません。"),12000);
+    return ()=>window.clearTimeout(timer);
+  },[statusRequest?.jobId,liked]);
+  function verifyExistingLike() {
+    setLikeNotice("");
+    op.run(signal => requestOwnerRefresh("status",{articles:[row.key],fields:["liked"]},token,signal),result => {
+      if (result.pending) { setLikeNotice("連携端末でスキ状態を確認しています。"); return; }
+      receiveLikeState(result,true);
+    });
+  }
   const cover = imageUrl(row.thumbnail);
 
   function receiveList(data:Reply, requestedAt:number, fresh = false) {
@@ -578,10 +594,12 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
   function like(action:"like"|"unlike") {
     op.run(signal => callOwnerRelay(action,{article:row.key},token,signal), result => finishLike(action,result));
   }
-  function receiveLikeState(result?:Reply) {
+  function receiveLikeState(result?:Reply, showMissing=false) {
     const value = result?.states?.find(m => m.key === row.key)?.liked;
     if (typeof value === "boolean") {
       status.setArticle(row.key,{liked:value}); setCheckLike(false); setLikeNotice("");
+    } else if (showMissing) {
+      setLikeNotice("スキ状態を確認できませんでした。");
     }
   }
   const onSync = useRef((_event:Event) => {});
@@ -592,7 +610,12 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
       if (item.error) listOp.reportProblem(item.error);
       else receiveList(item.result || {},item.requestedAt || 0,true);
     }
-    if (item.action === "status" && checkLike) receiveLikeState(item.result);
+    if (item.action === "status") {
+      if (checkLike || likeNotice.startsWith("連携端末で") || likeNotice.startsWith("反映待ち")) {
+        if (item.error) setLikeNotice(item.error);
+        else receiveLikeState(item.result,true);
+      }
+    }
     if (item.action === "magazine-batch") {
       const changes = item.changes || [];
       if (changes.length) finishBatch(changes,item.result || {},item.error);
@@ -611,15 +634,17 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
     <div className="insight-owner-card-actions" data-with-preview={patrolAction != null || undefined}>
       {patrolAction}
       <button type="button" aria-pressed={typeof liked==="boolean"?liked:"mixed"} aria-description={stateHint(liked)}
-        title={liked===true?"スキを取り消す":stateHint(liked)} disabled={op.busy || likePending || checkLike || liked==="loading"}
+        title={liked===true?"スキを取り消す":stateHint(liked)} disabled={op.busy || likePending || checkLike || !!statusRequest || liked==="loading"}
         onClick={()=>{
           op.clearProblem();setListOpen(false);
           if(liked===true)setConfirm("unlike");
           else if(liked===false)like("like");
-          else status.refreshArticle(row.key,"liked");
+          else verifyExistingLike();
         }}>
-        <Lamp value={liked}/>{liked===true?"スキ済み":liked===false?"スキ":liked==="loading"?"スキ確認中":"スキ状態を確認"}</button>
-      <button type="button" aria-expanded={listOpen} onClick={magazines}>マガジン一覧</button>
+        <Lamp value={liked}/>{liked===true?"スキ済み":liked===false?"スキ":(liked==="loading"||statusRequest||op.busy)?"スキ確認中":"スキ状態を確認"}</button>
+      <button type="button" aria-expanded={listOpen} onClick={magazines}
+        aria-description={showMagazineLamp ? (added===true?"マガジン追加済み":added===false?"マガジン未追加":stateHint(added)) : undefined}>
+        {showMagazineLamp && <Lamp value={added}/>}マガジン一覧</button>
     </div>
     {patrolReader}
     {likeRequest && <span className="insight-owner-message" role="status">{likeRequest.authRequired ? receiptAuthMessage : likeRequest.running?"スキの変更を処理中です（反映待ち）。":likeRequest.acknowledged ?
@@ -819,11 +844,11 @@ function Gallery({ item, token }: { item: Target; token: string }) {
     const first = imageUrl(row.thumbnail) || (row.key === item.key ? item.thumbnail : "");
     const src = first && first !== failedCovers[row.key] ? first : covers[row.key];
     return <ArticleCard key={row.key} row={{...row,thumbnail:src}} status={status} token={token}
-      cache={cache} catalog={catalog} catalogBusy={catalogBusy}
+      cache={cache} catalog={catalog} catalogBusy={catalogBusy} showMagazineLamp={item.hasActor}
       onCoverError={first && src === first ? () => setFailedCovers(previous => previous[row.key] === first ? previous : {...previous,[row.key]:first}) : undefined} />;
   }
   const history: Choice = {key:item.key,author:item.articleAuthor,title:item.title || item.key,thumbnail:item.thumbnail};
-  const status = useOwnerNoteStatus(token,item.creator === "ss_yr" ? "" : item.creator,[...rows.map(r=>r.key),item.key].filter(Boolean),readStatus);
+  const status = useOwnerNoteStatus(token,item.creator === "ss_yr" ? "" : item.creator,[...rows.map(r=>r.key),item.key].filter(Boolean),readStatus,false,item.hasActor?readSavedOwnerArticleStatus:undefined);
   return <div className="insight-owner-gallery-scroll" ref={status.viewportRef}>
       {item.creator && item.creator !== "ss_yr" && <FollowControl status={status} creator={item.creator} name={item.name} token={token} />}
       {source.current==="archive" && <small>INSIGHTに保存済みの記事</small>}
@@ -894,7 +919,7 @@ function PatrolGallery({item,token,classic}: {item:Target;token:string;classic:(
   const [targetPage,setTargetPage]=useState("1"), [requestedPage,setRequestedPage]=useState(1);
   const op=useOperation(token);
   const rows=data?.articles??[];
-  const status=useOwnerNoteStatus(token,item.creator==="ss_yr"?"":item.creator,rows.map(row=>row.key),readStatus,unliked);
+  const status=useOwnerNoteStatus(token,item.creator==="ss_yr"?"":item.creator,rows.map(row=>row.key),readStatus,unliked,readSavedOwnerArticleStatus);
   useEffect(()=>{
     let active=true;
     void primeCatalog(cache).then(()=>{if(active&&sameLogin(token))setCatalog(cache.catalog);})
@@ -917,8 +942,8 @@ function PatrolGallery({item,token,classic}: {item:Target;token:string;classic:(
     });
   }
   useEffect(()=>{load(1);},[]);
-  const visible=unliked?rows.filter(row=>status.articles[row.key]?.liked===false):rows;
-  const pending=unliked?rows.filter(row=>typeof status.articles[row.key]?.liked!=="boolean").length:0;
+  const visible=unliked?rows.filter(row=>status.confirmedArticles[row.key]?.liked===false):rows;
+  const pending=unliked?rows.filter(row=>typeof status.confirmedArticles[row.key]?.liked!=="boolean").length:0;
   function closeReader(key:string) {
     setOpen("");
     status.viewportRef.current?.querySelector<HTMLButtonElement>('[data-preview-button="'+key+'"]')?.focus({preventScroll:true});
@@ -942,7 +967,7 @@ function PatrolGallery({item,token,classic}: {item:Target;token:string;classic:(
     {!unliked && data && !rows.length && <p role="status">このページに表示できる公開記事はありません。</p>}
     <div className="insight-owner-article-list">
       {visible.map(row=><ArticleCard key={row.key} row={row} status={status} token={token} cache={cache}
-        catalog={catalog} catalogBusy={catalogBusy}
+        catalog={catalog} catalogBusy={catalogBusy} showMagazineLamp={item.hasActor}
         patrolAction={item.compactNotice ? <button className="insight-patrol-read" type="button" data-preview-button={row.key} aria-expanded={open===row.key}
           onClick={()=>open===row.key?closeReader(row.key):setOpen(row.key)}>本文だけ読む</button> : undefined}
         patrolReader={item.compactNotice && open===row.key ? <PatrolReader row={row} token={token} close={()=>closeReader(row.key)} /> : undefined}
