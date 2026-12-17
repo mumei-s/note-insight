@@ -223,3 +223,70 @@ test('owner inbox avatar opens a verified creator in the text-only reader withou
  assert.ok(inbox.contains(button));
  assert.equal(w.location.href,url);
 });
+
+test('owner bell refreshes the inbox independently of history page, and opening shows the history controls',async t=>{
+ const noteId='ss_yr',now=Date.now(),at=n=>new Date(now+n*1000).toISOString();
+ const old=records('old',at(-120)), manual=records('manual',at(-10)), automatic=records('automatic',at(-5));
+ const requests=[];let mode='start';
+ const h=await sceneFixture(t,{fetch:async(url,init)=>{
+   const b=JSON.parse(init.body||'{}');
+   if(!String(url).includes('insight-notification-feed-final'))return Response.json({ok:true,checked:0,nextCursor:null});
+   requests.push(b);
+   if(b.action==='recent'){
+     if(mode==='failure')return Response.json({ok:false,error:'fixture unavailable'},{status:503});
+     const rows=mode==='manual'?[manual]:mode==='automatic'?[automatic]:[];
+     return Response.json({ok:true,noteId,rows,watermark:rows[0]?.captured_at||old.captured_at});
+   }
+   return Response.json({ok:true,noteId,total:120,statusCounts:{all:120},rows:[old]});
+ }});
+ const {w}=h,d=w.document;
+ w.localStorage.setItem('mumei-insight-access-token','bell-fix-fixture');
+ w.localStorage.setItem('mumei-notification-reclassify-version:'+noteId,'action-v28-context:evidence-v2-articles');
+ const jumped=[];w.HTMLElement.prototype.scrollIntoView=function(){jumped.push(this.textContent)};
+ const C=h.load('src/member-insight-notifications-final.tsx').MemberInsightNotificationsFinal;
+ await h.render(C,{noteId,primaryInbox:true});
+ const recent=()=>d.querySelector('.minf-personal-fresh'),summary=()=>recent().querySelector('summary'),rows=()=>[...recent().querySelectorAll('li')].map(el=>el.querySelector('strong').textContent),
+       update=()=>[...d.querySelectorAll('.minf-actions button')].find(b=>b.textContent==='今すぐ更新'),
+       status=()=>d.querySelector('.minf-inbox-check').textContent;
+ assert.deepEqual(rows(),['Creator old']);
+ await h.click(summary());
+ assert.equal(recent().open,false);
+ await h.click(d.querySelector('.minf-history-toggle'));
+ assert.ok(d.querySelector('.minf-list'));
+ assert.ok(jumped.includes('保存した通知の履歴'));
+ await h.click([...d.querySelectorAll('.minf-pager button')].find(b=>b.textContent==='次 →'));
+ const full=requests.filter(b=>!b.action).length;
+ assert.equal(requests.filter(b=>!b.action).at(-1).page,2);
+ assert.equal(recent().open,false);
+ mode='manual';
+ await h.click(update());
+ assert.equal(requests.at(-1).action,'recent');
+ assert.equal(requests.at(-1).since,null);
+ assert.equal(requests.filter(b=>!b.action).length,full);
+ assert.match(status(),/^確認 /);
+ assert.equal(recent().open,false);
+ await h.click(summary());
+ assert.deepEqual(rows(),['Creator manual','Creator old']);
+ const bridge=async lastSaveAt=>React.act(async()=>{
+   w.dispatchEvent(new w.MessageEvent('message',{origin:w.location.origin,data:{source:'mumei-notification-status-bridge-v1',type:'state',noteId,status:{lastSaveAt,lastRunAt:500,lastRunComplete:false}}}));
+   await pause();
+ });
+ mode='automatic';
+ await bridge(1000);
+ assert.equal(requests.at(-1).since,manual.captured_at);
+ assert.deepEqual(rows(),['Creator automatic','Creator manual','Creator old']);
+ const after=requests.length;await bridge(1000);assert.equal(requests.length,after);
+ await bridge(1001);assert.equal(requests.length,after+1);
+ await h.click(d.querySelector('.minf-history-heading button'));
+ assert.equal(d.querySelector('.minf-history-heading'),null);
+ assert.equal(d.querySelector('.minf-history-toggle').getAttribute('aria-expanded'),'false');
+ mode='failure';
+ await h.click(update());
+ assert.match(status(),/更新できませんでした/);
+ assert.deepEqual(rows(),['Creator automatic','Creator manual','Creator old']);
+ assert.equal(update().disabled,false);
+ mode='empty';
+ await h.click(update());
+ assert.match(status(),/^確認 /);
+ assert.equal(recent().open,true);
+});

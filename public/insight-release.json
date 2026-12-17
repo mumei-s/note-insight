@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.17.4",
+  "appVersion": "2026.12.17.5",
   "notificationVersion": "3.6.86",
   "dashboardVersion": "1.8.0",
   "releasedAt": "2026-12-17",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ss_yrの🛎から開く記事一覧の余白を詰め、本文・スキ・マガジンを1行にまとめました。",
+  "note": "ss_yrの本人通知の更新と開閉を修正し、右端にスクロール用の余白を確保しました。",
   "dmVersion": "1.4.21",
   "dmInstall": {
     "version": "1.4.21",
