@@ -208,7 +208,7 @@ test('owner inbox avatar opens a verified creator in the text-only reader withou
  assert.equal(dialog.dataset.noticeCompact,'true');
  const actions=dialog.querySelector('.insight-owner-card-actions');
  assert.ok(actions.contains(dialog.querySelector('[data-preview-button]')));
- assert.deepEqual([...actions.querySelectorAll('button')].map(x=>x.textContent.trim()),['本文だけ読む','スキ','マガジン一覧']);
+ assert.deepEqual([...actions.querySelectorAll('button')].map(x=>x.textContent.trim()),['本文だけ読む','スキ状態を確認','マガジン一覧']);
  assert.deepEqual(patrol.map(b=>[b.action,b.creator,b.key??null]),[['list','hanako',null]]);
  assert.ok(dialog.textContent.includes('はなこの記事'));
  assert.ok([...dialog.querySelectorAll('button')].some(b=>b.textContent.includes('スキ')));
