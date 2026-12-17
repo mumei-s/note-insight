@@ -6,10 +6,10 @@ import ts from 'typescript';
 const dir='supabase/functions/insight-owner-history/';
 const compile=file=>ts.transpileModule(readFileSync(dir+file+'.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
 const lib={};vm.runInNewContext(compile('history'),{Error,exports:lib});
-function api({note_id="ss_yr",status="active",revoked_at=null,expires_at="2099-12-12",dbError=false,rows=[]}={}){
+function api({note_id="ss_yr",status="active",revoked_at=null,expires_at="2099-12-12",dbError=false,rows=[],byTable={}}={}){
  let handler;const trace=[];
  const db={from(table){
-   const result=table==="insight_member_sessions"?{application_id:"a",expires_at,revoked_at}:table==="insight_access_applications"?{id:"a",note_id,status}:table==="insight_public_articles"?[]:rows;
+   const result=table==="insight_member_sessions"?{application_id:"a",expires_at,revoked_at}:table==="insight_access_applications"?{id:"a",note_id,status}:table==="insight_public_articles"?[]:byTable[table]||rows;
    trace.push([table]);
    const chain=new Proxy({}, {get:(_,method)=>method==="then"?(resolve)=>resolve({data:result,error:dbError}):(...args)=>{trace.push([method,...args]);return chain;}});
    return chain;
@@ -66,4 +66,20 @@ test("action target comes from the saved profile, never from names or article li
  const b=await (await api({rows}).post({kind:"notifications"})).json();
  assert.deepEqual(b.rows.map(r=>r.actor),["reader_7",undefined,undefined,undefined]);
  assert.equal(b.rows[0].url,rows[0].target_url);
+});
+
+test('newest owner likes keep bell evidence separate, bounded, and deduplicated',async()=>{
+ const article='nabcdefabcdef',old='2026-12-17T10:42:56Z',fresh='2026-12-17T10:47:45Z';
+ const row={actor_url:'https://note.com/reader',actor_name:'reader',target_url:'https://note.com/ss_yr/n/'+article+'?from=notice',target_title:'article',occurred_at:fresh};
+ const byTable={insight_public_likes:[{article_key:article,liked_at:old,actor_url:'https://note.com/already'}],insight_notifications:[row,row,{...row,actor_url:'https://note.com/already'},{...row,actor_url:''},{...row,target_url:'https://note.com/other/n/'+article}]};
+ const {post,trace}=api({byTable});
+ const result=await (await post({kind:'likes',from:'2026-12-17',to:'2026-12-17',query:'reader'})).json();
+ assert.equal(result.rows.length,1);
+ assert.deepEqual(result.bellLikes.map(x=>[x.at,x.actor,x.url]),[[fresh,'reader','https://note.com/ss_yr/n/'+article]]);
+ assert.ok(trace.some(x=>x[0]==='gt'&&x[1]==='occurred_at'&&x[2]===old));
+ assert.ok(trace.some(x=>x[0]==='not'&&x[1]==='fingerprint'));
+ const before=trace.length;
+ const previous=await (await post({kind:'likes',cursor:{at:old,skip:1}})).json();
+ assert.equal(previous.bellLikes,undefined);
+ assert.ok(!trace.slice(before).some(x=>x[0]==='insight_notifications'));
 });
