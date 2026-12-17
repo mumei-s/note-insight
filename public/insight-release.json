@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.17.6",
-  "notificationVersion": "3.6.86",
+  "appVersion": "2026.12.17.7",
+  "notificationVersion": "3.6.87",
   "dashboardVersion": "1.8.0",
   "releasedAt": "2026-12-17",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "本人専用の分析と記事メーカーで公開人気の試算と匿名研究データの一括コピーに対応しました。",
+  "note": "ss_yr専用の記事一覧で、以前からスキ済みの記事を個別に確認できるようにしました。",
   "dmVersion": "1.4.21",
   "dmInstall": {
     "version": "1.4.21",

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         INSIGHT 運営者用 note 操作
 // @namespace    https://mumei-s.github.io/note-insight/owner-actions
-// @version      1.5.6
+// @version      1.5.7
 // @description  ss_yr の INSIGHT と note のログインを確認して、選んだ記事・クリエイターに操作します。
 // @match        https://mumei-s.github.io/note-insight/
 // @match        https://mumei-s.github.io/note-insight/?*
@@ -12,7 +12,7 @@
 // @require      https://mumei-s.github.io/note-insight/insight-owner-session-v1.js?v=120
 // @require      https://mumei-s.github.io/note-insight/insight-owner-wake-v1.js?v=102
 // @require      https://mumei-s.github.io/note-insight/insight-owner-device-v1.js?v=107
-// @require      https://mumei-s.github.io/note-insight/insight-owner-actions-runtime-v2.js?v=157
+// @require      https://mumei-s.github.io/note-insight/insight-owner-actions-runtime-v2.js?v=159
 // @noframes
 // @connect      note.com
 // @connect      xxhaerjvrgmnadxjqetz.supabase.co

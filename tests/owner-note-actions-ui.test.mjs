@@ -301,7 +301,10 @@ test("an incoming like has the actor's articles in front and the received articl
   await h.click(h.button(h.card("読者さんの投稿"),"スキ"));
   await h.openHistory();
   assert.ok(h.card("受け取ったスキの対象").closest("details[open]"));
-  await h.click(h.button(h.card("受け取ったスキの対象"),"スキ"));
+  const historical=h.card("受け取ったスキの対象");
+  await h.click(h.button(historical,"スキ状態を確認"));
+  assert.deepEqual(h.writes().map(c=>c.article),[ownArticle]);
+  await h.click(h.button(historical,"スキ"));
   assert.deepEqual(h.writes().map(c=>[c.action,c.article]), [["like",ownArticle],["like",received]]);
 });
 

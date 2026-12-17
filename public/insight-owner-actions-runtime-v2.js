@@ -514,7 +514,11 @@
     }
     if (keys.length) {
       await assertCurrent();
-      const lookup = likedRequested && await field(() => note('/api/v3/notes/lookup?keys=' + keys.join(',') + '&fields=key,is_liked,like_count'));
+      let nativeLookup = false;
+      const lookup = likedRequested && await field(async () => {
+        try { return await note('/api/v3/notes/lookup?keys=' + keys.join(',') + '&fields=key,is_liked,like_count'); }
+        catch (error) { nativeLookup = error.code === 'NOTE_FIRST_PARTY_REQUIRED'; throw error; }
+      });
       if (Array.isArray(lookup?.data)) {
         for (const row of states) {
           const match = lookup.data.find(value => value?.key === row.key);
@@ -524,12 +528,12 @@
       }
       // Only missing fields stay unknown. One unavailable magazine must not
       // discard verified reactions for the other currently visible articles.
-      const remaining = states.filter(row => addedRequested || Array.isArray(lookup?.data) && typeof row.liked !== 'boolean');
+      const remaining = states.filter(row => addedRequested || likedRequested && typeof row.liked !== 'boolean');
       for (let i=0;i<remaining.length && !limited;i+=2) {
         await assertCurrent();
         await Promise.all(remaining.slice(i,i+2).map(async row => {
-          if (Array.isArray(lookup?.data) && typeof row.liked !== 'boolean') {
-            const detail = await field(() => articleDetail(row.key));
+          if (likedRequested && typeof row.liked !== 'boolean' && !nativeLookup) {
+            const detail = await field(() => articleDetail(row.key, 3000));
             const liked = detail && likedFromDetail(detail);
             if (typeof liked === 'boolean') row.liked = liked;
           }

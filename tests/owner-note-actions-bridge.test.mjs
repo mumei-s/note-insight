@@ -790,3 +790,24 @@ test('Edge article capture reads the exact viewer flag only when article metadat
     if(lane==='known')assert.equal(reads.length,2);
   }
 });
+
+test('existing likes survive a missing or malformed batch projection via exact authenticated read-only fallback', async () => {
+  for (const options of [
+    {readStatus: url => url.pathname.endsWith('/lookup') ? 404 : undefined},
+    {envelope: (url,data) => ({data: url.pathname.endsWith('/lookup') ? {entries:[]} : data})},
+  ]) {
+    const h=harness({...options,state:{liked:true}});
+    const r=await h.run('status',{articles:[article],fields:['liked']});
+    assert.deepEqual(r.result,{states:[{key:article,liked:true}]});
+    assert.equal(h.calls.filter(c=>c.path==='/api/v3/notes/'+article).length,1);
+    assert.equal(h.calls.some(c=>c.path.includes('/magazines')),false);
+    assert.deepEqual(h.writes(),[]);
+  }
+});
+
+test('a lookup rate limit does not trigger a per-article request or assume unliked', async () => {
+  const h=harness({readStatus:url=>url.pathname.endsWith('/lookup') ? 429 : undefined,state:{liked:true}});
+  assert.deepEqual((await h.run('status',{articles:[article],fields:['liked']})).result,{states:[{key:article}]});
+  assert.equal(h.calls.filter(c=>c.path==='/api/v3/notes/'+article).length,0);
+  assert.deepEqual(h.writes(),[]);
+});

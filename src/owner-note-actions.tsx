@@ -611,9 +611,14 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
     <div className="insight-owner-card-actions" data-with-preview={patrolAction != null || undefined}>
       {patrolAction}
       <button type="button" aria-pressed={typeof liked==="boolean"?liked:"mixed"} aria-description={stateHint(liked)}
-        title={liked===true?"スキを取り消す":stateHint(liked)} disabled={op.busy || likePending || checkLike}
-        onClick={()=>{op.clearProblem();setListOpen(false); if(liked===true)setConfirm("unlike");else like("like");}}>
-        <Lamp value={liked}/>{liked===true?"スキ済み":"スキ"}</button>
+        title={liked===true?"スキを取り消す":stateHint(liked)} disabled={op.busy || likePending || checkLike || liked==="loading"}
+        onClick={()=>{
+          op.clearProblem();setListOpen(false);
+          if(liked===true)setConfirm("unlike");
+          else if(liked===false)like("like");
+          else status.refreshArticle(row.key,"liked");
+        }}>
+        <Lamp value={liked}/>{liked===true?"スキ済み":liked===false?"スキ":liked==="loading"?"スキ確認中":"スキ状態を確認"}</button>
       <button type="button" aria-expanded={listOpen} onClick={magazines}>マガジン一覧</button>
     </div>
     {patrolReader}

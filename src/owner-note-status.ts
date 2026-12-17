@@ -22,6 +22,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus) {
   let visible = new Set<string>();
   const attempted = new Set<string>();
   const fullReads = new Set<string>();
+  const explicitReads = new Set<string>();
   const versions = new Map<string, number>();
   const updatedAt = new Map<string, number>();
   const listeners = new Set<() => void>();
@@ -38,7 +39,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus) {
   async function flush() {
     scheduled = false;
     if (!active || current) return;
-    const pending = Array.from(visible).filter(key => !attempted.has(key));
+    const pending = Array.from(new Set([...explicitReads, ...visible])).filter(key => !attempted.has(key));
     // An explicit membership recheck can use the full legacy response. Visible
     // cards need only their like and never wait for a membership scan.
     const full = fullReads.has(pending[0]);
@@ -53,6 +54,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus) {
     const articles = { ...snapshot.articles };
     for (const key of keys) {
       attempted.add(key);
+      explicitReads.delete(key);
       fullReads.delete(key);
       const value = { ...(articles[key] || empty) };
       for (const field of requested) if (typeof value[field] !== "boolean") value[field] = "loading";
@@ -96,7 +98,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus) {
     stop() {
       active = false;
       current?.abort(); current = null;
-      visible.clear(); attempted.clear(); fullReads.clear(); askedCreator = false;
+      visible.clear(); attempted.clear(); fullReads.clear(); explicitReads.clear(); askedCreator = false;
     },
     show(keys: Set<string>) { visible = keys; schedule(); },
     setFollowing(value: boolean) {
@@ -154,6 +156,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus) {
     },
     refreshArticle(key: string, changed?: keyof ArticleStatus) {
       attempted.delete(key);
+      explicitReads.add(key);
       if (changed !== "liked") fullReads.add(key);
       const next = { ...(snapshot.articles[key] || empty) };
       for (const field of changed ? [changed] : fields) {
