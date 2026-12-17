@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.17.8",
+  "appVersion": "2026.12.17.9",
   "notificationVersion": "3.6.87",
   "dashboardVersion": "1.8.0",
   "releasedAt": "2026-12-17",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ss_yr専用の記事一覧で、以前からスキ済みの記事を個別に確認できるようにしました。",
+  "note": "ss_yr専用のスキ履歴と本人通知履歴を、保存の確認後にすばやく更新します。",
   "dmVersion": "1.4.21",
   "dmInstall": {
     "version": "1.4.21",

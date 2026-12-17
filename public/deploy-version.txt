@@ -1,4 +1,5 @@
-INSIGHT 2026.12.17.8 / notification 3.6.87 / dashboard 1.8.0 / DM 1.4.21
+INSIGHT 2026.12.17.9 / notification 3.6.87 / dashboard 1.8.0 / DM 1.4.21
+Refresh owner likes and notification history from confirmed bell saves without polling.
 Use saved creator lamps, recheck likes without changing them, refresh explicit history searches, and widen the owner inbox left gutter.
 Owner research and writing tools share the updated study and anonymous copy action.
 Preserve the author's narrative, paid boundaries and complete original; avoid speculative rewrites when editorial evidence is inadequate.

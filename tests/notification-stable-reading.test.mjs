@@ -290,3 +290,31 @@ test('owner bell refreshes the inbox independently of history page, and opening 
  assert.match(status(),/^確認 /);
  assert.equal(recent().open,true);
 });
+
+test('owner opening notification history rechecks the saved page and applies a bell delta at the top',async t=>{
+ const noteId='ss_yr', requests=[];
+ const old=records('old','2026-12-13T00:00:00Z'), opened=records('opened','2026-12-14T00:00:00Z'), received=records('received','2026-12-15T00:00:00Z');
+ let stage=0;
+ const h=await sceneFixture(t,{fetch:async(url,init)=>{
+   const body=JSON.parse(init.body||'{}');
+   if(!String(url).includes('insight-notification-feed-final'))return Response.json({ok:true,checked:0,nextCursor:null});
+   requests.push(body);
+   const rows=body.action==='recent'?(stage===2?[received]:[]):stage===0?[old]:stage===1?[opened,old]:[received,opened,old];
+   return Response.json({ok:true,noteId,rows,total:rows.length,watermark:rows[0]?.captured_at});
+ }});
+ const {w}=h,d=w.document;
+ w.localStorage.setItem('mumei-insight-access-token','latency-test');
+ w.localStorage.setItem('mumei-notification-reclassify-version:'+noteId,'action-v28-context:evidence-v2-articles');
+ const C=h.load('src/member-insight-notifications-final.tsx').MemberInsightNotificationsFinal;
+ await h.render(C,{noteId,primaryInbox:true});
+ const ids=()=>[...d.querySelectorAll('.minf-list [data-notification-row]')].map(el=>el.dataset.notificationRow);
+ const reads=()=>requests.filter(r=>!r.action).length;
+ const before=reads();
+ stage=1;
+ await h.click(d.querySelector('.minf-history-toggle'));
+ assert.equal(reads(),before+1);
+ assert.deepEqual(ids(),['opened','old']);
+ stage=2;
+ await React.act(async()=>{w.dispatchEvent(new w.MessageEvent('message',{origin:w.location.origin,source:w,data:{source:'mumei-notification-status-bridge-v1',type:'state',noteId,status:{lastSaveAt:Date.now()}}}));for(let i=0;i<5;i++)await pause()});
+ assert.deepEqual(ids(),['received','opened','old']);
+});
