@@ -17,7 +17,7 @@ type Filter={group?:string;subtype?:string;kind:Kind;from:string;to:string;query
 type Cursor={at:string;skip:number}|null;
 type Search=Filter&{cursor:Cursor};
 type Row={actor?:string;icon?:string;code?:string;occurred?:string;target?:string;at:string;title:string;detail:string;url:string};
-type Page={filter:Search;rows:Row[];at:number;next:Cursor};
+type Page={filter:Search;rows:Row[];bellLikes?:Row[]|null;at:number;next:Cursor};
 const empty:Filter={kind:"likes",from:"",to:"",query:""};
 const format=new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"});
 const time=(v:string|number)=>Number.isFinite(new Date(v).getTime())?format.format(new Date(v)):"日時不明";
@@ -177,19 +177,48 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
   window.addEventListener("online",resume);
   return()=>window.removeEventListener("online",resume);
  });
- async function search(f:Search,stack:Search[]=[],force=false,resumed=false){
+ const bellSaveAt=useRef(0),bellAppliedAt=useRef(0);
+ const bellView=useRef({result,filter,search});
+ bellView.current={result,filter,search};
+ useEffect(()=>{
+  const ask=()=>{
+   if(current(token)&&document.visibilityState==="visible")window.postMessage({source:"mumei-notification-status-ui-v1",type:"read",noteId:"ss_yr"},location.origin);
+  };
+  const refresh=()=>{
+   const v=bellView.current,p=v.result,stamp=bellSaveAt.current;
+   if(!current(token)||document.visibilityState!=="visible"||controller.current||!p||p.filter.cursor||
+      !["likes","notifications"].includes(p.filter.kind)||!same(p.filter,{...v.filter,cursor:null})||
+      stamp<=Math.max(p.at,bellAppliedAt.current))return;
+   bellAppliedAt.current=stamp;
+   void v.search(p.filter,[],true,false,true);
+  };
+  const saved=(e:MessageEvent)=>{
+   if(e.source!==window||e.origin!==location.origin||e.data?.source!=="mumei-notification-status-bridge-v1"||
+      e.data.type!=="state"||e.data.noteId!=="ss_yr"||!current(token))return;
+   const stamp=Number(e.data?.status?.lastSaveAt||0);
+   if(!Number.isSafeInteger(stamp)||stamp<=0||stamp> Date.now()||stamp<bellSaveAt.current)return;
+   bellSaveAt.current=stamp;
+   refresh();
+  };
+  window.addEventListener("message",saved);
+  window.addEventListener("focus",ask);
+  document.addEventListener("visibilitychange",ask);
+  ask();
+  return()=>{window.removeEventListener("message",saved);window.removeEventListener("focus",ask);document.removeEventListener("visibilitychange",ask);};
+ },[token]);
+ async function search(f:Search,stack:Search[]=[],force=false,resumed=false,background=false){
   if(!current(token))return;
   retry.current=null;
   const c=new AbortController();
   controller.current?.abort();controller.current=c;
   const valid=()=>current(token)&&controller.current===c&&!c.signal.aborted;
-  const previous=copies.find(p=>same(p.filter,f));
+  const previous=(background&&result&&same(result.filter,f)?result:null)||copies.find(p=>same(p.filter,f));
   setFilter(f);setError("");setBusy(false);
   if(previous){
    setResult(previous);setBack(stack);
    if(!force&&previous.rows.every(r=>"icon" in r||f.kind!=="notifications")&&Date.now()-previous.at<60000){controller.current=null;return;}
   }
-  if (!previous) {setResult(null);setBack(stack);}
+  if (!previous&&!background) {setResult(null);setBack(stack);}
   setBusy(true);
   try{
    const r=await fetchInsightResource(API,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify(f),cache:"no-store",signal:c.signal},15000);
@@ -199,7 +228,7 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
    const b=await r.json().catch(()=>null);
    if(!r.ok||b?.ok!==true||!validRows(b.rows))throw Error();
    if(!valid())return;
-   const page={filter:f,at:Date.now(),rows:b.rows,next:b.next};
+   const page:Page={filter:f,at:Date.now(),rows:b.rows,next:b.next,...(f.kind==="likes"&&!f.cursor?{bellLikes:validRows(b.bellLikes)?b.bellLikes:null}:{})};
    const next=[page,...copies.filter(p=>!same(p.filter,f))].slice(0,8);
    openHistoryPages.set(historyDocumentKey(token),page);setResult(page);setBack(stack);setCopies(next);
    // Limit display copies only. No change to the server archive.
@@ -244,9 +273,14 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
    <small>{images?"アイコン・保存済み画像を小さく表示。未取得のサムネは押した記事だけ確認。":"画像通信を停止。種類マークと先頭文字で表示。"}</small></div>
   {copies.length>0&&<details><summary>最近開いた履歴</summary>{copies.map(p=><button key={p.at} onClick={()=>void search(p.filter)}>{desc(p.filter)} ・ {p.rows[0]?time(p.rows[0].at):"0件"}</button>)}</details>}
   <div role="status">{error|| (busy?"保存先を確認中…":!result?"期間を選ぶか、検索を押してください。":"")}</div>
-  {result&&<><div className="ow-row"><div><b>{desc(result.filter)}</b><small>{busy?"更新確認中・保存分":time(result.at)+" 確認分"} ・ このページ {result.rows.length}件</small></div><button disabled={busy} onClick={()=>void search(result.filter,back,true)}>再確認</button></div>
-   {!result.rows.length&&<p>この条件で保存された履歴はありません。</p>}
-   <PageContent key={result.at} page={result} token={token} images={images}/>
+  {result&&<><div className="ow-row"><div><b>{desc(result.filter)}</b><small>{busy?"保存先を確認中":"保存先を確認 "+time(result.at)} ・ このページ {result.rows.length}件</small>{["likes","notifications"].includes(result.filter.kind)&&result.rows[0]&&<small>先頭の記録：{time(result.rows[0].at)}</small>}</div><button disabled={busy} onClick={()=>void search(result.filter,back,true)}>再確認</button></div>
+   {result.bellLikes?.length?<section aria-label="本人通知で確認した新着スキ">
+    <div className="ow-row"><div><b>🛎 本人通知で確認した新着スキ</b><small>通常の履歴の先頭より新しい通知です。現在もスキが付いているかは未確認。</small></div></div>
+    <PageContent key={"bell:"+JSON.stringify(result.filter)} page={{...result,rows:result.bellLikes}} token={token} images={images}/>
+    <div className="ow-row"><b>通常のスキ履歴</b></div>
+   </section>:result.bellLikes===null?<p>本人通知の追加確認はできませんでした。下は通常のスキ履歴です。</p>:null}
+   {!result.rows.length&&<p>この条件で通常の履歴に保存された記録はありません。</p>}
+   <PageContent key={JSON.stringify(result.filter)} page={result} token={token} images={images}/>
    <div className="ow-row">{back.length>0?<button disabled={busy} onClick={()=>page(back[back.length-1],back.slice(0,-1))}>新しいページ</button>:result.filter.cursor?<button disabled={busy} onClick={()=>page({...result.filter,cursor:null},[])}>最初のページ</button>:null}
    {result.next&&<button disabled={busy} onClick={()=>page({...result.filter,cursor:result.next},[...back,result.filter])}>さらに過去へ</button>}</div>
   </>}
