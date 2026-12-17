@@ -556,7 +556,8 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   }
   async function refreshRecent(allowDuringFull=false){
     if(ownerInbox&&!historyOpen)return refreshOwnerInbox();
-    if(view.current.page!==1||recentRequest.current.controller||document.visibilityState==="hidden")return;
+    if(view.current.page!==1||document.visibilityState==="hidden")return;
+    if(recentRequest.current.controller){if(ownerInbox&&historyOpen)recentDeferred.current=true;return}
     if(request.current.controller&&!allowDuringFull){recentDeferred.current=true;return}
     const controller=new AbortController(),token=localStorage.getItem(INSIGHT_TOKEN_KEY),account=accountKey(memberNoteId),selection=JSON.stringify(view.current);recentRequest.current.controller=controller;beginCheck();let paginationChanged=false,changedRows:Row[]=[];
     try{
@@ -574,7 +575,11 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
       // Keep the visible row order during background delta checks. Existing
       // reply text and icons can still update, but new rows/page shifts wait.
       const visible=visibleState.current;
-      const hold=!request.current.controller&&visible.selection===selectionId(view.current)&&visible.rows.length>0;
+      // Keep older pages and an in-progress reading position stable. At the
+      // top of the owner history, apply a confirmed delta without another tap.
+      const historyTop=historyHeading.current?.getBoundingClientRect().top;
+      const atOwnerHistoryTop=ownerInbox&&historyOpen&&historyTop!==undefined&&historyTop>=0&&historyTop<=window.innerHeight;
+      const hold=!atOwnerHistoryTop&&!request.current.controller&&visible.selection===selectionId(view.current)&&visible.rows.length>0;
       if(hold&&paginationChanged){for(const row of changedRows)pendingIds.current.add(String(row.id||rowKey(row)));setPendingRows(pendingIds.current.size);paginationChanged=false}
       if(incoming.length)setRows(previous=>{
         if(hold){const updates=new Map(incoming.map(r=>[String(r.id||rowKey(r)),r]));return previous.map(r=>{const next=updates.get(String(r.id||rowKey(r)));return next&&matchesNotificationSelection(next,view.current)?keepIcon(next,r):r})}
@@ -587,7 +592,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
       if(!controller.signal.aborted&&localStorage.getItem(INSIGHT_TOKEN_KEY)===token&&[401,403].includes(Number((e as {status?:number})?.status))){discardSavedDisplay(token||"");request.current.id++;request.current.controller?.abort();request.current.controller=null;setLoading(false);setError("ログインを確認できないため前回表示分を閉じました。")}
       // Network failures keep the explicitly labelled previous display.
     }
-    finally{finishCheck();if(recentRequest.current.controller===controller)recentRequest.current.controller=null;if(paginationChanged&&!controller.signal.aborted&&localStorage.getItem(INSIGHT_TOKEN_KEY)===token&&JSON.stringify(view.current)===selection){if(request.current.controller){const prior=request.current.repair,rows=new Map((prior?.id===request.current.id?prior.rows:[]).map(row=>[String(row.id||rowKey(row)),row]));for(const row of changedRows)rows.set(String(row.id||rowKey(row)),row);request.current.repair={id:request.current.id,selection,rows:[...rows.values()],needsReload:false}}else void load(view.current.page,view.current.kind,true,view.current.selectedDay,true)}}
+    finally{finishCheck();if(recentRequest.current.controller===controller)recentRequest.current.controller=null;if(paginationChanged&&!controller.signal.aborted&&localStorage.getItem(INSIGHT_TOKEN_KEY)===token&&JSON.stringify(view.current)===selection){if(request.current.controller){const prior=request.current.repair,rows=new Map((prior?.id===request.current.id?prior.rows:[]).map(row=>[String(row.id||rowKey(row)),row]));for(const row of changedRows)rows.set(String(row.id||rowKey(row)),row);request.current.repair={id:request.current.id,selection,rows:[...rows.values()],needsReload:false}}else void load(view.current.page,view.current.kind,true,view.current.selectedDay,true)}else if(recentDeferred.current&&!request.current.controller&&!controller.signal.aborted&&localStorage.getItem(INSIGHT_TOKEN_KEY)===token){recentDeferred.current=false;void refreshRecent()}}
   }
   async function reclassify(auto=true){
     if(repairRunning.current)return false;
@@ -684,7 +689,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     return()=>window.clearTimeout(t)
   },[memberNoteId,revision]);
 
-  useEffect(()=>{const refresh=()=>{if(document.visibilityState==="visible")void (ownerInbox?refreshOwnerInbox():refreshRecent())};window.addEventListener("focus",refresh);window.addEventListener("pageshow",refresh);window.addEventListener("online",refresh);document.addEventListener("visibilitychange",refresh);return()=>{window.removeEventListener("focus",refresh);window.removeEventListener("pageshow",refresh);window.removeEventListener("online",refresh);document.removeEventListener("visibilitychange",refresh)}},[kind,handlingStatus,selectedDay,page,memberNoteId,sessionToken,ownerInbox]);
+  useEffect(()=>{const refresh=()=>{if(document.visibilityState==="visible")void (ownerInbox&&(!historyOpen||view.current.page!==1)?refreshOwnerInbox():refreshRecent())};window.addEventListener("focus",refresh);window.addEventListener("pageshow",refresh);window.addEventListener("online",refresh);document.addEventListener("visibilitychange",refresh);return()=>{window.removeEventListener("focus",refresh);window.removeEventListener("pageshow",refresh);window.removeEventListener("online",refresh);document.removeEventListener("visibilitychange",refresh)}},[kind,handlingStatus,selectedDay,page,memberNoteId,sessionToken,ownerInbox,historyOpen]);
   useEffect(()=>{
     const noteId=accountKey(memberNoteId);
     if(!noteId)return;
@@ -693,11 +698,11 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
       const raw=e.data.ownerInboxFilter,ids=(raw.ids as unknown[]).filter((id):id is string=>typeof id==="string"&&/^[a-z0-9_-]+$/.test(id)),names=Object.fromEntries(ids.filter(id=>typeof raw.names?.[id]==="string").map(id=>[id,String(raw.names[id])]));
       const value={enabled:raw.enabled,ids,names},key=JSON.stringify(value);
       if(personalFilterRef.current!==key){personalFilterRef.current=key;setPersonalFilter({scope:selectionKey,value});setPersonalPage(1);}
-    }const next=e.data?.status||null,signature=JSON.stringify(next);if(signature!==lastReaderStatusSignature.current){lastReaderStatusSignature.current=signature;setReaderStatus(next)}const run=ownerInbox?Number(next?.lastSaveAt||0):Number(next?.lastRunAt||0);if(run&&run!==lastReaderRun.current){lastReaderRun.current=run;if(ownerInbox){void refreshOwnerInbox(false,true)}else if(next?.lastRunComplete||Date.now()-lastReaderRefreshAt.current>=30000){lastReaderRefreshAt.current=Date.now();void refreshRecent()}}};
+    }const next=e.data?.status||null,signature=JSON.stringify(next);if(signature!==lastReaderStatusSignature.current){lastReaderStatusSignature.current=signature;setReaderStatus(next)}const run=ownerInbox?Number(next?.lastSaveAt||0):Number(next?.lastRunAt||0);if(run&&run!==lastReaderRun.current){lastReaderRun.current=run;if(ownerInbox){if(historyOpen&&view.current.page===1)void refreshRecent();else void refreshOwnerInbox(false,true)}else if(next?.lastRunComplete||Date.now()-lastReaderRefreshAt.current>=30000){lastReaderRefreshAt.current=Date.now();void refreshRecent()}}};
     const ask=()=>window.postMessage({source:PAGE_SOURCE,type:"read",noteId,ownerInbox:noteId==="ss_yr"},location.origin);
     window.addEventListener("message",receive);ask();window.addEventListener("focus",ask);
     return()=>{window.removeEventListener("message",receive);window.removeEventListener("focus",ask)}
-  },[memberNoteId,revision,kind,selectedDay,sessionToken,ownerInbox]);
+  },[memberNoteId,revision,kind,selectedDay,sessionToken,ownerInbox,historyOpen]);
   const pages=Math.max(1,Math.ceil(total/PAGE)),selfId=String(memberNoteId||"").toLowerCase(),latest=syncAt||updatedAt;
   const ownerFilter=personalFilter?.scope===selectionKey?personalFilter.value:null;
   const personalRows=personalFresh.scope===selectionKey?personalFresh.rows.filter(row=>!(primaryInbox&&!ownerFilter&&displayType(row)==="magazine_article_added")&&!hiddenByPersonalFilter(row,ownerFilter)):[];
@@ -721,7 +726,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   const pageControls=()=>pages>1?<nav className="minf-pager" aria-label="本人通知のページ送り"><button disabled={page<=1||loading} onClick={()=>void load(page-1,kind,false,selectedDay)}>← 前</button><label><span>ページ</span><select value={page} disabled={loading} onChange={e=>void load(Number(e.target.value),kind,false,selectedDay)}>{Array.from({length:pages},(_,i)=><option key={i+1} value={i+1}>{i+1} / {pages}</option>)}</select></label><button disabled={page>=pages||loading} onClick={()=>void load(page+1,kind,false,selectedDay)}>次 →</button>{loading?<small role="status">ページを読み込み中…</small>:null}</nav>:null;
   if(visibleOwner!==selectionKey)return <section id="minf-notifications" className="minf" aria-busy="true"><p className="minf-empty">通知を読み込み中…</p></section>;
   return <section id="minf-notifications" className={ownerInbox?"minf minf-owner-inbox":"minf"} aria-busy={!ownerInbox&&(loading||checking)}>
-    <header className="minf-head"><div>{!ownerNoticeLayout&&<small>PRIVATE NOTIFICATION HISTORY</small>}<h2>本人通知</h2>{!ownerNoticeLayout&&<p>保存済み通知を即表示。分類・日付・精度確認は1パネルにまとめています。</p>}</div><div className="minf-actions"><button ref={historyToggle} type="button" className="minf-history-toggle" aria-expanded={historyOpen} onClick={() => {if(historyOpen)closeHistory();else{historyJump.current=ownerInbox;setHistoryOpen(true)}}}>{historyOpen ? "履歴を閉じる" : "履歴を開く"}</button><button type="button" disabled={ownerInbox&&inboxStatus.checking} onClick={()=>void (ownerInbox?refreshOwnerInbox(true):load(pendingRows?1:page,kind,true,selectedDay,true))}>{!ownerInbox&&pendingRows?`新着・変更 ${pendingRows}件を表示`:"今すぐ更新"}</button>{!ownerNoticeLayout&&<a className="minf-note" href="https://note.com/">🔔 note通知</a>}</div></header>
+    <header className="minf-head"><div>{!ownerNoticeLayout&&<small>PRIVATE NOTIFICATION HISTORY</small>}<h2>本人通知</h2>{!ownerNoticeLayout&&<p>保存済み通知を即表示。分類・日付・精度確認は1パネルにまとめています。</p>}</div><div className="minf-actions"><button ref={historyToggle} type="button" className="minf-history-toggle" aria-expanded={historyOpen} onClick={() => {if(historyOpen)closeHistory();else{historyJump.current=ownerInbox;setHistoryOpen(true);if(ownerInbox)void load(page,kind,true,selectedDay,true)}}}>{historyOpen ? "履歴を閉じる" : "履歴を開く"}</button><button type="button" disabled={ownerInbox&&inboxStatus.checking} onClick={()=>void (ownerInbox&&(!historyOpen||page!==1)?refreshOwnerInbox(true):load(pendingRows?1:page,kind,true,selectedDay,true))}>{(!ownerInbox||historyOpen&&page===1)&&pendingRows?`新着・変更 ${pendingRows}件を表示`:"今すぐ更新"}</button>{!ownerNoticeLayout&&<a className="minf-note" href="https://note.com/">🔔 note通知</a>}</div></header>
     {ownerInbox&&<p className="minf-inbox-check" role="status">{inboxStatus.checking?"保存済み通知を確認中…":inboxStatus.error|| (inboxStatus.checkedAt?`確認 ${date(new Date(inboxStatus.checkedAt).toISOString())}`:"保存分を表示中")}</p>}
     {ownerNoticeLayout && <details className="minf-personal-fresh" open={ownerInbox?personalOpen:undefined}>
       <summary className="minf-personal-fresh-head" onClick={ownerInbox?e=>{e.preventDefault();setPersonalOpen(v=>!v)}:undefined}><span>本人通知の新着・保存分</span><small role="status">{freshCount?"新着あり · "+freshCount+"件":error?"新着未確認":loading?"確認中":"直近24時間の新着なし（保存分）"}</small></summary>
