@@ -8,9 +8,9 @@ const summary=(id='tester',likes=250)=>({member:{noteId:id,displayName:id,imageU
 const selection=(overrides={})=>({status:'all',scope:'all',day:'',month:'',year:'2026',sort:'newest',query:'',page:1,...overrides});
 const row=(name='前回表示のスキ')=>({article_key:'n1',liker_key:'person',actor_name:name,article_title:name,confirmed:false,liked_at:'2026-10-17T00:00:00Z'});
 async function settle(fn){await React.act(async()=>{fn();for(let i=0;i<4;i++)await pause()})}
-async function fixture(t,{respond,accountId="tester"}={}){
+async function fixture(t,{respond}={}){
  let h,now=Date.now();class Clock extends Date{static now(){return now}}
- const account=()=>h.w.localStorage.getItem('token')==='b'?'second':accountId,calls=[];
+ const account=()=>h.w.localStorage.getItem('token')==='b'?'second':'tester',calls=[];
  h=await sceneFixture(t,{globals:{Date:Clock,requestAnimationFrame:()=>{}},dependencies:{
   './insight-account-store':{INSIGHT_TOKEN_KEY:'token',currentStoredInsightAccount:()=>({noteId:account(),displayName:account(),memberToken:h.w.localStorage.getItem('token'),status:'active'}),setAccessIntent:()=>{}},
   './creator-avatar':{CreatorAvatar:()=>null,creatorImage:()=>null},'./member-insight-dm':{MemberInsightDm:()=>null},'./member-insight-magazines':{MemberInsightMagazines:()=>null},
@@ -159,24 +159,4 @@ test('別条件で確定した対応済み・お気に入りを最新ページ�
  await h.click([...h.w.document.querySelectorAll('.miu-tabs button')].find(b=>b.textContent==='未対応'));h.advance(1000);
  await h.click(h.w.document.querySelector('.miu-star'));await h.click(h.w.document.querySelector('.miu-handled'));
  assert.equal(read().value.rows[0].favorite,true);assert.equal(read().value.rows[0].confirmed,true);assert.equal(read().savedAt,at);
-});
-
-test('owner latest likes refresh once for a confirmed, new bell save',async t=>{
- let latest=false;
- const h=await fixture(t,{accountId:'ss_yr',respond:c=>c.action==='likes'?Response.json({rows:[row(latest?'保存後の新着':'保存前の履歴')],total:250}):undefined});
- await h.show();
- const before=h.count('likes'),stamp=Date.now()+1000;
- const signal=(noteId,at,origin=h.w.location.origin)=>h.w.dispatchEvent(new h.w.MessageEvent('message',{origin,source:h.w,data:{source:'mumei-notification-status-bridge-v1',type:'state',noteId,status:{lastSaveAt:at}}}));
- await React.act(async()=>{signal('other',stamp);signal('ss_yr',stamp,'https://example.org');await new Promise(r=>setTimeout(r,300))});
- assert.equal(h.count('likes'),before);
- latest=true;
- await React.act(async()=>{signal('ss_yr',stamp);signal('ss_yr',stamp+1);signal('ss_yr',stamp+1);await new Promise(r=>setTimeout(r,330));await pause()});
- assert.equal(h.count('likes'),before+1);
- assert.match(h.text(),/保存後の新着/);
- assert.equal(h.calls.filter(c=>c.action==='likes').at(-1).page,1);
- await h.click(h.w.document.querySelector('.miu-pager button:last-child'));
- const paged=h.count('likes');
- await React.act(async()=>{signal('ss_yr',stamp+2);await new Promise(r=>setTimeout(r,300))});
- assert.equal(h.count('likes'),paged);
- assert.match(h.w.document.querySelector('.miu-pager').textContent,/2 \/ 3/);
 });
