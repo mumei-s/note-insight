@@ -96,3 +96,22 @@ test("repeated explicit searches request fresh saved history and start on the ne
  assert.match(h.doc.body.textContent,/新しい履歴/);
  assert.doesNotMatch(h.doc.body.textContent,/以前の表示/);
 });
+
+test("owner history search follows an actual bell save, without polling or claiming check time is event time",async t=>{
+ let calls=0;
+ const h=await setup(t,async()=>{calls++;return Response.json({ok:true,rows:[{at:"2026-12-17T10:42:00Z",title:calls>1?"新しい保存行":"最初の保存行",detail:"記事",url:""}],bellLikes:calls>1?[{at:"2026-12-17T10:47:00Z",title:"通知のスキ",detail:"記事",url:""}]:[],next:null});});
+ await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("全期間"));
+ assert.equal(calls,1);
+ await new Promise(resolve=>setTimeout(resolve,10));const stamp=Date.now();
+ const announce=async(origin,at)=>React.act(async()=>{
+  h.w.dispatchEvent(new h.w.MessageEvent("message",{source:h.w,origin,data:{source:"mumei-notification-status-bridge-v1",type:"state",noteId:"ss_yr",status:{lastSaveAt:at}}}));
+  await pause();
+ });
+ await announce("https://note.com",stamp);assert.equal(calls,1);
+ await announce(h.w.location.origin,stamp);assert.equal(calls,2);
+ await announce(h.w.location.origin,stamp);assert.equal(calls,2);
+ assert.match(h.doc.body.textContent,/新しい保存行/);
+ assert.match(h.doc.body.textContent,/通知のスキ/);
+ assert.match(h.doc.body.textContent,/現在もスキが付いているかは未確認/);
+ assert.match(h.doc.body.textContent,/先頭の記録：2026\/12\/17 19:42/);
+});
