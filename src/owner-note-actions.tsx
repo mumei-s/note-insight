@@ -233,6 +233,14 @@ async function findBridge(minimum:number, preferredMinor = 3):Promise<Connection
 function readStatus(args: {creator?:string; articles?:string[]}, token: string, signal: AbortSignal) {
   return callOwnerRelay("status", args, token, signal);
 }
+async function readConnectedLikes(args: {articles?:string[]}, token:string, signal:AbortSignal):Promise<Reply> {
+  const root=document.documentElement;
+  if (!sameLogin(token) || signal.aborted ||
+      !(root.hasAttribute("data-insight-owner-bridge") || root.getAttribute("data-insight-owner-device")==="1")) return {};
+  const {transport,wire}=await findBridge(3);
+  if (!sameLogin(token) || signal.aborted) return {};
+  return request("status",{articles:args.articles,fields:["liked"]},signal,transport,wire);
+}
 function useOperation(token: string) {
   const controller = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false), [problem, setProblem] = useState<BridgeProblem | null>(null);
@@ -753,7 +761,7 @@ function Gallery({ item, token }: { item: Target; token: string }) {
   const op = useOperation(token);
   const savedPages=useRef(new Map<number,Choice[]>(hit?[[1,hit.rows]]:[]));
   const [waitingPage,setWaitingPage] = useState(0), [syncProblem,setSyncProblem] = useState("");
-  const status = useOwnerNoteStatus(token,item.creator === "ss_yr" ? "" : item.creator,[...rows.map(r=>r.key),item.key].filter(Boolean),readStatus,false,item.hasActor?readSavedOwnerArticleStatus:undefined);
+  const status = useOwnerNoteStatus(token,item.creator === "ss_yr" ? "" : item.creator,[...rows.map(r=>r.key),item.key].filter(Boolean),readStatus,false,item.hasActor?readSavedOwnerArticleStatus:undefined,item.hasActor?readConnectedLikes:undefined);
   function acceptPage(data:Reply,next:number,background=false) {
     if (!background) {setWaitingPage(0);setSyncProblem("");}
     const articles=(data.articles||[]).filter(row=>keyPattern.test(row.key));
@@ -930,7 +938,7 @@ function PatrolGallery({item,token,classic}: {item:Target;token:string;classic:(
   const [targetPage,setTargetPage]=useState("1"), [requestedPage,setRequestedPage]=useState(1);
   const op=useOperation(token);
   const rows=data?.articles??[];
-  const status=useOwnerNoteStatus(token,item.creator==="ss_yr"?"":item.creator,rows.map(row=>row.key),readStatus,unliked,readSavedOwnerArticleStatus);
+  const status=useOwnerNoteStatus(token,item.creator==="ss_yr"?"":item.creator,rows.map(row=>row.key),readStatus,unliked,readSavedOwnerArticleStatus,readConnectedLikes);
   useEffect(()=>{
     let active=true;
     void primeCatalog(cache).then(()=>{if(active&&sameLogin(token))setCatalog(cache.catalog);})

@@ -50,7 +50,7 @@ function knownLamps(token:string,keys:readonly string[]) {
 
 // One reader belongs to one verified owner session and one open gallery. A
 // confirmed write always wins over a read that was already in progress.
-function galleryReader(token: string, creator: string, read: ReadStatus, savedRead?: ReadStatus) {
+function galleryReader(token: string, creator: string, read: ReadStatus, savedRead?: ReadStatus, initialLikeRead?: ReadStatus) {
   let snapshot: Snapshot = { following: "unknown", articles: {} };
   let active = false, scheduled = false, askedCreator = false, revision = 0, followRevision = 0;
   let current: AbortController | null = null, savedFlight=false;
@@ -198,6 +198,24 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
           signal.removeEventListener("abort",abort);
         }
       }
+      // Older likes may never have been stored in INSIGHT. On a connected
+      // owner browser, resolve one small batch while preparing the first view.
+      // Never wait for background jobs, scan magazines, or treat missing as false.
+      if (!initialLikeRead || !active || signal.aborted || !ownerSessionActive(token)) return;
+      const cached=knownLamps(token,ids);
+      const missing=ids.filter(key=>!attempted.has(key) &&
+        snapshot.articles[key]?.liked!==true && cached[key]?.liked!==true).slice(0,savedBatch);
+      if (!missing.length) return;
+      const controller=new AbortController();
+      const abort=()=>controller.abort();
+      signal.addEventListener("abort",abort,{once:true});
+      const timer=setTimeout(abort,2500);
+      try {
+        const reply=await initialLikeRead({articles:missing,fields:["liked"]},token,controller.signal);
+        if (!active || signal.aborted || controller.signal.aborted || !ownerSessionActive(token)) return;
+        applySaved(missing,{states:reply.states?.map(({key,liked})=>({key,liked}))},start,at,false);
+      } catch { /* The normal read-only fallback handles unresolved cards. */ }
+      finally { clearTimeout(timer); signal.removeEventListener("abort",abort); }
     },
     show(keys: Set<string>) { visible = keys; schedule(); },
     refreshSaved() {
@@ -280,9 +298,9 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
   };
 }
 
-export function useOwnerNoteStatus(token: string, creator: string, articleKeys: readonly string[], read: ReadStatus, wholePage = false, savedRead?: ReadStatus) {
+export function useOwnerNoteStatus(token: string, creator: string, articleKeys: readonly string[], read: ReadStatus, wholePage = false, savedRead?: ReadStatus, initialLikeRead?: ReadStatus) {
   const viewportRef = useRef<HTMLDivElement>(null);
-  const reader = useMemo(() => galleryReader(token, creator, read,savedRead), [token, creator, read,savedRead]);
+  const reader = useMemo(() => galleryReader(token, creator, read,savedRead,initialLikeRead), [token, creator, read,savedRead,initialLikeRead]);
   const state = useSyncExternalStore(reader.subscribe, reader.snapshot, reader.snapshot);
   const keys = articleKeys.join(",");
   const saved = useMemo(() => savedRead ? knownLamps(token,keys.split(",")) : {},[savedRead,token,keys]);

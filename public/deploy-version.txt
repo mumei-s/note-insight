@@ -1,5 +1,5 @@
-INSIGHT 2026.12.18.1 / notification 3.6.87 / dashboard 1.8.0 / DM 1.4.21
-Load saved likes and magazine states before rendering owner gallery article cards.
+INSIGHT 2026.12.18.2 / notification 3.6.87 / dashboard 1.8.0 / DM 1.4.21
+Load saved lamps and check one batch of missing likes through the connected owner browser before first render.
 Show recent bell evidence separately in owner history search and refresh after a verified save without polling.
 Use saved creator lamps, recheck likes without changing them, refresh explicit history searches, and widen the owner inbox left gutter.
 Owner research and writing tools share the updated study and anonymous copy action.

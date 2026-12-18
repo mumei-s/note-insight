@@ -1060,3 +1060,46 @@ test("patrol article cards first render with the already-saved like and magazine
   assert.equal(h.calls.filter(call=>call.action==="status" && call.articles?.includes(received)).length,1);
   assert.deepEqual(h.writes(),[]);
 });
+
+test("classic owner gallery checks missing likes in one read-only bridge batch before its first cards", async t => {
+  const unknown="nd44444444444";
+  const articles=[{key:received,title:"noteでは以前からスキ済み"},{key:ownArticle,title:"INSIGHTに保存済み"},{key:unknown,title:"noteで確認できない"}];
+  const h=await fixture(t,{creator:actor,creatorName:"確認用"},req=>{
+    if(req.action==="articles") return {articles,hasMore:false};
+    if(req.action==="status" && req.articles?.length && !req.fields) return {states:[{key:ownArticle,liked:true,added:true}]};
+    if(req.action==="status") return {following:false,states:[]};
+    return {};
+  });
+  const {w}=h;
+  w.document.documentElement.setAttribute("data-insight-owner-bridge","notification");
+  const queried=[];
+  let finish;
+  w.document.addEventListener("insight-owner-bundled-request",event=>{
+    const req=JSON.parse(event.detail);
+    const reply=result=>w.document.dispatchEvent(new w.CustomEvent("insight-owner-bundled-response",{detail:JSON.stringify({type:"insight-owner-bundled-response",id:req.id,ok:true,result})}));
+    if(req.action==="probe") reply({installed:true,version:"1.5.6"});
+    if(req.action==="status"){
+      queried.push(req);
+      finish=()=>reply({states:[{key:received,liked:true,added:false},{key:"ne55555555555",liked:true}]});
+    }
+  });
+  await h.render();
+  await h.open();
+  assert.equal(queried.length,1);
+  assert.deepEqual(queried[0].articles,[received,unknown]);
+  assert.deepEqual(queried[0].fields,["liked"]);
+  assert.equal(h.gallery().querySelector("article"),null);
+  const first=[];
+  const observer=new w.MutationObserver(()=>{
+    const row=h.gallery()?.querySelector("article");
+    if(row && !first.length) first.push(row.querySelector("button[aria-pressed=true] i")?.dataset.state);
+  });
+  observer.observe(h.gallery(),{childList:true,subtree:true});
+  t.after(()=>observer.disconnect());
+  await React.act(async()=>{finish();await pause();});
+  assert.deepEqual(first,["on"]);
+  assert.ok(h.button(h.card("noteでは以前からスキ済み"),"スキ済み"));
+  assert.ok(h.button(h.card("INSIGHTに保存済み"),"スキ済み"));
+  assert.equal(h.card("noteで確認できない").querySelector("button[aria-pressed]")?.getAttribute("aria-pressed"),"mixed");
+  assert.deepEqual(h.writes(),[]);
+});
