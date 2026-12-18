@@ -115,3 +115,23 @@ test("owner history search follows an actual bell save, without polling or claim
  assert.match(h.doc.body.textContent,/現在もスキが付いているかは未確認/);
  assert.match(h.doc.body.textContent,/先頭の記録：2026\/12\/17 19:42/);
 });
+
+test("owner history gives compact results a stable heading and keeps card actions together",async t=>{
+ const row={at:"2026-12-18T12:23:00Z",actor:"sample_writer",title:"確認用クリエイター",detail:"見出しが長い場合も、それぞれの操作は同じ記事のカードに置いたままにする",url:"https://note.com/ss_yr/n/n000000000001"};
+ let calls=0;
+ const next={at:row.at,skip:1};
+ const h=await setup(t,async()=>{calls++;return Response.json({ok:true,rows:[row],bellLikes:[{...row,title:"通知の記録"}],next});});
+ await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("全期間"));
+ const head=h.doc.querySelector(".ow-result-head");
+ assert.match(head.querySelector(".ow-result-title").textContent,/スキ.*全期間.*1件/);
+ assert.equal(head.querySelector("button").textContent,"再確認");
+ assert.match(head.querySelector(".ow-result-times").textContent,/先頭の記録：2026\/12\/18 21:23/);
+ const actions=h.doc.querySelector(".ow-event .ow-links");
+ assert.equal(actions.querySelector("a").href,row.url);
+ assert.match(actions.textContent,/相手の記事一覧.*サムネ.*noteで開く/);
+ assert.equal(h.doc.querySelector(".ow-card-guide").open,false);
+ assert.match(h.doc.querySelector(".ow-event").textContent,/現在もスキが付いているかは未確認|通知の記録/);
+ assert.equal(calls,1);
+ await h.click(head.querySelector("button"));assert.equal(calls,2);
+ assert.ok(h.btn("さらに過去へ"));
+});

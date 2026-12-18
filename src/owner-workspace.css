@@ -122,3 +122,17 @@ body:has(.ow-history) .app-bottom-item-toggle small,body:has(.miah .alab) .app-b
 .ow .ow-links{justify-content:flex-start;gap:8px}
 .ow .ow-links a{margin-left:auto}
 .ow .ow-history{padding-bottom:92px}
+
+/* Owner history results: keep refresh with the result heading and links with their card. */
+.ow .ow-result-head{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;gap:3px 10px;padding:7px 0;border-block:1px solid #31505c}
+.ow .ow-result-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;min-width:0}
+.ow .ow-result-title small,.ow .ow-result-times small{white-space:nowrap}
+.ow .ow-result-head>button{justify-self:end;min-height:40px;padding:4px 11px;font-size:12px;white-space:nowrap}
+.ow .ow-result-times{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:0 12px}
+.ow .ow-card-guide{font-size:12px;margin:0 0 2px}
+.ow [aria-label="本人通知で確認した新着スキ"]+.ow-row{margin-top:3px}
+.ow .ow-history .ow-event{gap:8px;padding:9px 0 6px}
+.ow .ow-history .ow-links{display:flex;flex-wrap:wrap;justify-content:flex-start;align-items:center;gap:3px 6px;margin-top:4px}
+.ow .ow-history .ow-links :is(button,a){display:inline-flex;align-items:center;min-height:36px;line-height:1.2;font-size:12px;box-sizing:border-box}
+.ow .ow-history .ow-links a{margin:0;padding:3px 5px;white-space:nowrap}
+.ow .ow-history .ow-event .ow-body p{line-height:1.45}

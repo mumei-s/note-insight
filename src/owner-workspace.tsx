@@ -116,7 +116,7 @@ function PageContent({page,token,images}:{page:Page;token:string;images:boolean}
  }
  const compact=rowsForDisplay(page);
  return <>
-  {compact.some(x=>x.row.actor||articleOf(x.row.url))&&<small>アイコンでクリエイターの記事一覧を開きます。自記事と相手の記事を区別して表示します。</small>}
+  {compact.some(x=>x.row.actor||articleOf(x.row.url))&&<details className="ow-card-guide"><summary>履歴カードの使い方</summary><small>アイコンでクリエイターの記事一覧を開きます。自記事と相手の記事を区別して表示します。</small></details>}
   {compact.length!==page.rows.length&&<small>同じ種類・人物・発生日時・文面・リンクの記録を、このページで{compact.length}件にまとめました。元の保存記録は残ります。</small>}
   {compact.map(({row:r,copies},i)=>{
    const kind=page.filter.kind,meta=kind==="notifications"?noticeInfo(r.code||""):{icon:types[kind],label:names[kind]};
@@ -273,12 +273,16 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
    <small>{images?"アイコン・保存済み画像を小さく表示。未取得のサムネは押した記事だけ確認。":"画像通信を停止。種類マークと先頭文字で表示。"}</small></div>
   {copies.length>0&&<details><summary>最近開いた履歴</summary>{copies.map(p=><button key={p.at} onClick={()=>void search(p.filter)}>{desc(p.filter)} ・ {p.rows[0]?time(p.rows[0].at):"0件"}</button>)}</details>}
   <div role="status">{error|| (busy?"保存先を確認中…":!result?"期間を選ぶか、検索を押してください。":"")}</div>
-  {result&&<><div className="ow-row"><div><b>{desc(result.filter)}</b><small>{busy?"保存先を確認中":"保存先を確認 "+time(result.at)} ・ このページ {result.rows.length}件</small>{["likes","notifications"].includes(result.filter.kind)&&result.rows[0]&&<small>先頭の記録：{time(result.rows[0].at)}</small>}</div><button disabled={busy} onClick={()=>void search(result.filter,back,true)}>再確認</button></div>
+  {result&&<><div className="ow-result-head">
+    <div className="ow-result-title"><b>{desc(result.filter)}</b><small>{result.rows.length}件／ページ</small></div>
+    <button type="button" disabled={busy} onClick={()=>void search(result.filter,back,true)}>再確認</button>
+    <div className="ow-result-times"><small>{busy?"保存先を確認中":"保存先を確認 "+time(result.at)}</small>{["likes","notifications"].includes(result.filter.kind)&&result.rows[0]&&<small>先頭の記録：{time(result.rows[0].at)}</small>}</div>
+   </div>
    {result.bellLikes?.length?<section aria-label="本人通知で確認した新着スキ">
     <div className="ow-row"><div><b>🛎 本人通知で確認した新着スキ</b><small>通常の履歴の先頭より新しい通知です。現在もスキが付いているかは未確認。</small></div></div>
     <PageContent key={"bell:"+JSON.stringify(result.filter)} page={{...result,rows:result.bellLikes}} token={token} images={images}/>
-    <div className="ow-row"><b>通常のスキ履歴</b></div>
-   </section>:result.bellLikes===null?<p>本人通知の追加確認はできませんでした。下は通常のスキ履歴です。</p>:null}
+    </section>:result.bellLikes===null?<p>本人通知の追加確認はできませんでした。下は通常のスキ履歴です。</p>:null}
+   {Boolean(result.bellLikes?.length)&&<div className="ow-row"><b>通常のスキ履歴</b></div>}
    {!result.rows.length&&<p>この条件で通常の履歴に保存された記録はありません。</p>}
    <PageContent key={JSON.stringify(result.filter)} page={result} token={token} images={images}/>
    <div className="ow-row">{back.length>0?<button disabled={busy} onClick={()=>page(back[back.length-1],back.slice(0,-1))}>新しいページ</button>:result.filter.cursor?<button disabled={busy} onClick={()=>page({...result.filter,cursor:null},[])}>最初のページ</button>:null}
