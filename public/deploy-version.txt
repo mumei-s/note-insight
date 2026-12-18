@@ -1,4 +1,5 @@
-INSIGHT 2026.12.18.2 / notification 3.6.87 / dashboard 1.8.0 / DM 1.4.21
+INSIGHT 2026.12.19.1 / notification 3.6.87 / dashboard 1.8.0 / DM 1.4.21
+Apply confirmed owner bell saves that arrive during reads or while the tab is hidden.
 Load saved lamps and check one batch of missing likes through the connected owner browser before first render.
 Show recent bell evidence separately in owner history search and refresh after a verified save without polling.
 Use saved creator lamps, recheck likes without changing them, refresh explicit history searches, and widen the owner inbox left gutter.

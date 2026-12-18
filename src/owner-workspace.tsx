@@ -7,6 +7,7 @@ import {useEffect,useRef,useState,type ReactNode} from "react";
 import {EXPLICIT_LOGOUT_KEY_PREFIX,INSIGHT_TOKEN_KEY,currentStoredInsightAccount} from "./insight-account-store";
 import {readSavedInsightView,writeSavedInsightView,removeSavedInsightView} from "./insight-saved-view";
 import {fetchInsightResource} from "./insight-view-lifecycle";
+import {shouldRecheckConfirmedSave} from "./insight-confirmed-save";
 import "./owner-workspace.css";
 
 const API="https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-owner-history";
@@ -17,7 +18,7 @@ type Filter={group?:string;subtype?:string;kind:Kind;from:string;to:string;query
 type Cursor={at:string;skip:number}|null;
 type Search=Filter&{cursor:Cursor};
 type Row={actor?:string;icon?:string;code?:string;occurred?:string;target?:string;at:string;title:string;detail:string;url:string};
-type Page={filter:Search;rows:Row[];bellLikes?:Row[]|null;at:number;next:Cursor};
+type Page={filter:Search;rows:Row[];bellLikes?:Row[]|null;at:number;readStartedAt?:number;next:Cursor};
 const empty:Filter={kind:"likes",from:"",to:"",query:""};
 const format=new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"});
 const time=(v:string|number)=>Number.isFinite(new Date(v).getTime())?format.format(new Date(v)):"日時不明";
@@ -177,7 +178,7 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
   window.addEventListener("online",resume);
   return()=>window.removeEventListener("online",resume);
  });
- const bellSaveAt=useRef(0),bellAppliedAt=useRef(0);
+ const bellSaveAt=useRef(0),bellAppliedAt=useRef(0),recheckBell=useRef<()=>void>(()=>{});
  const bellView=useRef({result,filter,search});
  bellView.current={result,filter,search};
  useEffect(()=>{
@@ -188,7 +189,7 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
    const v=bellView.current,p=v.result,stamp=bellSaveAt.current;
    if(!current(token)||document.visibilityState!=="visible"||controller.current||!p||p.filter.cursor||
       !["likes","notifications"].includes(p.filter.kind)||!same(p.filter,{...v.filter,cursor:null})||
-      stamp<=Math.max(p.at,bellAppliedAt.current))return;
+      !shouldRecheckConfirmedSave(stamp,p.readStartedAt??p.at,bellAppliedAt.current))return;
    bellAppliedAt.current=stamp;
    void v.search(p.filter,[],true,false,true);
   };
@@ -200,12 +201,16 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
    bellSaveAt.current=stamp;
    refresh();
   };
+  const resume=()=>{refresh();ask();};
+  recheckBell.current=refresh;
   window.addEventListener("message",saved);
-  window.addEventListener("focus",ask);
-  document.addEventListener("visibilitychange",ask);
-  ask();
-  return()=>{window.removeEventListener("message",saved);window.removeEventListener("focus",ask);document.removeEventListener("visibilitychange",ask);};
+  window.addEventListener("focus",resume);
+  window.addEventListener("pageshow",resume);
+  document.addEventListener("visibilitychange",resume);
+  resume();
+  return()=>{recheckBell.current=()=>{};window.removeEventListener("message",saved);window.removeEventListener("focus",resume);window.removeEventListener("pageshow",resume);document.removeEventListener("visibilitychange",resume);};
  },[token]);
+ useEffect(()=>{if(!busy&&!error)recheckBell.current()},[result,busy,error]);
  async function search(f:Search,stack:Search[]=[],force=false,resumed=false,background=false){
   if(!current(token))return;
   retry.current=null;
@@ -220,6 +225,7 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
   }
   if (!previous&&!background) {setResult(null);setBack(stack);}
   setBusy(true);
+  const readStartedAt=Date.now();
   try{
    const r=await fetchInsightResource(API,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify(f),cache:"no-store",signal:c.signal},15000);
    if(!valid())return;
@@ -228,7 +234,7 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
    const b=await r.json().catch(()=>null);
    if(!r.ok||b?.ok!==true||!validRows(b.rows))throw Error();
    if(!valid())return;
-   const page:Page={filter:f,at:Date.now(),rows:b.rows,next:b.next,...(f.kind==="likes"&&!f.cursor?{bellLikes:validRows(b.bellLikes)?b.bellLikes:null}:{})};
+   const page:Page={filter:f,at:Date.now(),readStartedAt,rows:b.rows,next:b.next,...(f.kind==="likes"&&!f.cursor?{bellLikes:validRows(b.bellLikes)?b.bellLikes:null}:{})};
    const next=[page,...copies.filter(p=>!same(p.filter,f))].slice(0,8);
    openHistoryPages.set(historyDocumentKey(token),page);setResult(page);setBack(stack);setCopies(next);
    // Limit display copies only. No change to the server archive.

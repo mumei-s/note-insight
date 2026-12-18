@@ -413,7 +413,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   const request=useRef<{id:number;controller:AbortController|null;repair:{id:number;selection:string;rows:Row[];needsReload:boolean}|null}>({id:0,controller:null,repair:null});
   const currentPageRepair=()=>request.current.repair;
   const recentRequest=useRef<{controller:AbortController|null;watermark:string}>({controller:null,watermark:localStorage.getItem(`mumei-notification-recent-watermark:${accountKey(memberNoteId)}`)||""});
-  const recentDeferred=useRef(false);
+  const recentDeferred=useRef(false),pendingOwnerSave=useRef(false);
   const lastReaderRun=useRef(0),lastReaderStatusSignature=useRef(""),lastReaderRefreshAt=useRef(0),repairRunning=useRef(false),repairStop=useRef(false),repairRevision=useRef(0),lastRepairSync=useRef("");
   const repairScope=useRef(selectionKey),repairRequest=useRef<{id:number;controller:AbortController|null}>({id:0,controller:null});repairScope.current=selectionKey;
   const view=useRef({kind,selectedDay,handlingStatus,page});view.current={kind,selectedDay,handlingStatus,page};
@@ -635,7 +635,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   }
   useEffect(()=>{
     repairRunning.current=false;repairStop.current=false;repairRevision.current=0;lastRepairSync.current="";
-    lastReaderRun.current=0;lastReaderStatusSignature.current="";lastReaderRefreshAt.current=0;
+    lastReaderRun.current=0;pendingOwnerSave.current=false;lastReaderStatusSignature.current="";lastReaderRefreshAt.current=0;
     setReclassifying(false);setRepairStatus("");setUnresolved(null);setReaderStatus(null);personalFilterRef.current="";setPersonalFilter(null);setPersonalPage(1);
     return()=>{repairStop.current=true;repairRequest.current.id++;repairRequest.current.controller?.abort();repairRequest.current.controller=null;repairRunning.current=false}
   },[selectionKey]);
@@ -694,14 +694,20 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     const noteId=accountKey(memberNoteId);
     if(!noteId)return;
     const PAGE_SOURCE="mumei-notification-status-ui-v1",BRIDGE="mumei-notification-status-bridge-v1";
+    const applyOwnerSave=()=>{
+      if(!pendingOwnerSave.current||document.visibilityState!=="visible"||localStorage.getItem(INSIGHT_TOKEN_KEY)!==sessionToken)return;
+      pendingOwnerSave.current=false;
+      if(historyOpen&&view.current.page===1)void refreshRecent();else void refreshOwnerInbox(false,true);
+    };
     const receive=(e:MessageEvent)=>{if(e.origin!==location.origin||e.data?.source!==BRIDGE||e.data?.type!=="state"||String(e.data?.noteId||"").toLowerCase()!==noteId)return;if(noteId==="ss_yr"&&e.data?.ownerInboxFilter&&typeof e.data.ownerInboxFilter.enabled==="boolean"&&Array.isArray(e.data.ownerInboxFilter.ids)){
       const raw=e.data.ownerInboxFilter,ids=(raw.ids as unknown[]).filter((id):id is string=>typeof id==="string"&&/^[a-z0-9_-]+$/.test(id)),names=Object.fromEntries(ids.filter(id=>typeof raw.names?.[id]==="string").map(id=>[id,String(raw.names[id])]));
       const value={enabled:raw.enabled,ids,names},key=JSON.stringify(value);
       if(personalFilterRef.current!==key){personalFilterRef.current=key;setPersonalFilter({scope:selectionKey,value});setPersonalPage(1);}
-    }const next=e.data?.status||null,signature=JSON.stringify(next);if(signature!==lastReaderStatusSignature.current){lastReaderStatusSignature.current=signature;setReaderStatus(next)}const run=ownerInbox?Number(next?.lastSaveAt||0):Number(next?.lastRunAt||0);if(run&&run!==lastReaderRun.current){lastReaderRun.current=run;if(ownerInbox){if(historyOpen&&view.current.page===1)void refreshRecent();else void refreshOwnerInbox(false,true)}else if(next?.lastRunComplete||Date.now()-lastReaderRefreshAt.current>=30000){lastReaderRefreshAt.current=Date.now();void refreshRecent()}}};
-    const ask=()=>window.postMessage({source:PAGE_SOURCE,type:"read",noteId,ownerInbox:noteId==="ss_yr"},location.origin);
+    }const next=e.data?.status||null,signature=JSON.stringify(next);if(signature!==lastReaderStatusSignature.current){lastReaderStatusSignature.current=signature;setReaderStatus(next)}const run=ownerInbox?Number(next?.lastSaveAt||0):Number(next?.lastRunAt||0);if(run&&(ownerInbox?run>lastReaderRun.current:run!==lastReaderRun.current)){lastReaderRun.current=run;if(ownerInbox){pendingOwnerSave.current=true;applyOwnerSave()}else if(next?.lastRunComplete||Date.now()-lastReaderRefreshAt.current>=30000){lastReaderRefreshAt.current=Date.now();void refreshRecent()}}};
+    const ask=()=>{applyOwnerSave();if(!ownerInbox||document.visibilityState!=="hidden")window.postMessage({source:PAGE_SOURCE,type:"read",noteId,ownerInbox:noteId==="ss_yr"},location.origin);};
     window.addEventListener("message",receive);ask();window.addEventListener("focus",ask);
-    return()=>{window.removeEventListener("message",receive);window.removeEventListener("focus",ask)}
+    if(ownerInbox){window.addEventListener("pageshow",ask);document.addEventListener("visibilitychange",ask);}
+    return()=>{window.removeEventListener("message",receive);window.removeEventListener("focus",ask);window.removeEventListener("pageshow",ask);document.removeEventListener("visibilitychange",ask)}
   },[memberNoteId,revision,kind,selectedDay,sessionToken,ownerInbox,historyOpen]);
   const pages=Math.max(1,Math.ceil(total/PAGE)),selfId=String(memberNoteId||"").toLowerCase(),latest=syncAt||updatedAt;
   const ownerFilter=personalFilter?.scope===selectionKey?personalFilter.value:null;

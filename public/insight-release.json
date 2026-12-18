@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.18.2",
+  "appVersion": "2026.12.19.1",
   "notificationVersion": "3.6.87",
   "dashboardVersion": "1.8.0",
-  "releasedAt": "2026-12-18",
+  "releasedAt": "2026-12-19",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ss_yr専用の記事一覧で、未保存のスキを対応する連携ブラウザから初回表示前にまとめて確認します。",
+  "note": "ss_yrのスキ履歴・本人通知で、読込中や別タブにいる間に届いた保存完了も表示に反映します。",
   "dmVersion": "1.4.21",
   "dmInstall": {
     "version": "1.4.21",

@@ -135,3 +135,41 @@ test("owner history gives compact results a stable heading and keeps card action
  await h.click(head.querySelector("button"));assert.equal(calls,2);
  assert.ok(h.btn("さらに過去へ"));
 });
+
+for(const kind of ["likes","notifications"]){
+ test(`confirmed ${kind} save during an in-flight read is replayed exactly once`,async t=>{
+  let finish;
+  const calls=[];
+  const h=await setup(t,async(_url,init)=>{
+   calls.push(JSON.parse(init.body));
+   if(calls.length===1)return new Promise(resolve=>{finish=resolve});
+   return Response.json({ok:true,rows:[{at:"2026-12-18T22:55:00Z",title:"読み込み中に届いた新着",detail:"記事",url:""}],bellLikes:[],next:null});
+  });
+  await h.mount();await h.click(h.btn("履歴"));
+  if(kind==="notifications")await React.act(async()=>{const sel=h.doc.querySelector(".ow-filter select")||h.doc.querySelector("select");sel.value=kind;sel.dispatchEvent(new h.w.Event("change",{bubbles:true}));await pause()});
+  if(!calls.length)await h.click(h.btn("全期間"));
+  assert.equal(calls.length,1);assert.equal(calls[0].kind,kind);
+  await new Promise(resolve=>setTimeout(resolve,10));
+  const stamp=Date.now();
+  const announce=()=>h.w.dispatchEvent(new h.w.MessageEvent("message",{source:h.w,origin:h.w.location.origin,data:{source:"mumei-notification-status-bridge-v1",type:"state",noteId:"ss_yr",status:{lastSaveAt:stamp}}}));
+  await React.act(async()=>{announce();await pause()});assert.equal(calls.length,1);
+  await React.act(async()=>{finish(response());await pause()});
+  await React.act(async()=>{await pause()});
+  assert.equal(calls.length,2);assert.deepEqual(calls[0],calls[1]);assert.match(h.doc.body.textContent,/読み込み中に届いた新着/);
+  await React.act(async()=>{announce();await pause()});assert.equal(calls.length,2);
+ });
+}
+
+test("a save received in a hidden owner tab is applied on visibility without another bridge reply",async t=>{
+ let calls=0,visibility="visible";
+ const h=await setup(t,async()=>{calls++;return response()});
+ Object.defineProperty(h.doc,"visibilityState",{configurable:true,get:()=>visibility});
+ await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("全期間"));
+ await new Promise(resolve=>setTimeout(resolve,10));
+ visibility="hidden";
+ await React.act(async()=>{h.w.dispatchEvent(new h.w.MessageEvent("message",{source:h.w,origin:h.w.location.origin,data:{source:"mumei-notification-status-bridge-v1",type:"state",noteId:"ss_yr",status:{lastSaveAt:Date.now()}}}));await pause()});
+ assert.equal(calls,1);
+ visibility="visible";
+ await React.act(async()=>{h.doc.dispatchEvent(new h.w.Event("visibilitychange"));await pause()});
+ assert.equal(calls,2);
+});
