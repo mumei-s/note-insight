@@ -13,7 +13,15 @@ const support = (p) =>
   p === 'src/insight-release.ts' ||
   p === 'public/note-insight-notification-v3.user.js';
 
+// A confirmed save refreshes the same owner history across these three views.
+const ownerSaveViews = new Set([
+  'src/insight-confirmed-save.ts',
+  'src/owner-workspace.tsx',
+  'src/member-insight-unified-v4.tsx',
+  'src/member-insight-notifications-final.tsx',
+]);
 const rules = [
+  ['owner-save-propagation', (p) => files.includes('src/insight-confirmed-save.ts') && ownerSaveViews.has(p)],
   ['owner-history', (p) => p === 'src/insight-owner-masthead.css' || /^supabase\/functions\/insight-owner-history\//.test(p) || /^src\/owner-workspace\.(tsx|css)$/.test(p) || (files.includes('src/owner-workspace.tsx') && p==='src/member-insight-live-v2.tsx')],
   // Research pilot and its exact analysis-menu wiring form one feature.
   ['algorithm-lab', (p) => /^supabase\/functions\/insight-algorithm-(?:observe|research|archive)\//.test(p) || ['src/algorithm-article-studio.tsx','src/algorithm-knowledge-model.ts','public/algorithm-research.html','public/algorithm-research-local.mjs'].includes(p) || /^src\/algorithm-lab(?:-model|-diagnosis|-studio|-chart|-growth|-campaign|-panorama|-editor|-knowledge|-archive|-dashboard|-impact)?\.(?:tsx?|css)$/.test(p) || (files.includes('src/algorithm-lab.tsx') && ['src/member-insight-analysis-hub.tsx','src/member-insight-analysis-menu.css','src/member-insight-live-v2.tsx'].includes(p))],
