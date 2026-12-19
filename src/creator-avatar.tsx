@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 
 const ENDPOINT = "https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/creator-icons";
 const CACHE_KEY = "mumei-public-creator-icons-v2";
@@ -74,25 +74,73 @@ async function flush() {
     if (pending.size && !timer) timer = setTimeout(() => void flush(), 25);
   }
 }
-function subscribe(id: string, listener: (image: string) => void) {
+function subscribe(id: string, listener: (image: string) => void, maxAge = TTL) {
   restore();
   const cached = icons.get(id);
-  if (cached && Date.now() - cached.at < (cached.image ? TTL : 60000)) { listener(cached.image); return () => {}; }
+  if (cached && cached.at <= Date.now() && Date.now() - cached.at < (cached.image ? maxAge : 60000)) { listener(cached.image); return () => {}; }
   if (!waiting.has(id)) { waiting.set(id, new Set()); pending.add(id); }
   waiting.get(id)!.add(listener);
   if (!timer && pending.size) timer = setTimeout(() => void flush(), 25);
-  return () => { waiting.get(id)?.delete(listener); };
+  return () => {
+    const listeners = waiting.get(id);
+    if (!listeners?.delete(listener)) return;
+    // Cancel only an unsent request with no remaining subscribers.
+    if (!listeners.size && pending.delete(id)) waiting.delete(id);
+  };
 }
 
 // Share pending requests and cache entries with notification list enrichment.
-export async function resolveCreatorIcons(requested: string[]): Promise<Map<string, string>> {
+export async function resolveCreatorIcons(requested: string[], maxAge = TTL): Promise<Map<string, string>> {
   const ids = [...new Set(requested.map(id => creatorNoteId(id)).filter(Boolean))];
   const entries = ids.map(id => new Promise<[string, string]>(resolve => {
-    subscribe(id, image => resolve([id, image]));
+    subscribe(id, image => resolve([id, image]), maxAge);
   }));
   // The list already has a batch; start it without waiting for another render.
   if (pending.size && timer) { clearTimeout(timer); void flush(); }
   return new Map(await Promise.all(entries));
+}
+
+// One observer for all mounted lists. Keep a short lead while scrolling and
+// let the browser's native lazy loading take over when observation is unavailable.
+const nearList = new Map<Element, (width: number) => void>();
+let listObserver: IntersectionObserver | undefined;
+function watchAvatar(node: Element, show: (width: number) => void) {
+  try {
+    listObserver ??= new window.IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const reveal = nearList.get(entry.target);
+        nearList.delete(entry.target);
+        listObserver?.unobserve?.(entry.target);
+        reveal?.(entry.boundingClientRect?.width || 0);
+      }
+    }, { rootMargin: "240px 0px" });
+    nearList.set(node, show);
+    listObserver.observe(node);
+  } catch {
+    nearList.delete(node);
+    show(0);
+  }
+  return () => {
+    if (nearList.delete(node)) listObserver?.unobserve?.(node);
+  };
+}
+
+// Resize only plain public note images. Never rewrite signed, cropped,
+// animated or third-party URLs, or enlarge an already small rendition.
+function avatarSource(original: string, cssWidth: number) {
+  if (!cssWidth || !original.startsWith("https://assets.st-note.com/production/uploads/images/")) return original;
+  try {
+    const url = new URL(original);
+    if (/\.(gif|svg|apng)$/i.test(url.pathname) || url.hash || url.searchParams.getAll("width").length > 1) return original;
+    for (const key of url.searchParams.keys()) if (!["width", "fit", "quality", "format"].includes(key)) return original;
+    if (url.searchParams.has("fit") && url.searchParams.get("fit") !== "bounds") return original;
+    const pixels = cssWidth * (window.devicePixelRatio || 1);
+    const width = [80, 120, 160, 240, 320].find(value => value >= pixels);
+    if (!width || url.searchParams.has("width") && !(Number(url.searchParams.get("width")) > width)) return original;
+    url.searchParams.set("width", String(width));
+    return url.href;
+  } catch { return original; }
 }
 
 /** A real creator image when identity is known; one batched lookup serves every panel. */
@@ -102,13 +150,25 @@ export function CreatorAvatar({ person, name, image, noteId, className = "", sty
   const lowData = typeof document !== "undefined" && document.documentElement.dataset.insightLowData === "1";
   const id = creatorNoteId({ ...person, noteId: noteId || person?.noteId }), supplied = creatorImage({ ...person, imageUrl: image || person?.imageUrl });
   const [lookup, setLookup] = useState({ id: "", image: "" }), [failed, setFailed] = useState<string[]>([]);
-  const resolved = lookup.id === id ? lookup.image : "", src = supplied && !failed.includes(supplied) ? supplied : resolved && !failed.includes(resolved) ? resolved : "";
+  const placeholder = useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = useState({ key: "", width: 0 });
+  const key = id || supplied;
+  const observe = !eager && !lowData && !!key && typeof window !== "undefined" && typeof window.IntersectionObserver === "function";
+  const ready = !observe || visible.key === key;
+  useEffect(() => {
+    if (ready || !placeholder.current) return;
+    return watchAvatar(placeholder.current, width => setVisible({ key, width }));
+  }, [key, ready]);
+  const resolved = lookup.id === id ? lookup.image : "";
+  const original = supplied && !failed.includes(supplied) ? supplied : resolved && !failed.includes(resolved) ? resolved : "";
+  const sized = ready && observe ? avatarSource(original, visible.width) : original;
+  const src = ready ? failed.includes(sized) ? original : sized : "";
   const label = name || person?.actor_name || person?.nickname || person?.displayName || person?.peer_name || person?.sender_name || id || "noteユーザー";
   useEffect(() => {
-    if (lowData || !id || supplied && !failed.includes(supplied)) return;
+    if (lowData || !id || !ready || supplied && !failed.includes(supplied)) return;
     return subscribe(id, next => setLookup({ id, image: next }));
-  }, [id, supplied, failed, lowData]);
+  }, [id, supplied, failed, lowData, ready]);
   const sizing = { objectFit: "cover", flexShrink: 0, ...style } as CSSProperties;
   return !lowData && src ? <img className={className} src={src} alt={`${label}のアイコン`} loading={eager ? "eager" : "lazy"} decoding="async" referrerPolicy="no-referrer" style={sizing} onError={() => setFailed(old => old.includes(src) ? old : [...old, src])} />
-    : <span className={`${className} fallback`} role="img" aria-label={`${label}のアイコン${lowData ? "（節約モード）" : id ? "を確認中" : ""}`} style={sizing}>{[...String(label)][0] || "人"}</span>;
+    : <span ref={placeholder} className={`${className} fallback`} role="img" aria-label={`${label}のアイコン${lowData ? "（節約モード）" : id ? "を確認中" : ""}`} style={sizing}>{[...String(label)][0] || "人"}</span>;
 }

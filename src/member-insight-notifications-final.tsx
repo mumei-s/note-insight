@@ -217,7 +217,10 @@ function repairActorRows(rows:Row[]){
  });const alias=new Map<string,Row>();for(const r of work){const name=canonical(r.actor_name).toLowerCase();if(name&&r.actor_url){const prev=alias.get(name);if(!prev||richness(r)>richness(prev))alias.set(name,r)}}for(let i=0;i<work.length;i++){let r:Row=work[i];if(displayType(r)==="my_article_magazine_added")continue;const type=String(r.notification_type||"");if(["buzz","quote","image_used"].includes(type)&&!r.actor_url){const id=noteId(r.target_url);if(id)r={...r,actor_url:`https://note.com/${id}`,actor_name:r.actor_name||`@${id}`}}const name=canonical(r.actor_name).toLowerCase(),known=name?alias.get(name):null;if(known)r=mergeActorIdentity(r,known);const stem=actorStem(r),at=eventMs(r);if(stem){let best:Row|null=null,bestGap=Infinity;for(let j=0;j<work.length;j++){if(i===j)continue;const q=work[j];if(String(q.notification_type||"")!==type||actorStem(q)!==stem)continue;const gap=Math.abs(at-eventMs(q));if(gap<=180000&&gap<bestGap&&(q.actor_url||q.target_url||safeActorImage(q.actor_image_url))){best=q;bestGap=gap}}if(best)r=mergeActorIdentity(r,best)}if(["buzz","quote","image_used"].includes(type)&&!r.actor_url){const id=noteId(r.target_url);if(id)r={...r,actor_url:`https://note.com/${id}`,actor_name:r.actor_name||`@${id}`}}work[i]=r}return work}
 async function enrich(rows:Row[]):Promise<Row[]>{
   if(typeof document!=="undefined"&&document.documentElement.dataset.insightLowData==="1")return rows;
-  const ids=[...new Set(rows.filter(r=>!safeActorImage(r.actor_image_url)).map(r=>noteId(r.actor_url)).filter(Boolean))];
+  // Prime the top of the list promptly. Further rows use the same resolver
+  // when their avatar approaches the viewport, including on a restored scroll.
+  const initial = typeof window !== "undefined" && window.IntersectionObserver ? rows.slice(0, 8) : rows;
+  const ids=[...new Set(initial.filter(r=>!safeActorImage(r.actor_image_url)).map(r=>noteId(r.actor_url)).filter(Boolean))];
   const m=await resolveCreatorIcons(ids);
   return rows.map(r=>({...r,actor_image_url:safeActorImage(r.actor_image_url)||m.get(noteId(r.actor_url))||null}));
 }
