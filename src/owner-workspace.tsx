@@ -28,11 +28,6 @@ const desc=(f:Filter)=>[names[f.kind],groupName(f),f.from===f.to?(f.from||"全�
 const same=(a:Search,b:Search)=>a.kind===b.kind&&(a.group||"")===(b.group||"")&&(a.subtype||"")===(b.subtype||"")&&a.from===b.from&&a.to===b.to&&a.query===b.query&&a.cursor?.at===b.cursor?.at&&a.cursor?.skip===b.cursor?.skip;
 const validRows=(v:unknown):v is Row[]=>Array.isArray(v)&&v.length<=40&&v.every(r=>r&&typeof r.title==="string"&&typeof r.detail==="string"&&typeof r.at==="string"&&typeof r.url==="string");
 type Destination="algorithm"|"studio"|"prompt"|"dashboard";
-// Preserve explicit searches while the same document stays open, but never
-// resurrect a search result from a previous launch as the startup screen.
-const openHistoryPages=new Map<string,Page>();
-const historyDocumentKey=(token:string)=>token;
-
 const imagesKey="insight-owner-light-images-v2";
 const imageAddress=(source:unknown,width:number)=>{
  if(typeof source!=="string"||!/^https:\/\/assets\.st-note\.com\//i.test(source)||source.length>1200)return "";
@@ -158,8 +153,7 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
  }
  const [images,setImages]=useState(shownImages);
  const [copies,setCopies]=useState(stored);
- const [initial]=useState(()=>openHistoryPages.get(historyDocumentKey(token))||null);
- const [filter,setFilter]=useState<Filter>(initial?.filter||empty),[result,setResult]=useState<Page|null>(initial);
+ const [filter,setFilter]=useState<Filter>(empty),[result,setResult]=useState<Page|null>(null);
  const [back,setBack]=useState<Search[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const retry=useRef<{filter:Search;stack:Search[]}|null>(null);
  const controller=useRef<AbortController|null>(null),top=useRef<HTMLDivElement>(null);
@@ -173,7 +167,7 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
    const job=retry.current;
    if(!job||controller.current||!current(token)||!same(job.filter,{...filter,cursor:job.filter.cursor}))return;
    retry.current=null;
-   void search(job.filter,job.stack,true,true);
+   void search(job.filter,job.stack,{resumed:true});
   };
   window.addEventListener("online",resume);
   return()=>window.removeEventListener("online",resume);
@@ -191,7 +185,7 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
       !["likes","notifications"].includes(p.filter.kind)||!same(p.filter,{...v.filter,cursor:null})||
       !shouldRecheckConfirmedSave(stamp,p.readStartedAt??p.at,bellAppliedAt.current))return;
    bellAppliedAt.current=stamp;
-   void v.search(p.filter,[],true,false,true);
+   void v.search(p.filter,[],{background:true});
   };
   const saved=(e:MessageEvent)=>{
    if(e.source!==window||e.origin!==location.origin||e.data?.source!=="mumei-notification-status-bridge-v1"||
@@ -211,32 +205,27 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
   return()=>{recheckBell.current=()=>{};window.removeEventListener("message",saved);window.removeEventListener("focus",resume);window.removeEventListener("pageshow",resume);document.removeEventListener("visibilitychange",resume);};
  },[token]);
  useEffect(()=>{if(!busy&&!error)recheckBell.current()},[result,busy,error]);
- async function search(f:Search,stack:Search[]=[],force=false,resumed=false,background=false){
+ async function search(f:Search,stack:Search[]=[],{resumed=false,background=false}={}){
   if(!current(token))return;
   retry.current=null;
   const c=new AbortController();
   controller.current?.abort();controller.current=c;
   const valid=()=>current(token)&&controller.current===c&&!c.signal.aborted;
-  const previous=(background&&result&&same(result.filter,f)?result:null)||copies.find(p=>same(p.filter,f));
-  setFilter(f);setError("");setBusy(false);
-  if(previous){
-   setResult(previous);setBack(stack);
-   if(!force&&previous.rows.every(r=>"icon" in r||f.kind!=="notifications")&&Date.now()-previous.at<60000){controller.current=null;return;}
-  }
-  if (!previous&&!background) {setResult(null);setBack(stack);}
+  setFilter(f);setError("");
+  if(!background){setResult(null);setBack(stack);}
   setBusy(true);
   const readStartedAt=Date.now();
   try{
    const r=await fetchInsightResource(API,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify(f),cache:"no-store",signal:c.signal},15000);
    if(!valid())return;
-   if(r.status===401||r.status===403){openHistoryPages.delete(historyDocumentKey(token));removeSavedInsightView(KEY,scope);setCopies([]);setResult(null);onDenied();return;}
+   if(r.status===401||r.status===403){removeSavedInsightView(KEY,scope);setCopies([]);setResult(null);onDenied();return;}
    if(r.status===400)throw Error("日付と検索語を確認してください。＊は使えません。");
    const b=await r.json().catch(()=>null);
    if(!r.ok||b?.ok!==true||!validRows(b.rows))throw Error();
    if(!valid())return;
    const page:Page={filter:f,at:Date.now(),readStartedAt,rows:b.rows,next:b.next,...(f.kind==="likes"&&!f.cursor?{bellLikes:validRows(b.bellLikes)?b.bellLikes:null}:{})};
    const next=[page,...copies.filter(p=>!same(p.filter,f))].slice(0,8);
-   openHistoryPages.set(historyDocumentKey(token),page);setResult(page);setBack(stack);setCopies(next);
+   setResult(page);setBack(stack);setCopies(next);
    // Limit display copies only. No change to the server archive.
    const compact:Page[]=[];let bytes=0;
    for(const p of next){bytes+=JSON.stringify(p).length;if(bytes>360000)break;compact.push(p);}
@@ -245,20 +234,20 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
    if(valid()){
     const invalid=e instanceof Error&&e.message.startsWith("日付");
     if(!invalid&&!resumed)retry.current={filter:f,stack};
-    setError(invalid?e.message:"取得できませんでした。表示中の保存分はそのまま使えます。"+(resumed?"条件を確認して再検索してください。":"通信が戻ると一度だけ再試行します。"));
+    setError(invalid?e.message:"取得できませんでした。"+(resumed?"条件を確認して再検索してください。":"通信が戻ると一度だけ再試行します。"));
    }
   }finally{if(controller.current===c){controller.current=null;setBusy(false);}}
  }
  function jump(days:number){
   const f={...filter,from:days<0?"":jst(-days),to:days<0?"":jst(),cursor:null};
-  void search(f,[],true);
+  void search(f);
  }
  function page(f:Search,stack:Search[]){
   top.current?.scrollIntoView?.({block:"start"});void search(f,stack);
  }
  const capture=["notifications","undated","dashboard"].includes(filter.kind);
  return <div className="ow-history" ref={top}>
-  <form onSubmit={e=>{e.preventDefault();void search({...filter,cursor:null},[],true);}}>
+  <form onSubmit={e=>{e.preventDefault();void search({...filter,cursor:null});}}>
    <label>履歴の種類<select value={filter.kind} onChange={e=>setFilter({...filter,kind:e.target.value as Kind,group:"",subtype:""})}>{Object.entries(names).map(([k,n])=><option key={k} value={k}>{n}</option>)}</select></label>
    <label>検索語<input type="search" value={filter.query} maxLength={80} onChange={e=>setFilter({...filter,query:e.target.value})} placeholder={filter.kind==="likes"?"名前・ID":filter.kind==="dashboard"?"month など":"名前・本文など"}/></label>
    {filter.kind==="notifications"&&<div className="ow-kinds">
@@ -278,10 +267,10 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
   <div className="ow-media"><button aria-pressed={images} onClick={()=>{setImages(!images);try{localStorage.setItem(imagesKey,images?"hide":"show");}catch{}}}>画像 {images?"ON":"OFF"}</button>
    <small>{images?"アイコン・保存済み画像を小さく表示。未取得のサムネは押した記事だけ確認。":"画像通信を停止。種類マークと先頭文字で表示。"}</small></div>
   {copies.length>0&&<details><summary>最近開いた履歴</summary>{copies.map(p=><button key={p.at} onClick={()=>void search(p.filter)}>{desc(p.filter)} ・ {p.rows[0]?time(p.rows[0].at):"0件"}</button>)}</details>}
-  <div role="status">{error|| (busy?"保存先を確認中…":!result?"期間を選ぶか、検索を押してください。":"")}</div>
+  <div role="status">{error|| (busy?(!result?"保存先を確認中…":""):!result?"期間を選ぶか、検索を押してください。":"")}</div>
   {result&&<><div className="ow-result-head">
     <div className="ow-result-title"><b>{desc(result.filter)}</b><small>{result.rows.length}件／ページ</small></div>
-    <button type="button" disabled={busy} onClick={()=>void search(result.filter,back,true)}>再確認</button>
+    <button type="button" disabled={busy} onClick={()=>void search(result.filter,back)}>再確認</button>
     <div className="ow-result-times"><small>{busy?"保存先を確認中":"保存先を確認 "+time(result.at)}</small>{["likes","notifications"].includes(result.filter.kind)&&result.rows[0]&&<small>先頭の記録：{time(result.rows[0].at)}</small>}</div>
    </div>
    {result.bellLikes?.length?<section aria-label="本人通知で確認した新着スキ">
@@ -304,10 +293,9 @@ export function OwnerWorkspace({token,open,activeItem="likes",analysisEntry,noti
  useEffect(()=>setShow(false),[activeItem]);
  useEffect(()=>{
   const close=()=>setShow(false);
-  const root=()=>{openHistoryPages.delete(historyDocumentKey(token));close();};
-  window.addEventListener("mumei-insight-root",root);
+  window.addEventListener("mumei-insight-root",close);
   window.addEventListener("mumei-insight-close-items",close);
-  return()=>{window.removeEventListener("mumei-insight-root",root);window.removeEventListener("mumei-insight-close-items",close)};
+  return()=>{window.removeEventListener("mumei-insight-root",close);window.removeEventListener("mumei-insight-close-items",close)};
  },[token]);
  function toggle(){
   try{localStorage.setItem(STYLE,classic?"tools":"classic");}catch{}
@@ -315,7 +303,7 @@ export function OwnerWorkspace({token,open,activeItem="likes",analysisEntry,noti
   window.dispatchEvent(new Event("mumei-insight-owner-layout"));
  }
  useEffect(()=>{
-  const invalidate=()=>{if(!current(token)){openHistoryPages.delete(historyDocumentKey(token));setAllowed(false);}};
+  const invalidate=()=>{if(!current(token)){setAllowed(false);}};
   const events=["storage","focus","pageshow","mumei-insight-accounts"];
   for(const event of events)window.addEventListener(event,invalidate);
   return()=>{for(const event of events)window.removeEventListener(event,invalidate);};

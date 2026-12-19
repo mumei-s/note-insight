@@ -21,15 +21,21 @@ test("restore classic mode, jump to each destination and exclude other accounts"
  await h.mount();await h.click(h.btn("新しいメニュー"));assert.ok(h.btn("履歴"));
  await React.act(async()=>h.switchUser());assert.equal(h.doc.querySelector(".ow"),null);
 });
-test("no startup request, instant saved copy on return, offline failure and 403 are distinct",async t=>{
- let calls=0;
- const h=await setup(t,async()=>{calls++;if(calls===1)return response();if(calls===2)throw Error('offline');return Response.json({}, {status:403});});
+test("reopening or searching owner history does not display stale results",async t=>{
+ let calls=0,finish;
+ const h=await setup(t,async()=>{calls++;if(calls===1)return response();if(calls===2)return new Promise(resolve=>{finish=resolve});return Response.json({}, {status:403});});
  await h.mount();await h.click(h.btn("履歴"));assert.equal(calls,0);
- await h.click(h.btn("7日"));assert.match(h.doc.body.textContent,/過去の内容/);
- await h.click(h.btn("履歴"));await h.click(h.btn("履歴"));assert.match(h.doc.body.textContent,/過去の内容/);
- await h.click(h.btn("検索"));assert.equal(calls,2);
- assert.match(h.doc.body.textContent,/取得できません/);assert.match(h.doc.body.textContent,/過去の内容/);
- await h.click(h.btn("再確認"));assert.doesNotMatch(h.doc.body.textContent,/過去の内容/);
+ await h.click(h.btn("全期間"));assert.match(h.doc.body.textContent,/過去の内容/);
+ await h.click(h.btn("履歴"));await h.click(h.btn("履歴"));
+ assert.equal(calls,1);assert.equal(h.doc.querySelector(".ow-result-head"),null);
+ assert.match(h.doc.body.textContent,/最近開いた履歴/);
+ await h.click(h.btn("全期間"));assert.equal(calls,2);
+ assert.match(h.doc.body.textContent,/保存先を確認中/);
+ assert.doesNotMatch(h.doc.body.textContent,/過去の内容|先頭の記録/);
+ await React.act(async()=>{finish(Response.json({ok:true,rows:[],next:null}));await pause();});
+ assert.match(h.doc.body.textContent,/記録はありません/);
+ assert.doesNotMatch(h.doc.body.textContent,/過去の内容/);
+ await h.click(h.btn("再確認"));assert.equal(h.doc.querySelector(".ow-event"),null);
 });
 test("late results after account switch cannot populate previous session history",async t=>{
  let finish;const h=await setup(t,()=>new Promise(r=>finish=r));await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("今日"));
@@ -117,7 +123,7 @@ test("owner history search follows an actual bell save, without polling or claim
 });
 
 test("owner history gives compact results a stable heading and keeps card actions together",async t=>{
- const row={at:"2026-12-18T12:23:00Z",actor:"sample_writer",title:"確認用クリエイター",detail:"見出しが長い場合も、それぞれの操作は同じ記事のカードに置いたままにする",url:"https://note.com/ss_yr/n/n000000000001"};
+ const row={at:"2026-12-18T12:23:00Z",actor:"sample_writer",icon:"https://assets.st-note.com/test.png",title:"確認用クリエイター",detail:"見出しが長い場合も、それぞれの操作は同じ記事のカードに置いたままにする",url:"https://note.com/ss_yr/n/n000000000001"};
  let calls=0;
  const next={at:row.at,skip:1};
  const h=await setup(t,async()=>{calls++;return Response.json({ok:true,rows:[row],bellLikes:[{...row,title:"通知の記録"}],next});});

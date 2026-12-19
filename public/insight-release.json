@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.19.2",
+  "appVersion": "2026.12.19.3",
   "notificationVersion": "3.6.87",
   "dashboardVersion": "1.8.0",
   "releasedAt": "2026-12-19",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "スキ履歴・本人通知・コメントを、画面に戻ったときに差分で更新します。",
+  "note": "本人専用の履歴検索で、前回の結果を初期表示や新しい検索に持ち越しません。",
   "dmVersion": "1.4.21",
   "dmInstall": {
     "version": "1.4.21",
