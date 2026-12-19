@@ -254,10 +254,25 @@ export function MemberInsightDm({revision=0,active=true}:{revision?:number;activ
   useEffect(()=>{
     if(!active)return;
     let dead=false;
-    const on=()=>{if(document.visibilityState!=="visible")return;const installed=String(localStorage.getItem(DM_TOOL_KEY)||"");setToolVersion(installed);void fetchInsightRelease().then(x=>{if(dead)return;setLatestDmVersion(String(x.dmVersion||CURRENT_DM_VERSION));setReleaseChecked(true)}).catch(()=>{if(!dead){setLatestDmVersion(CURRENT_DM_VERSION);setReleaseChecked(true)}})};
+    const installed=()=>setToolVersion(localStorage.getItem(DM_TOOL_KEY)||"");
+    const storage=(event:StorageEvent)=>{if(event.key===DM_TOOL_KEY)installed()};
+    const on=()=>{
+      if(document.visibilityState!=="visible")return;
+      installed();
+      if(navigator.onLine===false)return;
+      void fetchInsightRelease(true).then(x=>{
+        if(dead)return;
+        setLatestDmVersion(String(x.dmVersion||CURRENT_DM_VERSION));setReleaseChecked(true);
+      }).catch(()=>{if(!dead){setLatestDmVersion(CURRENT_DM_VERSION);setReleaseChecked(true)}});
+    };
     on();
-    window.addEventListener("mumei-dm-version-changed",on);window.addEventListener("focus",on);window.addEventListener("pageshow",on);document.addEventListener("visibilitychange",on);
-    return()=>{dead=true;window.removeEventListener("mumei-dm-version-changed",on);window.removeEventListener("focus",on);window.removeEventListener("pageshow",on);document.removeEventListener("visibilitychange",on)}
+    window.addEventListener("mumei-dm-version-changed",installed);window.addEventListener("storage",storage);
+    window.addEventListener("focus",on);window.addEventListener("pageshow",on);window.addEventListener("online",on);document.addEventListener("visibilitychange",on);
+    return()=>{
+      dead=true;
+      window.removeEventListener("mumei-dm-version-changed",installed);window.removeEventListener("storage",storage);
+      window.removeEventListener("focus",on);window.removeEventListener("pageshow",on);window.removeEventListener("online",on);document.removeEventListener("visibilitychange",on);
+    }
   },[active]);
   const visibleMessages=messageOwner===selected?.person_key?messages:[];
   const messageElements=useMemo(()=>visibleMessages.map(message=><article key={message.message_key} className={"midm-message "+(message.direction||"unknown")}><small>{message.direction==="inbound" ? <OwnerNoteActions creator={[message.sender_url,message.sender_note_id,selected?.peer_url,selected?.peer_note_id]} creatorName={message.sender_name||selected?.peer_name}>{message.sender_name||selected?.peer_name||"相手"}</OwnerNoteActions> : message.direction==="outbound"?"あなた":message.sender_name||selected?.peer_name||"相手"} · {fmt(message.sent_at||message.captured_at)}</small>{message.body?<p>{message.body}</p>:null}{message.attachment_url?<OwnerNoteActions article={message.attachment_url} articleTitle={message.attachment_name} fallbackHref={message.attachment_url}>{message.attachment_name||"添付ファイル"} ↗</OwnerNoteActions>:null}</article>),[visibleMessages,selected?.peer_name,selected?.peer_url,selected?.peer_note_id]);
