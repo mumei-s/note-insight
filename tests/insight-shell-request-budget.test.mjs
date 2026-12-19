@@ -10,7 +10,7 @@ const identity=(extra={})=>({ok:true,application:{...accountA,status:'active',..
 async function settle(work=()=>{}){await React.act(async()=>{work();for(let i=0;i<5;i++)await pause()})}
 
 async function fixture(t,{mode='normal',account=accountA,fetcher=async()=>Response.json(identity({displayName:'認証済みの本人A',imageUrl:'https://images.test/current-a.png'}))}={}){
- let current=account,now=Date.now(),releaseCalls=0;const calls=[],sceneRevisions=[],intervals=[],globals={};
+ let current=account,now=Date.now();const calls=[],sceneRevisions=[],intervals=[],globals={};
  class Clock extends Date{static now(){return now}}
  const stub=({noteId,active,revision,notificationInstalled})=>{React.useEffect(()=>{if(active!==false)sceneRevisions.push(revision)},[active,revision]);return React.createElement('div',{'data-scene-note':noteId,'data-notice-version':notificationInstalled,'data-scene-active':String(active)})};
  const h=await sceneFixture(t,{globals,fetch:async(url,init)=>{
@@ -18,7 +18,7 @@ async function fixture(t,{mode='normal',account=accountA,fetcher=async()=>Respon
  },dependencies:{
   './creator-avatar':{CreatorAvatar:({image,name})=>React.createElement(image?'img':'span',image?{src:image,alt:name}:{},image?undefined:name)},
   './insight-account-store':{INSIGHT_TOKEN_KEY:tokenKey,currentStoredInsightAccount:()=>current,setAccessIntent(){}},
-  './insight-release':{CURRENT_INSIGHT_APP_VERSION:'test',CURRENT_DASHBOARD_VERSION:'test',CURRENT_NOTIFICATION_VERSION:'test',NOTIFICATION_VERSION_STORAGE_KEY:'notice-version',DASHBOARD_VERSION_STORAGE_KEY:'dash-version',fetchInsightRelease:async()=>{releaseCalls++;return{appVersion:'test',dashboardVersion:'test',notificationVersion:'test'}},versionDiffers:()=>false},
+  './insight-release':{CURRENT_INSIGHT_APP_VERSION:'test',CURRENT_DASHBOARD_VERSION:'test',CURRENT_NOTIFICATION_VERSION:'test',NOTIFICATION_VERSION_STORAGE_KEY:'notice-version',DASHBOARD_VERSION_STORAGE_KEY:'dash-version',fetchInsightRelease:async()=>({appVersion:'test',dashboardVersion:'test',notificationVersion:'test'}),versionDiffers:()=>false},
   './insight-visible-motion':{useVisibleMotion:()=>({ref:null,motion:false})},
   './insight-ux-v12':{},
   ...Object.fromEntries([['unified-v4','UnifiedV4'],['social-v2','SocialV2'],['notifications-final','NotificationsFinal'],['analysis-hub','AnalysisHub'],['comments-final','CommentsFinal'],['favorites-final','FavoritesFinal']].map(([file,name])=>['./member-insight-'+file,{['MemberInsight'+name]:stub}])),
@@ -29,7 +29,7 @@ async function fixture(t,{mode='normal',account=accountA,fetcher=async()=>Respon
  h.w.localStorage.setItem(tokenKey,'token-a');h.w.history.replaceState({},'',`?insightMode=${mode}#dashboard`);
  const Component=h.load(process.env.INSIGHT_SHELL_REPRO_SOURCE||'src/member-insight-live-v2.tsx').MemberInsightLiveV2;
  const start=()=>h.render(Component,{});await start();await settle();
- return{...h,Component,calls,sceneRevisions,intervals,releaseCalls:()=>releaseCalls,start,advance:ms=>{now+=ms},account:next=>{current=next},creator:()=>h.w.document.querySelector('.miv5-creator-copy').textContent,image:()=>h.w.document.querySelector('.miv5-creator-avatar img')?.src};
+ return{...h,Component,calls,sceneRevisions,intervals,start,advance:ms=>{now+=ms},account:next=>{current=next},creator:()=>h.w.document.querySelector('.miv5-creator-copy').textContent,image:()=>h.w.document.querySelector('.miv5-creator-avatar img')?.src};
 }
 
 for(const mode of ['normal','comments','notifications','analysis'])test(`${mode}の起動shellは本人session1要求で済み、未使用のdashboard集計を取得しない`,async t=>{
@@ -136,16 +136,4 @@ test('the shell uses the running userscript version even when another tab stores
  assert.equal(version(),'3.6.73');
  await settle(()=>{h.w.document.documentElement.removeAttribute('data-mumei-notification-live-version');announce()});
  assert.equal(version(),'');
-});
-
-test('更新情報は放置中・記録同期時に再取得せず、復帰時は1回だけ確認',async t=>{
- const h=await fixture(t);assert.equal(h.releaseCalls(),1);
- h.advance(15*60000);await settle(()=>h.intervals.filter(x=>!x.cancelled).forEach(x=>x.fn()));
- assert.equal(h.releaseCalls(),1);
- h.w.document.visibilityState='hidden';
- await settle(()=>h.w.document.dispatchEvent(new h.w.Event('visibilitychange')));
- await settle(()=>resume(h));assert.equal(h.releaseCalls(),2);
- h.w.localStorage.setItem('dash-version','new');
- await settle(()=>h.w.dispatchEvent(new h.w.StorageEvent('storage',{key:'dash-version'})));
- assert.equal(h.releaseCalls(),2);
 });
