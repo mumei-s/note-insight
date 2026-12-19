@@ -121,7 +121,7 @@ async function post(endpoint:string,action:string,extra:Record<string,unknown>={
  try{
   try{
    const baseline=endpoint===HISTORY&&action==="likes"?readDataCache(endpoint,action,extra,true)?.rows as Row[]|undefined:undefined;
-   const knownRows=await knownInsightRows(baseline);
+   const knownRows=baseline?.length?await knownInsightRows(baseline):undefined;
    const r=await fetchInsightResource(endpoint,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify({action,...extra,...(knownRows?{knownRows}:{})}),cache:"no-store",signal:controller.signal},30_000),p=await r.json().catch(()=>null);
    if(r.status===401||r.status===403)throw new Error(`INSIGHT_SESSION_INVALID: ${apiErrorMessage(p,"本人確認が拒否されました。")}`);
    if(r.status===402)throw new Error("BACKEND_RESTRICTED_402");
