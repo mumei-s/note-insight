@@ -286,6 +286,11 @@ async function exercise(browser, name, device, content) {
         if(req.method()==='OPTIONS') return route.fulfill({status:204,headers});
         assert.equal(url.hostname,'xxhaerjvrgmnadxjqetz.supabase.co');
         const data=req.postDataJSON();
+        if(url.pathname.endsWith('/insight-owner-patrol')) {
+          assert.equal((await req.allHeaders())['x-insight-token'],'fixture');
+          assert.deepEqual(data,{action:'list',creator:'ss_yr',page:1});
+          return route.fulfill({headers,json:{ok:true,articles:[fixture.articleRow],page:1,pages:1,hasMore:false,checkedAt:new Date().toISOString()}});
+        }
         if(url.pathname.endsWith('/insight-owner-actions')) {
           assert.equal((await req.allHeaders())['x-insight-token'],'fixture');
           if(holdPicker && data.op==='read' && ['catalog','magazines'].includes(data.request.action)) await holdPicker;
@@ -320,8 +325,14 @@ async function exercise(browser, name, device, content) {
       img.currentSrc===src && img.complete && img.naturalWidth>0),images+id+'.png');
     const selector=()=>click('マガジン一覧');
     await own();
+    // Cover the default view before exercising the classic disclosure and
+    // the existing write/restore checks across subsequent page reloads.
+    await lamp('スキ済み','on');
+    await picture(article);
+    await lamp('マガジン一覧','on');
+    await click('従来の一覧');
     await lamp('スキ済み','on'); await button('マガジン一覧').waitFor();
-    assert.equal(await button('マガジン一覧').locator('[data-state]').count(),0);
+    await lamp('マガジン一覧','on');
     await picture(article);
     const articleDetails=page.locator('article[data-owner-status-key="'+article+'"] details.insight-owner-article-details');
     await press(articleDetails.locator('summary'));

@@ -107,6 +107,7 @@ async function verify() {
     createRoot(document.getElementById('root')).render(<OwnerNoteActionProvider token="inert-fixture">
       <OwnerNoteActions creator="ss_yr" creatorName="Fixture Owner">owner</OwnerNoteActions>
       <OwnerNoteActions creator="fixture_alt" creatorName="Fixture Alt">alt</OwnerNoteActions>
+      <OwnerNoteActions article="${key}" articleTitle="Fixture Article" articleThumbnail="${cover(key)}">article</OwnerNoteActions>
     </OwnerNoteActionProvider>);`}, bundle:true,write:false,outdir:temp,jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'}});
   const asset = bundle.outputFiles.find(f => f.path.endsWith('.js')).text;
   const styles = bundle.outputFiles.find(f => f.path.endsWith('.css')).text;
@@ -133,6 +134,22 @@ async function verify() {
     if(url.hostname===pages && url.pathname==='/note-insight/') return html('<link rel="stylesheet" href="./bundle.css"><div id="root"></div><script src="./bundle.js"></script>');
     if(url.hostname==='www.tampermonkey.net') return html('<title>Local extension installation fixture</title>');
     if(url.hostname===api) {
+      if(url.pathname==='/functions/v1/insight-owner-patrol') {
+        assert.equal(req.method,'POST');
+        assert.equal(req.headers['x-insight-token'],'inert-fixture');
+        let data='';for await(const chunk of req)data+=chunk;
+        const query=JSON.parse(data);
+        if(query.action==='read') {
+          assert.deepEqual(query,{action:'read',creator:'ss_yr',key});
+          return json({ok:true,key,creator:'ss_yr',state:'readable',truncated:false,
+            blocks:[{kind:'text',text:'Owner fixture text'}]});
+        }
+        assert.deepEqual(query,{action:'list',creator:'ss_yr',page:1});
+        const snapshot=relay.read({action:'articles',creator:'ss_yr',page:1});
+        assert.ok(snapshot?.articles.some(row=>row.key===key));
+        return json({ok:true,page:1,pages:1,hasMore:false,checkedAt:new Date().toISOString(),
+          articles:snapshot.articles.map(row=>({...row,likeCount:7}))});
+      }
       if(url.pathname.endsWith('/insight-owner-actions')) {
         let data='';for await(const chunk of req)data+=chunk;
         return json(relay.handle(JSON.parse(data),req.headers));
@@ -281,9 +298,18 @@ async function verify() {
       assert.equal(await row.getByText('追加済み',{exact:true}).count(),state==='on'?1:0);
     };
     await tap('Fixture Ownerの記事と操作');
+    // The default patrol view and its reader must use the fixture API only.
+    await page.locator('.insight-patrol-story').getByText('Owner fixture',{exact:true}).waitFor();
     await hasImage(cover(key));
-    await button('マガジン一覧').waitFor();
-    assert.equal(await button('マガジン一覧').locator('[data-state]').count(),0);
+    await button('スキ済み').locator('[data-state="on"]').waitFor();
+    await button('マガジン一覧').locator('[data-state="on"]').waitFor();
+    await tap('本文だけ読む');
+    await page.getByText('Owner fixture text',{exact:true}).waitFor();
+    await tap('本文を閉じる');
+    await tap('従来の一覧');
+    await page.locator('.insight-owner-article-details summary').getByText('Owner fixture',{exact:true}).waitFor();
+    await hasImage(cover(key));
+    await button('マガジン一覧').locator('[data-state="on"]').waitFor();
     await button('スキ済み').locator('[data-state="on"]').waitFor();
     await tap('マガジン一覧');
     await membership(/Already Included/,'on'); await membership(/Fixture Magazine/,'off');
@@ -299,9 +325,17 @@ async function verify() {
     await tap('このマガジンに追加');
     await membership(/Fixture Magazine/,'on');
     await page.getByRole('checkbox',{name:/Fixture Magazine/}).check();await tap('このマガジンから外す');await tap('外す');
+    await membership(/Fixture Magazine/,'off'); await membership(/Already Included/,'on');
+    // The original read-only membership still lights the creator's badge.
+    await button('マガジン一覧').locator('[data-state="on"]').waitFor();
+    await tap('閉じる');
+    // Single-article history actions retain their unbadged magazine control.
+    await tap('Fixture Articleの記事と操作');
     await button('マガジン一覧').waitFor();
     assert.equal(await button('マガジン一覧').locator('[data-state]').count(),0);
+    await tap('マガジン一覧');
     await membership(/Fixture Magazine/,'off'); await membership(/Already Included/,'on');
+    assert.equal(await button('マガジン一覧').locator('[data-state]').count(),0);
     await tap('閉じる');
     await tap('Fixture Altの記事と操作');const toggle=page.getByRole('switch',{name:'フォロー操作'});
     await button('フォロー中').locator('[data-state="on"]').waitFor();
