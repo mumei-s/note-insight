@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.19.3",
+  "appVersion": "2026.12.19.4",
   "notificationVersion": "3.6.89",
   "dashboardVersion": "1.8.0",
   "releasedAt": "2026-12-19",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "本人専用の履歴検索で、前回の結果を初期表示や新しい検索に持ち越しません。",
+  "note": "本人専用の履歴メニューで、通常履歴と期間指定の詳細検索を分離しました。",
   "dmVersion": "1.4.21",
   "dmInstall": {
     "version": "1.4.21",

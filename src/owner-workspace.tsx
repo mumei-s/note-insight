@@ -289,7 +289,8 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
 const historyItems=([["likes","スキ履歴"],["supporters","スキ順位"],["comments","コメント"],["commentRanking","コメント順位"],["magazines","マガジン"],["favorites","お気に入り"],["social","フォロー"],["notifications","本人通知"],["dm","DM"],["articles","記事"]] as const);
 export function OwnerWorkspace({token,open,activeItem="likes",analysisEntry,notificationEntry}:{token:string;open:(to:Destination)=>void;activeItem?:string;analysisEntry?:ReactNode;notificationEntry?:ReactNode}){
  const [classic,setClassic]=useState(()=>localStorage.getItem(STYLE)==="classic");
- const [allowed,setAllowed]=useState(()=>current(token)),[show,setShow]=useState(false);
+ const [allowed,setAllowed]=useState(()=>current(token)),[show,setShowState]=useState(false),[detail,setDetail]=useState(false);
+ function setShow(open:boolean){setShowState(open);setDetail(false);}
  useEffect(()=>setShow(false),[activeItem]);
  useEffect(()=>{
   const close=()=>setShow(false);
@@ -310,7 +311,7 @@ export function OwnerWorkspace({token,open,activeItem="likes",analysisEntry,noti
  },[token]);
  if(!allowed||!current(token))return null;
  if(classic)return <div className="ow-classic"><button onClick={toggle}>新しいメニューに戻す</button></div>;
- return <section className={`ow${show?" ow-history-open":""}`} aria-label="本人専用メニュー">
+ return <section className={`ow${show&&detail?" ow-history-open":""}`} aria-label="本人専用メニュー">
   <style>{`
     body:has(.miv5 .ow) .app-bottom-nav .app-bottom-item-toggle,body:has(.miv5 .ow) .app-bottom-nav .app-bottom-item-sheet{display:none!important}
     .miv5:has(.ow) .miu-stats{display:none!important}
@@ -343,10 +344,13 @@ export function OwnerWorkspace({token,open,activeItem="likes",analysisEntry,noti
   {show&&<div className="ow-own-like-entry"><MemberInsightOwnLikes active={show}/></div>}
   <OwnerDelivery token={token}/>
   {!show&&<details className="ow-help"><summary>どこから始める？</summary>
-   <p>「履歴を探す」を開くと各専用画面と日付・キーワード検索が選べます。専用画面を選択するとメニューを閉じ、従来の画面を表示します。本人通知の設定と新着は「今日の作業」の右側から開けます。</p>
+   <p>「履歴を探す」から各履歴を開けます。開始日と終了日を指定する場合だけ「期間を指定して詳細検索」を使います。本人通知の設定と新着は「今日の作業」の右側から開けます。</p>
    <p>読まれ方は「売上・PV」、公開面の比較は「横断研究」。記事作成とプロンプト作成は同じ画面で切り替えられます。</p>
   </details>}
-  {show&&<History token={token} onDenied={()=>setAllowed(false)}/>}
+  {show&&<div className="ow-row">
+    <button type="button" aria-expanded={detail} aria-controls="ow-detailed-history" onClick={()=>setDetail(!detail)}>{detail?"詳細検索を閉じる":"期間を指定して詳細検索"}</button>
+  </div>}
+  {show&&detail&&<div id="ow-detailed-history"><History token={token} onDenied={()=>setAllowed(false)}/></div>}
   <footer className="ow-display-options"><button type="button" onClick={toggle}>従来表示に戻す</button></footer>
  </section>;
 }
