@@ -9,6 +9,10 @@
     let stopped = false, timer = 0, busy = false, warming = false, warmedAt = 0;
     let lastReady = 0, warmIdentity = '', wakeAgain = false, idle = 0, unlock, seeking = false, leader = false;
     const pendingReads = new Map(), recentReads = new Map(), retries = new Map(), pages = new Map();
+    // A feed can shift a single article and change every six-key batch. Remember
+    // only successfully published, complete rows, never the values or credentials.
+    const hydrated = new Map(), freshness = 300000;
+    let checkpointScope = '', hydrationEpoch = 0;
     const activeJobs = new Map();
     let signal, signalToken, retryAt = 0, writeGeneration = 0;
     function disconnect() { signal?.stop(); signal = undefined; signalToken = undefined; }
@@ -16,9 +20,39 @@
     const keyOf = r => r.action + ':' + (r.creator || '') + ':' + (r.page || '') + ':' +
       (r.article || '') + ':' + (r.articles || []).join(',') + ':' + (r.fields || []).join(',');
     const later = ms => { if (!stopped) { clearTimeout(timer); timer = setTimeout(tick,ms); } };
+    const autoStatus = r => r.action === 'status' && !r.fields && Array.isArray(r.articles);
+    function fresh(at, now) { return Number.isSafeInteger(at) && at > 0 && at <= now && now-at < freshness; }
+    function remaining(r,now) {
+      const articles=r.articles.filter(key=>!fresh(hydrated.get(key),now));
+      const creator=r.creator && !fresh(hydrated.get('@'+r.creator),now) ? r.creator : '';
+      return articles.length || creator ? {action:'status',...(articles.length?{articles}:{}),...(creator?{creator}:{})} : null;
+    }
+    function rememberStatus(r,answer,at) {
+      if (!fresh(at,Date.now())) return;
+      if (r.creator && typeof answer?.following==='boolean') hydrated.set('@'+r.creator,at);
+      if (Array.isArray(answer?.states)) for (const row of answer.states) {
+        if (r.articles?.includes(row?.key) && typeof row.liked==='boolean' && typeof row.added==='boolean')
+          hydrated.set(row.key,at);
+      }
+      while (hydrated.size > 1000) hydrated.delete(hydrated.keys().next().value);
+    }
+    function invalidate(r,save=false) {
+      hydrationEpoch++;
+      const before=hydrated.size;
+      if (!r) hydrated.clear();
+      else {
+        if (r.creator) hydrated.delete('@'+r.creator);
+        if (r.article) hydrated.delete(r.article);
+        for (const key of r.articles || []) hydrated.delete(key);
+      }
+      // Only a worker holding a job should persist its queue here. A native
+      // like or a remote completion can reach many inactive tabs at once.
+      if (save && hydrated.size!==before) checkpoint();
+    }
     function enqueue(request, force = false) {
       const k = keyOf(request);
-      if (force || (!pendingReads.has(k) && (recentReads.get(k) || 0) < Date.now()-300000)) pendingReads.set(k,{request});
+      if (force && autoStatus(request)) invalidate(request);
+      if (force || (!pendingReads.has(k) && (autoStatus(request) || (recentReads.get(k) || 0) < Date.now()-freshness))) pendingReads.set(k,{request});
     }
     function retryRead(k,task) {
       if (pendingReads.has(k)) return;
@@ -43,16 +77,26 @@
       const chains = [...pages].slice(-16).map(([creator,chain])=>[creator,[...chain].slice(-350)]);
       // After a restart, refetch a queued picker. During this session keep the
       // actual read so a failed upload can retry without another call to note.
-      void Promise.resolve(api.saveCheckpoint({at:warmedAt,savedAt:Date.now(),requests:[...pendingReads.values()].map(task=>task.request),chains})).catch(()=>{});
+      const savedAt=Date.now();
+      const rows=checkpointScope ? [...hydrated].filter(([,at])=>fresh(at,savedAt)) : [];
+      void Promise.resolve(api.saveCheckpoint({at:warmedAt,savedAt,requests:[...pendingReads.values()].map(task=>task.request),chains,
+        ...(checkpointScope?{scope:checkpointScope,rows}:{})})).catch(()=>{});
     }
     async function loadCheckpoint(token) {
       if (warmIdentity === token) return;
       const reset = !!warmIdentity;
-      warmIdentity = token; warmedAt = 0;
+      warmIdentity = token; warmedAt = 0; hydrated.clear();
       if (reset) { pendingReads.clear(); recentReads.clear(); retries.clear(); pages.clear(); }
+      checkpointScope = await Promise.resolve(api.checkpointScope?.(token)).catch(()=>'') || '';
       const saved = await Promise.resolve(api.loadCheckpoint?.()).catch(()=>null);
-      if (!saved || !Number.isFinite(saved.at) || (saved.savedAt ?? saved.at) < Date.now()-86400000) return;
-      warmedAt = saved.at;
+      if (!saved || (saved.scope && saved.scope!==checkpointScope) || !Number.isFinite(saved.at) || (saved.savedAt ?? saved.at) < Date.now()-86400000) return;
+      if (checkpointScope && saved.scope===checkpointScope && Array.isArray(saved.rows)) {
+        for (const row of saved.rows.slice(-1000)) {
+          if (Array.isArray(row) && typeof row[0]==='string' && (articleKey.test(row[0]) || /^@[a-z0-9_-]{1,80}$/i.test(row[0])) &&
+              fresh(row[1],Date.now())) hydrated.set(row[0],row[1]);
+        }
+      }
+      warmedAt = saved.at<=Date.now() ? saved.at : 0;
       for (const task of saved.requests || []) if (task && reads.has(task.action)) enqueue(task);
       for (const [creator,entries] of saved.chains || []) if (!pages.has(creator)) pages.set(creator,new Map(entries));
     }
@@ -116,6 +160,7 @@
     }
     async function work(token, job) {
       const {id,lease,request} = job;
+      if (writes.has(request?.action) || ['status','magazines'].includes(request?.action)) invalidate(request,true);
       const claim = {id,lease};
       let touched = Date.now(), active = true, lost = false, renewing;
       function lostLease() {
@@ -187,19 +232,26 @@
     async function warm(token) {
       if (api.prefetch === false || warming || stopped) return;
       const now = Date.now();
-      if (now-warmedAt >= 300000) {
+      if (now-warmedAt >= freshness) {
         warmedAt = now;
+        // A slow previous status upload must not postpone the scheduled refresh.
+        for (const key of (pages.get('ss_yr')?.get(1) || '').split(',')) hydrated.delete(key);
         if (api.catalog !== false) enqueue({action:'catalog'},true);
         enqueue({action:'articles',creator:'ss_yr',page:1},true);
       }
-      const item = [...pendingReads].find(([key]) => (retries.get(key)?.next || 0) <= now);
-      if (!item) return;
+      let item, r, pruned=false;
+      for (const [key,task] of pendingReads) {
+        if ((retries.get(key)?.next || 0)>now) continue;
+        r=autoStatus(task.request) && !retries.has(key) ? remaining(task.request,now) : task.request;
+        if (r) { item=[key,task]; break; }
+        pendingReads.delete(key); pruned=true;
+      }
+      if (!item) { if (pruned) checkpoint(); return; }
       const [k,task] = item;
-      const r = task.request;
       pendingReads.delete(k);
       warming = true;
       const seenAt = task.observedAt || iso();
-      const generation = writeGeneration;
+      const generation = writeGeneration, epoch = hydrationEpoch;
       async function current() {
         closed(); if (token !== await ownerToken()) throw new Error('連携端末の接続が変わりました。');
         if (generation !== writeGeneration) throw Object.assign(new Error('操作を先に反映します。'),{code:'WARM_READ_PAUSED'});
@@ -210,12 +262,14 @@
         if (r.action === 'magazines') { task.result = answer; task.observedAt = seenAt; }
         await current(); await observe(r,answer,seenAt,token);
         retries.delete(k);
-        recentReads.set(k,Date.now());
-        if (recentReads.size > 1000) for (const [key,time] of recentReads) { if (time < Date.now()-300000) recentReads.delete(key); }
+        if (autoStatus(task.request)) {
+          if (epoch===hydrationEpoch && generation===writeGeneration && token===warmIdentity) rememberStatus(r,answer,now);
+        } else recentReads.set(k,Date.now());
+        if (recentReads.size > 1000) for (const [key,time] of recentReads) { if (time < Date.now()-freshness) recentReads.delete(key); }
       } catch(error) {
         // Keep a failed intermediate page or article queued, without blocking newer reads.
         if (!stopped) {
-          if (error?.code==='WARM_READ_PAUSED') { if (!pendingReads.has(k)) pendingReads.set(k,{request:r}); }
+          if (error?.code==='WARM_READ_PAUSED') { if (!pendingReads.has(k)) pendingReads.set(k,{request:task.request}); }
           else retryRead(k,task);
         }
       } finally { warming = false; checkpoint(); }
@@ -302,7 +356,7 @@
     window.addEventListener('online',wake); window.addEventListener('pageshow',wake); window.addEventListener('pagehide',suspend);
     window.addEventListener('focus',wake); document.addEventListener('visibilitychange',wake);
     document.addEventListener('freeze',suspend); document.addEventListener('resume',wake); later(80);
-    return {wake,stop,observe,deferMagazines};
+    return {wake,stop,observe,deferMagazines,invalidate};
   }
   function install(api) {
     const gm = typeof GM !== 'undefined' ? GM : {};
@@ -396,7 +450,11 @@
       verifiedHere=true;
       await presenceChanged(document.visibilityState!=='hidden');
     }
-    const emit = (type,id) => { void Promise.resolve(set(bus,{type,id,at:Date.now()})).catch(()=>{}); };
+    const emit = (type,id) => {
+      const at=Date.now();
+      if (type==='done' || type==='like-saved') void Promise.resolve(set(slot+':last-write',at)).catch(()=>{});
+      void Promise.resolve(set(bus,{type,id,at})).catch(()=>{});
+    };
     const announce = id => document.dispatchEvent(new CustomEvent('insight-owner-job-updated',{detail:JSON.stringify({id})}));
     const engine = start({token,rpc,admit,ready,batchMagazines:api.batchMagazines,completed(id) {
       if (api.appPage) announce(id);
@@ -405,7 +463,18 @@
       await admit();
       return api.act(request,current,async()=>{await admit();await authorize();},ownedMagazines);
     },statusPublishesMagazines:true,
-      loadCheckpoint:()=>get(slot+':progress',null),saveCheckpoint:value=>set(slot+':progress',value),async onUnauthorized() {
+      async checkpointScope(worker) {
+        const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(worker));
+        return Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');
+      },
+      async loadCheckpoint() {
+        const saved=await get(slot+':progress',null);
+        if (!Array.isArray(saved?.rows)) return saved;
+        // The tab that committed a write may not have owned the saved queue.
+        const last=await get(slot+':last-write',0);
+        return {...saved,rows:saved.rows.filter(row=>row?.[1]>last)};
+      },
+      saveCheckpoint:value=>set(slot+':progress',value),async onUnauthorized() {
       if ((await get(slot,null))?.workerToken === previous) await set(slot,null);
     }});
     function jobReady(event) {
@@ -422,6 +491,7 @@
     }
     const listener = listen && listen(bus,(_key,_old,value,remote)=>{
       if (!remote || !jobId.test(value?.id)) return;
+      if (value.type==='done' || value.type==='like-saved') engine.invalidate();
       if (value.type==='ready') engine.wake();
       else if (value.type==='done' && api.appPage) announce(value.id);
       else if (value.type==='like-saved' && api.appPage) document.dispatchEvent(new Event('insight-owner-native-like-saved'));
@@ -471,6 +541,7 @@
       likePair:token,
       async recordLike(event,pair) {
         if(stopped||!pair||pair!==await token())throw sessionError();
+        engine.invalidate({article:event.article});
         const outboxKey=likeOutbox+event.id;
         if(listValues&&deleteValue)await set(outboxKey,{event,pair});
         const response=await rpc(pair,{op:'record-like',...event});

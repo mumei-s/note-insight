@@ -36,17 +36,51 @@ function coverOf(source: Record<string,unknown>, magazine = false) {
   return "";
 }
 
+function coverCandidates(src:string | undefined, size:number) {
+  if (!src?.startsWith("https://assets.st-note.com/production/uploads/images/")) return;
+  try {
+    const url = new URL(src), query = url.searchParams;
+    if (url.hash || /\.(gif|svg|apng)$/i.test(url.pathname) || query.getAll("width").length > 1) return;
+    for (const key of query.keys()) if (!["width", "fit", "quality", "format"].includes(key)) return;
+    if (query.has("fit") && query.get("fit") !== "bounds") return;
+    const max = query.has("width") ? Number(query.get("width")) : Infinity;
+    if (!(max > size) || (max !== Infinity && !Number.isSafeInteger(max))) return;
+    return [size, Math.min(max, size * 2)].map(width => {
+      if (width === max) return src + " " + width + "w";
+      query.set("width", String(width));
+      if (!url.searchParams.has("fit")) query.set("fit", "bounds");
+      if (!src.includes("?")) { query.set("format","jpeg"); query.set("quality","82"); }
+      return url.href + " " + width + "w";
+    }).join(", ");
+  } catch { return; }
+}
+
 function Cover({src,kind,onFailure,patrol=false}: {src?: string; kind:"article"|"magazine"; onFailure?: () => void; patrol?: boolean}) {
   const [failed,setFailed] = useState("");
+  const [retryOriginal,setRetryOriginal] = useState("");
+  const frame = useRef<HTMLSpanElement>(null);
+  const [shown,setShown] = useState("");
   const lowData = typeof document !== "undefined" && document.documentElement.dataset.insightLowData === "1";
   const size = kind === "magazine" ? 160 : 320;
-  let srcSet: string | undefined;
-  if (src?.startsWith("https://assets.st-note.com/production/uploads/images/") && !src.includes("?")) {
-    srcSet = [size, size * 2].map(width => src + "?width=" + width + "&fit=bounds&format=jpeg&quality=82 " + width + "w").join(", ");
-  }
-  return <span className={"insight-owner-cover insight-owner-cover-" + kind} aria-hidden="true">
-    {(!lowData || patrol) && src && src !== failed ? <img src={src} srcSet={srcSet} sizes={srcSet ? kind === "magazine" ? "64px" : "144px" : undefined} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"
-      onError={() => { setFailed(src); onFailure?.(); }} /> : patrol ? <span className="insight-patrol-no-cover">{src ? "画像未取得" : "見出し画像なし"}</span> : <i className="insight-owner-cover-symbol" />}
+  const srcSet = retryOriginal === src ? undefined : coverCandidates(src,size);
+  const ready = !srcSet || shown === src || typeof window === "undefined" || !window.IntersectionObserver;
+  useEffect(() => {
+    if (ready || !src || !frame.current || (lowData && !patrol)) return;
+    let observer: IntersectionObserver | undefined;
+    try {
+      observer = new window.IntersectionObserver(entries => {
+        if (entries.some(e => e.isIntersecting)) { setShown(src); observer?.disconnect(); }
+      }, {rootMargin:"240px 0px"});
+      observer.observe(frame.current);
+    } catch { setShown(src); }
+    return () => observer?.disconnect();
+  }, [ready,src,lowData,patrol]);
+  return <span ref={frame} className={"insight-owner-cover insight-owner-cover-" + kind} aria-hidden="true">
+    {(!lowData || patrol) && src && src !== failed ? <img key={src} srcSet={ready ? srcSet : undefined} sizes={srcSet ? kind === "magazine" ? "64px" : "144px" : undefined} src={ready ? src : undefined} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"
+      onError={event => {
+        if (srcSet && event.currentTarget.currentSrc !== src) { setRetryOriginal(src); return; }
+        setFailed(src); onFailure?.();
+      }} /> : patrol ? <span className="insight-patrol-no-cover">{src ? "画像未取得" : "見出し画像なし"}</span> : <i className="insight-owner-cover-symbol" />}
   </span>;
 }
 
