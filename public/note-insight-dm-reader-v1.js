@@ -2,7 +2,7 @@
 'use strict';
 if(location.hostname!=='note.com')return;
 if(window.__mumeiInsightDmReaderV1)return;window.__mumeiInsightDmReaderV1=true;
-const VERSION='1.4.22';
+const VERSION='1.4.23';
 const INGEST='https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-dm-ingest';
 const TOKEN='mumei_insight_dm_sync_token_v1:';
 const CHECK='mumei_insight_dm_checkpoint_v1:',QUEUE='mumei_insight_dm_queue_v1:',SAVED='mumei_insight_dm_saved_v1:',DONE='mumei_dm_just_completed_v1';
@@ -135,7 +135,7 @@ async function saveRoomList(a,threads){
  }
 }
 function cloak(on){try{if(on){document.documentElement.style.setProperty('visibility','hidden','important');document.documentElement.setAttribute('data-mumei-dm-scan-cloak','1')}else if(document.documentElement.hasAttribute('data-mumei-dm-scan-cloak')){document.documentElement.style.removeProperty('visibility');document.documentElement.removeAttribute('data-mumei-dm-scan-cloak')}}catch{}}
-async function scanRoom(a,threadKey,doc=document,roomUrl=location.href,alive=()=>true){
+async function scanRoom(a,threadKey,doc=document,roomUrl=location.href,alive=()=>true,rescue){
  const network=window.__mumeiDmNetworkV2;
  const roomAlive=()=>alive()&&roomKeyFromUrl(doc.defaultView?.location?.href||doc.location?.href||roomUrl)===threadKey;
  const progress=async p=>{if(!roomAlive()||interrupted)return;const prior=await get(key(CHECK,a.id),{});if(p.stage==='delta'&&!p.saved&&prior.lastRunComplete&&prior.lastThreadKey===threadKey)return;await updateCheck(a,{scope:'room',phase:p.stage,lastRunAt:Date.now(),lastReadCount:p.read,lastSavedCount:p.saved,storedMessageCount:p.stored,lastThreadKey:threadKey,lastRunComplete:false,lastError:'',lastRunMode:'automatic'})};
@@ -145,6 +145,14 @@ async function scanRoom(a,threadKey,doc=document,roomUrl=location.href,alive=()=
  const direct=await directRead();
  if(direct)return direct;
  const structured=network?.fromDocument?.(doc,roomUrl,a.id)||[];
+ // The hidden frame already downloaded the room HTML. Its embedded data uses
+ // exactly the same parser as readRoom. A cached snapshot alone is not proof
+ // that the current document supplied messages for the requested room.
+ if(rescue&&!structured.some(row=>row.thread_key===threadKey&&row.message_key?.startsWith('api:'+threadKey+':'))){
+  if(!roomAlive())return{read:0,saved:0,complete:false,stopped:true};
+  await rescue();
+  if(!roomAlive()||interrupted||composing()||!dmRoute())return{read:0,saved:0,complete:false,stopped:true};
+ }
  let root=null;
  for(let i=0;i<60&&!interrupted&&roomAlive();i++){root=conversationRoot(doc);if(root||structured.length||network?.snapshot?.(threadKey)?.length)break;await sleep(180)}
  if(!root&&!structured.length&&!network?.snapshot?.(threadKey)?.length)throw new Error('DM_CONVERSATION_NOT_FOUND');
@@ -247,14 +255,14 @@ async function reportRoom(a,threadKey,result){try{const token=String(await get(k
 
 let bgRunning=false,bgLastAt=0,bgWorkerDone=false;
 function bgUrl(v){try{const u=new URL(v,location.href);u.searchParams.set('mumei_dm_parent','1');return u.href}catch{return String(v||'')}}
-function syncFrame(a,url,threadKey){
+function syncFrame(a,url,threadKey,rescue){
  return new Promise(resolve=>{
   const frame=document.createElement('iframe');frame.setAttribute('data-mumei-dm-reader-frame','1');frame.setAttribute('aria-hidden','true');frame.tabIndex=-1;frame.style.cssText='position:fixed!important;width:390px!important;height:800px!important;opacity:0!important;pointer-events:none!important;left:0!important;top:0!important;z-index:-2147483000!important;border:0!important';
   let done=false;
   const finish=x=>{if(done)return;done=true;clearTimeout(timer);clearInterval(watch);try{frame.remove()}catch{}resolve(x)};
   const timer=setTimeout(()=>finish({threadKey,read:0,saved:0,timeout:true}),90000);
   const watch=setInterval(()=>{if(interrupted||composing()||!dmRoute())return finish({threadKey,read:0,saved:0,error:'途中保存'});try{const w=frame.contentWindow;if(roomKeyFromUrl(w.location.href)===threadKey)window.__mumeiDmNetworkV2?.observeWindow?.(w)}catch{}},100);
-  frame.addEventListener('load',()=>{void (async()=>{try{const doc=frame.contentDocument;if(!doc)throw new Error('DM_FRAME_DOCUMENT_MISSING');if(roomKeyFromUrl(doc.location?.href)!==threadKey)throw new Error('DM_ROOM_REDIRECTED');window.__mumeiDmNetworkV2?.observeWindow?.(frame.contentWindow);const r=await scanRoom(a,threadKey,doc,url,()=>!done);finish({threadKey,...r,parentScan:true})}catch(e){finish({threadKey,read:0,saved:0,error:String(e?.message||e),parentScan:true})}})()},{once:true});
+  frame.addEventListener('load',()=>{void (async()=>{try{const doc=frame.contentDocument;if(!doc)throw new Error('DM_FRAME_DOCUMENT_MISSING');if(roomKeyFromUrl(doc.location?.href)!==threadKey)throw new Error('DM_ROOM_REDIRECTED');window.__mumeiDmNetworkV2?.observeWindow?.(frame.contentWindow);const r=await scanRoom(a,threadKey,doc,url,()=>!done,rescue);finish({threadKey,...r,parentScan:true})}catch(e){finish({threadKey,read:0,saved:0,error:String(e?.message||e),parentScan:true})}})()},{once:true});
   frame.src=bgUrl(url);document.body.appendChild(frame)
  })
 }
@@ -287,9 +295,17 @@ async function syncRoomsInBackground(a,rooms){
    try{
     result=await window.__mumeiDmNetworkV2?.readHistory?.(room.key,a.id,{shouldStop:()=>interrupted||composing()||!dmRoute(),onProgress:async p=>{roomTotals[room.key]=p.stored;const knownComplete=list.every(r=>completed.has(r.key));if(!knownComplete||p.saved)await updateCheck(a,{scope:'all',phase:p.stage,lastReadCount:read+p.read,lastSavedCount:saved+p.saved,storedMessageCount:storedTotal(),lastRunComplete:knownComplete&&!p.saved,lastError:''})}});
     if(!result){
-     try{await window.__mumeiDmNetworkV2?.readRoom?.(room.url,a.id)}catch{}
      if(interrupted||composing()||!dmRoute())break;
-     result=await syncFrame(a,room.url,room.key);
+     let attempted=false;
+     const rescue=async()=>{
+      if(attempted||interrupted||composing()||!dmRoute()||roomKeyFromUrl(room.url)!==room.key)return;
+      attempted=true;
+      try{await window.__mumeiDmNetworkV2?.readRoom?.(room.url,a.id)}catch{}
+     };
+     result=await syncFrame(a,room.url,room.key,rescue);
+     // Preserve the standalone snapshot fallback on a broken frame. It never
+     // establishes completion, so retries and pagination checks still run.
+     if(result?.timeout||result?.error==='DM_FRAME_DOCUMENT_MISSING')await rescue();
     }
    }catch(e){result={read:0,saved:0,...(e?.dmProgress||{}),complete:false,error:String(e?.message||e)}}
    if(composing()||result?.stopped)break;
