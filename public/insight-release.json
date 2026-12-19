@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.19.6",
+  "appVersion": "2026.12.20.1",
   "notificationVersion": "3.6.89",
   "dashboardVersion": "1.8.0",
-  "releasedAt": "2026-12-19",
+  "releasedAt": "2026-12-20",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "端末側の15分自動確認を停止し、開いた時・戻った時の差分確認と手動更新を維持しました。",
+  "note": "版情報の定期確認と重複取得を削減。起動・復帰・手動更新を維持し、DMと共通の版情報を使用します。",
   "dmVersion": "1.4.21",
   "dmInstall": {
     "version": "1.4.21",
