@@ -1,3 +1,4 @@
+import { knownInsightRows, restoreInsightRows, watchInsightReturn } from "./insight-page-delta";
 import { MemberInsightOwnLikes } from "./member-insight-own-likes";
 import { ownerSyncEvent } from "./owner-note-remote";
 import { InsightTagDiscovery } from "./insight-tag-discovery";
@@ -119,10 +120,13 @@ async function post(endpoint:string,action:string,extra:Record<string,unknown>={
  if(externalSignal?.aborted)controller.abort();externalSignal?.addEventListener("abort",abort,{once:true});
  try{
   try{
-   const r=await fetchInsightResource(endpoint,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify({action,...extra}),cache:"no-store",signal:controller.signal},30_000),p=await r.json().catch(()=>null);
+   const baseline=endpoint===HISTORY&&action==="likes"?readDataCache(endpoint,action,extra,true)?.rows as Row[]|undefined:undefined;
+   const knownRows=await knownInsightRows(baseline);
+   const r=await fetchInsightResource(endpoint,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify({action,...extra,...(knownRows?{knownRows}:{})}),cache:"no-store",signal:controller.signal},30_000),p=await r.json().catch(()=>null);
    if(r.status===401||r.status===403)throw new Error(`INSIGHT_SESSION_INVALID: ${apiErrorMessage(p,"本人確認が拒否されました。")}`);
    if(r.status===402)throw new Error("BACKEND_RESTRICTED_402");
    if(!r.ok||p?.ok===false)throw apiFailure(p,`保存先の確認に失敗しました（HTTP ${r.status}）。`);
+   if(p?.rowOrder!==undefined){p.rows=restoreInsightRows(p,baseline,knownRows);delete p.rowOrder}
    if(!validDataPayload(endpoint,action,p))throw new Error("INSIGHT_INVALID_RESPONSE");
    if(externalSignal?.aborted)throw new Error("通信を中断しました");if(!valid())throw new Error("INSIGHT_ACCOUNT_CHANGED");
    writeDataCache(endpoint,action,extra,p,account);return p;
@@ -217,24 +221,25 @@ function Likes({revision,active=true}:{revision:number;active?:boolean}){
  const[initial]=useState(initialSavedLikes),selection=initial?.value.selection||defaultLikesSelection();
  const[rows,setRows]=useState<Row[]>(()=>likeRows(initial?.value.rows||[])),[total,setTotal]=useState(initial?.value.total||0),[page,setPage]=useState(selection.page),[status,setStatus]=useState(selection.status),[scope,setScope]=useState(selection.scope),[day,setDay]=useState(selection.day),[month,setMonth]=useState(selection.month),[year,setYear]=useState(selection.year),[sort,setSort]=useState(selection.sort),[draft,setDraft]=useState(selection.query),[query,setQuery]=useState(selection.query),[loading,setLoading]=useState(!initial),[error,setError]=useState(""),[completing,setCompleting]=useState<Set<string>>(new Set()),[savedDisplay,setSavedDisplay]=useState(Boolean(initial)),[checkedAt,setCheckedAt]=useState(initial?.savedAt||0),[checking,setChecking]=useState(false);
  const pending=useRef(new Map<string,Row>()),mutationVersion=useRef(0),loadId=useRef(0),loadController=useRef<AbortController|null>(null),loadFlight=useRef(""),verified=useRef<VerifiedView|null>(null),currentStatus=useRef(status),savedSnapshot=useRef<SavedLikes|null>(initial?.value||null),savedSnapshotAt=useRef(initial?.savedAt||0),passiveDenied=useRef(false),passiveTouched=useRef(false),passiveRevision=useRef(revision),loadedSelection=useRef(likeSelectionKey(selection)),requestedPage=useRef(selection.page);
+ const queuedLikeCheck=useRef(false),lastLikeCheck=useRef(0);
  currentStatus.current=status;
  const range=useMemo(()=>likeRange({status,scope,day,month,year,sort,query,page}),[scope,day,month,year]);
  const currentSelection=():LikesSelection=>({status,scope,day,month,year,sort,query,page});
  async function load(p=requestedPage.current,force=false){
   if(force){invalidateDocumentViews("likes");verified.current=null;}
   const version=mutationVersion.current,token=localStorage.getItem(INSIGHT_TOKEN_KEY),account=cachedAccountId(),nextSelection={...currentSelection(),page:p},params=likeParams(nextSelection),signature=viewSignature(revision,params),flight=JSON.stringify([signature,version]);
-  if(!force&&loadFlight.current===flight&&loadController.current&&!loadController.current.signal.aborted)return;
+  if(loadFlight.current===flight&&loadController.current&&!loadController.current.signal.aborted){if(force)queuedLikeCheck.current=true;return}
   requestedPage.current=p;const id=++loadId.current;
   verified.current=null;loadController.current?.abort();const controller=new AbortController();loadController.current=controller;
   const valid=()=>id===loadId.current&&!controller.signal.aborted&&localStorage.getItem(INSIGHT_TOKEN_KEY)===token&&cachedAccountId()===account;
   const overlay=(list:Row[])=>list.map(r=>pending.current.get(r.article_key+":"+r.liker_key)||r),cached=readDataCache(HISTORY,"likes",params),remembered=documentViewVerification("likes",signature),reuse=Boolean(!force&&cached&&retainedVerifiedView(remembered,signature));
   if(cached){const sameSnapshot=savedSnapshot.current&&JSON.stringify(stable(likeParams(savedSnapshot.current.selection)))===JSON.stringify(stable(params)),at=remembered?.at||(sameSnapshot?savedSnapshotAt.current:Number(cached.__cachedAt||0)),snapshot={selection:nextSelection,rows:cached.rows||[],total:Number(cached.total||0)};setRows(overlay(likeRows(snapshot.rows)));setTotal(snapshot.total);setPage(p);setLoading(false);setCheckedAt(at);setSavedDisplay(!reuse);savedSnapshot.current=snapshot;savedSnapshotAt.current=at;saveLikesView(snapshot,at)}else if(likeSelectionKey(nextSelection)!==loadedSelection.current){setRows([]);setTotal(0);setPage(p);setSavedDisplay(false);setLoading(true)}else{setLoading(!rows.length&&!savedSnapshot.current);if(rows.length||savedSnapshot.current)setSavedDisplay(true)}
   if(reuse){verified.current=remembered;loadController.current=null;loadFlight.current="";setChecking(false);setError("");return}
-  loadFlight.current=flight;setChecking(true);setError("");
+  loadFlight.current=flight;lastLikeCheck.current=Date.now();setChecking(true);setError("");
   try{const x=await hist("likes",params,controller.signal);if(!valid())return;if(version!==mutationVersion.current){const key=dataCacheKey(HISTORY,"likes",params);scopedDataOwners.delete(key);try{localStorage.removeItem(key)}catch{}return}
    const list=likeRows(x.rows||[]);setRows(overlay(list));setTotal(Number(x.total||0));setPage(p);
    if(!x.__offlineCache){const at=Date.now();verified.current={signature,at};verifyDocumentView("likes",signature,at);setCheckedAt(at);setSavedDisplay(false);const snapshot={selection:nextSelection,rows:x.rows||[],total:Number(x.total||0)};savedSnapshot.current=snapshot;savedSnapshotAt.current=at;saveLikesView(snapshot,at)}else{setSavedDisplay(true);setCheckedAt(Number(x.__cachedAt||checkedAt));setError("最新確認に失敗したため前回保存分を表示しています。")}
-  }catch(e){if(valid()){const message=e instanceof Error?e.message:"読込失敗";if(/LOGIN|SESSION|INACTIVE/.test(message)){passiveDenied.current=true;removeLikesView();savedSnapshot.current=null;setRows([]);setTotal(0);setSavedDisplay(false)}setError(message)}}finally{if(valid()){setLoading(false);setChecking(false)}if(loadController.current===controller){loadController.current=null;loadFlight.current=""}}
+  }catch(e){if(valid()){const message=e instanceof Error?e.message:"読込失敗";if(/LOGIN|SESSION|INACTIVE/.test(message)){passiveDenied.current=true;removeLikesView();savedSnapshot.current=null;setRows([]);setTotal(0);setSavedDisplay(false)}setError(message)}}finally{if(valid()){setLoading(false);setChecking(false)}if(loadController.current===controller){loadController.current=null;loadFlight.current="";if(queuedLikeCheck.current&&valid()){queuedLikeCheck.current=false;void load(requestedPage.current,true)}}}
  }
  function complete(r:Row){
  const key=r.article_key+":"+r.liker_key,token=localStorage.getItem(INSIGHT_TOKEN_KEY),account=cachedAccountId(),queueKey=`${token}|like|${key}`;
@@ -261,7 +266,8 @@ function Likes({revision,active=true}:{revision:number;active?:boolean}){
   const restore=()=>{if(savedSnapshot.current||verified.current||passiveDenied.current||passiveTouched.current||mutationVersion.current||revision!==passiveRevision.current||localStorage.getItem(INSIGHT_TOKEN_KEY)!==token||cachedAccountId()!==account)return;const saved=defaultLikesView({selection:currentSelection(),rows:[],total:0})?readDefaultLikes():readSavedLikes();if(!saved||JSON.stringify(stable(likeParams(saved.value.selection)))!==JSON.stringify(stable(likeParams(currentSelection()))))return;savedSnapshot.current=saved.value;savedSnapshotAt.current=saved.savedAt;setRows(likeRows(saved.value.rows));setTotal(saved.value.total);setCheckedAt(saved.savedAt);setSavedDisplay(true);setLoading(false)};
   window.addEventListener("mumei-insight-storage-hydrated",restore);return()=>window.removeEventListener("mumei-insight-storage-hydrated",restore);
  },[revision,status,scope,day,month,year,sort,query,page]);
- useEffect(()=>{if(!active)return;const selection=likeSelectionKey(currentSelection()),reset=loadedSelection.current!==selection;const p=reset?1:page,signature=viewSignature(revision,{page:p,pageSize:PAGE,status,sort,query,...range});if(!retainedVerifiedView(verified.current,signature)||!retainedVerifiedView(documentViewVerification("likes",signature),signature))void load(p);loadedSelection.current=selection;return()=>{loadId.current++;loadController.current?.abort()}},[status,scope,day,month,year,sort,query,revision,active]);
+  useEffect(()=>{if(!active)return;const selection=likeSelectionKey(currentSelection()),reset=loadedSelection.current!==selection;void load(reset?1:requestedPage.current,Boolean(globalThis.crypto?.subtle));loadedSelection.current=selection;return()=>{queuedLikeCheck.current=false;loadId.current++;loadController.current?.abort();loadController.current=null;loadFlight.current=""}},[status,scope,day,month,year,sort,query,revision,active]);
+  useEffect(()=>{if(!active)return;return watchInsightReturn(()=>{if(globalThis.crypto?.subtle&&!loadController.current&&Date.now()-lastLikeCheck.current>750)void load(requestedPage.current,true)})},[active,status,scope,day,month,year,sort,query,revision]);
  const receiptDirty=useRef(false),bellSaveAt=useRef(0),bellPending=useRef(false);
  useEffect(()=>{
   if(cachedAccountId()!=="ss_yr")return;

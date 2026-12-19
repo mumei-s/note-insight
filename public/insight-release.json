@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.19.1",
+  "appVersion": "2026.12.19.2",
   "notificationVersion": "3.6.87",
   "dashboardVersion": "1.8.0",
   "releasedAt": "2026-12-19",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ss_yrのスキ履歴・本人通知で、読込中や別タブにいる間に届いた保存完了も表示に反映します。",
+  "note": "スキ履歴・本人通知・コメントを、画面に戻ったときに差分で更新します。",
   "dmVersion": "1.4.21",
   "dmInstall": {
     "version": "1.4.21",

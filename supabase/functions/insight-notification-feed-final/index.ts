@@ -210,13 +210,36 @@ async function ownerMagazineArchive(m:any,b:any){
  const [completed,favorites]=await Promise.all([completionKeys(m,result.data),recentFavoriteRows(m,result.data)]);
  return out({ok:true,noteId:m.noteId,month,page,total,rows:decorateHandling(result.data,m,completed,favorites).map(notificationListRow)});
 }
+// Optional, backwards-compatible row delta for an already authenticated page.
+const insightFingerprint = async (row: unknown) => {
+ const bytes = new TextEncoder().encode(JSON.stringify(row));
+ const digest = await crypto.subtle.digest("SHA-256", bytes);
+ return Array.from(new Uint8Array(digest).slice(0, 12), b => b.toString(16).padStart(2, "0")).join("");
+};
+function insightKnown(value: unknown): string[] {
+ return Array.isArray(value) && value.length <= 500 && value.every(k => typeof k === "string" && /^[0-9a-f]{24}$/.test(k)) ? value : [];
+}
+async function insightPageDelta<T extends {rows: unknown[]}>(payload: T, keys: unknown) {
+ const known = insightKnown(keys);
+ if (!known.length || payload.rows.length > 500) return payload;
+ const oldPositions = new Map(known.map((key, index) => [key, index]));
+ const digests = await Promise.all(payload.rows.map(insightFingerprint));
+ if (digests.length === known.length && digests.every((key, i) => key === known[i])) return {...payload, rows: [], rowOrder: null};
+ const rows: unknown[] = [];
+ const rowOrder = digests.map((key, index) => oldPositions.get(key) ?? -rows.push(payload.rows[index]));
+ return {...payload, rows, rowOrder};
+}
+
 async function recentRows(m:any,b:any){
  const ids=m.scope===m.id?[m.id]:[m.scope,m.id],since=typeof b.since==="string"&&Number.isFinite(Date.parse(b.since))?new Date(b.since).toISOString():"";
  const{data,error}=await db.rpc("insight_notification_recent_rows",{p_member_ids:ids,p_since:since});if(error)throw error;
  if(!Array.isArray(data))throw new Error("NOTIFICATION_RECENT_READ_INVALID");
  const selected=dedupe(data||[]),[completed,favorites]=await Promise.all([completionKeys(m,selected),recentFavoriteRows(m,selected)]),rows=decorateHandling(selected,m,completed,favorites);
  const watermark=(data||[]).reduce((at,r)=>[at,String(r.captured_at||""),String(r.meta?.last_reclassified_at||"")].sort().at(-1)!,since);
- return{ok:true,noteId:m.noteId,rows:rows.map(notificationListRow),watermark,partial:true,feedAt:new Date().toISOString()};
+ const all=rows.map(notificationListRow);
+ const known=new Set(insightKnown(b.recentKnown));
+ const digests=b.deltaRecent===true?await Promise.all(all.map(insightFingerprint)):[];
+ return{ok:true,noteId:m.noteId,rows:digests.length?all.filter((_,i)=>!known.has(digests[i])):all,watermark,...(b.deltaRecent===true?{recentKnown:digests}:{}),partial:true,feedAt:new Date().toISOString()};
 }
 Deno.serve(async req=>{if(req.method==="OPTIONS")return new Response("ok",{headers:H});try{
  if(req.method!=="POST")return out({ok:false,error:"METHOD_NOT_ALLOWED"},405);
@@ -226,5 +249,5 @@ Deno.serve(async req=>{if(req.method==="OPTIONS")return new Response("ok",{heade
  if(b.action==="comment_detail")return out(await notificationComment(m,b));
  if(b.action==="archive_months"||b.action==="archive_page")return await ownerMagazineArchive(m,b);
  if(b.action==="recent")return out(await recentRows(m,b));
- return out(await feedPage(m,b));
+ return out(await insightPageDelta(await feedPage(m,b),b.knownRows));
  }catch(e){const msg=e instanceof Error?e.message:String(e);console.error(msg);return out({ok:false,error:msg},/LOGIN|SESSION|INACTIVE/.test(msg)?401:msg==="ARCHIVE_FORBIDDEN"?403:msg==="ARCHIVE_PAGE_INVALID"?400:msg==="NOTIFICATION_NOT_FOUND"?404:500)}});

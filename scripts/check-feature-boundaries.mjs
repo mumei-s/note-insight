@@ -20,7 +20,18 @@ const ownerSaveViews = new Set([
   'src/member-insight-unified-v4.tsx',
   'src/member-insight-notifications-final.tsx',
 ]);
+const historyDelta = new Set([
+  'src/insight-page-delta.ts',
+  'src/member-insight-unified-v4.tsx',
+  'src/member-insight-comments-final.tsx',
+  'src/member-insight-notifications-final.tsx',
+  'supabase/functions/insight-member-history/index.ts',
+  'supabase/functions/insight-member-extras/index.ts',
+  'supabase/functions/insight-comment-events/index.ts',
+  'supabase/functions/insight-notification-feed-final/index.ts',
+]);
 const rules = [
+  ['history-return-delta', (p) => files.includes('src/insight-page-delta.ts') && historyDelta.has(p)],
   ['owner-save-propagation', (p) => files.includes('src/insight-confirmed-save.ts') && ownerSaveViews.has(p)],
   ['owner-history', (p) => p === 'src/insight-owner-masthead.css' || /^supabase\/functions\/insight-owner-history\//.test(p) || /^src\/owner-workspace\.(tsx|css)$/.test(p) || (files.includes('src/owner-workspace.tsx') && p==='src/member-insight-live-v2.tsx')],
   // Research pilot and its exact analysis-menu wiring form one feature.

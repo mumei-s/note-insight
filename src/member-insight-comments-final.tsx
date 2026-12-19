@@ -1,3 +1,4 @@
+import { knownInsightRows, restoreInsightRows, watchInsightReturn } from "./insight-page-delta";
 import { OwnerNoteActions } from "./owner-note-actions";
 import { CreatorAvatar } from "./creator-avatar";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -25,6 +26,7 @@ type CommentRequest=CapturedRequest&{seq:number};
 type CommentCache={rows:Row[];total:number;at:number;revision:number;page?:number;invalidated?:boolean};
 type SavedComments={rows:Row[];total:number};
 const COMMENT_CACHE=new Map<string,CommentCache>();
+const COMMENT_RAW_PAGES=new Map<string,Row[]>();
 type CommentView={status:string;day:string;articleKey:string;draft:string;query:string;renderLimit:number};
 const COMMENT_VIEWS=new Map<string,CommentView>();
 const COMMENT_ARTICLES=new Map<string,{rows:Row[];at:number;revision:number;invalidated?:boolean}>();
@@ -57,17 +59,27 @@ function readPayload(endpoint:string,body:Record<string,unknown>,payload:any){
  if(key&&payload.rows.some((row:any)=>!row||!String(row[key]||"")))throw new Error("COMMENT_RESPONSE_INVALID");
  return payload;
 }
-async function post(endpoint:string,body:Record<string,unknown>,request:CapturedRequest){
+async function post(endpoint:string,body:Record<string,unknown>,request:CapturedRequest,retained?:Row[]){
  const {token,signal}=request;
  if(!token)throw new Error("INSIGHT_LOGIN_REQUIRED");
  if(signal.aborted||token!==(localStorage.getItem(INSIGHT_TOKEN_KEY)||""))throw new Error("INSIGHT_REQUEST_CANCELLED");
  try{
-  const r=await fetchInsightResource(endpoint,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify(body),cache:"no-store",signal},15000);
+  const deltaEligible=endpoint===EVENTS||["comments_filtered","comment_articles","comment_thread"].includes(String(body.action));
+  const key=JSON.stringify([token,endpoint,body]),previous=deltaEligible?COMMENT_RAW_PAGES.get(key)||retained:undefined;
+  const knownRows=await knownInsightRows(previous);
+  if(signal.aborted||token!==(localStorage.getItem(INSIGHT_TOKEN_KEY)||""))throw new Error("INSIGHT_REQUEST_CANCELLED");
+  const r=await fetchInsightResource(endpoint,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify({...body,...(knownRows?{knownRows}:{})}),cache:"no-store",signal},15000);
   if(r.status===401||r.status===403)throw new Error(`HTTP_${r.status}`);
   const p=await bounded(r.json(),signal);
   if(r.status===402)throw new Error("BACKEND_RESTRICTED_402");
   if(!r.ok||p?.ok===false)throw new Error(p?.error||"INSIGHT_API_ERROR");
-  return readPayload(endpoint,body,p);
+  if(p?.rowOrder!==undefined){p.rows=restoreInsightRows<Row>(p,previous,knownRows);delete p.rowOrder}
+  const value=readPayload(endpoint,body,p);
+  if(deltaEligible&&!signal.aborted&&token===(localStorage.getItem(INSIGHT_TOKEN_KEY)||"")){
+   COMMENT_RAW_PAGES.delete(key);COMMENT_RAW_PAGES.set(key,value.rows);
+   if(COMMENT_RAW_PAGES.size>12)COMMENT_RAW_PAGES.delete(COMMENT_RAW_PAGES.keys().next().value!);
+  }
+  return value;
  }catch(e){
   if(signal.aborted||token!==(localStorage.getItem(INSIGHT_TOKEN_KEY)||""))throw e;
   const msg=e instanceof Error?e.message:String(e);
@@ -141,7 +153,7 @@ export function MemberInsightCommentsFinal({revision=0,noteId:memberNoteId=""}:{
  const [articleRefresh,setArticleRefresh]=useState(0);
  const [collectionFailures,setCollectionFailures]=useState<ArticleFailure[]>([]),[collectionRetryAt,setCollectionRetryAt]=useState(0),[collectionNow,setCollectionNow]=useState(Date.now());
  const [autoSync,setAutoSync]=useState<{configured:boolean;lastFetchedAt?:string;partial?:boolean;delayed?:boolean}|null>(null);
- const loadSeq=useRef(0),pageBusy=useRef(false),syncTimer=useRef(0),moreRef=useRef<HTMLDivElement|null>(null),activeRequest=useRef<AbortController|null>(null),articleSeq=useRef(0),collectionSeq=useRef(0),collectionController=useRef<AbortController|null>(null),reloadSaved=useRef<(()=>void)|null>(null),focusRecheckAt=useRef(0);
+ const loadSeq=useRef(0),pageBusy=useRef(false),syncTimer=useRef(0),moreRef=useRef<HTMLDivElement|null>(null),activeRequest=useRef<AbortController|null>(null),articleSeq=useRef(0),collectionSeq=useRef(0),collectionController=useRef<AbortController|null>(null),reloadSaved=useRef<(()=>void)|null>(null),focusRecheckAt=useRef(0),historyReading=useRef(false);
  const articleController=useRef<AbortController|null>(null),detailLoads=useRef(new Set<string>());
  const range=useMemo(()=>day?{dateFrom:isoDay(day),dateTo:nextDay(day)}:{dateFrom:null,dateTo:null},[day]);
  const stateScope=useRef(viewScope),controlsReady=stateScope.current===viewScope;
@@ -201,7 +213,7 @@ export function MemberInsightCommentsFinal({revision=0,noteId:memberNoteId=""}:{
   return savedDisplay?{version:1,rows,total,latestAt:latestAt(rows),savedAt:savedDisplay}:undefined;
  }
  async function loadAll(background=false,fallback?:CommentCache|CommentSnapshot,exhaustive=status==="all"&&Boolean(query.trim())){
-  const request=beginLoad();let received=false;
+  const request=beginLoad();let received=false;historyReading.current=true;focusRecheckAt.current=Date.now();
   const retained=background&&fallback&&"at" in fallback&&canRetainInsightView(fallback.at)?fallback:null;
   if(retained)remember(COMMENT_CACHE,cacheKey,{...retained,invalidated:true});
   pageBusy.current=false;setMoreLoading(false);
@@ -209,7 +221,7 @@ export function MemberInsightCommentsFinal({revision=0,noteId:memberNoteId=""}:{
   try{
    const events=status==="all",pageSize=events?EVENT_PAGE:PAGE;
    const params=events?{pageSize,articleKey:articleKey||null,...range}:{action:"comments_filtered",pageSize,status,query,articleKey:articleKey||null,...range};
-   const first=await post(events?EVENTS:EXTRAS,{...params,page:1},request);
+   const first=await post(events?EVENTS:EXTRAS,{...params,page:1},request,fallback?.rows.slice(0,pageSize));
    if(!current(request))return;
    const expected=Math.max(0,Number(first.total||0));
    const images=new Map((fallback?.rows||[]).map(row=>[String(row.comment_key||row.root_key),row.actor_image_url]));
@@ -221,7 +233,7 @@ export function MemberInsightCommentsFinal({revision=0,noteId:memberNoteId=""}:{
    received=true;passiveDisplay.current.blocked=true;setSavedDisplay(0);setLoadedPage(1);publish(request,displayed(collected),expected);enrichLater(collected,request);if(!events)void loadHearts(collected,request);
    if(pages>1){
     for(let start=2;start<=pages;start+=EVENT_GROUP){
-     const nums=Array.from({length:Math.min(EVENT_GROUP,pages-start+1)},(_,i)=>start+i),packets=await Promise.all(nums.map(next=>post(events?EVENTS:EXTRAS,{...params,page:next},request)));
+     const nums=Array.from({length:Math.min(EVENT_GROUP,pages-start+1)},(_,i)=>start+i),packets=await Promise.all(nums.map(next=>post(events?EVENTS:EXTRAS,{...params,page:next},request,retained?.rows.slice((next-1)*pageSize,next*pageSize))));
      if(!current(request))return;
      for(const packet of packets)collected=events?mergeEvents(collected,packet.rows):uniqueRows([...collected,...packet.rows]);
      page=nums.at(-1)!;publish(request,displayed(collected),expected);setLoadedPage(page);
@@ -251,7 +263,7 @@ export function MemberInsightCommentsFinal({revision=0,noteId:memberNoteId=""}:{
     else finishSync(request,"コメント履歴を確認できませんでした");
    }else finishSync(request,"コメント履歴を確認できませんでした");
    setError(message);
-  }finally{if(current(request))setLoading(false)}
+  }finally{if(current(request)){historyReading.current=false;setLoading(false)}}
  }
  async function loadNextPage(){
   if(pageBusy.current||loading||savedDisplay||rows.length>=total)return;
@@ -325,7 +337,7 @@ export function MemberInsightCommentsFinal({revision=0,noteId:memberNoteId=""}:{
   const cleanup=()=>{collectionSeq.current++;collectionController.current?.abort();collectionController.current=null};
   setCollectionMessage("");setCollectionFailures([]);setCollectionRetryAt(0);setCollecting(false);
   const saved=COMMENT_COLLECTION.get(viewScope);
-  if(saved&&lastVerifiedScope===viewScope&&saved.revision===revision&&canRetainInsightView(saved.at)){setCollectionMessage(saved.message);setCollectionFailures(saved.failures||[]);setCollectionRetryAt(saved.retryAt||0);return cleanup}
+  if(saved&&saved.revision===revision&&canRetainInsightView(saved.at)){setCollectionMessage(saved.message);setCollectionFailures(saved.failures||[]);setCollectionRetryAt(saved.retryAt||0);return cleanup}
   // Non-owner and pre-rollout continue the existing behavior.
   if(persistKey&&token&&memberNoteId.trim().toLowerCase()!=="ss_yr")void collectComments();
   return cleanup;
@@ -376,10 +388,11 @@ export function MemberInsightCommentsFinal({revision=0,noteId:memberNoteId=""}:{
   setError("");setRows(retained?cached.rows:savedRows);setTotal(retained?cached.total:Number(stored?.value.total)||0);setLoadedPage(retained?cached.page||1:1);setSavedDisplay(stored?.savedAt||0);
   setDetail(aux?.detail||{});setHearts(aux?.hearts||{});
   const exhaustive=status==="all"&&Boolean(query.trim());
-  if(cached&&lastVerifiedScope===viewScope&&cached.revision===revision&&!cached.invalidated&&canRetainInsightView(cached.at)&&(!exhaustive||cached.rows.length>=cached.total)){
+  // Legacy engines without WebCrypto cannot check a saved page without downloading it.
+  if(!globalThis.crypto?.subtle&&cached&&lastVerifiedScope===viewScope&&cached.revision===revision&&!cached.invalidated&&retained&&(!exhaustive||cached.rows.length>=cached.total)){
    beginLoad();setLoading(false);setSyncPhase("idle");return cleanup;
   }
-  COMMENT_AUX.delete(cacheKey);setDetail({});setHearts({});
+  if(!retained){COMMENT_AUX.delete(cacheKey);setDetail({});setHearts({});}
   const fallback=retained?cached:stored?{rows:savedRows,total:Number(stored.value.total)||savedRows.length,savedAt:stored.savedAt,version:1 as const,latestAt:latestAt(savedRows)}:undefined;
   // A bounded, token-scoped saved view is visible immediately. It stays labelled
   // as saved until the server confirms the current page; counts never prove body freshness.
@@ -387,22 +400,15 @@ export function MemberInsightCommentsFinal({revision=0,noteId:memberNoteId=""}:{
   else void loadAll(false,undefined,exhaustive);
   return cleanup;
  },[status,day,articleKey,query,revision,persistKey,token,controlsReady]);
- // Revalidate a stale saved view when the user returns from note, without
- // running polling or repeating the same request on rapid focus events.
+ // Returning to INSIGHT checks the stored history, not note itself. Keep the
+ // selected filter and rendered pages; the server returns only changed rows.
  useEffect(()=>{
   if(!controlsReady)return;
-  const onReturn=()=>{
-   if(document.visibilityState==="hidden"||(localStorage.getItem(INSIGHT_TOKEN_KEY)||"")!==token)return;
-   if(Date.now()-focusRecheckAt.current<60_000)return;
-   const cached=COMMENT_CACHE.get(cacheKey);
-   if(cached&&isFreshInsightView(cached.at,60_000))return;
-   focusRecheckAt.current=Date.now();
-   reloadSaved.current?.();
-  };
-  window.addEventListener("focus",onReturn);
-  document.addEventListener("visibilitychange",onReturn);
-  return()=>{window.removeEventListener("focus",onReturn);document.removeEventListener("visibilitychange",onReturn)};
- },[controlsReady,cacheKey,token]);
+  return watchInsightReturn(()=>{
+   if(!globalThis.crypto?.subtle||historyReading.current||pageBusy.current||Date.now()-focusRecheckAt.current<750||localStorage.getItem(INSIGHT_TOKEN_KEY)!==token)return;
+   void loadAll(true,currentFallback(),false);
+  });
+ },[controlsReady,cacheKey,token,revision,query]);
  // Overflow copies may become available after the bounded startup attempt.
  // Restore display only: never restart a request or let a late copy beat live data.
  useEffect(()=>{

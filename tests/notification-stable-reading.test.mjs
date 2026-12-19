@@ -26,7 +26,7 @@ for(const noteId of ['ss_yr','tester'])test(noteId+' keeps the current page stil
  assert.ok(!timers.includes(30000)&&!timers.includes(600000)&&!timers.includes(6000));
  const recentsBefore=requests.filter(b=>b.action==='recent').length;
  changed=true;
- await React.act(async()=>{h.w.dispatchEvent(new h.w.Event('focus'));h.w.dispatchEvent(new h.w.Event('pageshow'));await pause()});
+ await React.act(async()=>{h.w.dispatchEvent(new h.w.Event('focus'));h.w.dispatchEvent(new h.w.Event('pageshow'));await new Promise(resolve=>setTimeout(resolve,210));await pause()});
  assert.equal(requests.filter(b=>b.action==='recent').length,recentsBefore+1);
  assert.equal(requests.filter(b=>!b.action).length,1);
  assert.deepEqual(ids(),['1']);
@@ -104,7 +104,7 @@ test('owner notification freshness reuses the verified delta, deduplicates and l
  assert.equal(requests.length,beforeOpen);
  const before=requests.length;
  changed=true;
- await React.act(async()=>{h.w.dispatchEvent(new h.w.Event('focus'));await pause()});
+ await React.act(async()=>{h.w.dispatchEvent(new h.w.Event('focus'));await new Promise(resolve=>setTimeout(resolve,210));await pause()});
  assert.equal(requests.length,before+1);
  assert.equal(items().length,7);
  assert.match(items().join(' '),/話題.*|チップ・サポート/);
@@ -234,7 +234,7 @@ test('owner bell refreshes the inbox independently of history page, and opening 
    requests.push(b);
    if(b.action==='recent'){
      if(mode==='failure')return Response.json({ok:false,error:'fixture unavailable'},{status:503});
-     const rows=mode==='manual'?[manual]:mode==='automatic'?[automatic]:[];
+     const rows=mode==='manual'?[manual]:mode==='automatic'?[automatic]:mode==='start'?[old]:[];
      return Response.json({ok:true,noteId,rows,watermark:rows[0]?.captured_at||old.captured_at});
    }
    return Response.json({ok:true,noteId,total:120,statusCounts:{all:120},rows:[old]});
@@ -261,7 +261,7 @@ test('owner bell refreshes the inbox independently of history page, and opening 
  mode='manual';
  await h.click(update());
  assert.equal(requests.at(-1).action,'recent');
- assert.equal(requests.at(-1).since,null);
+ assert.equal(requests.at(-1).since,old.captured_at,'manual refresh also reuses the last stored cursor');
  assert.equal(requests.filter(b=>!b.action).length,full);
  assert.match(status(),/^確認 /);
  assert.equal(recent().open,false);

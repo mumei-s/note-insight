@@ -35,4 +35,24 @@ async function favoriteArticles(m:any,b:any){const un=urlname(b.creatorUrl||b.cr
 async function favoriteReadSet(m:any,b:any){const creatorKey=txt(b.creatorKey)||urlname(b.creatorUrl),articleKey=txt(b.articleKey)||txt(b.articleUrl),articleUrl=txt(b.articleUrl)||null;if(!creatorKey||!articleKey)throw new Error("READ_KEY_REQUIRED");const read=b.read!==false;if(read){const{error}=await db.from("insight_favorite_article_reads").upsert({member_id:m.scope,creator_key:creatorKey,article_key:articleKey,article_url:articleUrl,read_at:new Date().toISOString()},{onConflict:"member_id,creator_key,article_key"});if(error)throw error}else{const{error}=await db.from("insight_favorite_article_reads").delete().eq("member_id",m.scope).eq("creator_key",creatorKey).eq("article_key",articleKey);if(error)throw error}return{ok:true,read}}
 async function socialChanges(m:any,b:any){const{page,pageSize,offset}=pageOf(b),direction=txt(b.direction,"followers"),change=txt(b.change,"all"),from=b.dateFrom||null,to=b.dateTo||null;let q=db.from("insight_relation_events").select("id,event_type,person_key,actor_name,actor_url,actor_image_url,detected_at",{count:"exact"}).eq("member_id",m.scope).eq("direction",direction).gt("change_count",0);if(change!=="all")q=q.eq("event_type",change);if(from)q=q.gte("detected_at",from);if(to)q=q.lt("detected_at",to);const{data,error,count}=await q.order("detected_at",{ascending:false}).range(offset,offset+pageSize-1);if(error)throw error;return{ok:true,page,pageSize,total:count||0,rows:data||[]}}
 
-Deno.serve(async(req)=>{if(req.method==="OPTIONS")return new Response("ok",{headers:H});if(req.method!=="POST")return out({ok:false,error:"METHOD_NOT_ALLOWED"},405);try{const m=await auth(req),b=await req.json().catch(()=>({})),a=txt(b.action);if(a==="comment_articles")return out(await commentArticles(m,b));if(a==="comments_filtered")return out(await commentsFiltered(m,b));if(a==="magazine_articles")return out(await magazineArticles(m,b));if(a==="favorite_articles")return out(await favoriteArticles(m,b));if(a==="favorite_read_set")return out(await favoriteReadSet(m,b));if(a==="social_changes")return out(await socialChanges(m,b));return out({ok:false,error:"UNKNOWN_ACTION"},400)}catch(e){const msg=e instanceof Error?e.message:String(e);console.error(msg);return out({ok:false,error:msg},/LOGIN|SESSION|INACTIVE/.test(msg)?401:500)}});
+// Optional, backwards-compatible row delta for an already authenticated page.
+const insightFingerprint = async (row: unknown) => {
+ const bytes = new TextEncoder().encode(JSON.stringify(row));
+ const digest = await crypto.subtle.digest("SHA-256", bytes);
+ return Array.from(new Uint8Array(digest).slice(0, 12), b => b.toString(16).padStart(2, "0")).join("");
+};
+function insightKnown(value: unknown): string[] {
+ return Array.isArray(value) && value.length <= 500 && value.every(k => typeof k === "string" && /^[0-9a-f]{24}$/.test(k)) ? value : [];
+}
+async function insightPageDelta<T extends {rows: unknown[]}>(payload: T, keys: unknown) {
+ const known = insightKnown(keys);
+ if (!known.length || payload.rows.length > 500) return payload;
+ const oldPositions = new Map(known.map((key, index) => [key, index]));
+ const digests = await Promise.all(payload.rows.map(insightFingerprint));
+ if (digests.length === known.length && digests.every((key, i) => key === known[i])) return {...payload, rows: [], rowOrder: null};
+ const rows: unknown[] = [];
+ const rowOrder = digests.map((key, index) => oldPositions.get(key) ?? -rows.push(payload.rows[index]));
+ return {...payload, rows, rowOrder};
+}
+
+Deno.serve(async(req)=>{if(req.method==="OPTIONS")return new Response("ok",{headers:H});if(req.method!=="POST")return out({ok:false,error:"METHOD_NOT_ALLOWED"},405);try{const m=await auth(req),b=await req.json().catch(()=>({})),a=txt(b.action);if(a==="comment_articles")return out(await insightPageDelta(await commentArticles(m,b),b.knownRows));if(a==="comments_filtered")return out(await insightPageDelta(await commentsFiltered(m,b),b.knownRows));if(a==="magazine_articles")return out(await magazineArticles(m,b));if(a==="favorite_articles")return out(await favoriteArticles(m,b));if(a==="favorite_read_set")return out(await favoriteReadSet(m,b));if(a==="social_changes")return out(await socialChanges(m,b));return out({ok:false,error:"UNKNOWN_ACTION"},400)}catch(e){const msg=e instanceof Error?e.message:String(e);console.error(msg);return out({ok:false,error:msg},/LOGIN|SESSION|INACTIVE/.test(msg)?401:500)}});
