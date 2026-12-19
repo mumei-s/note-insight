@@ -115,10 +115,14 @@ test('60秒超の復帰は連続eventsでも1回だけ履歴を確認し、次�
  h.advance(2);await settle(()=>resume(h));assert.deepEqual(h.sceneRevisions,[0,1,2]);assert.equal(h.calls.length,4);
 });
 
-test('15分の定期確認は短期でもrevisionを更新し、その確認直後の復帰は重複読取しない',async t=>{
- const h=await fixture(t);h.advance(1000);await settle(()=>h.intervals[0].fn());
- assert.equal(h.intervals[0].ms,15*60000);assert.deepEqual(h.sceneRevisions,[0,1]);assert.equal(h.calls.length,2);
- h.advance(59000);await settle(()=>resume(h));assert.deepEqual(h.sceneRevisions,[0,1]);assert.equal(h.calls.length,3);
+test('15分待機しても履歴は読まず、復帰で一度だけ差分確認する',async t=>{
+ const h=await fixture(t);h.advance(15*60000);
+ await settle(()=>{for(const timer of h.intervals)if(!timer.cancelled)timer.fn()});
+ assert.deepEqual(h.sceneRevisions,[0],'版確認のタイマーは履歴を再取得しない');assert.equal(h.calls.length,1);
+ await settle(()=>{h.w.document.visibilityState='hidden';h.w.document.dispatchEvent(new h.w.Event('visibilitychange'))});
+ assert.equal(h.calls.length,1);
+ await settle(()=>resume(h));assert.deepEqual(h.sceneRevisions,[0,1]);assert.equal(h.calls.length,2);
+ h.advance(1000);await settle(()=>resume(h));assert.deepEqual(h.sceneRevisions,[0,1]);assert.equal(h.calls.length,3);
 });
 
 test('the shell uses the running userscript version even when another tab stores an older or newer one',async t=>{
