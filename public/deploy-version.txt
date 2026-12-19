@@ -1,4 +1,5 @@
-INSIGHT 2026.12.20.1 / notification 3.6.89 / dashboard 1.8.0 / DM 1.4.21
+INSIGHT 2026.12.20.2 / notification 3.6.90 / dashboard 1.8.0 / DM 1.4.22
+Load nearby avatars and covers at display size. Share icon reads, reuse verified automatic article checks and send only changed DM list rows between reconciliations.
 Remove duplicate release manifest reads and timed version checks; preserve explicit release checks and locally installed tool version updates.
 Remove the 15-minute browser history poll; retain open/return, reconnect, and manual refresh.
 Do not restore stale results on owner history reopen or while a new explicit search is pending.
