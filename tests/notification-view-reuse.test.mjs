@@ -8,6 +8,7 @@ import './notification-page-repair-coalescing.test.mjs';
 const key='mumei-insight-access-token';
 const row=(id,type='tip',extra={})=>({id:String(id),notification_type:type,display_category:type,actor_name:'人物'+id,raw_text:'通知概要'+id,captured_at:new Date(Date.parse('2026-10-14T12:00:00Z')-id*1000).toISOString(),confirmed:false,...extra});
 async function settle(work=()=>{}){await React.act(async()=>{work();for(let i=0;i<5;i++)await pause()})}
+async function focusAndSettle(h){await React.act(async()=>{h.w.dispatchEvent(new h.w.Event('focus'));await new Promise(resolve=>h.w.setTimeout(resolve,210));for(let i=0;i<5;i++)await pause()})}
 async function select(h,selector,value){await settle(()=>{const el=h.w.document.querySelector(selector);el.value=String(value);el.dispatchEvent(new h.w.Event('change',{bubbles:true}))})}
 async function fixture(t,{override,recent=()=>[],icons=async()=>Response.json({items:[]})}={}){
  const calls=[],records=Array.from({length:220},(_,i)=>row(i,i%2?'tip':'purchase'));
@@ -61,7 +62,7 @@ test('全件確認中の新着確認は後へ回し、全件完了後に新着�
  let release,held=false;const wait=new Promise(resolve=>{release=resolve});
  const h=await fixture(t,{override:b=>held?wait:null});held=true;
  await h.start({revision:1});const before=h.calls.filter(b=>b.action==='recent').length;
- await settle(()=>h.w.dispatchEvent(new h.w.Event('focus')));assert.equal(h.calls.filter(b=>b.action==='recent').length,before);
+ await focusAndSettle(h);assert.equal(h.calls.filter(b=>b.action==='recent').length,before);
  await settle(()=>release(Response.json({ok:true,noteId:'tester',rows:[row(50)],total:1,categoryCounts:{all:1}})));
  assert.equal(h.calls.filter(b=>b.action==='recent').length,before+1);assert.deepEqual(h.ids(),['人物50']);
 });
@@ -69,7 +70,7 @@ test('全件確認中の新着確認は後へ回し、全件完了後に新着�
 test('新着確認では表示位置とページ数を変えず、明示更新後は101件目へ移動できる',async t=>{
  let added=false;const old=Array.from({length:100},(_,i)=>row(i)),incoming=row(500,'tip',{captured_at:'2026-10-14T15:00:00Z'});
  const h=await fixture(t,{recent:()=>added?[incoming]:[],override:b=>{const rows=added?[incoming,...old]:old;return Response.json({ok:true,noteId:'tester',rows:rows.slice((b.page-1)*100,b.page*100),total:rows.length,categoryCounts:{all:rows.length,tip:rows.length}})}});
- assert.equal(h.w.document.querySelector('.minf-pager'),null);added=true;await settle(()=>h.w.dispatchEvent(new h.w.Event('focus')));
+ assert.equal(h.w.document.querySelector('.minf-pager'),null);added=true;await focusAndSettle(h);
  assert.equal(h.w.document.querySelector('.minf-pager'),null);assert.equal(h.ids().length,100);assert.ok(!h.ids().includes('人物500'));
  const apply=[...h.w.document.querySelectorAll('button')].find(button=>button.textContent==='新着・変更 1件を表示');
  assert.ok(apply);await h.click(apply);await settle();
@@ -108,7 +109,7 @@ test('開いている同じ通知の本文は、明示更新で確認した最�
 test('遅いアイコン補完が、新着で更新した実本文をboard/cacheへ逆戻りさせない',async t=>{
  const waits=[];const before=row(1,'membership_board_reply',{actor_url:'https://note.com/peer',meta:{reply_body:'以前の返信'}}),after={...before,meta:{reply_body:'新しい返信'}};
  const h=await fixture(t,{override:()=>Response.json({ok:true,noteId:'tester',rows:[before],total:1,categoryCounts:{all:1}}),recent:()=>[after],icons:()=>new Promise(resolve=>waits.push(resolve))});
- await settle(()=>h.w.dispatchEvent(new h.w.Event('focus')));assert.equal(waits.length,1,'同一人物の並行アイコン取得は一本化する');
+ await focusAndSettle(h);assert.equal(waits.length,1,'同一人物の並行アイコン取得は一本化する');
  await settle(()=>waits[0](Response.json({items:[{noteId:'peer',image:'https://images.test/avatar.png'}]})));
  const stored=JSON.parse(h.w.localStorage.getItem('mumei-notification-board:tester'));assert.equal(stored[0].meta.reply_body,'新しい返信');
  await React.act(async()=>{h.root.render(null);await pause()});await h.start();await settle();assert.match(h.w.document.querySelector('.minf-comment-context').textContent,/新しい返信/);
