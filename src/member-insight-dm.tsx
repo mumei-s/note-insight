@@ -259,7 +259,7 @@ export function MemberInsightDm({revision=0,active=true}:{revision?:number;activ
     const on=()=>{
       if(document.visibilityState!=="visible")return;
       installed();
-      if(navigator.onLine===false)return;
+      if(window.navigator?.onLine===false)return;
       void fetchInsightRelease(true).then(x=>{
         if(dead)return;
         setLatestDmVersion(String(x.dmVersion||CURRENT_DM_VERSION));setReleaseChecked(true);
