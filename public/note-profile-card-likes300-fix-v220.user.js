@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      3.0.2.7
+// @version      3.0.2.8
 // @description  ZIP専用貼付版。作成済み画像、原文のコード化、画像リンク・キャプション、カード、再開・削除に対応。
 // @match        https://editor.note.com/*
 // @noframes
@@ -654,10 +654,24 @@ function compose(row,note={},profile={},requested=readOptions()){
  const shown=excerpt(selectedText,selected.size==='medium'?220:118);
  return{...base,...shown,status:selectedText?'available':'unavailable',text:selectedText?shown.text:'',source:{kind:selected.content==='opening'?'note-opening':selected.content==='summary'&&synopsis?.text?'note-public-synopsis':available.kind,field:sourceField,...noteSource(note)}};
 }
+function safeKaTexText(value){
+ // U+203C expands to a math-mode-only macro in KaTeX, including inside \text{}.
+ // Preserve the intended punctuation in text mode, including emoji variants.
+ return String(value??'').replace(/\u203c[\ufe0e\ufe0f]?/gu,'！！');
+}
+function safePreparedFormula(value){
+ const text=String(value??'');
+ if(!text.includes('\u203c'))return text;
+ const size=text.startsWith('$$')&&text.endsWith('$$')?2:text.startsWith('$')&&text.endsWith('$')?1:0;
+ const inner=size?text.slice(size,-size):text;
+ const body=inner.startsWith('{')&&inner.endsWith('}')?inner.slice(1,-1):inner;
+ if(!/^\\(?:tiny|scriptsize)\\boxed\{\\begin\{array\}\{l\}\\text\{/.test(body)||!body.endsWith('\\end{array}}'))return text;
+ return safeKaTexText(text);
+}
 function tex(value){
  // NFC Unicode is valid in KaTeX \text. \char breaks the note equation parser.
  const e={'\\':'\\textbackslash{}','{':'\\{','}':'\\}','$':'\\$','&':'\\&','#':'\\#','_':'\\_','%':'\\%','^':'\\textasciicircum{}','~':'\\textasciitilde{}'};
- return Array.from(String(value||'').normalize('NFC'),c=>Object.prototype.hasOwnProperty.call(e,c)?e[c]:c).join('');
+ return Array.from(safeKaTexText(value).normalize('NFC'),c=>Object.prototype.hasOwnProperty.call(e,c)?e[c]:c).join('');
 }
 function legacyWrap(value,budget=26){
  const lines=[];for(const original of String(value||'').split('\n')){
@@ -670,7 +684,7 @@ function legacyWrap(value,budget=26){
 function legacyAboveText(row){
  const value=row?.presentation;if(!value||value.size!=='thin'||value.content==='name'||row.finalMarker)return'';
  const label=value.content==='profile'?'プロフィール':'無料公開部分の要約';
- const lines=['◇ '+label,...legacyWrap(value.text)].map(line=>'\\text{'+tex(line)+'}');
+ const lines=['◇ '+label,...legacyWrap(safeKaTexText(value.text))].map(line=>'\\text{'+tex(line)+'}');
  return'$${\\scriptsize\\boxed{\\begin{array}{l}'+lines.join('\\\\')+'\\end{array}}}$$';
 }
 const graphemeSegmenter=(()=>{try{return typeof Intl?.Segmenter==='function'?new Intl.Segmenter('ja',{granularity:'grapheme'}):null}catch{return null}})();
@@ -719,7 +733,7 @@ function aboveLayout(row,widthPx=288,fontBasePx=20){
  // Use KaTeX code-text with responsive per-glyph wrapping; no "profile" label.
  // Thin: the introduction is a single, small, square-boxed TeX paragraph
  // immediately ABOVE the banner. No "profile", "summary" or "excerpt" label.
- const body=responsiveWrap(String(value.text||'').replace(/（抜粋）/g,'').trim(),cellBudget);
+ const body=responsiveWrap(safeKaTexText(value.text).replace(/（抜粋）/g,'').trim(),cellBudget);
  if(row.preparedSha256&&!row.preparedProfileTex&&body.lines.length>6){
   body.lines.length=6;
   const last=graphemes(body.lines[5]);while(last.length&&cells(last.join('')+'…')>cellBudget)last.pop();
@@ -765,7 +779,7 @@ function mount(panel){
  const update=()=>{const selected=options({size:row.querySelector('[data-presentation-size]').value,content:row.querySelector('[data-presentation-content]').value});try{localStorage.setItem(PREF,JSON.stringify(selected))}catch{}hint.textContent=selected.content==='name'?'名前は画像のキャプションに表示':selected.size==='thin'?'紹介文は画像の上':'紹介文は画像の中';};
  row.addEventListener('change',update);update();
 }
-page.__MUMEI_PROFILE_CARD_CONTENT__={readOptions,options,compose,aboveText,aboveLayout,legacyAboveText,matchesAboveText,layoutContract,presentationContext,mount,clean,excerpt,freeBody};
+page.__MUMEI_PROFILE_CARD_CONTENT__={readOptions,options,compose,aboveText,aboveLayout,legacyAboveText,matchesAboveText,layoutContract,presentationContext,mount,clean,excerpt,freeBody,safeKaTexText,safePreparedFormula};
 })();
 
 /* Gallery manifest and first-publication checks. No network or editor access on load. */
@@ -901,7 +915,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='3.0.2.7';
+const VERSION='3.0.2.8';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -3491,7 +3505,7 @@ async function readPreparedArchive(file){
    at=end+4;
   }
   check(metadata.get('ArticleID')===key&&metadata.get('ArticleURL')===url&&(!metadata.has('Caption')||metadata.get('Caption').trim()===expectedCaption)&&metadata.get('Title')===title,'画像内の記事ID・リンク・名前・タイトル');
-  const profileCode=usePreparedProfile?String(item.profile_tex||''):'';
+  const profileCode=usePreparedProfile?contentApi.safePreparedFormula(item.profile_tex):'';
   if(usePreparedProfile)check(profileCode.startsWith('$')&&profileCode.endsWith('$')&&profileCode.includes('\\begin{array}{l}')&&Array.isArray(item.profile_lines)&&item.profile_lines.length>=1&&item.profile_lines.length<=4,'プロフィールコード');
   const profileText=rawText(item.profile_text??(Array.isArray(item.profile_lines)?item.profile_lines.join('\n'):''));
   const requested=item.content??manifest.requiredContent??(profileText?'profile':'name');
@@ -3710,7 +3724,7 @@ function insertPresentationAt(view,row,pos){
  const current=doc.nodeAt(at);
  if(owned){
   const contract=run.presentationLayouts?.[key];
-  if((row.preparedProfileTex?owned===row.preparedProfileTex:contentApi?.matchesAboveText?.(row,owned,contract))!==true){const e=new Error('保存済みの紹介文が異なるため対象をスキップします');e.code='PRESENTATION_UNRECOVERABLE';throw e}
+  if((row.preparedProfileTex?contentApi.safePreparedFormula(owned)===contentApi.safePreparedFormula(row.preparedProfileTex):contentApi?.matchesAboveText?.(row,owned,contract))!==true){const e=new Error('保存済みの紹介文が異なるため対象をスキップします');e.code='PRESENTATION_UNRECOVERABLE';throw e}
   if(current?.type?.name==='paragraph'&&current.textContent===owned)return{text:owned,pos:at,nextPos:at+current.nodeSize,layout:contract};
   const matches=[];doc.forEach((node,p)=>{if(node.type?.name==='paragraph'&&node.textContent===owned)matches.push({node,pos:p})});
   if(matches.length===1){
@@ -3723,7 +3737,7 @@ function insertPresentationAt(view,row,pos){
   const e=new Error('保存済み紹介文の位置を確認できないため対象をスキップします');e.code='PRESENTATION_UNRECOVERABLE';throw e;
  }
  if(!row.presentation||row.presentation.size!=='thin'||row.presentation.content==='name'||row.presentation.status!=='available'||row.finalMarker)return{nextPos:at};
- const context=contentApi?.presentationContext?.(view),layout=contentApi?.aboveLayout?.(row,context?.bodyWidthPx,context?.fontBasePx),value=row.preparedProfileTex||layout?.text||'';
+ const context=contentApi?.presentationContext?.(view),layout=contentApi?.aboveLayout?.(row,context?.bodyWidthPx,context?.fontBasePx),value=contentApi.safePreparedFormula(row.preparedProfileTex)||layout?.text||'';
  if(!value)return{nextPos:at};
  const type=view.state.schema.nodes.paragraph;if(!type)throw new Error('紹介文の段落型がありません');
  const small=view.state.schema.marks?.small;
@@ -6891,7 +6905,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='3.0.2.7';
+const VERSION='3.0.2.8';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
