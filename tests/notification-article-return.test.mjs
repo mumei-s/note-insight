@@ -171,3 +171,34 @@ test('ordinary screen change and subsequent bell open retain the position; expli
  f.click('bell');f.w.document.querySelector('#shell').remove();
  f.click('bell');await wait(450);assert.equal(f.scroll().scrollTop,0);
 });
+
+test('opening the bell on another page restores the same notification even when new rows were inserted',async t=>{
+ const f=fixture(t);f.mount();f.scroll().scrollTop=550;
+ const addAnchor=(offset)=>{
+  const row=f.w.document.querySelector('#article');row.setAttribute('data-notification-id','notice-42');
+  row.getBoundingClientRect=()=>{const top=offset-f.scroll().scrollTop;return {width:360,height:40,top,bottom:top+40}};
+ };
+ addAnchor(570);f.scroll().dispatchEvent(new f.w.Event('scroll'));await wait(140);
+ f.w.document.querySelector('#shell').remove();f.navigate('/creator');
+ f.w.document.querySelector('#bell').addEventListener('click',()=>addAnchor(690));
+ f.click('bell');await until(()=>f.scroll()?.scrollTop===670,'same notification stays at the same offset after insertion');
+ assert.equal(f.scrollCalls(),0);
+});
+
+test('a native notifications-page handoff restores the tab position after redirect',async t=>{
+ const f=fixture(t);f.mount();f.scroll().scrollTop=590;f.scroll().dispatchEvent(new f.w.Event('scroll'));await wait(140);
+ f.w.document.querySelector('#shell').remove();f.navigate('/creator');
+ const bell=f.w.document.createElement('a');bell.id='bell';bell.href='/notifications';bell.setAttribute('aria-label','通知');
+ f.w.document.querySelector('#bell').replaceWith(bell);f.click('bell');
+ const redirected=fixture(t,{url:'https://note.com/?mumei_filter_return=bell',load:false});
+ for(let i=0;i<f.w.sessionStorage.length;i++){const key=f.w.sessionStorage.key(i);redirected.w.sessionStorage.setItem(key,f.w.sessionStorage.getItem(key))}
+ redirected.evaluate();await until(()=>redirected.scroll()?.scrollTop===590,'native bell route restores checkpoint after redirect');
+ assert.equal(redirected.clicks(),1);
+});
+
+test('a second deliberate bell tap clears the return position',async t=>{
+ const f=fixture(t);f.mount();f.scroll().scrollTop=520;f.scroll().dispatchEvent(new f.w.Event('scroll'));await wait(140);
+ f.w.document.querySelector('#bell').addEventListener('click',()=>f.w.document.querySelector('#shell').remove(),{once:true});
+ f.click('bell');assert.equal(f.panel(),null);
+ f.click('bell');await wait(450);assert.equal(f.scroll().scrollTop,0);
+});

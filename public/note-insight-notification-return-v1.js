@@ -2,7 +2,7 @@
 'use strict';
 if(location.hostname!=='note.com')return;
 if(window.__mumeiNotificationReturnV1Loaded)return;window.__mumeiNotificationReturnV1Loaded=true;
-const VERSION='1.3.2',RETURN='mumei_insight_return_bell_tab_v2',ENTRY='__mumeiNotificationReturnV2',MAX_AGE=6*60*60*1000;
+const VERSION='1.3.3',RETURN='mumei_insight_return_bell_tab_v2',ENTRY='__mumeiNotificationReturnV2',MAX_AGE=6*60*60*1000;
 const featureOn=()=>window.__mumeiNotificationFeatureV1?.isEnabled?.()!==false;
 const dm=()=>/^\/messages\/rooms(?:\/|$)/i.test(location.pathname);
 const query=()=>new URLSearchParams(location.search);
@@ -42,11 +42,56 @@ function notificationBellElement(){
  return null
 }
 let ownClick=false;
-const POSITION='mumei_insight_bell_position_v1';
+const POSITION='mumei_insight_bell_position_v1',HANDOFF=POSITION+'_route',NATIVE_ID='[data-notification-id],[data-notice-id]';
 let manualTimer=0,positionTimer=0;
-function savePosition(){const panel=noticePanel();if(!panel)return;const scroll=scrollNodes(panel).map(node=>({path:pathFor(panel,node),top:node.scrollTop,left:node.scrollLeft})).filter(x=>Array.isArray(x.path));if(!scroll.length)return;try{sessionStorage.setItem(POSITION,JSON.stringify({at:Date.now(),scroll}))}catch{}}
-function clearPosition(){clearTimeout(manualTimer);clearTimeout(positionTimer);try{sessionStorage.removeItem(POSITION)}catch{}}
-function restoreManualPosition(){clearTimeout(manualTimer);let saved;try{saved=JSON.parse(sessionStorage.getItem(POSITION)||'null')}catch{}if(!saved||!Array.isArray(saved.scroll)||Date.now()-saved.at>MAX_AGE)return;const started=Date.now();let stable=0;const step=()=>{manualTimer=0;if(!featureOn()||dm())return;const panel=noticePanel();let ready=Boolean(panel&&filterReady(panel));if(panel)for(const item of saved.scroll){const node=nodeAt(panel,item.path);if(!node?.isConnected||!Number.isFinite(item.top)){ready=false;continue}if(node.scrollHeight-node.clientHeight+1<item.top)ready=false;node.scrollTop=Math.max(0,item.top);node.scrollLeft=Math.max(0,Number(item.left)||0)}stable=ready?stable+1:0;if(stable<3&&Date.now()-started<6000)manualTimer=setTimeout(step,120)};manualTimer=setTimeout(step,120)}
+function savedPosition(){try{const saved=JSON.parse(sessionStorage.getItem(POSITION)||'null'),age=Date.now()-saved?.at;return age>=0&&age<MAX_AGE&&Array.isArray(saved?.scroll)?saved:null}catch{return null}}
+function clearPosition(){clearTimeout(manualTimer);clearTimeout(positionTimer);manualTimer=positionTimer=0;try{sessionStorage.removeItem(POSITION);sessionStorage.removeItem(HANDOFF)}catch{}}
+function rowId(row){return row.getAttribute('data-notification-id')||row.getAttribute('data-notice-id')||''}
+function positionRows(panel){return [...panel.querySelectorAll(NATIVE_ID)]}
+function anchorAt(node,rows){
+ const rect=node.getBoundingClientRect(),top=rect.top+node.clientTop,bottom=Math.min(rect.bottom||top+node.clientHeight,window.innerHeight);
+ for(const row of rows){
+  if(!node.contains(row)||!shown(row))continue;
+  const r=row.getBoundingClientRect(),id=rowId(row);
+  if(r.height>0&&r.bottom>top&&r.top<bottom&&id.length>0&&id.length<=160)return{id,offset:r.top-top};
+ }
+ return null
+}
+function checkpoint(panel){
+ const nodes=scrollNodes(panel),rows=positionRows(panel);
+ return nodes.map(node=>({path:pathFor(panel,node),top:node.scrollTop,left:node.scrollLeft,anchor:anchorAt(node,rows)})).filter(x=>Array.isArray(x.path))
+}
+function savePosition(){const panel=noticePanel();if(!panel||!featureOn()||manualTimer||timer)return;const scroll=checkpoint(panel);if(!scroll.length)return;try{sessionStorage.setItem(POSITION,JSON.stringify({at:Date.now(),scroll}))}catch{}}
+function applyPosition(panel,scroll,positioned){
+ if(!panel)return false;
+ let ready=filterReady(panel);const rows=scroll.some(item=>item?.anchor)?positionRows(panel):[];
+ for(const item of scroll){
+  if(!Array.isArray(item?.path)||!Number.isFinite(item.top)){continue}
+  const node=nodeAt(panel,item.path);if(!node?.isConnected){ready=false;continue}
+  const anchor=item.anchor;
+  if(anchor&&!positioned.has(node)){positioned.add(node);if(Math.abs(node.scrollTop-item.top)>1)node.scrollTop=Math.max(0,item.top)}
+  const row=typeof anchor?.id==='string'&&Number.isFinite(anchor.offset)?rows.find(el=>node.contains(el)&&rowId(el)===anchor.id&&shown(el)):null;
+  const top=Math.max(0,row?node.scrollTop+row.getBoundingClientRect().top-node.getBoundingClientRect().top-node.clientTop-anchor.offset:item.top);
+  if(node.scrollHeight-node.clientHeight+1<top)ready=false;
+  if(Math.abs(node.scrollTop-top)>1)node.scrollTop=top;
+  const left=Math.max(0,Number(item.left)||0);if(node.scrollLeft!==left)node.scrollLeft=left;
+ }
+ return ready
+}
+function armHandoff(saved){try{sessionStorage.setItem(HANDOFF,JSON.stringify({at:Date.now(),positionAt:saved.at}))}catch{}}
+function consumeHandoff(){
+ try{const arm=JSON.parse(sessionStorage.getItem(HANDOFF)||'null');sessionStorage.removeItem(HANDOFF);const saved=savedPosition(),age=Date.now()-arm?.at;return saved&&age>=0&&age<30000&&arm.positionAt===saved.at?saved:null}catch{return null}
+}
+function restoreManualPosition(saved=savedPosition()){
+ clearTimeout(manualTimer);manualTimer=0;if(!saved)return;
+ const started=Date.now(),where=location.href,positioned=new WeakSet();let stable=0;
+ const step=()=>{
+  manualTimer=0;if(!featureOn()||location.href!==where)return;
+  stable=applyPosition(noticePanel(),saved.scroll,positioned)?stable+1:0;
+  if(stable<3&&Date.now()-started<6000)manualTimer=setTimeout(step,120)
+ };
+ manualTimer=setTimeout(step,120)
+}
 function clickBell(){const hit=notificationBellElement();if(!hit)return false;try{ownClick=true;hit.click();return true}catch{return false}finally{ownClick=false}}
 function readRecords(){try{const records=JSON.parse(sessionStorage.getItem(RETURN)||'[]');return Array.isArray(records)?records.filter(r=>r&&typeof r.id==='string'&&typeof r.source==='string'&&Number.isFinite(r.at)&&Date.now()-r.at<MAX_AGE&&Date.now()>=r.at).slice(-12).map(r=>({...r,scroll:Array.isArray(r.scroll)?r.scroll.filter(s=>s&&Array.isArray(s.path)&&s.path.length<=24&&s.path.every(n=>Number.isInteger(n)&&n>=-24&&n<=10000)&&Number.isFinite(s.top)&&Number.isFinite(s.left)).slice(0,24):[],page:Array.isArray(r.page)&&r.page.length===2&&r.page.every(n=>Number.isFinite(n)&&n>=0)?r.page:[0,0]})):[]}catch{return[]}}
 function writeRecords(records){try{sessionStorage.setItem(RETURN,JSON.stringify(records.slice(-12)))}catch{}}
@@ -64,7 +109,7 @@ function remember(event){
  // A source entry marker survives both SPA Back and full-document Back. Keep
  // the breadcrumb tab-local; GM storage would also reopen other tabs' bells.
  const old=history.state;if(old!==null&&(typeof old!=='object'||Array.isArray(old)))return;
- const id=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2),record={id,at:Date.now(),source:location.href,scroll:scrollNodes(panel).map(node=>({path:pathFor(panel,node),top:node.scrollTop,left:node.scrollLeft})),page:[scrollX,scrollY]};
+ const id=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2),record={id,at:Date.now(),source:location.href,scroll:checkpoint(panel),page:[scrollX,scrollY]};
  try{history.replaceState({...old,[ENTRY]:id},'',location.href)}catch{return}
  const records=readRecords().filter(r=>r.id!==old?.[ENTRY]);records.push(record);writeRecords(records);
 }
@@ -75,13 +120,13 @@ function filterReady(panel){const api=window.__mumeiNotificationFilterV4;if(!api
 function restore(){
  const record=currentRecord(),explicit=wants(),key=(record?.id||'explicit')+'|'+location.href;if(timer&&key===activeKey)return;
  cancel();if(!featureOn()||dm()||!record&&!explicit)return;activeKey=key;
- const source=location.href,epoch=run,started=Date.now();let clicked=false,settled=0;
+ const handoff=!record&&explicit?consumeHandoff():null;
+ const source=location.href,epoch=run,started=Date.now(),positioned=new WeakSet();let clicked=false,settled=0;
  const finish=()=>{if(explicit)cleanFlags();window.__mumeiNotificationReturnDone=true;reveal();window.dispatchEvent(new CustomEvent('mumei-notification-return-opened',{detail:{version:VERSION}}))};
  const step=()=>{
   timer=0;if(epoch!==run||location.href!==source||dm()){cancel();return}
   if(openNotice()){
-   const panel=noticePanel();let ready=filterReady(panel);
-   for(const saved of record?.scroll||[]){const node=nodeAt(panel,saved.path);if(!node?.isConnected){ready=false;continue}const top=Math.max(0,Number(saved.top)||0),left=Math.max(0,Number(saved.left)||0);if(node.scrollHeight-node.clientHeight+1<top)ready=false;node.scrollTop=top;node.scrollLeft=left}
+   const panel=noticePanel(),ready=applyPosition(panel,record?.scroll||handoff?.scroll||[],positioned);
    if(record?.page?.some(n=>n>0))window.scrollTo({left:record.page[0],top:record.page[1],behavior:'instant'});
    // Allow the router and filter to finish mounting before the final position.
    // Never keep forcing a position after the reader starts interacting.
@@ -95,12 +140,22 @@ function restore(){
 }
 window.addEventListener('click',remember,true);
 // Tab-local position for ordinary navigation, separate from automatic history Back.
-window.addEventListener('scroll',event=>{const panel=noticePanel();if(!panel||manualTimer||timer)return;const node=event.target;if(node instanceof Element&&(panel.contains(node)||node.contains(panel))){clearTimeout(positionTimer);positionTimer=setTimeout(savePosition,100)}},{capture:true,passive:true});
-window.addEventListener('click',event=>{if(ownClick||!featureOn()||event.button!==0)return;const target=event.target instanceof Element?event.target:null,bell=notificationBellElement(),panel=noticePanel();if(bell&&target&&(bell===target||bell.contains(target))){if(panel){clearPosition();forget()}else restoreManualPosition();return}if(panel)savePosition()},{capture:true});
-window.addEventListener('pagehide',savePosition);
-function interaction(event){if(ownClick)return;if(event.type!=='click'){clearTimeout(manualTimer);manualTimer=0}cancel();if(event.type==='wheel'||event.type==='keydown'&&event.key!=='Escape'||!currentRecord())return;const panel=noticePanel(),target=event.target instanceof Element?event.target:null;if(panel&&(event.key==='Escape'||target&&!panel.contains(target)&&!target.closest('[id^="mumei-"],[data-mumei-notification-controls]')))forget()}
+window.addEventListener('scroll',event=>{if(positionTimer||manualTimer||timer)return;const node=event.target;if(!(node instanceof Element))return;const panel=noticePanel();if(!panel||!panel.contains(node)&&!node.contains(panel))return;positionTimer=setTimeout(()=>{positionTimer=0;savePosition()},100)},{capture:true,passive:true});
+window.addEventListener('click',event=>{
+ if(ownClick||!featureOn()||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+ const target=event.target instanceof Element?event.target:null,link=target?.closest('a[href]'),bell=notificationBellElement(),panel=noticePanel();
+ const nativeRoute=link?.origin===location.origin&&/^\/notifications\/?$/.test(link.pathname)&&!link.hasAttribute('download')&&(!link.target||/^_self$/i.test(link.target));
+ if(target&&(nativeRoute||bell&&(bell===target||bell.contains(target))&&!panel?.contains(bell))){
+  if(panel){clearPosition();forget()}
+  else{clearTimeout(positionTimer);positionTimer=0;const saved=savedPosition();if(saved){if(nativeRoute)armHandoff(saved);restoreManualPosition(saved)}}
+  return
+ }
+ if(panel)savePosition()
+},{capture:true});
+window.addEventListener('pagehide',()=>{clearTimeout(positionTimer);positionTimer=0;savePosition();clearTimeout(manualTimer);manualTimer=0});
+function interaction(event){if(ownClick)return;if(event.type!=='click'){clearTimeout(manualTimer);manualTimer=0}cancel();if(event.type==='wheel'||event.type==='keydown'&&event.key!=='Escape'||!currentRecord())return;const panel=noticePanel(),target=event.target instanceof Element?event.target:null;if(panel&&(event.key==='Escape'||target&&!panel.contains(target)&&!target.closest('[id^="mumei-"],[data-mumei-notification-controls]'))){savePosition();forget()}}
 for(const type of ['pointerdown','touchstart','wheel','keydown','click'])window.addEventListener(type,interaction,{capture:true,passive:true});
-window.addEventListener('mumei-notification-feature-changed',()=>{if(!featureOn()){cancel();forget()}});
+window.addEventListener('mumei-notification-feature-changed',()=>{if(!featureOn()){cancel();clearPosition();forget()}});
 window.addEventListener('popstate',restore);
 window.addEventListener('pageshow',restore);
 window.addEventListener('pagehide',cancel);
