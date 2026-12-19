@@ -442,7 +442,6 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
     if(!official)void loadOfficial();const touch=()=>{lastInteraction.current=Date.now()};
     window.addEventListener("pointerdown",touch,{passive:true});window.addEventListener("touchstart",touch,{passive:true});window.addEventListener("wheel",touch,{passive:true});window.addEventListener("scroll",touch,{passive:true});
     // Each panel verifies immediately on mount; no delayed duplicate startup reload.
-    const timer=window.setInterval(()=>{if(autoSyncEnabledRef.current&&document.visibilityState==="visible")void refreshSavedData(false)},15*60_000);
     const visible=()=>{
       if(document.visibilityState!=="visible"||!autoSyncEnabledRef.current)return;
       // A plain return must not invalidate every recently verified scene.
@@ -450,7 +449,7 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
       else if(!officialRequest.current.controller)void loadOfficial();
     };
     document.addEventListener("visibilitychange",visible);window.addEventListener("pageshow",visible);window.addEventListener("online",visible);
-    return()=>{window.clearInterval(timer);officialRequest.current.id++;officialRequest.current.controller?.abort();window.removeEventListener("pointerdown",touch);window.removeEventListener("touchstart",touch);window.removeEventListener("wheel",touch);window.removeEventListener("scroll",touch);document.removeEventListener("visibilitychange",visible);window.removeEventListener("pageshow",visible);window.removeEventListener("online",visible);publicSyncRun.current++;publicSyncController.current?.abort();publicSyncController.current=null;running.current=false}
+    return()=>{officialRequest.current.id++;officialRequest.current.controller?.abort();window.removeEventListener("pointerdown",touch);window.removeEventListener("touchstart",touch);window.removeEventListener("wheel",touch);window.removeEventListener("scroll",touch);document.removeEventListener("visibilitychange",visible);window.removeEventListener("pageshow",visible);window.removeEventListener("online",visible);publicSyncRun.current++;publicSyncController.current?.abort();publicSyncController.current=null;running.current=false}
   },[]);
   useEffect(()=>{
     void checkRelease();const timer=window.setInterval(()=>{if(document.visibilityState==="visible")void checkRelease()},15*60_000);const refresh=()=>{if(document.visibilityState==="visible")void checkRelease()};
