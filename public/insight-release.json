@@ -1,16 +1,16 @@
 {
-  "appVersion": "2026.12.20.2",
-  "notificationVersion": "3.6.90",
+  "appVersion": "2026.12.20.3",
+  "notificationVersion": "3.6.91",
   "dashboardVersion": "1.8.0",
   "releasedAt": "2026-12-20",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "画面に近い画像から読み込み、コメントの人物照会、連携端末のマガジン確認、変更のないDM相手一覧の再送を削減。",
-  "dmVersion": "1.4.22",
+  "note": "記事一覧の再開位置を保持し、マガジン確認とDM一覧の重複送信を削減。アイコンと表紙は画面に近いものから取得します。",
+  "dmVersion": "1.4.23",
   "dmInstall": {
-    "version": "1.4.22",
-    "ref": "3da61b66fa6d28a3e13b30cf558c0cea7e79bbd1"
+    "version": "1.4.23",
+    "ref": "b3fe95c620cec2cbb4810dcb6c0671779f807c09"
   },
   "dmLabel": "DM同期"
 }
