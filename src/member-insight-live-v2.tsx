@@ -124,6 +124,7 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
   const initialNavTab=entryTab||String(explicitMode&&["comments","favorites","social","notifications"].includes(explicitMode)?explicitMode:"likes");
   const[revision,setRevision]=useState(0),[status,setStatus]=useState("最新データを確認中…"),[appBusy,setAppBusy]=useState(false),[dataBusy,setDataBusy]=useState(false),[mode,setMode]=useState<Mode>(initialMode),[navTab,setNavTab]=useState(initialNavTab),[officialData,setOfficial]=useState<any>(()=>initialSession&&initialSession.token===(localStorage.getItem(INSIGHT_TOKEN_KEY)||"")&&initialSession.scope===String(currentStoredInsightAccount()?.noteId||"").toLowerCase()&&isFreshInsightView(initialSession.checkedAt)?initialSession:null),[autoSyncEnabled]=useState(true);
   const navigation=useRef({mode,tab:navTab});navigation.current={mode,tab:navTab};
+  const lastOwnerResumeSessionCheck=useRef(0);
   const normalVisited=useRef(initialMode==="normal");
   // Keep an opened normal view mounted for its page/scroll state, but do not
   // download it when the initial destination is notifications or another scene.
@@ -445,7 +446,19 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
     const timer=window.setInterval(()=>{if(autoSyncEnabledRef.current&&document.visibilityState==="visible")void refreshSavedData(false)},15*60_000);
     const visible=()=>{
       if(document.visibilityState!=="visible"||!autoSyncEnabledRef.current)return;
-      // A plain return must not invalidate every recently verified scene.
+      const {mode:currentMode,tab:currentTab}=navigation.current;
+      const ownerScope=String(currentStoredInsightAccount()?.noteId||"").toLowerCase()==="ss_yr";
+      // These owner views already reconcile on return. A shell revision here
+      // aborts or duplicates that check and can revalidate every retained page.
+      // The 15-minute safety check and explicit refresh still use the revision.
+      const viewChecksItsOwnReturn=currentMode==="comments"||currentMode==="notifications"||(currentMode==="normal"&&currentTab==="likes");
+      if(ownerScope&&viewChecksItsOwnReturn){
+        if(!manualRefreshRunning.current&&!officialRequest.current.controller&&Date.now()-Math.max(lastSavedCheck.current,lastOwnerResumeSessionCheck.current)>=60_000){
+          lastOwnerResumeSessionCheck.current=Date.now();
+          void loadOfficial();
+        }
+        return;
+      }
       if(Date.now()-lastSavedCheck.current>=60_000)void refreshSavedData(false);
       else if(!officialRequest.current.controller)void loadOfficial();
     };
