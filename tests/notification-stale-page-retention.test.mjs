@@ -74,7 +74,7 @@ test('revision更新と画面の開き直しでも同じページを保持し、
 
 test('同じIDの本文だけを新着で更新した時は、取得済みページも更新して戻る際の再取得をしない',async t=>{
  const h=await fixture(t);await h.visitAll();await select(h,'.minf-pager select',1);const count=h.feeds().length;
- h.setRecent([{...h.records[0],raw_text:'新着確認で更新された最新本文'}]);await settle(()=>h.w.dispatchEvent(new h.w.Event('focus')));
+ h.setRecent([{...h.records[0],raw_text:'新着確認で更新された最新本文'}]);await React.act(async()=>{h.w.dispatchEvent(new h.w.Event('focus'));await new Promise(resolve=>h.w.setTimeout(resolve,210));for(let i=0;i<5;i++)await pause()});
  assert.equal(h.feeds().length,count);assert.match(h.w.document.querySelector('.minf-list').textContent,/新着確認で更新された最新本文/);
  h.advance();await select(h,'.minf-pager select',2);await select(h,'.minf-pager select',1);
  assert.equal(h.feeds().length,count);assert.match(h.w.document.querySelector('.minf-list').textContent,/新着確認で更新された最新本文/);assert.doesNotMatch(h.w.document.querySelector('.minf-list article').textContent,/架空の通知0/);
