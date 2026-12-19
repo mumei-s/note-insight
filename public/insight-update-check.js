@@ -212,7 +212,7 @@
   function boot() {
     window.addEventListener('mumei-insight-tool-ready', paint);
     const refresh = () => {
-      if (document.visibilityState === 'visible' && navigator.onLine !== false) void checkRelease();
+      if (document.visibilityState === 'visible' && window.navigator?.onLine !== false) void checkRelease();
     };
     refresh();
     document.addEventListener('visibilitychange', refresh);
