@@ -197,12 +197,12 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
     catch{if(valid())setStatus("TOPの最新確認に失敗しました。各項目は個別に確認しています。");return false}
     finally{if(id===officialRequest.current.id)officialRequest.current.controller=null}
   }
-  async function checkRelease(){
+  async function checkRelease(automatic=false){
     const request=++releaseRequest.current;
     setNotificationInstalled(liveNotificationVersion());
     setDashboardInstalled(localStorage.getItem(DASHBOARD_VERSION_STORAGE_KEY)||"");
     try{
-      const next=await fetchInsightRelease();
+      const next=await fetchInsightRelease(automatic);
       if(request!==releaseRequest.current)return null;
       setRelease(next);
       setReleaseError(false);
@@ -452,12 +452,21 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
     return()=>{officialRequest.current.id++;officialRequest.current.controller?.abort();window.removeEventListener("pointerdown",touch);window.removeEventListener("touchstart",touch);window.removeEventListener("wheel",touch);window.removeEventListener("scroll",touch);document.removeEventListener("visibilitychange",visible);window.removeEventListener("pageshow",visible);window.removeEventListener("online",visible);publicSyncRun.current++;publicSyncController.current?.abort();publicSyncController.current=null;running.current=false}
   },[]);
   useEffect(()=>{
-    void checkRelease();const timer=window.setInterval(()=>{if(document.visibilityState==="visible")void checkRelease()},15*60_000);const refresh=()=>{if(document.visibilityState==="visible")void checkRelease()};
-    const storageRefresh=(event:StorageEvent)=>{if(event.key===DASHBOARD_VERSION_STORAGE_KEY)refresh()};
+    // The version check is independent of history sync. Coalesce browser resume events.
+    let lastAutoCheck=-Infinity;
+    const refresh=()=>{
+      if(document.visibilityState!=="visible"||navigator.onLine===false)return;
+      const now=Date.now();
+      if(now>=lastAutoCheck&&now-lastAutoCheck<2000)return;
+      lastAutoCheck=now;
+      void checkRelease(true);
+    };
+    refresh();
+    const storageRefresh=(event:StorageEvent)=>{if(event.key===DASHBOARD_VERSION_STORAGE_KEY)setDashboardInstalled(localStorage.getItem(DASHBOARD_VERSION_STORAGE_KEY)||"")};
     const toolReady=()=>setNotificationInstalled(liveNotificationVersion());
     window.addEventListener("online",refresh);window.addEventListener("storage",storageRefresh);
     window.addEventListener("focus",refresh);window.addEventListener("pageshow",refresh);window.addEventListener("mumei-insight-tool-ready",toolReady);document.addEventListener("visibilitychange",refresh);
-    return()=>{window.clearInterval(timer);window.removeEventListener("online",refresh);window.removeEventListener("storage",storageRefresh);window.removeEventListener("focus",refresh);window.removeEventListener("pageshow",refresh);window.removeEventListener("mumei-insight-tool-ready",toolReady);document.removeEventListener("visibilitychange",refresh);if(appFeedbackTimer.current)window.clearTimeout(appFeedbackTimer.current)}
+    return()=>{window.removeEventListener("online",refresh);window.removeEventListener("storage",storageRefresh);window.removeEventListener("focus",refresh);window.removeEventListener("pageshow",refresh);window.removeEventListener("mumei-insight-tool-ready",toolReady);document.removeEventListener("visibilitychange",refresh);if(appFeedbackTimer.current)window.clearTimeout(appFeedbackTimer.current)}
   },[]);
   const appLatest=release?.appVersion||"";
   const appUpdateAvailable=Boolean(appLatest&&versionDiffers(CURRENT_INSIGHT_APP_VERSION,appLatest));
