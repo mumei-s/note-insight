@@ -28,7 +28,11 @@ test('notification scene is bounded and empty recents avoid costly board work',(
  assert.doesNotMatch(screen,/window\.setInterval\(refresh,30000\)/);
  assert.doesNotMatch(screen,/\},600000\)/);
  assert.doesNotMatch(screen,/window\.setInterval\(ask,6000\)/);
- assert.match(screen,/if\(!serverIncoming\.length\)\{return\}/);
+ // A valid empty response can advance the saved cursor, but must exit before board work.
+ const emptyGuard=screen.match(/if\(!serverIncoming\.length\)\{([^\n]*)\}/);
+ assert.ok(emptyGuard);
+ assert.match(emptyGuard[1],/^recentRequest\.current\.checkpoint=saveRecentCheckpoint\([^\n]*,\[\]\);setCheckedAt\(new Date\(\)\);return$/);
+ assert.ok(screen.indexOf(emptyGuard[0])<screen.indexOf("rememberPersonalFresh(serverIncoming"));
  assert.match(screen,/signature!==lastReaderStatusSignature\.current/);
  assert.match(screen,/next\?\.lastRunComplete\|\|Date\.now\(\)-lastReaderRefreshAt\.current>=30000/);
 });
