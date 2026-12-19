@@ -38,7 +38,10 @@ function fixture(t,state=initialized(),options={}) {
     async act(request,current,authorize) {
       reads.push(structuredClone(request));
       await current();
-      if (request.action==='articles') return {articles:options.own || [],hasMore:false};
+      if (request.action==='articles') {
+        if (request.creator==='ss_yr' && options.archive) return options.archive(request.page);
+        return {articles:options.own || [],hasMore:false};
+      }
       if (request.action==='like') {await authorize();return {verified:true,already:false};}
       if (request.action!=='status') return {magazines:[]};
       const states=[];
@@ -123,7 +126,46 @@ test('failed publishes retain full retry work and owner refresh still runs on sc
   assert.deepEqual(h.statusKeys(),[id(1),id(2),id(1),id(2)]);
   h.state.now+=267_999;await h.step(3);
   assert.equal(h.reads.filter(r=>r.action==='articles').length,2);
-  assert.equal(h.pickers().length,6);
+  assert.equal(h.pickers().length,4, 'a successful retry is still fresh at the next feed check');
+  h.state.now+=32_001;
+  await h.observe(page(1,2),'ss_yr');await h.step(2);
+  assert.equal(h.pickers().length,6,'check again when the successful retry expires');
+});
+
+test('restore the unchanged owner archive after viewing 16 other creators and still follow changes',async t=>{
+  const state=initialized();
+  let shift=0;
+  const archive=n=>({articles:page((n-1)*12+1+shift,12),hasMore:n<10});
+  const a=fixture(t,state,{archive});
+  await a.step(34);
+  assert.equal(a.pickers().length,120);
+  for(let i=0;i<16;i++) await a.observe([],'guest'+i);
+  await a.step(18);
+  a.engine.stop();
+  state.now+=310_000;
+  const b=fixture(t,state,{archive});
+  await b.step(34);
+  const lists=()=>b.reads.filter(r=>r.action==='articles').map(r=>r.page);
+  assert.deepEqual(lists(),[1]);
+  assert.equal(b.pickers().length,12);
+  shift=1;
+  state.now+=310_000;
+  await b.step(34);
+  assert.deepEqual(lists(),[1,1,2,3,4,5,6,7,8,9,10]);
+  assert.ok(b.pickers().includes(id(121)));
+});
+
+test('deep archives retain both the first-page boundary and the recent tail without dropping queued work', async t=>{
+  const state=initialized();
+  const chain=Array.from({length:360},(_,i)=>[i+1,id(i+1)]);
+  state.checkpoint={at:state.now-310_000, savedAt:state.now-1000, scope:'scope-a', chains:[['ss_yr',chain]],requests:[{action:'articles',creator:'ss_yr',page:361}]};
+  const h=fixture(t,state,{archive:n=>({articles:page(n,1),hasMore:n<361})});
+  await h.step(10);
+  assert.deepEqual(h.reads.filter(r=>r.action==='articles').map(r=>r.page),[361,1]);
+  const saved=new Map(state.checkpoint.chains.find(([name])=>name==='ss_yr')[1]);
+  assert.ok(saved.size<=352);
+  assert.equal(saved.get(2),id(2));
+  assert.equal(saved.get(361),id(361));
 });
 
 test('paired manager restores only its own recent proof and ignores evidence older than a native write',async t=>{

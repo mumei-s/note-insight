@@ -345,7 +345,12 @@
     return {entries:[...entries.values()], excluded, authoritative:true, complete, added:included.size > 0};
   }
 
-  async function magazines(key, deviceRead = false, forWrite = false, skipDetail = false) {
+  function belongingKeys(info) {
+    return [info?.article, info?.data, info?.json]
+      .flatMap(value => [value?.belonging_magazine_keys, value?.belongingMagazineKeys]).filter(Array.isArray);
+  }
+
+  async function magazines(key, deviceRead = false, forWrite = false, skipDetail = false, statusRead) {
     try { return await currentMagazines(key); }
     catch (error) {
       if (forWrite && [401,403,419,429].includes(error.status)) throw error;
@@ -361,8 +366,13 @@
       }
     }
 
+    // Only the read-only status caller supplies this batch. Permissions for
+    // writes and their readback always come from their own fresh requests.
+    const batch = !forWrite && statusRead;
+    const prior = batch && batch.key === key && belongingKeys(batch.detail).length ? batch.detail : null;
     const [base, scoped, detail] = await Promise.allSettled([
-      baseMagazines(), magazineList('?includes_editable=true&note_key=' + key), skipDetail ? null : articleDetail(key),
+      batch ? batch.base() : baseMagazines(), magazineList('?includes_editable=true&note_key=' + key),
+      skipDetail ? null : prior || articleDetail(key),
     ]);
     if (forWrite) {
       for (const source of [base,scoped,detail]) {
@@ -370,8 +380,7 @@
       }
     }
     const noteInfo = detail.status === 'fulfilled' ? detail.value : null;
-    const belonging = [noteInfo?.article, noteInfo?.data, noteInfo?.json]
-      .flatMap(value => [value?.belonging_magazine_keys, value?.belongingMagazineKeys]).filter(Array.isArray);
+    const belonging = belongingKeys(noteInfo);
     const entries = new Map(), excluded = new Set();
     for (const [source, articleScoped] of [[base, false], [scoped, true]]) {
       if (source.status !== 'fulfilled') continue;
@@ -500,6 +509,28 @@
     const catalogReads = new Map();
     const reportCatalog = addedRequested && deviceSession?.observe;
     let retryOnNote = false, limited = false;
+    // Only the unscoped legacy catalog is identical for these articles. A
+    // failure or an empty response cannot stand in for a later row's read.
+    let shared;
+    async function readBase() {
+      if (shared) {
+        try {
+          const rows = await shared;
+          if (rows.length) return rows;
+        } catch (error) {
+          if (error.code === 'NOTE_FIRST_PARTY_REQUIRED' || [401,403,419,429].includes(error.status)) throw error;
+        }
+      }
+      const pending = shared = baseMagazines();
+      try {
+        const rows = await pending;
+        if (!rows.length && shared === pending) shared = null;
+        return rows;
+      } catch (error) {
+        if (shared === pending) shared = null;
+        throw error;
+      }
+    }
     async function field(read) {
       if (limited) return;
       try { return await read(); }
@@ -532,14 +563,15 @@
       for (let i=0;i<remaining.length && !limited;i+=2) {
         await assertCurrent();
         await Promise.all(remaining.slice(i,i+2).map(async row => {
+          const observedAt = new Date().toISOString();
+          let detail;
           if (likedRequested && typeof row.liked !== 'boolean' && !nativeLookup) {
-            const detail = await field(() => articleDetail(row.key, 3000));
+            detail = await field(() => articleDetail(row.key, 3000));
             const liked = detail && likedFromDetail(detail);
             if (typeof liked === 'boolean') row.liked = liked;
           }
           if (!addedRequested) return;
-          const observedAt = new Date().toISOString();
-          const list = await field(() => magazines(row.key,!!reportCatalog));
+          const list = await field(() => magazines(row.key,!!reportCatalog,false,false,{key:row.key,detail,base:readBase}));
           if (list && reportCatalog) catalogReads.set(row.key,{list,observedAt,
             result:{magazines:list.entries,...(typeof list.added === 'boolean'?{added:list.added}:{})}});
           if (typeof list?.added === 'boolean') row.added = list.added;

@@ -74,7 +74,15 @@
     }
     function checkpoint() {
       if (!api.saveCheckpoint || !warmIdentity) return;
-      const chains = [...pages].slice(-16).map(([creator,chain])=>[creator,[...chain].slice(-350)]);
+      // A missing first-page boundary makes a restart look like an entirely
+      // new archive. Keep it even after browsing many other galleries.
+      const selected = [...pages].filter(([creator])=>creator!=='ss_yr').slice(-16);
+      if (pages.has('ss_yr')) selected.push(['ss_yr',pages.get('ss_yr')]);
+      const chains = selected.map(([creator,chain])=>{
+        const tail = [...chain].slice(-350);
+        const head = [1,2].filter(n=>chain.has(n) && !tail.some(([page])=>page===n));
+        return [creator,[...head.map(n=>[n,chain.get(n)]),...tail]];
+      });
       // After a restart, refetch a queued picker. During this session keep the
       // actual read so a failed upload can retry without another call to note.
       const savedAt=Date.now();
@@ -234,8 +242,8 @@
       const now = Date.now();
       if (now-warmedAt >= freshness) {
         warmedAt = now;
-        // A slow previous status upload must not postpone the scheduled refresh.
-        for (const key of (pages.get('ss_yr')?.get(1) || '').split(',')) hydrated.delete(key);
+        // Recheck the feed on schedule. Individual successful status reads
+        // keep their own five-minute clock, including delayed retries.
         if (api.catalog !== false) enqueue({action:'catalog'},true);
         enqueue({action:'articles',creator:'ss_yr',page:1},true);
       }
