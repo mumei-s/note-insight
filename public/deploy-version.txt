@@ -1,5 +1,5 @@
 INSIGHT 2026.12.19.6 / notification 3.6.89 / dashboard 1.8.0 / DM 1.4.21
-Remove browser polling; retain open/return and manual refresh.
+Remove the 15-minute browser history poll; retain open/return, reconnect, and manual refresh.
 Do not restore stale results on owner history reopen or while a new explicit search is pending.
 Refresh saved likes, notifications and comments by delta when returning to INSIGHT.
 Apply confirmed owner bell saves that arrive during reads or while the tab is hidden.
