@@ -455,7 +455,7 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
     // The version check is independent of history sync. Coalesce browser resume events.
     let lastAutoCheck=-Infinity;
     const refresh=()=>{
-      if(document.visibilityState!=="visible"||navigator.onLine===false)return;
+      if(document.visibilityState!=="visible"||window.navigator?.onLine===false)return;
       const now=Date.now();
       if(now>=lastAutoCheck&&now-lastAutoCheck<2000)return;
       lastAutoCheck=now;
