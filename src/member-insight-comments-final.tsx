@@ -1,6 +1,6 @@
 import { knownInsightRows, restoreInsightRows, watchInsightReturn } from "./insight-page-delta";
 import { OwnerNoteActions } from "./owner-note-actions";
-import { CreatorAvatar } from "./creator-avatar";
+import { CreatorAvatar, creatorNoteId, creatorImage } from "./creator-avatar";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { INSIGHT_TOKEN_KEY } from "./insight-account-store";
 import { memberDbReadFallback, memberReadAuthFailure } from "./insight-member-db-fallback";
@@ -15,7 +15,6 @@ const EXTRAS="https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-memb
 const EVENTS="https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-comment-events";
 const HEARTS="https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-comment-hearts";
 const COMMENT_REFRESH="https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-comment-refresh";
-const ICON="https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/creator-icons";
 const PAGE=100;
 const EVENT_PAGE=500;
 const EVENT_GROUP=3;
@@ -113,20 +112,24 @@ function articleFailureReason(f:ArticleFailure){
 }
 const unavailableArticle=(f:ArticleFailure)=>f.code==="NOTE_COMMENTS_DISABLED"||/^NOTE_PUBLIC_(403|404|410)$/.test(f.code)||f.code==="COMMENT_ARTICLE_NOT_FOUND";
 const date=(v:any,withTime=true)=>{if(!v)return"—";const d=new Date(String(v));if(Number.isNaN(d.getTime()))return"—";return new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",...(withTime?{year:"numeric",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}:{year:"numeric",month:"numeric",day:"numeric"})}).format(d)};
-const isoDay=(v:string)=>v?`${v}T00:00:00+09:00`:null;function nextDay(v:string){return v?new Date(new Date(`${v}T00:00:00+09:00`).getTime()+86400000).toISOString():null}function noteId(url:any){try{return new URL(String(url||"")).pathname.split("/").filter(Boolean)[0]||""}catch{return""}}
-async function enrich(rows:Row[],signal:AbortSignal):Promise<Row[]>{
- const ids=[...new Set(rows.filter(r=>!r.actor_image_url).map(r=>noteId(r.actor_url)).filter(Boolean).map(x=>String(x).toLowerCase()))];
- if(!ids.length||signal.aborted)return rows;
+const isoDay=(v:string)=>v?`${v}T00:00:00+09:00`:null;function nextDay(v:string){return v?new Date(new Date(`${v}T00:00:00+09:00`).getTime()+86400000).toISOString():null}
+// Reuse supplied icons for the same creator. Only mounted CreatorAvatar instances
+// resolve missing images, sharing requests and the public icon cache across views.
+// Display-only substitutions must stay out of the raw pages used for deltas.
+function commentIconFallback(rows:Row[]){
  const icons=new Map<string,string>();
- try{
-  for(let i=0;i<ids.length;i+=100){
-   const response=await fetchInsightResource(ICON,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({noteIds:ids.slice(i,i+100)}),cache:"no-store",signal},5000);
-   const payload=await bounded(response.json(),signal,5000);
-   if(signal.aborted)return rows;
-   for(const icon of payload.items||[])if(icon?.noteId&&icon?.image)icons.set(String(icon.noteId).toLowerCase(),String(icon.image));
-  }
- }catch{}
- return rows.map(row=>({...row,actor_image_url:row.actor_image_url||icons.get(noteId(row.actor_url).toLowerCase())||null}));
+ for(const row of rows){
+  if(!row.actor_image_url)continue;
+  const id=creatorNoteId(row);
+  if(!id||icons.has(id))continue;
+  const image=creatorImage(row);
+  if(image)icons.set(id,image);
+ }
+ return (row:Row)=>{
+  if(row.actor_image_url||!icons.size)return row;
+  const image=icons.get(creatorNoteId(row));
+  return image?{...row,actor_image_url:image}:row;
+ };
 }
 function stateOf(r:Row,filter:string){if(filter==="heart_closed"||(r.heart_on_last_external&&(r.status==="unreplied"||r.status==="followup_pending")))return{key:"heart_closed",label:"あなたの♡で終了"};if(r.status==="unreplied")return{key:"unreplied",label:"未返信"};if(r.status==="followup_pending")return{key:"followup_pending",label:"相手の返信で停止"};if(r.status==="replied")return{key:"replied",label:"自分の返信で終了"};return{key:String(r.status||""),label:String(r.status||"")}}
 function Avatar({row}:{row:Row}){return <CreatorAvatar person={row} name={String(row.actor_name||"noteユーザー")} className="micf-avatar"/>}
@@ -177,16 +180,6 @@ export function MemberInsightCommentsFinal({revision=0,noteId:memberNoteId=""}:{
   if(globalAll)writeSavedInsightView<SavedComments>(SAVED_COMMENTS,storageScope,{rows:list.slice(0,EVENT_PAGE),total:count});
  }
  async function saveSnapshot(request:CommentRequest,list:Row[],count:number){if(!persistKey||!current(request))return;await writeInsightSnapshot<CommentSnapshot>(persistKey,{version:1,rows:list.slice(0,EVENT_PAGE),total:count,latestAt:latestAt(list),savedAt:Date.now()})}
- function enrichLater(list:Row[],request:CommentRequest){
-  void enrich(list,request.signal).then(enriched=>{
-   if(!current(request))return;
-   const icons=new Map(enriched.filter(row=>row.actor_image_url).map(row=>[noteId(row.actor_url).toLowerCase(),row.actor_image_url]));
-   if(!icons.size)return;
-   const apply=(items:Row[])=>items.map(row=>({...row,actor_image_url:row.actor_image_url||icons.get(noteId(row.actor_url).toLowerCase())||null}));
-   setRows(items=>current(request)?apply(items):items);
-   const saved=COMMENT_CACHE.get(cacheKey);if(saved)COMMENT_CACHE.set(cacheKey,{...saved,rows:apply(saved.rows)});
-  });
- }
  async function loadHearts(list:Row[],request:CommentRequest){
   const keys=list.filter(r=>stateOf(r,status).key==="replied").map(r=>String(r.root_key||"")).filter(Boolean);
   for(let i=0;i<keys.length&&current(request);i+=80){try{
@@ -230,7 +223,7 @@ export function MemberInsightCommentsFinal({revision=0,noteId:memberNoteId=""}:{
    const pages=exhaustive?Math.ceil(expected/pageSize):retained?Math.min(Math.ceil(retained.rows.length/pageSize),Math.ceil(expected/pageSize)):1;
    const displayed=(list:Row[])=>retained&&page<pages?(events?mergeEvents(retained.rows,list):uniqueRows([...list,...retained.rows])):list;
    if(collected.length!==Math.min(expected,pageSize))throw new Error("COMMENT_HISTORY_INCOMPLETE");
-   received=true;passiveDisplay.current.blocked=true;setSavedDisplay(0);setLoadedPage(1);publish(request,displayed(collected),expected);enrichLater(collected,request);if(!events)void loadHearts(collected,request);
+   received=true;passiveDisplay.current.blocked=true;setSavedDisplay(0);setLoadedPage(1);publish(request,displayed(collected),expected);if(!events)void loadHearts(collected,request);
    if(pages>1){
     for(let start=2;start<=pages;start+=EVENT_GROUP){
      const nums=Array.from({length:Math.min(EVENT_GROUP,pages-start+1)},(_,i)=>start+i),packets=await Promise.all(nums.map(next=>post(events?EVENTS:EXTRAS,{...params,page:next},request,retained?.rows.slice((next-1)*pageSize,next*pageSize))));
@@ -279,7 +272,7 @@ export function MemberInsightCommentsFinal({revision=0,noteId:memberNoteId=""}:{
    if(count!==total){void loadAll(true,currentFallback());return}
    const list=events?mergeEvents(rows,packet.rows):uniqueRows([...rows,...packet.rows]);
    if(list.length!==Math.min(page*pageSize,count))throw new Error("COMMENT_HISTORY_INCOMPLETE");
-   publish(request,list,count);setLoadedPage(page);cache(request,list,count,page,unverifiedBase);enrichLater(packet.rows,request);if(!events)void loadHearts(packet.rows,request);
+   publish(request,list,count);setLoadedPage(page);cache(request,list,count,page,unverifiedBase);if(!events)void loadHearts(packet.rows,request);
    if(globalAll&&!unverifiedBase&&list.length===count)void saveSnapshot(request,list,count);
   }catch(e){if(current(request)){const message=e instanceof Error?e.message:"続きの読込に失敗しました";setError(message);if(memberReadAuthFailure(message)){passiveDisplay.current.blocked=true;setRows([]);setTotal(0);setSavedDisplay(0);removeSavedInsightView(SAVED_COMMENTS,storageScope);discardVerifiedScope()}}}
   finally{if(current(request)){pageBusy.current=false;setMoreLoading(false)}}
@@ -437,7 +430,8 @@ export function MemberInsightCommentsFinal({revision=0,noteId:memberNoteId=""}:{
   io.observe(el);return()=>io.disconnect()
  },[rows.length,status,query,renderLimit,loading,loadedPage,savedDisplay]);
  const eventRows=useMemo(()=>{if(status!=="all")return rows;const q=query.trim().toLowerCase();if(!q)return rows;return rows.filter(r=>[r.actor_name,r.actor_url,r.article_title,r.body].some(v=>String(v||"").toLowerCase().includes(q)))},[rows,status,query]);
- const visibleEventRows=useMemo(()=>eventRows.slice(0,renderLimit),[eventRows,renderLimit]);
+ const withIcon=useMemo(()=>commentIconFallback(rows),[rows]);
+ const visibleEventRows=useMemo(()=>eventRows.slice(0,renderLimit).map(withIcon),[eventRows,renderLimit,withIcon]);
  const allHeartRead=useRef({seq:-1,roots:new Set<string>(),busy:false});
  const [allHeartResults,setAllHeartResults]=useState<{seq:number;byRoot:Record<string,Heart>}>({seq:-1,byRoot:{}});
  useEffect(()=>{
@@ -463,7 +457,7 @@ export function MemberInsightCommentsFinal({revision=0,noteId:memberNoteId=""}:{
    if(current(request))setAllHeartResults(previous=>({seq,byRoot:previous.seq===seq?previous.byRoot:{}}));
   });
  },[status,controlsReady,savedDisplay,loading,token,error,visibleEventRows,allHeartResults]);
- const visibleThreadRows=useMemo(()=>rows.slice(0,renderLimit),[rows,renderLimit]);
+ const visibleThreadRows=useMemo(()=>rows.slice(0,renderLimit).map(withIcon),[rows,renderLimit,withIcon]);
  const complete=!loading&&!error&&!savedDisplay&&rows.length>=total,shownTotal=status==="all"&&query.trim()?eventRows.length:total;
  const visibleCount=status==="all"?visibleEventRows.length:visibleThreadRows.length;
  const previousCount=Boolean(savedDisplay||error),knownCount=Boolean(savedDisplay||total||rows.length||(!loading&&!error));
