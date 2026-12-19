@@ -24,9 +24,9 @@ test("restore classic mode, jump to each destination and exclude other accounts"
 test("reopening or searching owner history does not display stale results",async t=>{
  let calls=0,finish;
  const h=await setup(t,async()=>{calls++;if(calls===1)return response();if(calls===2)return new Promise(resolve=>{finish=resolve});return Response.json({}, {status:403});});
- await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("期間を指定"));assert.equal(calls,0);
+ await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("本人通知などを期間指定"));assert.equal(calls,0);
  await h.click(h.btn("全期間"));assert.match(h.doc.body.textContent,/過去の内容/);
- await h.click(h.btn("履歴"));await h.click(h.btn("履歴"));await h.click(h.btn("期間を指定"));
+ await h.click(h.btn("履歴"));await h.click(h.btn("履歴"));await h.click(h.btn("本人通知などを期間指定"));
  assert.equal(calls,1);assert.equal(h.doc.querySelector(".ow-result-head"),null);
  assert.match(h.doc.body.textContent,/最近開いた履歴/);
  await h.click(h.btn("全期間"));assert.equal(calls,2);
@@ -38,7 +38,7 @@ test("reopening or searching owner history does not display stale results",async
  await h.click(h.btn("再確認"));assert.equal(h.doc.querySelector(".ow-event"),null);
 });
 test("late results after account switch cannot populate previous session history",async t=>{
- let finish;const h=await setup(t,()=>new Promise(r=>finish=r));await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("期間を指定"));await h.click(h.btn("今日"));
+ let finish;const h=await setup(t,()=>new Promise(r=>finish=r));await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("本人通知などを期間指定"));await h.click(h.btn("今日"));
  await React.act(async()=>{h.switchUser();finish(response());await pause();});
  assert.equal(h.doc.querySelector(".ow"),null);assert.ok(!Object.keys(h.ls).some(k=>k.includes("owner-history")));
 });
@@ -46,7 +46,7 @@ test("late results after account switch cannot populate previous session history
 test("reconnect retries only the failed owner search once and leaves other sessions idle",async t=>{
  const calls=[];
  const h=await setup(t,async(_url,init)=>{calls.push(init.body);throw Error('offline');});
- await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("期間を指定"));await h.click(h.btn("30日"));
+ await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("本人通知などを期間指定"));await h.click(h.btn("30日"));
  const online=()=>React.act(async()=>{h.w.dispatchEvent(new h.w.Event("online"));await pause();});
  await online();await online();
  assert.equal(calls.length,2);assert.equal(calls[0],calls[1]);
@@ -62,7 +62,7 @@ test("notification facets search the whole range and never request a thumbnail u
   return Response.json({ok:true,rows:[row,{...row,at:"2026-12-12T10:00:01Z"},{...row,occurred:"2026-12-12T08:45:00Z"}],next:null});
  });
  const pick=async(i,v)=>React.act(async()=>{const x=h.doc.querySelectorAll("select")[i];x.value=v;x.dispatchEvent(new h.w.Event("change",{bubbles:true}));await pause();});
- await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("期間を指定"));await pick(0,"notifications");await pick(1,"myAdd");
+ await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("本人通知などを期間指定"));await pick(0,"notifications");await pick(1,"myAdd");
  assert.equal(calls.length,1);assert.equal(calls[0].group,"myAdd");assert.equal(calls[0].cursor,null);
  assert.equal(h.doc.querySelectorAll(".ow-event").length,2);
  assert.match(h.doc.body.textContent,/同じ内容の保存記録 2件/);
@@ -80,7 +80,7 @@ test("history shortcuts are folded by default and choosing an item closes the me
  assert.equal(h.btn("履歴").getAttribute("aria-expanded"),"false");
  await h.click(h.btn("履歴"));
  assert.equal(h.doc.querySelectorAll(".ow-existing-nav button").length,10);
- assert.equal(h.doc.querySelector(".ow-history"),null);
+ assert.equal(Boolean(h.doc.querySelector(".ow-history")),false);
  assert.equal(h.doc.querySelector(".ow-history-open"),null);
  assert.equal(h.doc.querySelector(".ow-existing-nav button[aria-pressed=true]").textContent,"スキ履歴");
  let selected="";h.w.addEventListener("mumei-insight-select-item",e=>selected=e.detail);
@@ -95,7 +95,7 @@ test("repeated explicit searches request fresh saved history and start on the ne
   calls.push(JSON.parse(init.body));
   return Response.json({ok:true,rows:[{at:"2026-12-17T09:00:00Z",title:calls.length===1?"以前の表示":"新しい履歴",detail:"保存した記録",url:""}],next:null});
  });
- await h.mount(); await h.click(h.btn("履歴"));await h.click(h.btn("期間を指定"));
+ await h.mount(); await h.click(h.btn("履歴"));await h.click(h.btn("本人通知などを期間指定"));
  await h.click(h.btn("全期間"));
  assert.match(h.doc.body.textContent,/以前の表示/);
  await h.click(h.btn("検索"));
@@ -105,10 +105,10 @@ test("repeated explicit searches request fresh saved history and start on the ne
  assert.doesNotMatch(h.doc.body.textContent,/以前の表示/);
 });
 
-test("owner history search follows an actual bell save, without polling or claiming check time is event time",async t=>{
+test("owner notification search follows an actual bell save, without polling or claiming check time is event time",async t=>{
  let calls=0;
  const h=await setup(t,async()=>{calls++;return Response.json({ok:true,rows:[{at:"2026-12-17T10:42:00Z",title:calls>1?"新しい保存行":"最初の保存行",detail:"記事",url:""}],bellLikes:calls>1?[{at:"2026-12-17T10:47:00Z",title:"通知のスキ",detail:"記事",url:""}]:[],next:null});});
- await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("期間を指定"));await h.click(h.btn("全期間"));
+ await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("本人通知などを期間指定"));await h.click(h.btn("全期間"));
  assert.equal(calls,1);
  await new Promise(resolve=>setTimeout(resolve,10));const stamp=Date.now();
  const announce=async(origin,at)=>React.act(async()=>{
@@ -119,8 +119,7 @@ test("owner history search follows an actual bell save, without polling or claim
  await announce(h.w.location.origin,stamp);assert.equal(calls,2);
  await announce(h.w.location.origin,stamp);assert.equal(calls,2);
  assert.match(h.doc.body.textContent,/新しい保存行/);
- assert.match(h.doc.body.textContent,/通知のスキ/);
- assert.match(h.doc.body.textContent,/現在もスキが付いているかは未確認/);
+ assert.doesNotMatch(h.doc.body.textContent,/通知のスキ|本人通知の追加確認/);
  assert.match(h.doc.body.textContent,/先頭の記録：2026\/12\/17 19:42/);
 });
 
@@ -129,22 +128,22 @@ test("owner history gives compact results a stable heading and keeps card action
  let calls=0;
  const next={at:row.at,skip:1};
  const h=await setup(t,async()=>{calls++;return Response.json({ok:true,rows:[row],bellLikes:[{...row,title:"通知の記録"}],next});});
- await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("期間を指定"));await h.click(h.btn("全期間"));
+ await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("本人通知などを期間指定"));await h.click(h.btn("全期間"));
  const head=h.doc.querySelector(".ow-result-head");
- assert.match(head.querySelector(".ow-result-title").textContent,/スキ.*全期間.*1件/);
+ assert.match(head.querySelector(".ow-result-title").textContent,/本人通知.*全期間.*1件/);
  assert.equal(head.querySelector("button").textContent,"再確認");
  assert.match(head.querySelector(".ow-result-times").textContent,/先頭の記録：2026\/12\/18 21:23/);
  const actions=h.doc.querySelector(".ow-event .ow-links");
  assert.equal(actions.querySelector("a").href,row.url);
- assert.match(actions.textContent,/相手の記事一覧.*サムネ.*noteで開く/);
+ assert.match(actions.textContent,/記事を操作.*サムネ.*noteで開く/);
  assert.equal(h.doc.querySelector(".ow-card-guide").open,false);
- assert.match(h.doc.querySelector(".ow-event").textContent,/現在もスキが付いているかは未確認|通知の記録/);
+ assert.doesNotMatch(h.doc.body.textContent,/本人通知の追加確認|通知の記録/);
  assert.equal(calls,1);
  await h.click(head.querySelector("button"));assert.equal(calls,2);
  assert.ok(h.btn("さらに過去へ"));
 });
 
-for(const kind of ["likes","notifications"]){
+for(const kind of ["notifications"]){
  test(`confirmed ${kind} save during an in-flight read is replayed exactly once`,async t=>{
   let finish;
   const calls=[];
@@ -153,7 +152,7 @@ for(const kind of ["likes","notifications"]){
    if(calls.length===1)return new Promise(resolve=>{finish=resolve});
    return Response.json({ok:true,rows:[{at:"2026-12-18T22:55:00Z",title:"読み込み中に届いた新着",detail:"記事",url:""}],bellLikes:[],next:null});
   });
-  await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("期間を指定"));
+  await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("本人通知などを期間指定"));
   if(kind==="notifications")await React.act(async()=>{const sel=h.doc.querySelector(".ow-filter select")||h.doc.querySelector("select");sel.value=kind;sel.dispatchEvent(new h.w.Event("change",{bubbles:true}));await pause()});
   if(!calls.length)await h.click(h.btn("全期間"));
   assert.equal(calls.length,1);assert.equal(calls[0].kind,kind);
@@ -172,7 +171,7 @@ test("a save received in a hidden owner tab is applied on visibility without ano
  let calls=0,visibility="visible";
  const h=await setup(t,async()=>{calls++;return response()});
  Object.defineProperty(h.doc,"visibilityState",{configurable:true,get:()=>visibility});
- await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("期間を指定"));await h.click(h.btn("全期間"));
+ await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("本人通知などを期間指定"));await h.click(h.btn("全期間"));
  await new Promise(resolve=>setTimeout(resolve,10));
  visibility="hidden";
  await React.act(async()=>{h.w.dispatchEvent(new h.w.MessageEvent("message",{source:h.w,origin:h.w.location.origin,data:{source:"mumei-notification-status-bridge-v1",type:"state",noteId:"ss_yr",status:{lastSaveAt:Date.now()}}}));await pause()});
@@ -187,16 +186,17 @@ test("custom date search only mounts explicitly and closing it drops its results
  const h=await setup(t,async()=>{calls++;return response()});
  await h.mount();
  await h.click(h.btn("履歴"));
- assert.equal(h.doc.querySelector(".ow-history"),null);
+ assert.equal(Boolean(h.doc.querySelector(".ow-history")),false);
  assert.equal(calls,0);
- const details=h.btn("期間を指定");
+ const details=h.btn("本人通知などを期間指定");
  await h.click(details);
  assert.ok(h.doc.querySelector(".ow-history-open .ow-history"));
+ assert.equal(Boolean(h.doc.querySelector(".ow-history select").querySelector("option[value=likes]")),false);
  await h.click(h.btn("今日"));
  assert.equal(calls,1);
  assert.match(h.doc.body.textContent,/過去の内容/);
  await h.click(h.btn("詳細検索を閉じる"));
- assert.equal(h.doc.querySelector(".ow-history"),null);
+ assert.equal(Boolean(h.doc.querySelector(".ow-history")),false);
  assert.doesNotMatch(h.doc.body.textContent,/過去の内容/);
  assert.ok(h.doc.querySelector(".ow-existing-nav"));
  assert.equal(calls,1);

@@ -12,14 +12,14 @@ import "./owner-workspace.css";
 
 const API="https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-owner-history";
 const KEY="owner-history-v1", STYLE="insight-layout:ss_yr:v1";
-const names={likes:"スキ",comments:"コメント",notifications:"本人通知",dm:"DM",social:"フォロー増減",articles:"記事",dashboard:"ダッシュボード",undated:"送信日時不明のDM"};
+const names={comments:"コメント",notifications:"本人通知",dm:"DM",social:"フォロー増減",articles:"記事",dashboard:"ダッシュボード",undated:"送信日時不明のDM"};
 type Kind=keyof typeof names;
 type Filter={group?:string;subtype?:string;kind:Kind;from:string;to:string;query:string};
 type Cursor={at:string;skip:number}|null;
 type Search=Filter&{cursor:Cursor};
 type Row={actor?:string;icon?:string;code?:string;occurred?:string;target?:string;at:string;title:string;detail:string;url:string};
-type Page={filter:Search;rows:Row[];bellLikes?:Row[]|null;at:number;readStartedAt?:number;next:Cursor};
-const empty:Filter={kind:"likes",from:"",to:"",query:""};
+type Page={filter:Search;rows:Row[];at:number;readStartedAt?:number;next:Cursor};
+const empty:Filter={kind:"notifications",from:"",to:"",query:""};
 const format=new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"});
 const time=(v:string|number)=>Number.isFinite(new Date(v).getTime())?format.format(new Date(v)):"日時不明";
 const jst=(days=0)=>new Date(Date.now()+32400000+days*86400000).toISOString().slice(0,10);
@@ -57,7 +57,7 @@ function SmallPicture({src,shape}:{src:string;shape:"face"|"cover"}){
  if(!src||failed===src)return null;
  return <span ref={frame} className={"ow-"+shape}>{visible&&<img alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" src={src} onError={()=>setFailed(src)}/>}</span>;
 }
-const types:Record<Kind,string>={likes:"♥",comments:"✎",notifications:"◇",articles:"▤",dm:"✉",undated:"✉",social:"⇅",dashboard:"▥"};
+const types:Record<Kind,string>={comments:"✎",notifications:"◇",articles:"▤",dm:"✉",undated:"✉",social:"⇅",dashboard:"▥"};
 function groupName(f:Filter){
  const g=f.group&&noticeGroups[f.group];
  return g?[g.label,f.subtype&&g.types[f.subtype]].filter(Boolean).join(" / "):"";
@@ -120,10 +120,10 @@ function PageContent({page,token,images}:{page:Page;token:string;images:boolean}
    const icon=images?imageAddress(r.icon,64):"";
    const profileId=kind==="articles"?"ss_yr":r.actor||"";
    const long=r.detail.length>125,actor=typeof r.actor==="string"&&/^[a-z0-9_-]{1,80}$/i.test(r.actor)?r.actor:"";
-   const title=kind==="articles"?r.title:kind==="likes"||kind==="comments"?r.detail.split("\n")[0]:r.target||"";
+   const title=kind==="articles"?r.title:kind==="comments"?r.detail.split("\n")[0]:r.target||"";
    const mark=<span className="ow-mark" aria-hidden="true"><b>{[...r.title][0]||"•"}</b>{images&&(profileId?<CreatorAvatar noteId={profileId} name={kind==="articles"?"無名S note":r.title} image={icon} className="ow-face-avatar"/>:<SmallPicture src={icon} shape="face"/>)}<i>{meta.icon}</i></span>;
    return <article className="ow-event" key={i}>
-    {actor||key?<OwnerNoteActions creator={actor} creatorName={actor?r.title:""} article={key&&kind!=="likes"&&kind!=="comments"?r.url:""} articleTitle={title} articleThumbnail={cover} className="ow-open-person">{mark}</OwnerNoteActions>:mark}
+    {actor||key?<OwnerNoteActions creator={actor} creatorName={actor?r.title:""} article={key&&kind!=="comments"?r.url:""} articleTitle={title} articleThumbnail={cover} className="ow-open-person">{mark}</OwnerNoteActions>:mark}
     <div className="ow-body">
      <div className="ow-meta"><strong>{meta.label}</strong><time>{time(r.at)}</time></div>
      <b>{r.title}</b>
@@ -133,8 +133,8 @@ function PageContent({page,token,images}:{page:Page;token:string;images:boolean}
      {copies.length>0&&<details><summary>同じ内容の保存記録 {copies.length+1}件</summary>{[r,...copies].map((v,j)=><small key={j}>保存 {time(v.at)}</small>)}</details>}
      {cover&&<div className="ow-article-preview"><SmallPicture shape="cover" src={cover}/></div>}
      <div className="ow-links">
-      {key&&kind!=="likes"&&kind!=="comments"&&<OwnerNoteActions article={r.url} articleTitle={title} articleThumbnail={cover} className="ow-open-article">{kind==="articles"?"自記事を確認":"記事を操作"}</OwnerNoteActions>}
-      {(kind==="likes"||kind==="comments")&&actor&&<OwnerNoteActions creator={actor} creatorName={r.title} className="ow-open-article">相手の記事一覧</OwnerNoteActions>}
+      {key&&kind!=="comments"&&<OwnerNoteActions article={r.url} articleTitle={title} articleThumbnail={cover} className="ow-open-article">{kind==="articles"?"自記事を確認":"記事を操作"}</OwnerNoteActions>}
+      {(kind==="comments")&&actor&&<OwnerNoteActions creator={actor} creatorName={r.title} className="ow-open-article">相手の記事一覧</OwnerNoteActions>}
       {images&&key&&!cover&&<button type="button" disabled={Object.values(notice).includes("確認中…")||notice[key]==="画像なし"} onClick={()=>void preview(key,r.url)}>{notice[key]||"▧ サムネ"}</button>}
       {/^https:\/\/note\.com\//i.test(r.url)&&<a href={r.url} target="_blank" rel="noreferrer">noteで開く ↗</a>}
      </div>
@@ -182,7 +182,7 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
   const refresh=()=>{
    const v=bellView.current,p=v.result,stamp=bellSaveAt.current;
    if(!current(token)||document.visibilityState!=="visible"||controller.current||!p||p.filter.cursor||
-      !["likes","notifications"].includes(p.filter.kind)||!same(p.filter,{...v.filter,cursor:null})||
+      p.filter.kind!=="notifications"||!same(p.filter,{...v.filter,cursor:null})||
       !shouldRecheckConfirmedSave(stamp,p.readStartedAt??p.at,bellAppliedAt.current))return;
    bellAppliedAt.current=stamp;
    void v.search(p.filter,[],{background:true});
@@ -223,7 +223,7 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
    const b=await r.json().catch(()=>null);
    if(!r.ok||b?.ok!==true||!validRows(b.rows))throw Error();
    if(!valid())return;
-   const page:Page={filter:f,at:Date.now(),readStartedAt,rows:b.rows,next:b.next,...(f.kind==="likes"&&!f.cursor?{bellLikes:validRows(b.bellLikes)?b.bellLikes:null}:{})};
+   const page:Page={filter:f,at:Date.now(),readStartedAt,rows:b.rows,next:b.next};
    const next=[page,...copies.filter(p=>!same(p.filter,f))].slice(0,8);
    setResult(page);setBack(stack);setCopies(next);
    // Limit display copies only. No change to the server archive.
@@ -249,7 +249,7 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
  return <div className="ow-history" ref={top}>
   <form onSubmit={e=>{e.preventDefault();void search({...filter,cursor:null});}}>
    <label>履歴の種類<select value={filter.kind} onChange={e=>setFilter({...filter,kind:e.target.value as Kind,group:"",subtype:""})}>{Object.entries(names).map(([k,n])=><option key={k} value={k}>{n}</option>)}</select></label>
-   <label>検索語<input type="search" value={filter.query} maxLength={80} onChange={e=>setFilter({...filter,query:e.target.value})} placeholder={filter.kind==="likes"?"名前・ID":filter.kind==="dashboard"?"month など":"名前・本文など"}/></label>
+   <label>検索語<input type="search" value={filter.query} maxLength={80} onChange={e=>setFilter({...filter,query:e.target.value})} placeholder={filter.kind==="dashboard"?"month など":"名前・本文など"}/></label>
    {filter.kind==="notifications"&&<div className="ow-kinds">
     <label>本人通知の中分類<select value={filter.group||""} onChange={e=>void search({...filter,group:e.target.value,subtype:"",cursor:null})}>
      <option value="">すべての通知</option>
@@ -271,13 +271,8 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
   {result&&<><div className="ow-result-head">
     <div className="ow-result-title"><b>{desc(result.filter)}</b><small>{result.rows.length}件／ページ</small></div>
     <button type="button" disabled={busy} onClick={()=>void search(result.filter,back)}>再確認</button>
-    <div className="ow-result-times"><small>{busy?"保存先を確認中":"保存先を確認 "+time(result.at)}</small>{["likes","notifications"].includes(result.filter.kind)&&result.rows[0]&&<small>先頭の記録：{time(result.rows[0].at)}</small>}</div>
+    <div className="ow-result-times"><small>{busy?"保存先を確認中":"保存先を確認 "+time(result.at)}</small>{result.filter.kind==="notifications"&&result.rows[0]&&<small>先頭の記録：{time(result.rows[0].at)}</small>}</div>
    </div>
-   {result.bellLikes?.length?<section aria-label="本人通知で確認した新着スキ">
-    <div className="ow-row"><div><b>🛎 本人通知で確認した新着スキ</b><small>通常の履歴の先頭より新しい通知です。現在もスキが付いているかは未確認。</small></div></div>
-    <PageContent key={"bell:"+JSON.stringify(result.filter)} page={{...result,rows:result.bellLikes}} token={token} images={images}/>
-    </section>:result.bellLikes===null?<p>本人通知の追加確認はできませんでした。下は通常のスキ履歴です。</p>:null}
-   {Boolean(result.bellLikes?.length)&&<div className="ow-row"><b>通常のスキ履歴</b></div>}
    {!result.rows.length&&<p>この条件で通常の履歴に保存された記録はありません。</p>}
    <PageContent key={JSON.stringify(result.filter)} page={result} token={token} images={images}/>
    <div className="ow-row">{back.length>0?<button disabled={busy} onClick={()=>page(back[back.length-1],back.slice(0,-1))}>新しいページ</button>:result.filter.cursor?<button disabled={busy} onClick={()=>page({...result.filter,cursor:null},[])}>最初のページ</button>:null}
@@ -344,11 +339,11 @@ export function OwnerWorkspace({token,open,activeItem="likes",analysisEntry,noti
   {show&&<div className="ow-own-like-entry"><MemberInsightOwnLikes active={show}/></div>}
   <OwnerDelivery token={token}/>
   {!show&&<details className="ow-help"><summary>どこから始める？</summary>
-   <p>「履歴を探す」から各履歴を開けます。開始日と終了日を指定する場合だけ「期間を指定して詳細検索」を使います。本人通知の設定と新着は「今日の作業」の右側から開けます。</p>
+   <p>「履歴を探す」から各履歴を開けます。スキ履歴は「スキ履歴」の1画面です。本人通知などは開始日・終了日でも検索できます。本人通知の設定と新着は「今日の作業」の右側から開けます。</p>
    <p>読まれ方は「売上・PV」、公開面の比較は「横断研究」。記事作成とプロンプト作成は同じ画面で切り替えられます。</p>
   </details>}
   {show&&<div className="ow-row">
-    <button type="button" aria-expanded={detail} aria-controls="ow-detailed-history" onClick={()=>setDetail(!detail)}>{detail?"詳細検索を閉じる":"期間を指定して詳細検索"}</button>
+    <button type="button" aria-expanded={detail} aria-controls="ow-detailed-history" onClick={()=>setDetail(!detail)}>{detail?"詳細検索を閉じる":"本人通知などを期間指定で検索"}</button>
   </div>}
   {show&&detail&&<div id="ow-detailed-history"><History token={token} onDenied={()=>setAllowed(false)}/></div>}
   <footer className="ow-display-options"><button type="button" onClick={toggle}>従来表示に戻す</button></footer>

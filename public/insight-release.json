@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.19.4",
+  "appVersion": "2026.12.19.5",
   "notificationVersion": "3.6.89",
   "dashboardVersion": "1.8.0",
   "releasedAt": "2026-12-19",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "本人専用の履歴メニューで、通常履歴と期間指定の詳細検索を分離しました。",
+  "note": "本人専用の旧スキ履歴を廃止し、スキ全履歴に一本化しました。",
   "dmVersion": "1.4.21",
   "dmInstall": {
     "version": "1.4.21",
