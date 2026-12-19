@@ -122,7 +122,7 @@ for(const action of ['comparison','people'])test(`確認済み${action}は時間
  await h.click(pager('→'));await settle();assert.equal(h.calls.length,2);
  await settle(()=>h.deliver({ok:true,noteId:'tester',rows:pageRows('確認済みページ2'),total:150}));
  h.advance(86400000);await h.click(pager('←'));await settle();assert.equal(h.calls.length,2);assert.match(h.body(),/確認済みページ1/);
- await h.render(()=>null);await h.render(h.Component,{});await settle();assert.equal(h.calls.length,2);assert.match(h.body(),/確認済みページ1/);assert.equal(h.iconCount(),action==='people'?2:0);
+ await h.render(()=>null);await h.render(h.Component,{});await settle();assert.equal(h.calls.length,2);assert.match(h.body(),/確認済みページ1/);assert.equal(h.iconCount(),action==='people'?1:0,'同じ人物の画像なし応答を別ページでも共有する');
  await settle(()=>{h.w.dispatchEvent(new h.w.Event('focus'));h.w.dispatchEvent(new h.w.Event('pageshow'))});assert.equal(h.calls.length,2);
  await h.poll();assert.equal(h.calls.length,3,'定期的な最新確認は保持済みcacheで止めない');assert.match(h.body(),/確認済みページ1/);
  await settle(()=>h.deliver({ok:true,noteId:'tester',rows:pageRows('最新確認後のページ1'),total:150}));assert.match(h.body(),/最新確認後のページ1/);

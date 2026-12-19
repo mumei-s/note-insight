@@ -1,12 +1,12 @@
 import { OwnerNoteActions } from "./owner-note-actions";
-import { CreatorAvatar } from "./creator-avatar";
+import { CreatorAvatar, resolveCreatorIcons } from "./creator-avatar";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { INSIGHT_TOKEN_KEY, readStoredInsightAccounts } from "./insight-account-store";
 import { memberDbReadFallback, memberReadAuthFailure } from "./insight-member-db-fallback";
 import { fetchInsightResource, canRetainInsightView } from "./insight-view-lifecycle";
 import { readSavedInsightView, removeSavedInsightView, writeSavedInsightView, savedInsightViewKey } from "./insight-saved-view";
 import "./member-insight-social-v2.css";
-const EVENTS="https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-social-events",ICON="https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/creator-icons",PAGE=50;type Row=Record<string,any>;type View="changes"|"people"|"investigate";
+const EVENTS="https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-social-events",PAGE=50;type Row=Record<string,any>;type View="changes"|"people"|"investigate";
 async function post(extra:Record<string,unknown>={}){const token=localStorage.getItem(INSIGHT_TOKEN_KEY)||"",scope=socialScope();if(!token)throw new Error("INSIGHT_LOGIN_REQUIRED");if(socialDenied(scope))throw socialDenial();try{const r=await fetchInsightResource(EVENTS,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify(extra),cache:"no-store"}),p=await r.json().catch(()=>({}));if(r.status===401||r.status===403){denySocial(scope);throw socialDenial(p?.error)}if(r.status===402)throw new Error("BACKEND_RESTRICTED_402");if(!r.ok||p?.ok===false)throw new Error(p?.error||"INSIGHT_API_ERROR");if(localStorage.getItem(INSIGHT_TOKEN_KEY)!==token)throw new Error("アカウントが切り替わりました");if(socialDenied(scope))throw socialDenial();return p}catch(e){if(localStorage.getItem(INSIGHT_TOKEN_KEY)!==token)throw e;const msg=e instanceof Error?e.message:String(e);if((e as any)?.socialAuthDenied||memberReadAuthFailure(msg)){denySocial(scope);throw socialDenial(msg)}try{const value=await memberDbReadFallback(EVENTS,extra,token);if(localStorage.getItem(INSIGHT_TOKEN_KEY)!==token)throw new Error("アカウントが切り替わりました");if(socialDenied(scope))throw socialDenial();return value}catch(fallback){const message=fallback instanceof Error?fallback.message:String(fallback);if((fallback as any)?.socialAuthDenied||memberReadAuthFailure(message)){denySocial(scope);throw socialDenial(message)}}throw e}}
 // A saved page stays readable on reopening, separately from a verified current view.
 const SOCIAL_CACHE=new Map<string,{value:any;at:number;revision:number;invalidated?:boolean}>(),SOCIAL_REQUESTS=new Map<string,Promise<any>>(),SOCIAL_READ_OWNERS=new Map<string,object>(),SOCIAL_CACHE_LIMIT=12;
@@ -45,7 +45,16 @@ function retainSocial(extra:Record<string,unknown>,value:any,revision=0){const s
 async function savedSocial(extra:Record<string,unknown>,revision=0,force=false){const token=localStorage.getItem(INSIGHT_TOKEN_KEY)||'',scope=socialScopeKey(socialScope()),key=JSON.stringify([scope,revision,socialQueryKey(extra)]),pending=SOCIAL_REQUESTS.get(key);if(pending)return pending;const cached=cachedSocial(extra,false,revision);if(!force&&cached){const previous=savedSocialView(),record=SOCIAL_CACHE.get(socialKey(extra));if(record&&socialQueryKey(previous?.value.query||{})!==socialQueryKey(extra))writeSavedInsightView('social-last',socialScope(),{historyWindowVersion:2,historyEvidenceVersion:4,query:extra,payload:{...cached,rows:cached.rows.slice(0,100)}},record.at);return cached;}if(force){const previous=SOCIAL_CACHE.get(socialKey(extra));if(previous)previous.invalidated=true;}const cacheKey=socialKey(extra),owner={};SOCIAL_READ_OWNERS.set(cacheKey,owner);const job=post(extra).then(x=>{if(localStorage.getItem(INSIGHT_TOKEN_KEY)===token&&scope===socialScopeKey(socialScope())&&SOCIAL_READ_OWNERS.get(cacheKey)===owner)retainSocial(extra,x,revision);return x}).finally(()=>{if(SOCIAL_REQUESTS.get(key)===job)SOCIAL_REQUESTS.delete(key);if(SOCIAL_READ_OWNERS.get(cacheKey)===owner)SOCIAL_READ_OWNERS.delete(cacheKey)});SOCIAL_REQUESTS.set(key,job);return job}
 const n=(v:any)=>new Intl.NumberFormat("ja-JP").format(Number(v||0)),date=(v:any)=>{if(!v)return"—";const d=new Date(String(v));return Number.isNaN(d.getTime())?"—":new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",year:"numeric",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}).format(d)},isoDay=(v:string)=>v?`${v}T00:00:00+09:00`:null,nextDay=(v:string)=>v?new Date(new Date(`${v}T00:00:00+09:00`).getTime()+86400000).toISOString():null;
 function noteId(url:any){try{const id=new URL(String(url||"")).pathname.split("/").filter(Boolean)[0]||"";return /^[A-Za-z0-9_-]+$/.test(id)?id.toLowerCase():""}catch{return""}}
-async function enrich(rows:Row[]){const ids=[...new Set(rows.map(r=>noteId(r.actor_url)).filter(Boolean))];if(!ids.length)return rows;try{const r=await fetchInsightResource(ICON,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({noteIds:ids}),cache:"no-store"},8000),p=await r.json(),m=new Map((p.items||[]).map((x:any)=>[String(x.noteId||"").toLowerCase(),x.image]));return rows.map(x=>({...x,actor_image_url:m.get(noteId(x.actor_url))||x.actor_image_url||null}))}catch{return rows}}
+async function enrich(rows:Row[]){
+  if (typeof document !== "undefined" && document.documentElement?.dataset?.insightLowData === "1") return rows;
+  const ids=[...new Set(rows.map(r=>noteId(r.actor_url)).filter(Boolean))];
+  if (!ids.length) return rows;
+  try {
+    // Keep the social view's minute refresh while sharing simultaneous avatar lookups.
+    const images=await resolveCreatorIcons(ids,60000);
+    return rows.map(row=>({...row,actor_image_url:images.get(noteId(row.actor_url))||row.actor_image_url||null}));
+  } catch {return rows}
+}
 function isUnknown(r:Row){return String(r.person_key||"").startsWith("unknown:")}
 function isRemovalCandidate(r:Row){return r.event_type==="removed"&&!isUnknown(r)&&!r.identity_exact}
 function isResolvedCandidate(r:Row){return isRemovalCandidate(r)&&r.candidate_resolved===true}
