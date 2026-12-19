@@ -2,14 +2,14 @@
 'use strict';
 if(location.hostname!=='note.com')return;
 if(window.__mumeiInsightDmReaderV1)return;window.__mumeiInsightDmReaderV1=true;
-const VERSION='1.4.21';
+const VERSION='1.4.22';
 const INGEST='https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-dm-ingest';
 const TOKEN='mumei_insight_dm_sync_token_v1:';
 const CHECK='mumei_insight_dm_checkpoint_v1:',QUEUE='mumei_insight_dm_queue_v1:',SAVED='mumei_insight_dm_saved_v1:',DONE='mumei_dm_just_completed_v1';
 const MAX_ROOMS=500,MAX_SCROLL=1200,MAX_MESSAGES=5000;
 const OUTBOX='mumei_dm_outbox_v140:';
 let interrupted=false,manualPaused=false,roomRunning=false;
-function stop(){interrupted=true;manualPaused=true}
+function stop(){interrupted=true;manualPaused=true;listReceipt=null}
 function suspend(){interrupted=true}
 window.addEventListener('pagehide',suspend,{capture:true});
 window.addEventListener('popstate',()=>{if(!dmRoute())suspend()});
@@ -69,7 +69,14 @@ async function account(){
 function hash(v){let a=2166136261,b=2246822519;for(let i=0;i<v.length;i++){const c=v.charCodeAt(i);a=Math.imul(a^c,16777619);b=Math.imul(b^c,3266489917)}return((a>>>0).toString(16).padStart(8,'0')+(b>>>0).toString(16).padStart(8,'0'))}
 function relativeTime(raw){const m=clean(raw).match(/(\d+)\s*(秒|分|時間|日|週)前/u);if(!m)return null;const u={'秒':1000,'分':60000,'時間':3600000,'日':86400000,'週':604800000};return new Date(Date.now()-Number(m[1])*u[m[2]]).toISOString()}
 function roomAnchors(doc=document){const map=new Map(),base=doc.defaultView?.location?.href||location.href;for(const a of doc.querySelectorAll('a[href]')){if(!shown(a))continue;const href=a.getAttribute('href')||'',k=roomKeyFromUrl(href);if(!k)continue;const u=new URL(href,base);u.hash='';map.set(k,{a,url:u.href,key:k})}return[...map.values()]}
-function roomData(x){const a=x.a,candidate=a.closest('li,[role="listitem"],article')||a.parentElement,box=candidate&&new Set([...candidate.querySelectorAll('a[href]')].map(el=>roomKeyFromUrl(el.getAttribute('href'))).filter(Boolean)).size===1?candidate:a;const text=clean((box&&box.textContent)||a.textContent),img=box&&box.querySelector?box.querySelector('img[src]'):null;let peerUrl=null,peerId=null;for(const l of (box&&box.querySelectorAll?box.querySelectorAll('a[href]'):[])){const id=creatorId(l.getAttribute('href'));if(id){peerId=id;peerUrl=new URL(l.getAttribute('href'),location.href).href;break}}const dt=box&&box.querySelector?box.querySelector('time[datetime],[datetime]'):null,tm=dt&&dt.getAttribute('datetime')||relativeTime(text);let name=clean((img&&img.getAttribute('alt'))||a.getAttribute('aria-label')||a.textContent).replace(/\s+(?:たった今|昨日|\d+\s*(?:秒|分|時間|日|週)前).*$/u,'').replace(/とのメッセージ(?:（未読のメッセージがあります）)?$/u,'').trim().slice(0,300)||null;return{thread_key:x.key,room_url:x.url,peer_note_id:peerId,peer_name:name,peer_url:peerUrl,peer_image_url:img?String(img.currentSrc||img.src||''):null,last_message_at:tm,meta:{preview:text.slice(0,4000),source:'note-dm-room-list-v1'}}}
+function roomData(x){const a=x.a,candidate=a.closest('li,[role="listitem"],article')||a.parentElement,box=candidate&&new Set([...candidate.querySelectorAll('a[href]')].map(el=>roomKeyFromUrl(el.getAttribute('href'))).filter(Boolean)).size===1?candidate:a;const text=clean((box&&box.textContent)||a.textContent),img=box&&box.querySelector?box.querySelector('img[src]'):null;let peerUrl=null,peerId=null;for(const l of (box&&box.querySelectorAll?box.querySelectorAll('a[href]'):[])){const id=creatorId(l.getAttribute('href'));if(id){peerId=id;peerUrl=new URL(l.getAttribute('href'),location.href).href;break}}const dt=box&&box.querySelector?box.querySelector('time[datetime],[datetime]'):null,timestamp=dt&&dt.getAttribute('datetime')||null;let name=clean((img&&img.getAttribute('alt'))||a.getAttribute('aria-label')||a.textContent).replace(/\s+(?:たった今|昨日|\d+\s*(?:秒|分|時間|日|週)前).*$/u,'').replace(/とのメッセージ(?:（未読のメッセージがあります）)?$/u,'').trim().slice(0,300)||null;
+ const row={thread_key:x.key,room_url:x.url,peer_note_id:peerId,peer_name:name,peer_url:peerUrl,peer_image_url:img?String(img.currentSrc||img.src||''):null,last_message_at:timestamp,meta:{preview:text.slice(0,4000),source:'note-dm-room-list-v1'}};
+ // Compare the displayed time label, not a new estimate derived from Date.now()
+ // on every tick. Keep the absolute datetime when note supplies one.
+ const signature=hash(JSON.stringify([row,text]));
+ if(!timestamp)row.last_message_at=relativeTime(text);
+ return {row,signature};
+}
 function previewMessage(t){let raw=clean(t?.meta?.preview||'');if(!raw)return null;const name=clean(t?.peer_name||'');let body=raw;if(name&&body.startsWith(name))body=body.slice(name.length).trim();body=body.replace(/とのメッセージ(?:（未読のメッセージがあります）)?/u,'').replace(/(?:たった今|昨日|約?\d+\s*(?:秒|分|時間|日|週)前)$/u,'').trim();if(!body)return null;return{thread_key:t.thread_key,message_key:'preview:'+t.thread_key+':'+hash(body),direction:'unknown',sender_name:t.peer_name||null,sender_url:t.peer_url||null,sender_image_url:t.peer_image_url||null,body,sent_at:t.last_message_at||null,raw_text:raw,attachment_name:null,attachment_url:null,attachment_type:null,meta:{source:'note-dm-room-preview-v130',preview:true}}}
 const EDITOR='textarea,[contenteditable="true"],[contenteditable="plaintext-only"],[role="textbox"]';
 function textbox(doc=document){return[...doc.querySelectorAll(EDITOR)].find(shown)||null}
@@ -96,6 +103,37 @@ function scrollHost(root){
 function direction(el,root,me){const meta=clean([el.getAttribute('data-testid'),el.getAttribute('data-direction'),el.getAttribute('class'),el.getAttribute('aria-label')].join(' ')).toLowerCase();if(/(?:outgoing|sent|mine|my-message|from-me|self)/.test(meta))return'outbound';if(/(?:incoming|received|from-them|other)/.test(meta))return'inbound';for(const a of el.querySelectorAll('a[href]')){const id=creatorId(a.getAttribute('href'));if(id)return id===me?'outbound':'inbound'}const rr=root.getBoundingClientRect(),r=el.getBoundingClientRect(),center=r.left+r.width/2;if(center>rr.left+rr.width*.62)return'outbound';if(center<rr.left+rr.width*.38)return'inbound';return'unknown'}
 function messageData(el,threadKey,root,me,duplicateFromNewest=0){const raw=String(el.innerText||el.textContent||'').replace(/\r\n?/g,'\n').trim(),dt=el.querySelector('time[datetime],[datetime]'),tm=dt&&dt.getAttribute('datetime')||relativeTime(raw),dir=direction(el,root,me),baseHref=el.ownerDocument?.defaultView?.location?.href||location.href;let senderUrl=null,senderName=null,senderImage=null;for(const a of el.querySelectorAll('a[href]')){const id=creatorId(a.getAttribute('href'));if(id){senderUrl=new URL(a.getAttribute('href'),baseHref).href;senderName=clean(a.textContent)||id;break}}const img=[...el.querySelectorAll('img[src]')].find(x=>!/emoji|stamp|attachment|upload/i.test(String(x.className||'')+' '+String(x.alt||'')));if(img)senderImage=String(img.currentSrc||img.src||'');let attachmentUrl=null,attachmentName=null,attachmentType=null;for(const a of el.querySelectorAll('a[href]')){const href=String(a.href||'');if(!href||creatorId(href)||/\/messages\/rooms/i.test(href))continue;attachmentUrl=href;attachmentName=clean(a.getAttribute('download')||a.textContent)||null;attachmentType=/\.(?:png|jpe?g|gif|webp|heic)(?:$|\?)/i.test(href)?'image':'file';break}if(!attachmentUrl){const ai=[...el.querySelectorAll('img[src]')].find(x=>x!==img);if(ai){attachmentUrl=String(ai.currentSrc||ai.src||'');attachmentName=clean(ai.alt)||null;attachmentType='image'}}let body=raw;if(senderName&&body.startsWith(senderName))body=body.slice(senderName.length).trim();body=body.replace(/\s*(?:既読|未読)?\s*(?:たった今|昨日|\d+\s*(?:秒|分|時間|日|週)前)?$/u,'').trim();const domId=el.closest('[data-message-id]')?.getAttribute('data-message-id')||el.getAttribute('data-message-id')||el.getAttribute('data-id')||el.getAttribute('id')||'',base=[threadKey,domId,dt?.getAttribute('datetime')||'',dir,body,attachmentUrl||'',duplicateFromNewest].join('|');return{thread_key:threadKey,message_key:domId?('dom:'+threadKey+':'+domId):('sig:'+hash(base)),direction:dir,sender_name:senderName,sender_url:senderUrl,sender_image_url:senderImage,body:body||null,sent_at:tm,raw_text:raw||null,attachment_name:attachmentName,attachment_url:attachmentUrl,attachment_type:attachmentType,meta:{source:'note-dm-dom-v1',room_url:baseHref,time_estimated:!dt}}}
 async function save(a,threads,messages){const token=String(await get(key(TOKEN,a.id),'')||'');if(!token)throw new Error('DM_PAIR_REQUIRED');return request(INGEST,{noteId:a.id,threads,messages},{'X-Ingest-Token':token})}
+
+// Only list metadata is deduplicated. Never use a receipt to skip a room scan,
+// message save, identity check or checkpoint. No previews enter persistent cache.
+const LIST_RECHECK_MS=5*60*1000;
+let listReceipt=null;
+async function saveRoomList(a,threads){
+ if(!threads.length)return;
+ const readToken=async()=>String(await get(key(TOKEN,a.id),'')||'');
+ const token=await readToken();
+ if(!token){listReceipt=null;throw new Error('DM_PAIR_REQUIRED')}
+ if(listReceipt?.id!==a.id||listReceipt.token!==token)listReceipt={id:a.id,token,rows:new Map()};
+ const receipt=listReceipt,now=Date.now(),visible=new Set(threads.map(t=>t.row.thread_key));
+ for(const id of receipt.rows.keys())if(!visible.has(id))receipt.rows.delete(id);
+ const dirty=threads.filter(({row,signature})=>{
+  const prior=receipt.rows.get(row.thread_key);
+  return !prior||prior.signature!==signature||now<prior.at||now-prior.at>=LIST_RECHECK_MS;
+ });
+ for(let i=0;i<dirty.length;i+=MAX_ROOMS){
+  if(i>0&&(await readToken())!==token){listReceipt=null;throw new Error('DM_PAIR_CHANGED')}
+  if(interrupted||manualPaused||listReceipt!==receipt)return;
+  const batch=dirty.slice(i,i+MAX_ROOMS),part=batch.map(t=>t.row);
+  // An interrupted upload may have partially committed. Even a later revert
+  // must be retried until the complete thread-only batch has been confirmed.
+  for(const row of part)receipt.rows.delete(row.thread_key);
+  const reply=await request(INGEST,{noteId:a.id,threads:part,messages:[]},{'X-Ingest-Token':token});
+  if(reply.ok===true&&reply.noteId===a.id&&reply.threadCount===part.length){
+   const at=Date.now();
+   for(const {row,signature} of batch)receipt.rows.set(row.thread_key,{signature,at});
+  }
+ }
+}
 function cloak(on){try{if(on){document.documentElement.style.setProperty('visibility','hidden','important');document.documentElement.setAttribute('data-mumei-dm-scan-cloak','1')}else if(document.documentElement.hasAttribute('data-mumei-dm-scan-cloak')){document.documentElement.style.removeProperty('visibility');document.documentElement.removeAttribute('data-mumei-dm-scan-cloak')}}catch{}}
 async function scanRoom(a,threadKey,doc=document,roomUrl=location.href,alive=()=>true){
  const network=window.__mumeiDmNetworkV2;
@@ -272,14 +310,15 @@ async function syncRoomsInBackground(a,rooms){
 async function clearLegacyQueue(a){try{sessionStorage.removeItem(DONE);cloak(false)}catch{}}
 async function run(){
  if(document.visibilityState==='hidden'){interrupted=true;return}if(!dmRoute()){interrupted=true;document.getElementById('mumei-dm-reader-status')?.remove();return}if(bgRunning||manualPaused||composing())return;interrupted=false;
- const a=await account();if(!a)return;
+ const a=await account();if(!a||a.id!==listReceipt?.id)listReceipt=null;if(!a)return;
  if(!reconcileSurface()||interrupted||composing())return;
  await clearLegacyQueue(a);
  const qs=new URLSearchParams(location.search),isParentWorker=window.top!==window.self&&qs.get('mumei_dm_parent')==='1',isBg=window.top!==window.self&&qs.get('mumei_dm_bg')==='1';
  if(isParentWorker)return;
  if(rootRoute()&&!isBg){
   const rooms=roomAnchors(),threads=rooms.map(roomData);
-  for(let i=0;i<threads.length;i+=MAX_ROOMS)await save(a,threads.slice(i,i+MAX_ROOMS),[]);
+  await saveRoomList(a,threads);
+  if(interrupted||manualPaused)return;
   if(!bgRunning)await updateCheck(a,{threadCount:threads.length,navigationMode:'passive'});
   void syncRoomsInBackground(a,rooms);
   return
