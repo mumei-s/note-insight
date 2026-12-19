@@ -6,7 +6,7 @@
   const CONFIRMED_KEY = 'mumei_insight_confirmed_release_v1';
   const HIDDEN_KEY = 'mumei_insight_hidden_release_v1';
   const HIDDEN_NOTICE_KEY = HIDDEN_KEY + ':notification';
-  const RESUME_WINDOW_MS = 2000;
+  const POLL_MS = 10 * 60 * 1000;
 
   const scriptUrl = document.currentScript?.src || '';
   const baseUrl = scriptUrl
@@ -14,7 +14,8 @@
     : new URL('/note-insight/', location.origin);
   const manifestUrl = new URL('insight-release.json', baseUrl);
 
-  let checking = false, lastAttempt = -Infinity, automatic;
+  let checking = false;
+  let lastAttempt = 0;
   let published;
 
   function fingerprint(release) {
@@ -44,20 +45,13 @@
   async function loadRelease() {
     const url = new URL(manifestUrl);
     url.searchParams.set('_', String(Date.now()));
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 12000);
-    try {
-      const response = await fetch(url.href, {
-        cache: 'no-store',
-        credentials: 'same-origin',
-        headers: { Accept: 'application/json' },
-        signal: controller.signal
-      });
-      if (!response.ok) throw new Error(`release ${response.status}`);
-      return await response.json();
-    } finally {
-      window.clearTimeout(timer);
-    }
+    const response = await fetch(url.href, {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' }
+    });
+    if (!response.ok) throw new Error(`release ${response.status}`);
+    return response.json();
   }
 
   function installStyle() {
@@ -193,30 +187,29 @@
     render(published, fp, showApp, stale ? running : '');
   }
 
-  // The banner also runs on pages without the member dashboard. Both callers
-  // share the same automatic request, including a slow response on resume.
-  function checkRelease() {
-    const now = Date.now();
-    if (checking || (now >= lastAttempt && now - lastAttempt < RESUME_WINDOW_MS)) return automatic;
+  async function checkRelease() {
+    if (checking || (lastAttempt && Date.now() - lastAttempt < 10_000)) return;
     checking = true;
-    lastAttempt = now;
-    automatic = loadRelease().finally(() => { checking = false; });
-    automatic.then(data => { published = data; paint(); }).catch(() => {
-      // Keep the last good banner when the manifest is temporarily unavailable.
-    });
-    return automatic;
+    lastAttempt = Date.now();
+    try {
+      published = await loadRelease();
+      paint();
+    } catch (_) {
+      // 更新確認失敗時はINSIGHT本体の操作を妨げない。
+    } finally {
+      checking = false;
+    }
   }
-
-  window.MumeiInsightAutoRelease = checkRelease;
 
   function boot() {
     window.addEventListener('mumei-insight-tool-ready', paint);
-    const refresh = () => {
+    void checkRelease();
+    setInterval(() => {
+      if (document.visibilityState !== 'hidden' && navigator.onLine !== false) void checkRelease();
+    }, POLL_MS);
+    document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && navigator.onLine !== false) void checkRelease();
-    };
-    refresh();
-    document.addEventListener('visibilitychange', refresh);
-    for (const event of ['focus', 'pageshow', 'online']) window.addEventListener(event, refresh);
+    });
   }
 
   if (document.readyState === 'loading') {
