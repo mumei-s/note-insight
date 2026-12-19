@@ -2,7 +2,7 @@
 'use strict';
 if(location.hostname!=='note.com')return;
 if(window.__mumeiNotificationReturnV1Loaded)return;window.__mumeiNotificationReturnV1Loaded=true;
-const VERSION='1.3.3',RETURN='mumei_insight_return_bell_tab_v2',ENTRY='__mumeiNotificationReturnV2',MAX_AGE=6*60*60*1000;
+const VERSION='1.3.4',RETURN='mumei_insight_return_bell_tab_v2',ENTRY='__mumeiNotificationReturnV2',MAX_AGE=6*60*60*1000;
 const featureOn=()=>window.__mumeiNotificationFeatureV1?.isEnabled?.()!==false;
 const dm=()=>/^\/messages\/rooms(?:\/|$)/i.test(location.pathname);
 const query=()=>new URLSearchParams(location.search);
@@ -46,14 +46,40 @@ const POSITION='mumei_insight_bell_position_v1',HANDOFF=POSITION+'_route',NATIVE
 let manualTimer=0,positionTimer=0;
 function savedPosition(){try{const saved=JSON.parse(sessionStorage.getItem(POSITION)||'null'),age=Date.now()-saved?.at;return age>=0&&age<MAX_AGE&&Array.isArray(saved?.scroll)?saved:null}catch{return null}}
 function clearPosition(){clearTimeout(manualTimer);clearTimeout(positionTimer);manualTimer=positionTimer=0;try{sessionStorage.removeItem(POSITION);sessionStorage.removeItem(HANDOFF)}catch{}}
-function rowId(row){return row.getAttribute('data-notification-id')||row.getAttribute('data-notice-id')||''}
-function positionRows(panel){return [...panel.querySelectorAll(NATIVE_ID)]}
+const NATIVE_ROW='.m-navbarNoticeItem,[class*="navbarNoticeItem"],[class*="notificationItem" i],[class*="noticeItem" i],[data-testid*="notification-item" i],[data-testid*="notice-item" i]';
+const TIME_SUFFIX=/\s*(?:たった今|昨日|\d+\s*(?:秒|分|時間|日|週|か月|ヶ月|月|年)前|\d{1,2}月\d{1,2}日|\d{4}[\/.年]\d{1,2}[\/.月]\d{1,2}日?)$/u;
+function rowKey(row){
+ const idNode=row.matches(NATIVE_ID)?row:row.querySelector(NATIVE_ID);
+ const id=idNode?.getAttribute('data-notification-id')||idNode?.getAttribute('data-notice-id');
+ if(id&&id.length<=160)return{type:'id',id};
+ const label=clean(row.textContent).replace(TIME_SUFFIX,'').trim();
+ const stamp=row.querySelector('[datetime]')?.getAttribute('datetime')||'';
+ const links=[];
+ for(const a of [row,...row.querySelectorAll('a[href]')])if(a.matches('a[href]')){
+  try{
+   const u=new URL(a.href,location.href);
+   if(u.origin!==location.origin)continue;
+   const event=['notification_id','notice_id','c','comment_id'].map(k=>u.searchParams.get(k)||'').join('|');
+   links.push(u.pathname.replace(/\/$/,'')+'|'+event)
+  }catch{}
+ }
+ if(!label||(!links.length&&!stamp))return null;
+ // Keep only a compact, local row fingerprint, not notification text or links.
+ const raw=JSON.stringify([label,stamp,links]);
+ let a=2166136261,b=5381;
+ for(let i=0;i<raw.length;i++){const code=raw.charCodeAt(i);a=Math.imul(a^code,16777619);b=Math.imul(b,33)^code}
+ return{type:'row',id:(a>>>0).toString(36)+'.'+(b>>>0).toString(36)}
+}
+function positionRows(panel){
+ const all=[...panel.querySelectorAll(NATIVE_ROW+','+NATIVE_ID)],selected=new Set(all);
+ return all.filter(row=>{for(let p=row.parentElement;p&&p!==panel;p=p.parentElement)if(selected.has(p))return false;return true})
+}
 function anchorAt(node,rows){
  const rect=node.getBoundingClientRect(),top=rect.top+node.clientTop,bottom=Math.min(rect.bottom||top+node.clientHeight,window.innerHeight);
  for(const row of rows){
   if(!node.contains(row)||!shown(row))continue;
-  const r=row.getBoundingClientRect(),id=rowId(row);
-  if(r.height>0&&r.bottom>top&&r.top<bottom&&id.length>0&&id.length<=160)return{id,offset:r.top-top};
+  const r=row.getBoundingClientRect();
+  if(r.height>0&&r.bottom>top&&r.top<bottom){const key=rowKey(row);if(key)return{...key,offset:r.top-top}}
  }
  return null
 }
@@ -64,13 +90,16 @@ function checkpoint(panel){
 function savePosition(){const panel=noticePanel();if(!panel||!featureOn()||manualTimer||timer)return;const scroll=checkpoint(panel);if(!scroll.length)return;try{sessionStorage.setItem(POSITION,JSON.stringify({at:Date.now(),scroll}))}catch{}}
 function applyPosition(panel,scroll,positioned){
  if(!panel)return false;
- let ready=filterReady(panel);const rows=scroll.some(item=>item?.anchor)?positionRows(panel):[];
+ let ready=filterReady(panel);const rows=scroll.some(item=>item?.anchor)?positionRows(panel).map(el=>({el,key:rowKey(el)})).filter(x=>x.key):[];
  for(const item of scroll){
   if(!Array.isArray(item?.path)||!Number.isFinite(item.top)){continue}
   const node=nodeAt(panel,item.path);if(!node?.isConnected){ready=false;continue}
   const anchor=item.anchor;
   if(anchor&&!positioned.has(node)){positioned.add(node);if(Math.abs(node.scrollTop-item.top)>1)node.scrollTop=Math.max(0,item.top)}
-  const row=typeof anchor?.id==='string'&&Number.isFinite(anchor.offset)?rows.find(el=>node.contains(el)&&rowId(el)===anchor.id&&shown(el)):null;
+  const validAnchor=typeof anchor?.id==='string'&&Number.isFinite(anchor.offset);
+  const matches=validAnchor?rows.filter(({el,key})=>key.type===(anchor.type||'id')&&key.id===anchor.id&&node.contains(el)&&shown(el)):[];
+  const row=matches.length===1?matches[0].el:null;
+  if(validAnchor&&!matches.length)ready=false;
   const top=Math.max(0,row?node.scrollTop+row.getBoundingClientRect().top-node.getBoundingClientRect().top-node.clientTop-anchor.offset:item.top);
   if(node.scrollHeight-node.clientHeight+1<top)ready=false;
   if(Math.abs(node.scrollTop-top)>1)node.scrollTop=top;

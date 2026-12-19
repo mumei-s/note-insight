@@ -202,3 +202,27 @@ test('a second deliberate bell tap clears the return position',async t=>{
  f.click('bell');assert.equal(f.panel(),null);
  f.click('bell');await wait(450);assert.equal(f.scroll().scrollTop,0);
 });
+
+test('native rows without data IDs retain the notification when new items arrive and relative time changes',async t=>{
+ const f=fixture(t);f.mount();f.scroll().scrollTop=550;
+ const paint=(offset,label)=>{
+   const row=f.w.document.querySelector('#article');row.className='m-navbarNoticeItem';row.textContent='あなたの記事にスキしました '+label;
+   row.getBoundingClientRect=()=>{const top=offset-f.scroll().scrollTop;return {width:360,height:40,top,bottom:top+40}};
+ };
+ paint(570,'2分前');f.scroll().dispatchEvent(new f.w.Event('scroll'));await wait(145);
+ f.w.document.querySelector('#shell').remove();f.navigate('/creator');
+ f.w.document.querySelector('#bell').addEventListener('click',()=>paint(690,'3分前'));
+ f.click('bell');await until(()=>f.scroll()?.scrollTop===670,'same native row retains its offset without a data ID');
+});
+
+test('Back does not settle on a pixel offset before the saved notification mounts',async t=>{
+ const first=fixture(t);first.mount();first.scroll().scrollTop=550;
+ const paint=(f,offset)=>{
+  const row=f.w.document.querySelector('#article');row.setAttribute('data-notification-id','notice-42');
+  row.getBoundingClientRect=()=>{const top=offset-f.scroll().scrollTop;return {width:360,height:40,top,bottom:top+40}};
+ };
+ paint(first,570);first.click('article');
+ const f=fixture(t,{state:first.w.history.state,records:first.w.sessionStorage.getItem(STORAGE)});
+ await until(()=>f.panel());await wait(520);paint(f,690);
+ await until(()=>f.scroll()?.scrollTop===670,'a late native row overrides the fallback scroll');
+});
