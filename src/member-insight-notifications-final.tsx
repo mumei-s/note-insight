@@ -817,7 +817,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
       <div className="minf-quick-progress"><b>読込 {readerStatus?Number(readerStatus.lastRunReadCount||0):0}</b><b>保存 {readerStatus?Number(readerStatus.lastRunSavedCount||0):0}</b></div>
     </div>
     <nav className="minf-handling-tabs" aria-label="本人通知の対応状況">{[["all","すべて"],["pending","未対応"],["completed","対応済み"]].map(([id,label])=><button key={id} className={handlingStatus===id?"active":""} aria-pressed={handlingStatus===id} onClick={()=>{setPage(1);setHandlingStatus(id)}}>{label}{statusCounts[id]!==undefined?<small>{statusCounts[id]}</small>:null}</button>)}<a href="?insightMode=favorites#dashboard">★ お気に入り</a></nav>
-    {ownerInbox&&pendingRows>0&&<button type="button" onClick={()=>void load(1,kind,true,selectedDay,true)}>新着・変更 {pendingRows}件を履歴に表示</button>}
+    {pendingRows>0&&<button type="button" onClick={()=>void load(1,kind,true,selectedDay,true)}>新着・変更 {pendingRows}件を表示</button>}
     <div className="minf-all-history-scope" role="status" aria-live="polite">
       <div><strong>{hasNotificationFilters?"絞り込み中":"全履歴の表示"}</strong><span>{notificationScopeLabel}</span><small>{visibleSelection===selectionId({kind,selectedDay,handlingStatus,page})?Number(total).toLocaleString("ja-JP")+"件（"+page+" / "+pages+"ページ）":"件数確認中…"}</small></div>
       <button type="button" onClick={showEveryNotification}>{hasNotificationFilters?"全件に戻す":"全件を再確認"}</button>
