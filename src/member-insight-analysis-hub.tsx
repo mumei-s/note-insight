@@ -8,7 +8,7 @@ import { useVisibleMotion } from "./insight-visible-motion";
 import { loadNotificationSummary } from "./member-insight-analysis-summary-client";
 import { MemberInsightAnalyticsProV3 } from "./member-insight-analytics-pro-v3";
 import { INSIGHT_TOKEN_KEY, currentStoredInsightAccount } from "./insight-account-store";
-import { isFreshInsightView } from "./insight-view-lifecycle";
+import { insightTraffic, isFreshInsightView } from "./insight-view-lifecycle";
 import "./member-insight-analysis-hub.css";
 import "./member-insight-analysis-menu.css";
 
@@ -19,6 +19,28 @@ const summaryKind=(period:number)=>"notification-analysis:"+period;
 function savedSummary(period:number){const saved=readSavedInsightView<any>(summaryKind(period),summaryScope());return saved&&saved.value&&Date.now()-saved.savedAt<=7*86400000?saved:null}
 const nf=new Intl.NumberFormat("ja-JP");
 const n=(v:any)=>nf.format(Number(v||0));
+const formatBytes=(size:number)=>size<1000?n(size)+" B":size<1e6?(size/1000).toFixed(1)+" KB":(size/1e6).toFixed(2)+" MB";
+
+function TrafficDetails(){
+  const [open,setOpen]=useState(false),[days,setDays]=useState<1|7>(1);
+  const usage=open?insightTraffic(days):null;
+  return <details onToggle={event=>setOpen(event.currentTarget.open)} style={{marginTop:10,padding:"8px 10px",fontSize:13,lineHeight:1.65,border:"1px solid #36505f",borderRadius:12}}>
+    <summary style={{cursor:"pointer"}}>通信量　このブラウザの記録</summary>
+    {usage&&<>
+      <label>集計期間　<select value={days} onChange={event=>setDays(event.target.value==="7"?7:1)}><option value="1">今日</option><option value="7">直近7日間</option></select></label>
+      <div style={{display:"grid",gridTemplateColumns:"1fr auto auto auto",columnGap:8,textAlign:"right",fontVariantNumeric:"tabular-nums"}}>
+        <span style={{textAlign:"left"}}>項目</span><span>回数</span><span>送信</span><span>受信</span>
+        {Object.entries(usage.rows).sort(([,a],[,b])=>b.received+b.sent-a.received-a.sent).map(([name,row])=>
+          <div key={name} style={{display:"contents"}}><span style={{textAlign:"left"}}>{name}</span><span>{n(row.calls)}</span><span>{formatBytes(row.sent)}</span><span>{formatBytes(row.received)}</span></div>)}
+        <b style={{textAlign:"left"}}>合計</b><b>{n(usage.total.calls)}</b><b>{formatBytes(usage.total.sent)}</b><b>{formatBytes(usage.total.received)}</b>
+      </div>
+      {usage.delta!==0&&<div>差分通信で全文取得より {formatBytes(Math.abs(usage.delta))} {usage.delta>0?"削減":"増加"}</div>}
+      {usage.known>0&&<div>受信サイズの通知がある{n(usage.known)}件の合計 {formatBytes(usage.length)}（Content-Length）</div>}
+      <div>計測開始後の対象APIの本文を圧縮前のサイズで集計します。日本時間で、このブラウザの全アカウント分です。画像・外部ツール・通信ヘッダーは含まず、回線の使用量とは異なります。</div>
+      {usage.volatile&&<div>端末に保存できないため、この画面を閉じると新しい記録は消えます。</div>}
+    </>}
+  </details>;
+}
 const TYPE_LABEL:Record<string,string>={like:"スキ",comment_like:"コメント♡",comment:"コメント",reply:"返信",reply_self:"自分の記事返信",reply_other:"相手の記事返信",reply_unknown:"返信先確認待ち",membership_reaction_unknown:"メンシプ所有者確認待ち",follow:"フォロー",creator_article_posted:"記事投稿",magazine_follow:"マガジンフォロー",my_article_magazine_added:"自分の記事追加",magazine_article_added:"マガジン記事追加",magazine_join:"マガジン参加",membership_board:"メンシプ掲示板",membership_board_reply:"掲示板返信",membership_reaction:"メンシプ反応",membership_reaction_self:"自分のメンシプ反応",membership_reaction_joined:"参加中メンシプ反応",membership_started:"メンシプ開始",membership_plan:"プラン追加",membership_join:"メンシプ参加",purchase:"購入",tip:"チップ・サポート",buzz:"話題",rating:"高評価",points:"ポイント",quote:"引用・紹介",question_box_started:"質問箱開始",question_answer:"質問箱回答",image_used:"画像の使用",stock_photo:"画像の使用",purchased_article_updated:"購入した記事の更新",other:"その他"};
 
 function Bars({items,total}:{items:{k:string;v:number}[];total?:number}){const safe=Array.isArray(items)?items:[],max=Math.max(1,...safe.map(x=>Number(x.v||0)));return <>{safe.map(x=><div className="miah-bar" key={x.k}><span>{x.k}</span><i><b style={{width:`${Math.max(0,Math.min(100,Number(x.v||0)/max*100))}%`}}/></i><em>{n(x.v)}件{total?` ${(Number(x.v||0)/Math.max(1,total)*100).toFixed(0)}%`:""}</em></div>)}</>}
@@ -113,6 +135,7 @@ export function MemberInsightAnalysisHub({revision=0,noteId="",algorithmToken=""
       {choice.id === "normal" || choice.id === "researchArchive" ? <a className="miah-menu-main" href={choice.id==="researchArchive"?import.meta.env.BASE_URL+"algorithm-research.html":normalHref}><i aria-hidden="true">{choice.icon}</i><strong>{choice.title}</strong><span>{choice.copy}</span><small>{choice.hint}</small></a> : <button className="miah-menu-main" onClick={() => openPanel(choice.id as AnalysisPanel)} aria-pressed={selectedPanel===choice.id}><i aria-hidden="true">{choice.icon}</i><strong>{choice.title}</strong><span>{choice.copy}</span><small>{choice.hint}</small></button>}
       {choice.id !== "normal" && choice.id !== "algorithm" && choice.id !== "studio" && choice.id !== "researchArchive" && <a className="miah-menu-settings" href={setupHref+choice.settings} aria-label={`${choice.title}の設定`}>⚙</a>}
     </article>)}</nav>
+    {selectedPanel==="menu"&&<TrafficDetails/>}
     {selectedPanel !== "menu" && <section key={`${cleanNoteId}:${selectedPanel}`} className={`miah-selected miah-kind-${selectedPanel}`} aria-label={choices.find(choice=>choice.id===selectedPanel)?.title}>
       <button className="miah-menu-back" onClick={() => openPanel("menu")}>← 分析一覧</button>
       {(selectedPanel === "algorithm" || selectedPanel === "studio") ? <Suspense fallback={<p>研究室を読み込んでいます…</p>}><AlgorithmLab key={algorithmToken} token={algorithmToken} studio={selectedPanel==="studio"} initialArticle={new URL(window.location.href).searchParams.get("studioArticle")||""} openStudio={id=>openPanel("studio",id)}/></Suspense> : selectedPanel === "notifications" ? <NotificationDeepAnalysis revision={revision}/> : <MemberInsightAnalyticsProV3 revision={revision} view={selectedPanel === "verdict" ? "verdict" : "dashboard"}/>}
