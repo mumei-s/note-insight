@@ -18,7 +18,7 @@ export type OwnerRelayReply = { added?: boolean; following?: boolean; liked?: bo
   magazines?: OwnerRelayRow[]; changes?: OwnerMagazineChange[]; hasMore?: boolean; already?: boolean; catalogOnly?: boolean; jobId?: string };
 type Job = { id: string; status: "queued"|"running"|"done"|"failed"; result?: OwnerRelayReply; error?: string; wake?:unknown };
 export type OwnerSyncDetail = OwnerRelayRequest & {jobId:string; requestedAt?:number; result?:OwnerRelayReply; error?:string};
-type Receipt = { id: string; request: OwnerRelayRequest; createdAt: number; running?:boolean; acknowledged?:boolean; authRequired?:boolean };
+type Receipt = { labels?:LocalLabels; id: string; request: OwnerRelayRequest; createdAt: number; running?:boolean; acknowledged?:boolean; authRequired?:boolean };
 export class OwnerRelayProblem extends Error {
   constructor(message: string, readonly code = "", readonly reason = "") { super(message); }
 }
@@ -46,6 +46,83 @@ async function send<T>(token: string, body: object, signal: AbortSignal): Promis
 function scopeKey(token: string) { return savedInsightViewKey("owner-relay-receipts",{account:"ss_yr",token}); }
 const memory = new Map<string, Map<string,Receipt>>();
 const wakeConfigs = new Map<string,unknown>();
+// A completed relay job can still contain unverified destinations. Keep these
+// separately from live receipts: this list never authorizes another write.
+type LocalLabels = {title:string; magazines?:Record<string,string>};
+export type OwnerReview = {article:string; magazine?:string; wanted:boolean; at:number;
+  title:string; destination?:string; state:"unknown"|"failed"|"different"};
+function reviewKey(token:string) { return savedInsightViewKey("owner-write-review",{account:"ss_yr",token}); }
+const volatileReviews=new Map<string,OwnerReview[]>();
+export function ownerReviews(token:string):OwnerReview[] {
+  if (!ownerSessionActive(token)) return [];
+  const key=reviewKey(token);
+  if (volatileReviews.has(key)) return volatileReviews.get(key)!;
+  try {
+    const rows=JSON.parse(localStorage.getItem(key)||"[]");
+    return Array.isArray(rows) ? rows.filter(r=>r && /^n[0-9a-f]{12}$/.test(r.article) &&
+      (r.magazine===undefined||/^m[0-9a-f]{12}$/.test(r.magazine)) && typeof r.wanted==="boolean" &&
+      typeof r.title==="string" && (r.destination===undefined||typeof r.destination==="string") && Number.isFinite(r.at) &&
+      ["unknown","failed","different"].includes(r.state)) : [];
+  } catch { return []; }
+}
+function saveReviews(token:string,rows:OwnerReview[]) {
+  const key=reviewKey(token), keep=rows.slice(-100);
+  try {
+    if (keep.length) localStorage.setItem(key,JSON.stringify(keep));
+    else localStorage.removeItem(key);
+    volatileReviews.delete(key);
+  } catch { volatileReviews.set(key,keep); }
+}
+function reviewResult(token:string,receipt:Receipt,job:Job) {
+  if (!ownerSessionActive(token)) return;
+  const q=receipt.request, result=job.result;
+  if (!["like","unlike","magazine-batch","status","magazines"].includes(q.action)) return;
+  let rows=ownerReviews(token);
+  if (reads.has(q.action)) {
+    if (!rows.length || job.status!=="done" || !result || result.pending || result.catalogOnly) return;
+    let changed=false;
+    const next:OwnerReview[]=[];
+    for (const r of rows) {
+      const actual=receipt.createdAt<r.at ? undefined :
+        r.magazine ? (q.action==="magazines" && q.article===r.article ?
+          result.magazines?.find(m=>m.key===r.magazine)?.added : undefined) :
+        q.action==="status" && q.articles?.includes(r.article) ? result.states?.find(m=>m.key===r.article)?.liked : undefined;
+      if (typeof actual!=="boolean") { next.push(r); continue; }
+      changed=true;
+      if (actual!==r.wanted) next.push({...r,state:"different",at:receipt.createdAt});
+    }
+    if (changed) saveReviews(token,next);
+    return;
+  }
+  const article=q.article;
+  if (!article) return;
+  let changed=false;
+  function record(wanted:boolean,verified:boolean,magazine?:string,error?:string) {
+    const previous=rows.find(r=>r.article===article && r.magazine===magazine);
+    if (previous && previous.at>receipt.createdAt) return;
+    if (previous) rows=rows.filter(r=>r!==previous);
+    if (!verified) rows.push({article:article!,magazine,wanted,at:Date.now(),
+      title:receipt.labels?.title||article!,destination:magazine && receipt.labels?.magazines?.[magazine],
+      state:job.status==="failed" || error ? "failed" : "unknown"});
+    if (previous || !verified) changed=true;
+  }
+  if (q.action==="magazine-batch") {
+    for (const c of q.changes||[]) {
+      const match=result?.changes?.find(m=>m.magazine===c.magazine);
+      record(c.added,job.status==="done" && match?.verified===true && !match.error && match.added===c.added,c.magazine,match?.error);
+    }
+  } else {
+    record(q.action==="like",job.status==="done" && !!result && !result.pending && result.verified!==false &&
+      (result.verified===true || typeof result.already==="boolean"));
+  }
+  if (changed) saveReviews(token,rows);
+}
+// This only submits a status or list read. A missing value is never a negative.
+export function checkOwnerReview(token:string,row:OwnerReview,signal:AbortSignal) {
+  return row.magazine ? requestOwnerRefresh("magazines",{article:row.article},token,signal) :
+    requestOwnerRefresh("status",{articles:[row.article],fields:["liked"]},token,signal);
+}
+
 function validReceipt(receipt:Receipt) {
   return /^[a-f\d-]{36}$/i.test(receipt?.id) && typeof receipt.request?.action === "string" && Number.isFinite(receipt.createdAt);
 }
@@ -103,6 +180,7 @@ function settle(receipt:Receipt,job:Job,token:string,announce:boolean):OwnerRela
     return {pending:true,jobId:job.id};
   }
   if (receipts(token).delete(receipt.id)) {
+    reviewResult(token,receipt,job);
     persist(token,receipt);
     if (announce) notify(receipt,job);
   }
@@ -123,12 +201,12 @@ export function remindOwnerDevice(token:string) {
   if(!receipt)return false;
   signalDevice(receipt.id);return true;
 }
-async function enqueue(request:OwnerRelayRequest,token:string,signal:AbortSignal,nudgeRead=false) {
+async function enqueue(request:OwnerRelayRequest,token:string,signal:AbortSignal,nudgeRead=false,labels?:LocalLabels) {
   guard(token,signal);
   const entries = receipts(token), signatureKey=signature(request);
   const previous = [...entries.values()].find(row => signature(row.request) === signatureKey);
   // Resending the same id to enqueue also resolves an acknowledgement lost in transit.
-  const receipt = previous || {id:window.crypto.randomUUID(),request,createdAt:Date.now()};
+  const receipt = previous || {id:window.crypto.randomUUID(),request,createdAt:Date.now(),labels};
   entries.set(receipt.id,receipt); persist(token,receipt);
   // Closing the panel may cancel a read. A write the owner already confirmed
   // keeps its single bounded acknowledgement request and its original ID.
@@ -150,7 +228,10 @@ async function enqueue(request:OwnerRelayRequest,token:string,signal:AbortSignal
     if (previous && error instanceof OwnerRelayProblem && error.code==="AUTH") {
       previous.authRequired=true;persist(token,previous);
     } else if (error instanceof OwnerRelayProblem && ["400","401","403","AUTH","422"].includes(error.code)) {
-      entries.delete(receipt.id); persist(token,receipt);
+      if (entries.delete(receipt.id)) {
+        reviewResult(token,receipt,{id:receipt.id,status:"failed",error:error.message});
+        persist(token,receipt);
+      }
     }
     throw error;
   } finally { window.dispatchEvent(new Event(wakeEvent)); }
@@ -198,13 +279,13 @@ export async function readOwnerArchive(creator:string,page:number,token:string,s
 }
 export async function requestOwnerRefresh(action:"articles"|"magazines"|"status",args:object,token:string,signal:AbortSignal) {
   const request={...args,action};
-  if(action==="status") {
+  if(action==="status" || action==="magazines") {
     const active=[...receipts(token).values()].find(row=>row.acknowledged && !row.authRequired && signature(row.request)===signature(request));
     if(active) { if(!active.running) signalDevice(active.id); return {pending:true,jobId:active.id}; }
   }
-  return enqueue(request,token,signal,action==="status");
+  return enqueue(request,token,signal,action==="status" || action==="magazines");
 }
-export async function callOwnerRelay(action:string,args:object,token:string,signal:AbortSignal):Promise<OwnerRelayReply> {
+export async function callOwnerRelay(action:string,args:object,token:string,signal:AbortSignal,labels?:LocalLabels):Promise<OwnerRelayReply> {
   if (reads.has(action)) {
     const snapshot = await readOwnerSnapshot(action,args,token,signal);
     if (snapshot) return snapshot;
@@ -212,7 +293,7 @@ export async function callOwnerRelay(action:string,args:object,token:string,sign
     const active=[...receipts(token).values()].find(r=>r.acknowledged&&!r.authRequired&&signature(r.request)===sig);
     if(active)return {pending:true,jobId:active.id};
   }
-  return enqueue({...args,action},token,signal);
+  return enqueue({...args,action},token,signal,false,labels);
 }
 
 // A mounted owner session keeps watching receipts after a gallery was closed or
@@ -327,8 +408,10 @@ export function observeOwnerQueue(token:string) {
     if (error instanceof OwnerRelayProblem && error.code==="AUTH" && current) {
       if (!current.authRequired) { current.authRequired=true; persist(token,current); }
     } else if (error instanceof OwnerRelayProblem && error.code==="404" && Date.now()-receipt.createdAt>60000 && pending.delete(receipt.id)) {
+      const failed:Job={id:receipt.id,status:"failed",error:"受付を確認できませんでした。もう一度お試しください。"};
+      reviewResult(token,receipt,failed);
       persist(token,receipt);
-      notify(receipt,{id:receipt.id,status:"failed",error:"受付を確認できませんでした。もう一度お試しください。"});
+      notify(receipt,failed);
     }
   }
   async function verify(group:Receipt[],lane:typeof lanes[number]) {
@@ -380,7 +463,9 @@ export function observeOwnerQueue(token:string) {
     } catch { /* Only an id for a receipt in this session can trigger a check. */ }
   }
   function otherTab(event:StorageEvent) {
-    if (!ownerSessionActive(token) || !event.key?.startsWith(scope+":")) return;
+    if (!ownerSessionActive(token)) return;
+    if (event.key===reviewKey(token)) { window.dispatchEvent(new Event(ownerReceiptEvent));return; }
+    if (!event.key?.startsWith(scope+":")) return;
     const id=event.key.slice(scope.length+1);
     if (!event.newValue) {
       const receipt=pending.get(id);

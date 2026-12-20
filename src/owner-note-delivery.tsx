@@ -1,11 +1,11 @@
 import {useEffect,useRef,useState} from "react";
-import {ownerReceiptEvent,ownerSessionActive,ownerSyncEvent,pendingOwnerRequests,remindOwnerDevice,ownerPush,type OwnerSyncDetail} from "./owner-note-remote";
+import {ownerReceiptEvent,ownerSessionActive,ownerSyncEvent,pendingOwnerRequests,ownerReviews,checkOwnerReview,type OwnerReview,remindOwnerDevice,ownerPush,type OwnerSyncDetail} from "./owner-note-remote";
 
 const verbs:Record<string,string>={like:"スキ",unlike:"スキ取消",add:"マガジン追加",remove:"マガジン解除","magazine-batch":"マガジン",follow:"フォロー",unfollow:"フォロー解除"};
 const queued=(token:string)=>pendingOwnerRequests(token).filter(x=>Object.hasOwn(verbs,x.action));
 function verified(d:OwnerSyncDetail){
  if(!d.result||d.error||d.result.pending||d.result.verified===false)return false;
- if(d.action==="magazine-batch")return !!d.changes?.length&&d.changes.every(x=>d.result?.changes?.some(y=>x.magazine===y.magazine&&y.verified===true&&y.added===x.added));
+ if(d.action==="magazine-batch")return !!d.changes?.length&&d.changes.every(x=>d.result?.changes?.some(y=>x.magazine===y.magazine&&y.verified===true&&!y.error&&y.added===x.added));
  return d.result.verified===true||typeof d.result.already==="boolean";
 }
 const capable=()=>typeof window!=="undefined"&&!!window.navigator.serviceWorker&&"Notification" in window&&"PushManager" in window;
@@ -17,6 +17,14 @@ function keyBytes(key:string){
 }
 export function OwnerDelivery({token}:{token:string}){
  const [jobs,setJobs]=useState(()=>queued(token)),[recent,setRecent]=useState(""),[status,setStatus]=useState("");
+ const [checking,setChecking]=useState(""), [reviewMessage,setReviewMessage]=useState("");
+ const reviews=ownerReviews(token), receipts=reviews.length ? pendingOwnerRequests(token) : [];
+ const verifying=useRef(new Map<string,OwnerReview>());
+ function reviewed(row:OwnerReview){
+   const match=ownerReviews(token).find(r=>r.article===row.article&&r.magazine===row.magazine);
+   setRecent("");
+   setReviewMessage(!match?"反映を確認しました。":match.state==="different"?"未反映です。記事を開いて操作を確認してください。":"状態を確認できませんでした。");
+ }
  const [busy,setBusy]=useState(false),[enabled,setEnabled]=useState<boolean|null>(null);
  const [paired,setPaired]=useState(false);
  const operation=useRef<AbortController|null>(null),last=useRef(0);
@@ -24,7 +32,11 @@ export function OwnerDelivery({token}:{token:string}){
   function refresh(){setJobs(queued(token));}
   function complete(e:Event){
    const d=(e as CustomEvent<OwnerSyncDetail>).detail;
-   if(!ownerSessionActive(token)||!d||!Object.hasOwn(verbs,d.action))return;
+   if(!ownerSessionActive(token)||!d)return;
+   const row=verifying.current.get(d.jobId);
+   if(row){verifying.current.delete(d.jobId);reviewed(row);return;}
+   if(!Object.hasOwn(verbs,d.action))return;
+   setReviewMessage("");
    setRecent(verbs[d.action]+(verified(d)?" ・ 反映済み":d.error?" ・ 失敗":" ・ 結果を要確認"));
    refresh();
   }
@@ -32,6 +44,17 @@ export function OwnerDelivery({token}:{token:string}){
   window.addEventListener(ownerSyncEvent,complete);
   return()=>{window.removeEventListener(ownerReceiptEvent,refresh);window.removeEventListener(ownerSyncEvent,complete);operation.current?.abort();};
  },[token]);
+ async function verify(row:OwnerReview){
+  if(checking || !ownerSessionActive(token))return;
+  setChecking(row.article);setReviewMessage("");
+  try{
+   const result=await checkOwnerReview(token,row,new AbortController().signal);
+   if(!ownerSessionActive(token))return;
+   if(result.jobId)verifying.current.set(result.jobId,row);
+   else reviewed(row);
+  }catch{if(ownerSessionActive(token))setReviewMessage("状態を確認できませんでした。");}
+  finally{setChecking("");}
+ }
  async function manage(action:"check"|"on"|"off"){
   if(operation.current||!ownerSessionActive(token))return;
   const local=document.documentElement.getAttribute("data-insight-owner-device")==="1";
@@ -76,7 +99,22 @@ export function OwnerDelivery({token}:{token:string}){
  }
  const running=jobs.filter(x=>x.running).length,waiting=jobs.filter(x=>x.acknowledged&&!x.running&&!x.authRequired).length;
  return <details className="insight-delivery" onToggle={e=>{if(e.currentTarget.open&&enabled===null)void manage("check");}}>
-  <summary>操作の反映状況・端末通知{jobs.length?"　"+jobs.length+"件待ち":recent?"　"+recent:""}</summary>
+  <summary>操作の反映状況・端末通知{reviews.length>0 && <strong>　要確認 {reviews.length}件</strong>}{jobs.length?"　"+jobs.length+"件待ち":!reviews.length && recent?"　"+recent:""}</summary>
+  {reviews.length>0 && <div className="insight-owner-review">
+    {reviews.slice().reverse().map(r=>{
+      const read=receipts.find(j=>r.magazine ? j.action==="magazines" && j.article===r.article :
+        j.action==="status" && j.articles?.includes(r.article));
+      const writing=jobs.some(j=>j.article===r.article && (r.magazine ? j.changes?.some(c=>c.magazine===r.magazine) : ["like","unlike"].includes(j.action)));
+      const verb=r.magazine?(r.wanted?"追加":"解除"):(r.wanted?"スキ":"スキ取消");
+      return <div key={r.article+"/"+(r.magazine||"like")}>
+        <span>{r.title}　{r.destination||r.magazine}　{verb}・{r.state==="failed"?"失敗":r.state==="different"?"未反映":"未確認"}</span>
+        <button type="button" disabled={!!checking||!!read||writing} onClick={()=>void verify(r)}>
+          {writing?"同期中":read?.authRequired?"要ログイン":read||checking===r.article?"確認中":"状態を再確認"}
+        </button>
+      </div>;
+    })}
+  </div>}
+  {reviewMessage&&<p role="status">{reviewMessage}</p>}
   {jobs.length>0&&<p role="status">端末待ち {waiting}件・処理中 {running}件・受付確認中 {jobs.length-waiting-running}件。次の記事に進めます。</p>}
   {jobs.some(x=>x.authRequired)&&<p>ログインの再確認が必要です。</p>}
   {jobs.slice(-6).map(x=><small key={x.jobId}>{verbs[x.action]}　{new Date(x.createdAt).toLocaleTimeString("ja-JP",{timeZone:"Asia/Tokyo"})}　{x.authRequired?"再ログイン":x.running?"処理中":x.acknowledged?"連携端末待ち":"受付確認中"}</small>)}

@@ -251,3 +251,47 @@ test("running writes are labelled and never woken as queued, repeated pending re
  const two=await h.callOwnerRelay("status",{articles:[article]},token,h.signal);
  assert.equal(one.jobId,two.jobId);assert.equal(h.calls.filter(x=>x.op==="enqueue").length,2);
 });
+
+test("a different magazine or overall added flag cannot confirm this destination, and checking never resubmits",async t=>{
+  const other="mcccccccccccc";
+  let result={added:true,changes:[{magazine:other,added:true,verified:true},{magazine,added:true,verified:false}]};
+  const h=await fixture(t,r=>ok({id:r.id,status:"done",result}));
+  await h.callOwnerRelay("magazine-batch",{article,changes:[{magazine:other,added:true},{magazine,added:true}]},
+    token,h.signal,{title:"確認対象",magazines:{[magazine]:"選んだ追加先"}});
+  const [row]=h.ownerReviews(token);
+  assert.equal(h.ownerReviews(token).length,1);
+  assert.equal(row.destination,"選んだ追加先");
+  assert.equal(row.state,"unknown");
+  assert.equal(JSON.stringify(h.calls).includes("選んだ追加先"),false);
+  result={added:true,magazines:[{key:other,added:true}]};
+  await h.checkOwnerReview(token,row,h.signal);
+  assert.equal(h.ownerReviews(token)[0].state,"unknown");
+  result={added:true,magazines:[{key:magazine,added:false},{key:other,added:true}]};
+  await h.checkOwnerReview(token,row,h.signal);
+  assert.equal(h.ownerReviews(token)[0].state,"different");
+  result={magazines:[{key:magazine,added:true}]};
+  await h.checkOwnerReview(token,row,h.signal);
+  assert.equal(h.ownerReviews(token).length,0);
+  assert.deepEqual(h.calls.map(r=>r.request.action),["magazine-batch","magazines","magazines","magazines"]);
+});
+
+test("a failed like stays visible for the owner until the same article is confirmed",async t=>{
+  let key="ncccccccccccc";
+  const h=await fixture(t,r=>r.request.action==="like"? ok({id:r.id,status:"failed",error:"確認失敗"}) :
+    ok({id:r.id,status:"done",result:{states:[{key,liked:true}]}}));
+  await assert.rejects(h.callOwnerRelay("like",{article},token,h.signal,{title:"対象の記事"}),/確認失敗/);
+  const [row]=h.ownerReviews(token);
+  assert.equal(row.title,"対象の記事");
+  assert.equal(row.state,"failed");
+  assert.equal(h.ownerReviews("different-token").length,0);
+  h.w.localStorage.setItem(h.keys.ACTIVE_ACCOUNT_KEY,"other");
+  assert.equal(h.ownerReviews(token).length,0);
+  h.w.localStorage.setItem(h.keys.ACTIVE_ACCOUNT_KEY,"ss_yr");
+  await h.checkOwnerReview(token,row,h.signal);
+  assert.equal(h.ownerReviews(token).length,1);
+  key=article;
+  await h.checkOwnerReview(token,row,h.signal);
+  assert.equal(h.ownerReviews(token).length,0);
+  assert.deepEqual(h.calls.map(r=>r.request.action),["like","status","status"]);
+  assert.deepEqual(h.calls[1].request,{articles:[article],fields:["liked"],action:"status"});
+});

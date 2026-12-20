@@ -1,4 +1,5 @@
-INSIGHT 2026.12.20.4 / notification 3.6.91 / dashboard 1.8.0 / DM 1.4.23
+INSIGHT 2026.12.20.5 / notification 3.6.91 / dashboard 1.8.0 / DM 1.4.23
+Retain unconfirmed changes per article and destination and allow a read-only check after closing the gallery.
 Show provisional like and magazine changes immediately, track each write independently and confirm only from matching results.
 Preserve archive boundaries across gallery visits and share fallback reads within the same verified article check.
 Reuse the current DM document and retain the separate HTML fallback if it lacks room data.

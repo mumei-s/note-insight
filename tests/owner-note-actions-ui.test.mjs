@@ -1173,3 +1173,50 @@ test("pending actions survive reopening without storing optimistic values as con
   assert.equal(box.disabled,true);assert.equal(badge(box),null);
   assert.equal(h.writes().length,2);
 });
+
+test("checking an unknown state never swallows a like tap, even with the magazine list open",async t=>{
+  let manual=false, release;
+  const h=await fixture(t,{creator:actor},(req,op)=>{
+    if(req.action==="articles")return {articles:[{key:ownArticle,title:"スキの確認中"}]};
+    if(req.action==="status"){
+      if(manual && op==="enqueue" && req.articles?.includes(ownArticle)) {
+        return new Promise(resolve=>{release=()=>resolve({states:[{key:ownArticle,liked:false}]});});
+      }
+      return {states:(req.articles||[]).map(key=>({key}))};
+    }
+    if(req.action==="magazines")return {magazines:[{key:magazineKey,title:"選んだマガジン",added:false}]};
+    return {};
+  });
+  await h.render();await h.open();
+  const card=h.card("スキの確認中");
+  manual=true;
+  await h.click(h.button(card,"スキ状態を確認"));
+  assert.equal(typeof release,"function");
+  assert.equal(h.writes().length,0);
+  await h.click(h.button(card,"マガジン一覧"));
+  await h.click(h.checkbox(card,"選んだマガジン"));
+  await h.click(h.button(card,"スキする"));
+  await h.click(h.button(card,"このマガジンに追加"));
+  await React.act(async()=>{release();await pause();});
+  assert.equal(h.button(card,"スキ済み").getAttribute("aria-pressed"),"true");
+  assert.equal(badge(h.checkbox(card,"選んだマガジン")),"追加済み");
+  assert.deepEqual(h.writes().map(r=>[r.action,r.article]),[["like",ownArticle],["magazine-batch",ownArticle]]);
+});
+
+test("a rechecked failed addition cannot turn into an accidental removal",async t=>{
+  let reads=0;
+  const h=await fixture(t,{article:ownArticle,articleTitle:"追加結果の照合"},req=>{
+    if(req.action==="magazines")return {magazines:[{key:magazineKey,title:"選択先",added:++reads>1}]};
+    if(req.action==="magazine-batch")return {changes:[{magazine:magazineKey,added:true,error:"応答なし"}]};
+    return {};
+  });
+  await h.render();await h.open();
+  const card=h.card("追加結果の照合");
+  await h.click(h.button(card,"マガジン一覧"));
+  const box=h.checkbox(card,"選択先");
+  await h.click(box);await h.click(h.button(card,"このマガジンに追加"));
+  assert.equal(box.checked,true);
+  await h.click(h.button(card,"追加状況を再確認"));
+  assert.equal(box.checked,false);assert.equal(badge(box),"追加済み");
+  assert.equal(h.writes().length,1);
+});
