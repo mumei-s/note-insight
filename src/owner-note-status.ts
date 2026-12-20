@@ -7,7 +7,7 @@ export type OwnerStatus = boolean | "unknown" | "loading" | "error";
 type ArticleStatus = { liked: OwnerStatus; added: OwnerStatus };
 type ArticlePatch = { liked?: boolean; added?: boolean };
 export type OwnerStatusRequest = { creator?: string; articles?: string[]; fields?: ["liked"] };
-export type OwnerStatusReply = { fresh?:boolean; following?: boolean; states?: ({ key: string } & ArticlePatch)[] };
+export type OwnerStatusReply = { fresh?:boolean; waitingFor?:string[]; following?: boolean; states?: ({ key: string; fresh?:boolean } & ArticlePatch)[] };
 type ReadStatus = (args: OwnerStatusRequest, token: string, signal: AbortSignal) => Promise<OwnerStatusReply>;
 type Snapshot = { following: OwnerStatus; articles: Record<string, ArticleStatus> };
 const empty: ArticleStatus = { liked: "unknown", added: "unknown" };
@@ -56,6 +56,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
   let current: AbortController | null = null, savedFlight=false;
   let visible = new Set<string>();
   const attempted = new Set<string>();
+  const preparing = new Map<string,AbortController>();
   const fullReads = new Set<string>();
   const explicitReads = new Set<string>();
   const snapshotChecked = new Set<string>();
@@ -78,7 +79,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
           updatedAt.set(key+"/"+field,at);
         }
       }
-      if (reply.fresh!==false && typeof row?.liked==="boolean" && !explicitReads.has(key)) attempted.add(key);
+      if ((row?.fresh??reply.fresh)!==false && typeof row?.liked==="boolean" && !explicitReads.has(key)) attempted.add(key);
       articles[key]=value;
     }
     const knownFollowing=askCreator && typeof reply.following==="boolean" && followRevision<=start;
@@ -95,7 +96,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
     scheduled = false;
     if (!active || current) return;
     if (savedRead && !explicitReads.size) {
-      const savedKeys=[...visible].filter(key=>!snapshotChecked.has(key)).slice(0,savedBatch);
+      const savedKeys=[...visible].filter(key=>!snapshotChecked.has(key) && !preparing.has(key)).slice(0,savedBatch);
       if (savedKeys.length) {
         const start=revision, at=Date.now(), controller=new AbortController();
         const askCreator=Boolean(creator && !askedCreator);
@@ -110,7 +111,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
         return;
       }
     }
-    const pending = Array.from(new Set([...explicitReads, ...visible])).filter(key => !attempted.has(key));
+    const pending = Array.from(new Set([...explicitReads, ...visible])).filter(key => !attempted.has(key) && !preparing.has(key));
     // An explicit membership recheck can use the full legacy response. Visible
     // cards need only their like and never wait for a membership scan.
     const full = fullReads.has(pending[0]);
@@ -174,48 +175,62 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
     stop() {
       active = false;
       current?.abort(); current = null; savedFlight=false;
+      for (const controller of new Set(preparing.values())) controller.abort();
+      preparing.clear();
       visible.clear(); attempted.clear(); fullReads.clear(); explicitReads.clear(); snapshotChecked.clear(); askedCreator = false;
     },
-    async preparePage(keys:readonly string[], signal:AbortSignal) {
+    async preparePage(keys:readonly string[], signal:AbortSignal, inline?:OwnerStatusReply|null) {
       if (!active || !savedRead || !ownerSessionActive(token) || signal.aborted) return;
-      const ids=[...new Set(keys)].filter(key=>articleKey.test(key) && !snapshotChecked.has(key));
-      const start=revision, at=Date.now();
-      // Read only confirmed states already stored in INSIGHT. The new page is
-      // published afterwards, so a saved lamp can be on on the first render.
-      for (let offset=0;offset<ids.length;offset+=savedBatch) {
-        const group=ids.slice(offset,offset+savedBatch);
-        const controller=new AbortController();
-        const abort=()=>controller.abort();
-        signal.addEventListener("abort",abort,{once:true});
-        const timer=setTimeout(abort,1500);
+      const ids=[...new Set(keys)].filter(k=>articleKey.test(k) && !preparing.has(k) && !snapshotChecked.has(k));
+      if (!ids.length) return;
+      const start=revision, at=Date.now(), controller=new AbortController();
+      const abort=()=>controller.abort();
+      const valid=()=>active && !signal.aborted && !controller.signal.aborted && ownerSessionActive(token);
+      const cached=knownLamps(token,ids);
+      for(const key of ids) preparing.set(key,controller);
+      signal.addEventListener("abort",abort,{once:true});
+      // Release the cards at the paint deadline. The original observation can
+      // still update this gallery; do not cancel it and launch a duplicate.
+      async function resolve() {
         try {
-          const reply=await savedRead({articles:group},token,controller.signal);
-          if (!active || signal.aborted || controller.signal.aborted || !ownerSessionActive(token)) return;
-          for (const key of group) snapshotChecked.add(key);
-          applySaved(group,reply,start,at,false);
-        } catch { return; } finally {
-          clearTimeout(timer);
+          for (let offset=0;offset<ids.length && valid();offset+=savedBatch) {
+            const group=ids.slice(offset,offset+savedBatch);
+            const provided=inline?.states;
+            let reply:OwnerStatusReply={};
+            if (Array.isArray(provided) && group.every(k=>provided.some(s=>s?.key===k))) {
+              reply={states:provided.filter(s=>s && group.includes(s.key))};
+            } else {
+              try { reply=await savedRead!({articles:group},token,controller.signal); }
+              catch { /* Still try the authenticated device. */ }
+            }
+            if (!valid()) return;
+            for (const key of group) snapshotChecked.add(key);
+            applySaved(group,reply,start,at,false);
+          }
+          if (!initialLikeRead || !valid()) return;
+          const missing=ids.filter(key=>!attempted.has(key) &&
+            snapshot.articles[key]?.liked!==true && cached[key]?.liked!==true &&
+            (versions.get(key+"/liked")||0)<=start).slice(0,savedBatch);
+          if (!missing.length) return;
+          const reply=await initialLikeRead({articles:missing,fields:["liked"]},token,controller.signal);
+          if (!valid()) return;
+          for(const key of reply.waitingFor || []) if(missing.includes(key))attempted.add(key);
+          if(reply.states?.length) applySaved(missing,{states:reply.states.map(({key,liked})=>({key,liked}))},start,at,false);
+        } catch { /* The normal visible-card reader handles unresolved keys. */ }
+        finally {
+          clearTimeout(deadline);
           signal.removeEventListener("abort",abort);
+          for(const key of ids) if(preparing.get(key)===controller)preparing.delete(key);
+          if (active && !signal.aborted) schedule();
         }
       }
-      // Older likes may never have been stored in INSIGHT. On a connected
-      // owner browser, resolve one small batch while preparing the first view.
-      // Never wait for background jobs, scan magazines, or treat missing as false.
-      if (!initialLikeRead || !active || signal.aborted || !ownerSessionActive(token)) return;
-      const cached=knownLamps(token,ids);
-      const missing=ids.filter(key=>!attempted.has(key) &&
-        snapshot.articles[key]?.liked!==true && cached[key]?.liked!==true).slice(0,savedBatch);
-      if (!missing.length) return;
-      const controller=new AbortController();
-      const abort=()=>controller.abort();
-      signal.addEventListener("abort",abort,{once:true});
-      const timer=setTimeout(abort,2500);
+      const deadline=setTimeout(abort,8000);
+      const ready=resolve();
+      const alreadyKnown=ids.some(key=>cached[key]?.liked===true || snapshot.articles[key]?.liked===true);
+      let timer:ReturnType<typeof setTimeout>|undefined;
       try {
-        const reply=await initialLikeRead({articles:missing,fields:["liked"]},token,controller.signal);
-        if (!active || signal.aborted || controller.signal.aborted || !ownerSessionActive(token)) return;
-        applySaved(missing,{states:reply.states?.map(({key,liked})=>({key,liked}))},start,at,false);
-      } catch { /* The normal read-only fallback handles unresolved cards. */ }
-      finally { clearTimeout(timer); signal.removeEventListener("abort",abort); }
+        await Promise.race([ready,new Promise<void>(release=>{timer=setTimeout(release,inline && alreadyKnown ? 0 : alreadyKnown ? 100 : 350);})]);
+      } finally { clearTimeout(timer); }
     },
     show(keys: Set<string>) { visible = keys; schedule(); },
     refreshSaved() {
@@ -251,7 +266,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
       let changed=false;
       const changes:SavedLamps={};
       const take=(key:string,field:keyof ArticleStatus,value?:boolean) => {
-        if (typeof value !== "boolean" || (!(key in next.articles) && !(savedRead && visible.has(key))) || (updatedAt.get(key+"/"+field)||0)>requestTime) return;
+        if (typeof value !== "boolean" || (!(key in next.articles) && !(savedRead && (visible.has(key) || preparing.has(key)))) || (updatedAt.get(key+"/"+field)||0)>requestTime) return;
         next.articles[key]={...(next.articles[key]||empty),[field]:value};
         if (savedRead) (changes[key] ??= {})[field]={value,at:requestTime};
         updatedAt.set(key+"/"+field,requestTime); versions.set(key+"/"+field,++revision); changed=true;

@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.20.5",
+  "appVersion": "2026.12.20.6",
   "notificationVersion": "3.6.91",
   "dashboardVersion": "1.8.0",
   "releasedAt": "2026-12-20",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "スキ状態の確認中でも「スキする」を押せます。スキとマガジン追加は押した直後に同期中の印を表示。未確認・失敗は追加先ごとに「操作の反映状況」に残り、再送せず確認できます。",
+  "note": "アイコンから記事を開くと、保存済みのスキとマガジン追加の状態を一覧と一緒に表示。未確認の記事は他の記事を待たせず照合します。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",

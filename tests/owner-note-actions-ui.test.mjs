@@ -1,4 +1,5 @@
 import test from "node:test";
+import "./owner-patrol-like-hints.test.mjs";
 import assert from "node:assert/strict";
 import * as React from "react";
 import { sceneFixture, pause } from "./react-scene-fixture.mjs";
@@ -962,7 +963,7 @@ test("ss_yr省通信巡回：サムネとスキ数・本文の一件取得・現
       articles:req.page===1?[row(received,"スキ済み"),row(newKey,"未スキ",0),row(unknownKey,"状態未確認",null)]:[row(otherKey,"次ページ")]});
   }});
   await h.render(); await h.open(); await pause();
-  assert.deepEqual(posts,[{action:"list",creator:actor,page:1}]);
+  assert.deepEqual(posts,[{action:"list",creator:actor,page:1,likeCheck:"cloud"}]);
   assert.equal(h.card("未スキ").querySelector(".insight-patrol-count").textContent.startsWith("♡ 0"),true);
   assert.ok(h.card("未スキ").querySelector(".insight-owner-cover img"));
   assert.ok(h.card("状態未確認").textContent.includes("♡ 未取得"));
@@ -1219,4 +1220,32 @@ test("a rechecked failed addition cannot turn into an accidental removal",async 
   await h.click(h.button(card,"追加状況を再確認"));
   assert.equal(box.checked,false);assert.equal(badge(box),"追加済み");
   assert.equal(h.writes().length,1);
+});
+
+test("creator pages paint inline confirmed likes without waiting for other articles or querying saved lamps again",async t=>{
+  const other="ncccccccccccc";
+  let release;
+  const h=await fixture(t,{creator:actor},(req,op)=>{
+    if(req.action==="status" && req.articles?.length && op==="enqueue") {
+      return new Promise(resolve=>{release=()=>resolve({states:[{key:other,liked:true}]});});
+    }
+    return {following:false,states:[]};
+  },{patrol:true,fetch:async(url,init)=>{
+    if(!String(url).endsWith("/insight-owner-patrol"))return Response.json({ok:true,rows:[]});
+    assert.equal(JSON.parse(init.body).likeCheck,"cloud");
+    return Response.json({ok:true,page:1,pages:1,hasMore:false,checkedAt:new Date().toISOString(),
+      articles:[ownArticle,other].map((key,i)=>({key,title:i?"照合待ち":"確認済み",author:actor,url:articleUrl(actor,key)})),
+      ownerStatus:{states:[{key:ownArticle,liked:true,added:true,fresh:true},{key:other}]}});
+  }});
+  await h.render();await h.open();
+  await React.act(async()=>{await new Promise(r=>setTimeout(r,20));});
+  const first=h.card("確認済み"),second=h.card("照合待ち");
+  assert.equal(h.button(first,"スキ済み").getAttribute("aria-pressed"),"true");
+  assert.equal(h.button(first,"マガジン一覧").querySelector("i").dataset.state,"on");
+  assert.equal(h.button(second,"スキする").getAttribute("aria-pressed"),"mixed");
+  assert.deepEqual(h.calls.filter(c=>c.action==="status" && c.articles?.length).map(c=>[c.op,c.articles,c.fields]),
+    [["enqueue",[other],["liked"]]]);
+  await React.act(async()=>{release();await pause();});
+  assert.equal(h.button(second,"スキ済み").getAttribute("aria-pressed"),"true");
+  assert.deepEqual(h.writes(),[]);
 });

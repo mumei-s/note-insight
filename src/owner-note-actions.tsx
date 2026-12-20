@@ -4,7 +4,7 @@ import { readSavedInsightView, writeSavedInsightView } from "./insight-saved-vie
 import { fetchInsightResource } from "./insight-view-lifecycle";
 import { ownerNoteTransport, listenOwnerReply, sendOwnerEnvelope, type OwnerNoteWire } from "./owner-note-handoff";
 import { callOwnerRelay, readSavedOwnerArticleStatus, readOwnerSnapshot, readOwnerArchive, requestOwnerRefresh, OwnerRelayProblem, ownerReviews, pendingOwnerRequests, observeOwnerQueue, ownerReceiptEvent, ownerSyncEvent, type OwnerSyncDetail, type OwnerMagazineChange } from "./owner-note-remote";
-import { useOwnerNoteStatus } from "./owner-note-status";
+import { useOwnerNoteStatus, type OwnerStatusReply } from "./owner-note-status";
 import { createPortal } from "react-dom";
 import { ACTIVE_ACCOUNT_KEY, EXPLICIT_LOGOUT_KEY_PREFIX, INSIGHT_TOKEN_KEY } from "./insight-account-store";
 import "./owner-note-actions.css";
@@ -267,10 +267,25 @@ async function findBridge(minimum:number, preferredMinor = 3):Promise<Connection
 function readStatus(args: {creator?:string; articles?:string[]}, token: string, signal: AbortSignal) {
   return callOwnerRelay("status", args, token, signal);
 }
-async function readConnectedLikes(args: {articles?:string[]}, token:string, signal:AbortSignal):Promise<Reply> {
+function hasOwnerDevice() {
   const root=document.documentElement;
-  if (!sameLogin(token) || signal.aborted ||
-      !(root.hasAttribute("data-insight-owner-bridge") || root.getAttribute("data-insight-owner-device")==="1")) return {};
+  return root.hasAttribute("data-insight-owner-bridge") || root.getAttribute("data-insight-owner-device")==="1";
+}
+async function readConnectedLikes(args: {articles?:string[]}, token:string, signal:AbortSignal):Promise<OwnerStatusReply> {
+  if (!sameLogin(token) || signal.aborted) return {};
+  if (!hasOwnerDevice()) {
+    // Start the visible batch now, not after the follow request and the first
+    // intersection event. Reuse any pending check from a previous opening.
+    const keys=(args.articles||[]).slice(0,4);
+    const jobs=pendingOwnerRequests(token);
+    const waitingFor=keys.filter(key=>jobs.some(j=>!j.authRequired && (
+      j.action==="status" && j.articles?.includes(key) && (!j.fields || j.fields.includes("liked")) ||
+      j.article===key && (j.action==="like" || j.action==="unlike"))));
+    const articles=keys.filter(key=>!waitingFor.includes(key));
+    if (!articles.length) return {waitingFor};
+    const result=await requestOwnerRefresh("status",{articles,fields:["liked"]},token,signal);
+    return {waitingFor:result.jobId ? keys : waitingFor, states:"states" in result ? result.states : undefined};
+  }
   const {transport,wire}=await findBridge(3);
   if (!sameLogin(token) || signal.aborted) return {};
   return request("status",{articles:args.articles,fields:["liked"]},signal,transport,wire);
@@ -987,7 +1002,7 @@ function Gallery({ item, token }: { item: Target; token: string }) {
   </div>;
 }
 
-type PatrolPage = { articles: Choice[]; page:number; pages:number | null; hasMore:boolean; checkedAt:string };
+type PatrolPage = { ownerStatus?:OwnerStatusReply|null; articles: Choice[]; page:number; pages:number | null; hasMore:boolean; checkedAt:string };
 type PatrolBlock = { kind:"heading"|"text"|"bullet"|"quote"|"code"; text:string };
 type PatrolText = { state:"readable"|"restricted"|"empty"; blocks:PatrolBlock[]; truncated:boolean };
 
@@ -1053,12 +1068,12 @@ function PatrolGallery({item,token,classic}: {item:Target;token:string;classic:(
     if(op.busy||!Number.isSafeInteger(page)||page<1||page>500||data?.pages&&page>data.pages) return;
     setRequestedPage(page);
     op.run(async signal=>{
-      const result=await patrolRead<PatrolPage>(token,{action:"list",creator:item.creator,page},signal);
+      const result=await patrolRead<PatrolPage>(token,{action:"list",creator:item.creator,page,likeCheck:hasOwnerDevice()?"device":"cloud"},signal);
       if(result.page!==page||!Array.isArray(result.articles)||result.articles.length>10||typeof result.hasMore!=="boolean"||
         !Number.isFinite(Date.parse(result.checkedAt))||
         result.articles.some(row=>row.author!==item.creator||!keyPattern.test(row.key)||articleLink(row)!==row.url))
         throw Error("記事一覧を確認できませんでした。");
-      await status.preparePage(result.articles.map(row=>row.key),signal);
+      await status.preparePage(result.articles.map(row=>row.key),signal,result.ownerStatus);
       return result;
     },result=>{
       setOpen("");setData(result);setTargetPage(String(page));

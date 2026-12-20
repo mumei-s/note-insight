@@ -288,7 +288,7 @@ async function exercise(browser, name, device, content) {
         const data=req.postDataJSON();
         if(url.pathname.endsWith('/insight-owner-patrol')) {
           assert.equal((await req.allHeaders())['x-insight-token'],'fixture');
-          assert.deepEqual(data,{action:'list',creator:'ss_yr',page:1});
+          assert.deepEqual(data,{action:'list',creator:'ss_yr',page:1,likeCheck:'cloud'});
           return route.fulfill({headers,json:{ok:true,articles:[fixture.articleRow],page:1,pages:1,hasMore:false,checkedAt:new Date().toISOString()}});
         }
         if(url.pathname.endsWith('/insight-owner-actions')) {

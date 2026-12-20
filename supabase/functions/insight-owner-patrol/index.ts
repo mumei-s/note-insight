@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2.112.4";
+import { pageStatus } from "./status.ts";
 import { ARTICLE_KEY, CREATOR, PAGE_SIZE, catalog, publicText } from "./article.ts";
 
 const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {auth:{persistSession:false}});
@@ -18,9 +19,9 @@ async function owner(req:Request) {
   if (f) throw f;
   return Boolean(a);
 }
-async function noteJson(path:string) {
+async function noteJson(path:string, timeout=6500, maxBytes=1024*1024) {
   const response = await fetch("https://note.com"+path,{credentials:"omit",redirect:"error",
-    signal:AbortSignal.timeout(6500),headers:{Accept:"application/json","Accept-Language":"ja"}});
+    signal:AbortSignal.timeout(timeout),headers:{Accept:"application/json","Accept-Language":"ja"}});
   if (!response.ok || !response.body) throw Error("NOTE_UNAVAILABLE");
   const reader=response.body.getReader(), decoder=new TextDecoder();
   let size=0, content="";
@@ -29,7 +30,7 @@ async function noteJson(path:string) {
       const {value,done}=await reader.read();
       if (done) break;
       size+=value.byteLength;
-      if(size>1024*1024){await reader.cancel();throw Error("NOTE_RESPONSE_TOO_LARGE");}
+      if(size>maxBytes){await reader.cancel();throw Error("NOTE_RESPONSE_TOO_LARGE");}
       content+=decoder.decode(value,{stream:true});
     }
   } finally { reader.releaseLock(); }
@@ -44,7 +45,17 @@ Deno.serve(async (req:Request) => {
     if(typeof b?.creator!=="string" || !CREATOR.test(b.creator)) return out({ok:false,error:"INVALID_CREATOR"},400);
     if(b.action==="list" && Number.isSafeInteger(b.page) && b.page>=1 && b.page<=500) {
       const d=await noteJson("/api/v2/creators/"+b.creator+"/contents?kind=note&page="+b.page+"&per="+PAGE_SIZE);
-      return out({ok:true,...catalog(d,b.creator,b.page)});
+      const page=catalog(d,b.creator,b.page);
+      // Keep the original list API compatible. One indexed projection replaces
+      // the client's extra round trip. Edge can query its own signed-in session.
+      if (b.likeCheck!=="device" && b.likeCheck!=="cloud") return out({ok:true,...page});
+      const ownerStatus=await pageStatus(page.articles,async keys=>{
+        const {data,error}=await db.from("insight_owner_action_snapshots")
+          .select("key,value,observed_at").in("key",keys).abortSignal(AbortSignal.timeout(400));
+        if (error || !data) throw Error("STATUS_UNAVAILABLE");
+        return data;
+      },b.likeCheck==="cloud" ? key=>noteJson("/api/v3/notes/"+key+"/likes?page=1&per=50",550,256*1024) : undefined);
+      return out({ok:true,...page,ownerStatus});
     }
     if(b.action==="read" && typeof b.key==="string" && ARTICLE_KEY.test(b.key)) {
       const d=await noteJson("/api/v3/notes/"+b.key);

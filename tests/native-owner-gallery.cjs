@@ -144,7 +144,7 @@ async function verify() {
           return json({ok:true,key,creator:'ss_yr',state:'readable',truncated:false,
             blocks:[{kind:'text',text:'Owner fixture text'}]});
         }
-        assert.deepEqual(query,{action:'list',creator:'ss_yr',page:1});
+        assert.deepEqual(query,{action:'list',creator:'ss_yr',page:1,likeCheck:'cloud'});
         const snapshot=relay.read({action:'articles',creator:'ss_yr',page:1});
         assert.ok(snapshot?.articles.some(row=>row.key===key));
         return json({ok:true,page:1,pages:1,hasMore:false,checkedAt:new Date().toISOString(),
