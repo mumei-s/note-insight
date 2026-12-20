@@ -35,12 +35,56 @@ function likePage(payload:any){
   const extra=o(box.extra_fields??root.extra_fields),total=n(root.total_count??root.totalCount??box.total_count??box.totalCount??extra.like_count,0);
   return{rows,last:explicitLast===true||rows.length===0||(next===null||next===false||next==="")&&explicitLast!==false,next,total};
 }
-function addLikes(all:Map<string,any>,rows:any[]){
-  for(const x of rows){
-    const r=o(x),u=o(r.user??r),urlname=s(u.urlname)||null,userKey=s(u.key)||(u.id!=null?String(u.id):urlname||"");
-    if(!userKey)continue;
-    all.set(userKey,{key:userKey,name:s(u.nickname??u.name,"noteユーザー"),url:urlname?`${ROOT}/${urlname}`:null,image:s(u.profileImageUrl??u.profile_image_url??u.user_profile_image_url)||null,at:s(r.created_at??r.createdAt)||null});
+// One article per collector. Only pair one numeric ID with one hex key
+// at the same instant. Date.parse alone would lose sub-millisecond precision.
+type SavedLike={liker_key:string;actor_url:string|null;liked_at:string|null};
+function likeCollector(known:SavedLike[]){
+  const rows=new Map<string,any>(),saved=new Set(known.map(x=>x.liker_key));
+  const groups=new Map<string,Set<string>>(),hidden=new Set<string>();
+  function track(key:string,url:string|null,at:string|null,persisted=false){
+    if(!url||!/^https:\/\/note\.com\/[a-zA-Z0-9_-]+\/?$/.test(url)||!at||!/^(?:[0-9]{1,31}|[0-9a-f]{32})$/.test(key))return;
+    const match=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/.exec(at);
+    if(!match)return;
+    const seconds=Date.parse(match[1]+match[3]);
+    if(!Number.isFinite(seconds))return;
+    const event=url+"|"+seconds+"."+(match[2]||"").replace(/0+$/,"");
+    if(persisted&&!groups.has(event))return;
+    const ids=groups.get(event)||new Set<string>();
+    ids.add(key);groups.set(event,ids);
+    if(persisted)return;
+    // A third distinct ID makes the pairing ambiguous. Keep all three.
+    if(ids.size===3)for(const id of ids)hidden.delete(id);
+    if(ids.size===2){
+      const [a,b]=ids;
+      if((a.length===32)!==(b.length===32))hidden.add(a.length===32?b:a);
+    }
   }
+  function add(items:any[],seen:Set<string>){
+    const before=seen.size;
+    for(const x of items){
+      const r=o(x),u=o(r.user??r),urlname=s(u.urlname)||null,key=s(u.key)||(u.id!=null?String(u.id):urlname||"");
+      if(!key)continue;
+      seen.add(key);
+      if(rows.has(key))continue;
+      const url=urlname?`${ROOT}/${urlname}`:null,at=s(r.created_at??r.createdAt)||null;
+      rows.set(key,{key,name:s(u.nickname??u.name,"noteユーザー"),url,image:s(u.profileImageUrl??u.profile_image_url??u.user_profile_image_url)||null,at});
+      track(key,url,at);
+    }
+    return seen.size>before;
+  }
+  function result(){
+    // Reuse a saved key so the caller skips both the upsert and the notice.
+    for(const x of known)track(x.liker_key,x.actor_url,x.liked_at,true);
+    const aliases=new Map<string,string>();
+    for(const ids of groups.values())if(ids.size===2){
+      const [a,b]=ids;
+      if((a.length===32)===(b.length===32))continue;
+      if(saved.has(a))aliases.set(b,a);
+      if(saved.has(b))aliases.set(a,b);
+    }
+    return [...rows.values()].filter(x=>!hidden.has(x.key)).map(x=>aliases.has(x.key)?{...x,key:aliases.get(x.key)}:x);
+  }
+  return{add,result,get size(){return rows.size-hidden.size}};
 }
 async function numericNoteId(key:string){
   for(const path of [`/api/v3/notes/${encodeURIComponent(key)}`,`/api/v1/notes/${encodeURIComponent(key)}`]){
@@ -49,36 +93,38 @@ async function numericNoteId(key:string){
   return 0;
 }
 
-export async function likes(key:string){
-  const all=new Map<string,any>();let expected=0;
+export async function likes(key:string,known:SavedLike[]=[]){
+  const all=likeCollector(known),seen=new Set<string>();let expected=0;
   for(let page=1;page<=100;page++){
-    const p=await get(`/api/v3/notes/${encodeURIComponent(key)}/likes?page=${page}&per_page=100`),lp=likePage(p),before=all.size;
-    expected=Math.max(expected,lp.total);addLikes(all,lp.rows);
-    if((expected&&all.size>=expected)||lp.last||all.size===before)break;
+    const p=await get(`/api/v3/notes/${encodeURIComponent(key)}/likes?page=${page}&per_page=100`),lp=likePage(p),advanced=all.add(lp.rows,seen);
+    expected=Math.max(expected,lp.total);
+    if((expected&&all.size>=expected)||lp.last||!advanced)break;
     await sleep(35);
   }
   if(expected&&all.size<expected){
+    seen.clear();
     for(let start=all.size;start<expected&&start<5000;start+=100){
-      const p=await get(`/api/v3/notes/${encodeURIComponent(key)}/likes?size=100&start=${start}`),lp=likePage(p),before=all.size;
-      expected=Math.max(expected,lp.total);addLikes(all,lp.rows);
-      if(all.size===before||all.size>=expected)break;
+      const p=await get(`/api/v3/notes/${encodeURIComponent(key)}/likes?size=100&start=${start}`),lp=likePage(p),advanced=all.add(lp.rows,seen);
+      expected=Math.max(expected,lp.total);
+      if(!advanced||all.size>=expected)break;
       await sleep(35);
     }
   }
   if(expected&&all.size<expected){
     const id=await numericNoteId(key);
     if(id>0){
+      seen.clear();
       for(let page=1;page<=100;page++){
         try{
-          const p=await get(`/api/v1/note/${id}/likes?page=${page}`),lp=likePage(p),before=all.size;
-          expected=Math.max(expected,lp.total);addLikes(all,lp.rows);
-          if((expected&&all.size>=expected)||lp.last||all.size===before)break;
+          const p=await get(`/api/v1/note/${id}/likes?page=${page}`),lp=likePage(p),advanced=all.add(lp.rows,seen);
+          expected=Math.max(expected,lp.total);
+          if((expected&&all.size>=expected)||lp.last||!advanced)break;
         }catch{break}
         await sleep(35);
       }
     }
   }
-  return[...all.values()];
+  return all.result();
 }
 
 function commentText(v:any):string{
