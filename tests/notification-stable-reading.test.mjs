@@ -163,7 +163,7 @@ test('owner inbox pages locally at 300, uses captured names and icons, and prese
 });
 
 test('owner inbox avatar opens a verified creator in the text-only reader without changing the notification',async t=>{
- const noteId='ss_yr',token='avatar-fixture',at=new Date().toISOString(),key='nabcdef123456',patrol=[];
+ const noteId='ss_yr',token='avatar-fixture',at=new Date().toISOString(),key='nabcdef123456',patrol=[],writes=[];
  const base=records('owner-avatar',at);
  const notices=[
    {...base,actor_url:'https://note.com/hanako',actor_name:'はなこ',target_url:'https://note.com/ss_yr/n/n0123456789ab'},
@@ -174,6 +174,7 @@ test('owner inbox avatar opens a verified creator in the text-only reader withou
  const h=await sceneFixture(t,{fetch:async(url,init)=>{
    const b=JSON.parse(init.body||'{}');
    assert.notEqual(new URL(url).hostname,'note.com','stay within the INSIGHT reader');
+   if(b.op==='enqueue' && ['like','unlike','magazine-batch'].includes(b.request?.action))writes.push(b.request);
    if(String(url).endsWith('/insight-owner-patrol')){
      patrol.push(b);
      if(b.action==='list')return Response.json({ok:true,page:1,pages:1,hasMore:false,checkedAt:at,articles:[{author:'hanako',key,url:'https://note.com/hanako/n/'+key,title:'はなこの記事',likeCount:8}]});
@@ -208,7 +209,11 @@ test('owner inbox avatar opens a verified creator in the text-only reader withou
  assert.equal(dialog.dataset.noticeCompact,'true');
  const actions=dialog.querySelector('.insight-owner-card-actions');
  assert.ok(actions.contains(dialog.querySelector('[data-preview-button]')));
- assert.deepEqual([...actions.querySelectorAll('button')].map(x=>x.textContent.trim()),['本文だけ読む','スキ状態を確認','マガジン一覧']);
+ assert.deepEqual([...actions.querySelectorAll('button')].map(x=>x.textContent.trim()),['本文だけ読む','スキする','マガジン一覧']);
+ const like=actions.querySelector('button[aria-pressed]'),check=dialog.querySelector('.insight-like-lookup');
+ assert.equal(like.disabled,false,'a status read must not disable the positive like');
+ assert.equal(like.getAttribute('aria-pressed'),'mixed','unknown is not a confirmed like');
+ assert.ok(check && check!==like && ['スキ状態を確認','スキ確認中'].includes(check.textContent.trim()));
  assert.deepEqual(patrol.map(b=>[b.action,b.creator,b.key??null]),[['list','hanako',null]]);
  assert.ok(dialog.textContent.includes('はなこの記事'));
  assert.ok([...dialog.querySelectorAll('button')].some(b=>b.textContent.includes('スキ')));
@@ -221,6 +226,7 @@ test('owner inbox avatar opens a verified creator in the text-only reader withou
  await h.click([...dialog.querySelectorAll('button')].find(b=>b.textContent.trim()==='閉じる'));
  assert.equal(d.querySelector('dialog[open]'),null);
  assert.ok(inbox.contains(button));
+ assert.deepEqual(writes,[],'opening and reading a notification must never send a like or magazine write');
  assert.equal(w.location.href,url);
 });
 
