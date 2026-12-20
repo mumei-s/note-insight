@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.20.6",
+  "appVersion": "2026.12.20.7",
   "notificationVersion": "3.6.91",
   "dashboardVersion": "1.8.0",
   "releasedAt": "2026-12-20",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "アイコンから記事を開くと、保存済みのスキとマガジン追加の状態を一覧と一緒に表示。未確認の記事は他の記事を待たせず照合します。",
+  "note": "分析に通信量を追加。会員共通の履歴を差分送信・圧縮し、重複するスキをまとめて手動の対応済みを引き継ぎます。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",

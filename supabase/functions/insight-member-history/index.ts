@@ -4,8 +4,19 @@ const U=Deno.env.get("SUPABASE_URL")!;
 const K=Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const db=createClient(U,K,{auth:{persistSession:false}});
 const ORIGIN="https://mumei-s.github.io";
-function H(req:Request){return{"Access-Control-Allow-Origin":ORIGIN,"Access-Control-Allow-Headers":"content-type,x-insight-token","Access-Control-Allow-Methods":"POST,OPTIONS","Content-Type":"application/json; charset=utf-8","Vary":"Origin"}}
-function out(req:Request,x:unknown,s=200){return new Response(JSON.stringify(x),{status:s,headers:H(req)})}
+function H(req:Request){return{"Access-Control-Allow-Origin":ORIGIN,"Access-Control-Allow-Headers":"content-type,x-insight-token","Access-Control-Allow-Methods":"POST,OPTIONS","Content-Type":"application/json; charset=utf-8","Vary":"Origin, Accept-Encoding","Access-Control-Max-Age":"600","Cache-Control":"private, no-store"}}
+function out(req:Request,x:unknown,s=200){
+ const json=JSON.stringify(x),headers=H(req);
+ // The browser negotiates compression. Keep small pages and errors as ordinary JSON.
+ if(s===200 && json.length>=1024 && typeof CompressionStream==="function" &&
+    req.headers?.get?.("accept-encoding")?.split(",").some(v=>/^gzip(?:\s*;\s*q=(?:1(?:\.0+)?|0\.\d*[1-9]\d*))?$/i.test(v.trim()))){
+  try{
+   const body=new Blob([json]).stream().pipeThrough(new CompressionStream("gzip"));
+   return new Response(body,{status:s,headers:{...headers,"Content-Encoding":"gzip"}});
+  }catch{/* older runtimes */}
+ }
+ return new Response(json,{status:s,headers});
+}
 async function sha(v:string){const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(v));return[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("")}
 class InsightAuthError extends Error {}
 async function auth(req:Request){const raw=req.headers.get("X-Insight-Token")||"";if(!raw)throw new InsightAuthError("INSIGHT_LOGIN_REQUIRED");const {data:s,error:sessionError}=await db.from("insight_member_sessions").select("id,application_id,expires_at,revoked_at").eq("token_hash",await sha(raw)).maybeSingle();if(sessionError)throw sessionError;if(!s||s.revoked_at||Date.parse(s.expires_at)<=Date.now())throw new InsightAuthError("INSIGHT_SESSION_INVALID");const {data:a,error:applicationError}=await db.from("insight_access_applications").select("id,note_id,display_name,image_url,status").eq("id",s.application_id).maybeSingle();if(applicationError)throw applicationError;if(!a||a.status!=="active")throw new InsightAuthError("INSIGHT_MEMBER_INACTIVE");await db.from("insight_member_sessions").update({last_seen_at:new Date().toISOString()}).eq("id",s.id);const noteId=String(a.note_id).toLowerCase();return{id:String(a.id),noteId,displayName:String(a.display_name||noteId),imageUrl:a.image_url||null,scope:noteId==="ss_yr"?"owner":String(a.id)}}
@@ -42,7 +53,22 @@ async function likeCompletion(m:any,b:any){
  // The existing scoped status RPCs use this legacy creator value for all members.
  // Member isolation is enforced by member_id and the authenticated like lookup.
  const key={member_id:m.scope,creator_urlname:"ss_yr",item_type:"like",item_key:article+":"+liker};
- const result=b.completed?await db.from("insight_manual_completions").upsert({...key,completed_at:new Date().toISOString()},{onConflict:"member_id,creator_urlname,item_type,item_key"}):await db.from("insight_manual_completions").delete().match(key);if(result.error)throw result.error;return{ok:true,completed:b.completed};
+ if(b.completed){
+  const {error}=await db.from("insight_manual_completions").upsert({...key,completed_at:new Date().toISOString()},{onConflict:"member_id,creator_urlname,item_type,item_key"});
+  if(error)throw error;
+ }else{
+  // Only an explicit undo clears the user's marks. An old client may send either ID.
+  const field=/^[0-9]{1,31}$/.test(liker)?"numeric_key":/^[0-9a-f]{32}$/.test(liker)?"hex_key":null;
+  const keys=[key.item_key];
+  if(field){
+   const {data:pair,error}=await db.from("insight_like_history_pairs").select("numeric_key,hex_key").eq("member_id",m.scope).eq("article_key",article).eq(field,liker).maybeSingle();
+   if(error)throw error;
+   if(pair)keys.push(article+":"+(field==="numeric_key"?pair.hex_key:pair.numeric_key));
+  }
+  const {error}=await db.from("insight_manual_completions").delete().match({member_id:key.member_id,creator_urlname:key.creator_urlname,item_type:key.item_type}).in("item_key",keys);
+  if(error)throw error;
+ }
+ return{ok:true,completed:b.completed};
 }
 async function likes(m:any,b:any){const {page,size,offset}=pg(b);const q=txt(b.query),sort=txt(b.sort,"newest"),status=txt(b.status,"all"),from=b.dateFrom||null,to=b.dateTo||null;const [{data,error},{data:count,error:ce}]=await Promise.all([db.rpc("insight_fast_like_page_scoped_status",{p_member:m.scope,p_offset:offset,p_limit:size,p_query:q,p_sort:sort,p_from:from,p_to:to,p_status:status}),db.rpc("insight_fast_like_count_scoped_status",{p_member:m.scope,p_query:q,p_from:from,p_to:to,p_status:status})]);if(error)throw error;if(ce)throw ce;return{ok:true,page,pageSize:size,total:Number(count||0),rows:await withFavorites(m,data||[],"liker_key")}}
 async function supporters(m:any,b:any){const {page,size,offset}=pg(b);const q=txt(b.query);const [{data,error},{data:count,error:ce}]=await Promise.all([db.rpc("insight_fast_ranking",{p_member:m.scope,p_offset:offset,p_limit:size,p_query:q}),db.rpc("insight_fast_ranking_count",{p_member:m.scope,p_query:q})]);if(error)throw error;if(ce)throw ce;return{ok:true,page,pageSize:size,total:Number(count||0),rows:await withFavorites(m,data||[],"liker_key")}}
@@ -65,12 +91,12 @@ const insightFingerprint = async (row: unknown) => {
  const digest = await crypto.subtle.digest("SHA-256", bytes);
  return Array.from(new Uint8Array(digest).slice(0, 12), b => b.toString(16).padStart(2, "0")).join("");
 };
-function insightKnown(value: unknown): string[] {
- return Array.isArray(value) && value.length <= 500 && value.every(k => typeof k === "string" && /^[0-9a-f]{24}$/.test(k)) ? value : [];
+function insightKnown(value: unknown, limit:number): string[] {
+ return Array.isArray(value) && value.length <= limit && value.every(k => typeof k === "string" && /^[0-9a-f]{24}$/.test(k)) ? value : [];
 }
-async function insightPageDelta<T extends {rows: unknown[]}>(payload: T, keys: unknown) {
- const known = insightKnown(keys);
- if (!known.length || payload.rows.length > 500) return payload;
+async function insightPageDelta<T extends {rows: unknown[]}>(payload: T, keys: unknown, limit:500|1000=500) {
+ const known = insightKnown(keys,limit);
+ if (!known.length || payload.rows.length > limit) return payload;
  const oldPositions = new Map(known.map((key, index) => [key, index]));
  const digests = await Promise.all(payload.rows.map(insightFingerprint));
  if (digests.length === known.length && digests.every((key, i) => key === known[i])) return {...payload, rows: [], rowOrder: null};
@@ -79,4 +105,4 @@ async function insightPageDelta<T extends {rows: unknown[]}>(payload: T, keys: u
  return {...payload, rows, rowOrder};
 }
 
-Deno.serve(async(req)=>{if(req.method==="OPTIONS")return new Response("ok",{headers:H(req)});let action="auth";try{if(req.method!=="POST")return out(req,{ok:false,error:"METHOD_NOT_ALLOWED"},405);const m=await auth(req),b=await req.json().catch(()=>({})),a=txt(b.action,"summary");action=HISTORY_ACTIONS.has(a)?a:"unknown";if(a==="summary")return out(req,await summary(m,b));if(a==="like_completion")return out(req,await likeCompletion(m,b));if(a==="likes")return out(req,await insightPageDelta(await likes(m,b),b.knownRows));if(a==="supporters")return out(req,await supporters(m,b));if(a==="supporter_articles")return out(req,await supporterArticles(m,b));if(a==="comments")return out(req,await comments(m,b));if(a==="comment_thread")return out(req,await insightPageDelta(await commentThread(m,b),b.knownRows));if(a==="comment_ranking")return out(req,await commentRanking(m,b));if(a==="commenter_comments")return out(req,await commenterComments(m,b));if(a==="social")return out(req,await social(m,b));if(a==="changes")return out(req,await changes(m,b));if(a==="notifications")return out(req,await notifications(m,b));if(a==="magazines")return out(req,await magazines(m));if(a==="favorites")return out(req,await favorites(m));if(a==="favorite_toggle")return out(req,await favoriteToggle(m,b));if(a==="articles")return out(req,await articlesPage(m));return out(req,{ok:false,error:"UNKNOWN_ACTION"},400)}catch(e){const failure=historyFailure(e);console.error("insight-member-history",JSON.stringify({action,code:failure.code||null,reason:failure.reason}));return out(req,{ok:false,error:failure.error,...(failure.code?{code:failure.code}:{})},failure.status)}});
+Deno.serve(async(req)=>{if(req.method==="OPTIONS")return new Response("ok",{headers:H(req)});let action="auth";try{if(req.method!=="POST")return out(req,{ok:false,error:"METHOD_NOT_ALLOWED"},405);const m=await auth(req),b=await req.json().catch(()=>({})),a=txt(b.action,"summary");action=HISTORY_ACTIONS.has(a)?a:"unknown";if(a==="summary")return out(req,await summary(m,b));if(a==="like_completion")return out(req,await likeCompletion(m,b));if(a==="likes")return out(req,await insightPageDelta(await likes(m,b),b.knownRows));if(a==="supporters")return out(req,await insightPageDelta(await supporters(m,b),b.knownRows));if(a==="supporter_articles")return out(req,await insightPageDelta(await supporterArticles(m,b),b.knownRows));if(a==="comments")return out(req,await comments(m,b));if(a==="comment_thread")return out(req,await insightPageDelta(await commentThread(m,b),b.knownRows));if(a==="comment_ranking")return out(req,await insightPageDelta(await commentRanking(m,b),b.knownRows));if(a==="commenter_comments")return out(req,await insightPageDelta(await commenterComments(m,b),b.knownRows));if(a==="social")return out(req,await insightPageDelta(await social(m,b),b.knownRows));if(a==="changes")return out(req,await changes(m,b));if(a==="notifications")return out(req,await notifications(m,b));if(a==="magazines")return out(req,await insightPageDelta(await magazines(m),b.knownRows));if(a==="favorites")return out(req,await insightPageDelta(await favorites(m),b.knownRows));if(a==="favorite_toggle")return out(req,await favoriteToggle(m,b));if(a==="articles")return out(req,await insightPageDelta(await articlesPage(m),b.knownRows,1000));return out(req,{ok:false,error:"UNKNOWN_ACTION"},400)}catch(e){const failure=historyFailure(e);console.error("insight-member-history",JSON.stringify({action,code:failure.code||null,reason:failure.reason}));return out(req,{ok:false,error:failure.error,...(failure.code?{code:failure.code}:{})},failure.status)}});

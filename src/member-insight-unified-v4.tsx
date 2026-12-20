@@ -1,4 +1,4 @@
-import { knownInsightRows, restoreInsightRows, watchInsightReturn } from "./insight-page-delta";
+import { knownInsightRows, restoreInsightRows, watchInsightReturn, insightDeltaSavings } from "./insight-page-delta";
 import { MemberInsightOwnLikes } from "./member-insight-own-likes";
 import { ownerSyncEvent } from "./owner-note-remote";
 import { InsightTagDiscovery } from "./insight-tag-discovery";
@@ -6,7 +6,7 @@ import { OwnerNoteActions } from "./owner-note-actions";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { readSavedInsightView, writeSavedInsightView, removeSavedInsightView } from "./insight-saved-view";
-import { canRetainInsightView, fetchInsightResource } from "./insight-view-lifecycle";
+import { canRetainInsightView, fetchInsightResource, insightPayloadBytes, recordInsightDelta } from "./insight-view-lifecycle";
 import { pendingCompletion, queueCompletion } from "./insight-completion-queue";
 import { CreatorAvatar, creatorImage } from "./creator-avatar";
 import { MemberInsightMagazines } from "./member-insight-magazines";
@@ -120,13 +120,18 @@ async function post(endpoint:string,action:string,extra:Record<string,unknown>={
  if(externalSignal?.aborted)controller.abort();externalSignal?.addEventListener("abort",abort,{once:true});
  try{
   try{
-   const baseline=endpoint===HISTORY&&action==="likes"?readDataCache(endpoint,action,extra,true)?.rows as Row[]|undefined:undefined;
-   const knownRows=baseline?.length?await knownInsightRows(baseline):undefined;
+   const deltaLimit=action==="articles"?1000:500;
+   const baseline=endpoint===HISTORY&&["likes","supporters","supporter_articles","comment_ranking","commenter_comments","articles","magazines","favorites","social","comment_thread"].includes(action)?readDataCache(endpoint,action,extra,true)?.rows as Row[]|undefined:undefined;
+   const knownRows=Array.isArray(baseline)&&baseline.length?await knownInsightRows(baseline,deltaLimit):undefined;
    const r=await fetchInsightResource(endpoint,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify({action,...extra,...(knownRows?{knownRows}:{})}),cache:"no-store",signal:controller.signal},30_000),p=await r.json().catch(()=>null);
    if(r.status===401||r.status===403)throw new Error(`INSIGHT_SESSION_INVALID: ${apiErrorMessage(p,"本人確認が拒否されました。")}`);
    if(r.status===402)throw new Error("BACKEND_RESTRICTED_402");
    if(!r.ok||p?.ok===false)throw apiFailure(p,`保存先の確認に失敗しました（HTTP ${r.status}）。`);
-   if(p?.rowOrder!==undefined){p.rows=restoreInsightRows(p,baseline,knownRows);delete p.rowOrder}
+   const order=p?.rowOrder,compact=p?.rows;
+   if(order!==undefined){p.rows=restoreInsightRows(p,baseline,knownRows,deltaLimit);delete p.rowOrder}
+   if(knownRows&&Array.isArray(p?.rows)){
+    try {recordInsightDelta(insightDeltaSavings(p.rows,compact,order,knownRows,insightPayloadBytes))}catch{/* diagnostics are optional */}
+   }
    if(!validDataPayload(endpoint,action,p))throw new Error("INSIGHT_INVALID_RESPONSE");
    if(externalSignal?.aborted)throw new Error("通信を中断しました");if(!valid())throw new Error("INSIGHT_ACCOUNT_CHANGED");
    writeDataCache(endpoint,action,extra,p,account);return p;
@@ -192,7 +197,39 @@ function validSavedLikes(value:any):value is SavedLikes{
  if(x.year&&(!/^\d{1,4}$/.test(x.year)||Number(x.year)<1))return false;
  return Number.isSafeInteger(x.page)&&x.page>=1&&Array.isArray(value.rows)&&value.rows.length<=PAGE&&value.rows.every(recordValue)&&Number.isSafeInteger(value.total)&&value.total>=0;
 }
-function readSavedLikes(kind="likes-last"){const saved=readSavedInsightView<SavedLikes>(kind,savedViewScope());return saved&&validSavedLikes(saved.value)?saved:null}
+// Earlier pages may contain both source IDs for a single incoming like.
+// Keep the exact server timestamp, including fractional seconds.
+function likeAliasKey(row:Row){
+ if(typeof row.article_key!=="string"||!row.article_key||
+    typeof row.actor_url!=="string"||!/^https:\/\/note\.com\/[a-zA-Z0-9_-]+\/?$/.test(row.actor_url)||
+    typeof row.liked_at!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(row.liked_at)||!Number.isFinite(Date.parse(row.liked_at))||
+    typeof row.liker_key!=="string"||!/^(?:\d{1,31}|[0-9a-f]{32})$/.test(row.liker_key))return null;
+ return JSON.stringify([row.member_id,row.article_key,row.actor_url,row.liked_at]);
+}
+function sameLikeEvent(a:Row,b:Row){
+ if(a.article_key!==b.article_key||a.member_id!==b.member_id)return false;
+ if(a.liker_key===b.liker_key)return true;
+ const key=likeAliasKey(a);
+ return key!==null&&key===likeAliasKey(b)&&(a.liker_key.length===32)!==(b.liker_key.length===32);
+}
+function normalizeLikesPage(page:SavedLikes):SavedLikes{
+ const groups=new Map<string,number[]>();
+ page.rows.forEach((row,i)=>{
+  const key=likeAliasKey(row);if(!key)return;
+  const group=groups.get(key);if(group)group.push(i);else groups.set(key,[i]);
+ });
+ const rows=page.rows.slice(),skip=new Set<number>();
+ for(const indices of groups.values()){
+  if(indices.length!==2)continue;
+  const [i,j]=indices,a=rows[i],b=rows[j];
+  if(!sameLikeEvent(a,b))continue;
+  const preferred=a.liker_key.length===32?a:b;
+  rows[i]={...preferred,confirmed:Boolean(a.confirmed||b.confirmed),favorite:Boolean(a.favorite||b.favorite),actor_image_url:preferred.actor_image_url||a.actor_image_url||b.actor_image_url||null};
+  skip.add(j);
+ }
+ return skip.size?{...page,rows:rows.filter((_,i)=>!skip.has(i)),total:Math.max(0,page.total-skip.size)}:page;
+}
+function readSavedLikes(kind="likes-last"){const saved=readSavedInsightView<SavedLikes>(kind,savedViewScope());return saved&&validSavedLikes(saved.value)?{...saved,value:normalizeLikesPage(saved.value)}:null}
 function defaultLikesView(value:SavedLikes){return JSON.stringify(stable(likeParams(value.selection)))===JSON.stringify(stable(likeParams(defaultLikesSelection())))}
 function readDefaultLikes(){const saved=readSavedLikes("likes-latest")||readSavedLikes();return saved&&defaultLikesView(saved.value)?saved:null}
 function updateDefaultLikesRows(update:(rows:Row[])=>Row[]){const saved=readDefaultLikes();if(saved)writeSavedInsightView("likes-latest",savedViewScope(),{...saved.value,rows:update(saved.value.rows)},saved.savedAt)}
@@ -232,31 +269,37 @@ function Likes({revision,active=true}:{revision:number;active?:boolean}){
   requestedPage.current=p;const id=++loadId.current;
   verified.current=null;loadController.current?.abort();const controller=new AbortController();loadController.current=controller;
   const valid=()=>id===loadId.current&&!controller.signal.aborted&&localStorage.getItem(INSIGHT_TOKEN_KEY)===token&&cachedAccountId()===account;
-  const overlay=(list:Row[])=>list.map(r=>pending.current.get(r.article_key+":"+r.liker_key)||r),cached=readDataCache(HISTORY,"likes",params),remembered=documentViewVerification("likes",signature),reuse=Boolean(!force&&cached&&retainedVerifiedView(remembered,signature));
-  if(cached){const sameSnapshot=savedSnapshot.current&&JSON.stringify(stable(likeParams(savedSnapshot.current.selection)))===JSON.stringify(stable(params)),at=remembered?.at||(sameSnapshot?savedSnapshotAt.current:Number(cached.__cachedAt||0)),snapshot={selection:nextSelection,rows:cached.rows||[],total:Number(cached.total||0)};setRows(overlay(likeRows(snapshot.rows)));setTotal(snapshot.total);setPage(p);setLoading(false);setCheckedAt(at);setSavedDisplay(!reuse);savedSnapshot.current=snapshot;savedSnapshotAt.current=at;saveLikesView(snapshot,at)}else if(likeSelectionKey(nextSelection)!==loadedSelection.current){setRows([]);setTotal(0);setPage(p);setSavedDisplay(false);setLoading(true)}else{setLoading(!rows.length&&!savedSnapshot.current);if(rows.length||savedSnapshot.current)setSavedDisplay(true)}
+  const overlay=(list:Row[])=>{
+   if(!pending.current.size)return list;
+   const updates=[...pending.current.values()];
+   return list.map(row=>updates.find(update=>sameLikeEvent(update,row))||row);
+  };
+  const cached=readDataCache(HISTORY,"likes",params),remembered=documentViewVerification("likes",signature),reuse=Boolean(!force&&cached&&retainedVerifiedView(remembered,signature));
+  if(cached){const sameSnapshot=savedSnapshot.current&&JSON.stringify(stable(likeParams(savedSnapshot.current.selection)))===JSON.stringify(stable(params)),at=remembered?.at||(sameSnapshot?savedSnapshotAt.current:Number(cached.__cachedAt||0)),snapshot=normalizeLikesPage({selection:nextSelection,rows:cached.rows||[],total:Number(cached.total||0)});setRows(overlay(likeRows(snapshot.rows)));setTotal(snapshot.total);setPage(p);setLoading(false);setCheckedAt(at);setSavedDisplay(!reuse);savedSnapshot.current=snapshot;savedSnapshotAt.current=at;saveLikesView(snapshot,at)}else if(likeSelectionKey(nextSelection)!==loadedSelection.current){setRows([]);setTotal(0);setPage(p);setSavedDisplay(false);setLoading(true)}else{setLoading(!rows.length&&!savedSnapshot.current);if(rows.length||savedSnapshot.current)setSavedDisplay(true)}
   if(reuse){verified.current=remembered;loadController.current=null;loadFlight.current="";setChecking(false);setError("");return}
   loadFlight.current=flight;lastLikeCheck.current=Date.now();setChecking(true);setError("");
   try{const x=await hist("likes",params,controller.signal);if(!valid())return;if(version!==mutationVersion.current){const key=dataCacheKey(HISTORY,"likes",params);scopedDataOwners.delete(key);try{localStorage.removeItem(key)}catch{}return}
-   const list=likeRows(x.rows||[]);setRows(overlay(list));setTotal(Number(x.total||0));setPage(p);
-   if(!x.__offlineCache){const at=Date.now();verified.current={signature,at};verifyDocumentView("likes",signature,at);setCheckedAt(at);setSavedDisplay(false);const snapshot={selection:nextSelection,rows:x.rows||[],total:Number(x.total||0)};savedSnapshot.current=snapshot;savedSnapshotAt.current=at;saveLikesView(snapshot,at)}else{setSavedDisplay(true);setCheckedAt(Number(x.__cachedAt||checkedAt));setError("最新確認に失敗したため前回保存分を表示しています。")}
+   const snapshot=normalizeLikesPage({selection:nextSelection,rows:x.rows||[],total:Number(x.total||0)});setRows(overlay(likeRows(snapshot.rows)));setTotal(snapshot.total);setPage(p);
+   if(!x.__offlineCache){const at=Date.now();verified.current={signature,at};verifyDocumentView("likes",signature,at);setCheckedAt(at);setSavedDisplay(false);savedSnapshot.current=snapshot;savedSnapshotAt.current=at;saveLikesView(snapshot,at)}else{setSavedDisplay(true);setCheckedAt(Number(x.__cachedAt||checkedAt));setError("最新確認に失敗したため前回保存分を表示しています。")}
   }catch(e){if(valid()){const message=e instanceof Error?e.message:"読込失敗";if(/LOGIN|SESSION|INACTIVE/.test(message)){passiveDenied.current=true;removeLikesView();savedSnapshot.current=null;setRows([]);setTotal(0);setSavedDisplay(false)}setError(message)}}finally{if(valid()){setLoading(false);setChecking(false)}if(loadController.current===controller){loadController.current=null;loadFlight.current="";if(queuedLikeCheck.current&&valid()){queuedLikeCheck.current=false;void load(requestedPage.current,true)}}}
  }
  function complete(r:Row){
  const key=r.article_key+":"+r.liker_key,token=localStorage.getItem(INSIGHT_TOKEN_KEY),account=cachedAccountId(),queueKey=`${token}|like|${key}`;
  const before=Boolean(pendingCompletion(queueKey)??r.confirmed),confirmed=!before,updated={...r,confirmed},clickedStatus=currentStatus.current;
  pending.current.set(key,updated);mutationVersion.current++;invalidateDocumentViews("likes");verified.current=null;
- flushSync(()=>{setCompleting(v=>new Set(v).add(key));setError("");setRows(v=>v.map(x=>x.article_key+":"+x.liker_key===key?updated:x));if(clickedStatus!=="all")setTotal(v=>Math.max(0,v+Number((clickedStatus==="completed")===confirmed)-Number((clickedStatus==="completed")===before)))});
+ flushSync(()=>{setCompleting(v=>new Set(v).add(key));setError("");setRows(v=>v.map(x=>sameLikeEvent(x,r)?updated:x));if(clickedStatus!=="all")setTotal(v=>Math.max(0,v+Number((clickedStatus==="completed")===confirmed)-Number((clickedStatus==="completed")===before)))});
  queueCompletion(queueKey,Boolean(r.confirmed),confirmed,
   completed=>hist("like_completion",{articleKey:r.article_key,likerKey:r.liker_key,completed}),
   ()=>localStorage.getItem(INSIGHT_TOKEN_KEY)===token&&cachedAccountId()===account,
   (saved,failed)=>{
    mutationVersion.current++;pending.current.delete(key);
-   updateDefaultLikesRows(rows=>rows.map(x=>x.article_key+":"+x.liker_key===key?{...x,confirmed:saved}:x));
+   updateDefaultLikesRows(rows=>rows.map(x=>sameLikeEvent(x,r)?{...x,confirmed:saved}:x));
    const snapshot=savedSnapshot.current;
-   if(snapshot){const old=snapshot.rows.find(x=>x.article_key+":"+x.liker_key===key);if(old){const selected=snapshot.selection.status,keep=(row:Row)=>selected==="all"||(selected==="completed")===Boolean(row.confirmed);const next={...snapshot,rows:snapshot.rows.map(x=>x.article_key+":"+x.liker_key===key?{...x,confirmed:saved}:x).filter(keep),total:Math.max(0,snapshot.total+(Boolean(old.confirmed)===saved?0:Number(keep({...old,confirmed:saved}))-Number(keep(old))))};savedSnapshot.current=next;saveLikesView(next,savedSnapshotAt.current)}}
+   if(snapshot){const old=snapshot.rows.find(x=>sameLikeEvent(x,r));if(old){const selected=snapshot.selection.status,keep=(row:Row)=>selected==="all"||(selected==="completed")===Boolean(row.confirmed);const next={...snapshot,rows:snapshot.rows.map(x=>sameLikeEvent(x,r)?{...x,confirmed:saved}:x).filter(keep),total:Math.max(0,snapshot.total+(Boolean(old.confirmed)===saved?0:Number(keep({...old,confirmed:saved}))-Number(keep(old))))};savedSnapshot.current=next;saveLikesView(next,savedSnapshotAt.current)}}
    // Update only saved pages containing this row; do not reload the history.
-   for(let i=localStorage.length-1;i>=0;i--){const cacheKey=localStorage.key(i);if(!cacheKey?.startsWith(DATA_CACHE_PREFIX+account+":"))continue;try{const cached=JSON.parse(localStorage.getItem(cacheKey)||"null"),list:Row[]=cached?.payload?.rows;if(!Array.isArray(list))continue;const previous=list.find(x=>x.article_key+":"+x.liker_key===key);if(!previous)continue;const cachedStatus=cached.extra?.status;cached.payload.rows=list.map(x=>x.article_key+":"+x.liker_key===key?{...x,confirmed:saved}:x).filter(x=>!cachedStatus||cachedStatus==="all"||(cachedStatus==="completed")===Boolean(x.confirmed));if(cachedStatus&&cachedStatus!=="all"&&Boolean(previous.confirmed)!==saved)cached.payload.total=Math.max(0,Number(cached.payload.total||0)-1);localStorage.setItem(cacheKey,JSON.stringify(cached))}catch{}}
-   setRows(v=>v.some(x=>x.article_key+":"+x.liker_key===key)?v.map(x=>x.article_key+":"+x.liker_key===key?{...x,confirmed:saved}:x):[{...r,confirmed:saved},...v]);
+   for(let i=localStorage.length-1;i>=0;i--){const cacheKey=localStorage.key(i);if(!cacheKey?.startsWith(DATA_CACHE_PREFIX+account+":"))continue;try{const cached=JSON.parse(localStorage.getItem(cacheKey)||"null"),list:Row[]=cached?.payload?.rows;if(!Array.isArray(list))continue;const previous=list.find(x=>sameLikeEvent(x,r));if(!previous)continue;const cachedStatus=cached.extra?.status;cached.payload.rows=list.map(x=>sameLikeEvent(x,r)?{...x,confirmed:saved}:x).filter(x=>!cachedStatus||cachedStatus==="all"||(cachedStatus==="completed")===Boolean(x.confirmed));if(cachedStatus&&cachedStatus!=="all"&&Boolean(previous.confirmed)!==saved)cached.payload.total=Math.max(0,Number(cached.payload.total||0)-1);localStorage.setItem(cacheKey,JSON.stringify(cached))}catch{}}
+   // A late completion must not insert a stale card into another page or filter.
+   setRows(v=>v.map(x=>sameLikeEvent(x,r)?{...x,confirmed:saved}:x));
    if(failed){if(currentStatus.current===clickedStatus&&clickedStatus!=="all")setTotal(v=>Math.max(0,v+Number((clickedStatus==="completed")===saved)-Number((clickedStatus==="completed")===confirmed)));setError("対応状況を保存できませんでした。元に戻しました。");}
    setCompleting(v=>{const next=new Set(v);next.delete(key);return next});
   });
