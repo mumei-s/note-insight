@@ -45,15 +45,56 @@ function retainSocial(extra:Record<string,unknown>,value:any,revision=0){const s
 async function savedSocial(extra:Record<string,unknown>,revision=0,force=false){const token=localStorage.getItem(INSIGHT_TOKEN_KEY)||'',scope=socialScopeKey(socialScope()),key=JSON.stringify([scope,revision,socialQueryKey(extra)]),pending=SOCIAL_REQUESTS.get(key);if(pending)return pending;const cached=cachedSocial(extra,false,revision);if(!force&&cached){const previous=savedSocialView(),record=SOCIAL_CACHE.get(socialKey(extra));if(record&&socialQueryKey(previous?.value.query||{})!==socialQueryKey(extra))writeSavedInsightView('social-last',socialScope(),{historyWindowVersion:2,historyEvidenceVersion:4,query:extra,payload:{...cached,rows:cached.rows.slice(0,100)}},record.at);return cached;}if(force){const previous=SOCIAL_CACHE.get(socialKey(extra));if(previous)previous.invalidated=true;}const cacheKey=socialKey(extra),owner={};SOCIAL_READ_OWNERS.set(cacheKey,owner);const job=post(extra).then(x=>{if(localStorage.getItem(INSIGHT_TOKEN_KEY)===token&&scope===socialScopeKey(socialScope())&&SOCIAL_READ_OWNERS.get(cacheKey)===owner)retainSocial(extra,x,revision);return x}).finally(()=>{if(SOCIAL_REQUESTS.get(key)===job)SOCIAL_REQUESTS.delete(key);if(SOCIAL_READ_OWNERS.get(cacheKey)===owner)SOCIAL_READ_OWNERS.delete(cacheKey)});SOCIAL_REQUESTS.set(key,job);return job}
 const n=(v:any)=>new Intl.NumberFormat("ja-JP").format(Number(v||0)),date=(v:any)=>{if(!v)return"—";const d=new Date(String(v));return Number.isNaN(d.getTime())?"—":new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",year:"numeric",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}).format(d)},isoDay=(v:string)=>v?`${v}T00:00:00+09:00`:null,nextDay=(v:string)=>v?new Date(new Date(`${v}T00:00:00+09:00`).getTime()+86400000).toISOString():null;
 function noteId(url:any){try{const id=new URL(String(url||"")).pathname.split("/").filter(Boolean)[0]||"";return /^[A-Za-z0-9_-]+$/.test(id)?id.toLowerCase():""}catch{return""}}
-async function enrich(rows:Row[]){
-  if (typeof document !== "undefined" && document.documentElement?.dataset?.insightLowData === "1") return rows;
-  const ids=[...new Set(rows.map(r=>noteId(r.actor_url)).filter(Boolean))];
-  if (!ids.length) return rows;
-  try {
-    // Keep the social view's minute refresh while sharing simultaneous avatar lookups.
-    const images=await resolveCreatorIcons(ids,60000);
-    return rows.map(row=>({...row,actor_image_url:images.get(noteId(row.actor_url))||row.actor_image_url||null}));
-  } catch {return rows}
+// Each fresh page gets its own minute icon check. Restoring a verified page
+// keeps completed IDs, but cards not yet seen can still be checked on scroll.
+const socialIconChecks=new WeakMap<object,Set<string>>();
+type SocialIconPage={rows:Row[];checked:Set<string>;valid:()=>boolean;apply:(images:Map<string,string>)=>void};
+function watchSocialIcons(list:HTMLElement|null,page:SocialIconPage){
+ const allowed=()=>document.visibilityState==="visible"&&document.documentElement?.dataset?.insightLowData!=="1"&&page.valid();
+ if(!list||!allowed())return;
+ const pending=new Set<string>();
+ let live=true,observer:IntersectionObserver|undefined;
+ async function lookup(requested:string[]){
+  if(!live||!allowed())return;
+  const ids=[...new Set(requested)].filter(id=>id&&!page.checked.has(id)&&!pending.has(id));
+  if(!ids.length)return;
+  ids.forEach(id=>pending.add(id));
+  try{
+   const images=await resolveCreatorIcons(ids,60000);
+   if(!live||!allowed())return;
+   ids.forEach(id=>page.checked.add(id));
+   if(ids.some(id=>images.get(id)))page.apply(images);
+  }catch{/* Preserve supplied icons when the shared lookup is unavailable. */}
+  finally{ids.forEach(id=>pending.delete(id))}
+ }
+ const ids=page.rows.map(row=>noteId(row.actor_url));
+ const targets=new Map<Element,string>(),nearby=new Set<Element>();
+ let first=true,timer:ReturnType<typeof setTimeout>|undefined;
+ const flush=()=>{
+  timer=undefined;
+  const batch=Array.from(nearby,node=>targets.get(node)||"");
+  nearby.clear();void lookup(batch);
+ };
+ if(typeof window.IntersectionObserver==="function"&&list.children.length===ids.length){
+  try{
+   observer=new window.IntersectionObserver(entries=>{
+    if(!live||!allowed())return;
+    for(const entry of entries){
+     const id=targets.get(entry.target);
+     if(entry.isIntersecting&&id&&!page.checked.has(id)&&!pending.has(id))nearby.add(entry.target);
+     else nearby.delete(entry.target);
+    }
+    if(!nearby.size)return;
+    // Keep first paint immediate. Coalesce scroll bursts and skip passed cards.
+    if(first){first=false;flush()}
+    else if(timer===undefined)timer=setTimeout(flush,100);
+   },{rootMargin:"240px 0px"});
+   for(const [i,id] of ids.entries())if(id&&!page.checked.has(id)){
+    const node=list.children[i];targets.set(node,id);observer.observe(node);
+   }
+  }catch{observer?.disconnect();void lookup(ids)}
+ }else void lookup(ids);
+ return()=>{live=false;clearTimeout(timer);observer?.disconnect()};
 }
 function isUnknown(r:Row){return String(r.person_key||"").startsWith("unknown:")}
 function isRemovalCandidate(r:Row){return r.event_type==="removed"&&!isUnknown(r)&&!r.identity_exact}
@@ -138,6 +179,8 @@ function SocialHistory({revision=0,hydrationAllowed}:{revision?:number;hydration
  const[rows,setRows]=useState<Row[]>(initial?.rows||[]),[total,setTotal]=useState(initial?.total||0),[page,setPage]=useState(Math.max(1,Math.floor(Number(initialQuery.page)||1))),[direction,setDirection]=useState(['followers','followings','all'].includes(initialQuery.direction)?initialQuery.direction:'followers'),[change,setChange]=useState(['all','added','removed'].includes(initialQuery.change)?initialQuery.change:'all'),[day,setDay]=useState(()=>{const raw=String(initialQuery.dateFrom||'');return /^\d{4}-\d{2}-\d{2}T00:00:00\+09:00$/.test(raw)?raw.slice(0,10):''}),[latest,setLatest]=useState<Record<string,any>>(initial?.latest||{[initialQuery.direction||'followers']:initial?.run}),[loading,setLoading]=useState(!initial),[error,setError]=useState(""),[view,setView]=useState<View>(initialView),[savedAt,setSavedAt]=useState(Number(initial?.__savedViewAt||0)),[historySummary,setHistorySummary]=useState<any>(initial?.historySummary||null);
  const[windowMode,setWindowMode]=useState(['oldest','latest','all'].includes(initialQuery.window)?initialQuery.window:'latest'),[query,setQuery]=useState(String(initialQuery.query||'').slice(0,300)),[inspection,setInspection]=useState<any>(null),request=useRef(0),inspectionRequest=useRef(0),firstLoad=useRef(true);
  const lateView=useRef({scope:socialScopeKey(socialScope()),query:initialQuery,resolved:Boolean(initial)});
+ const listRoot=useRef<HTMLDivElement>(null),[iconPage,setIconPage]=useState<SocialIconPage|null>(null);
+ useEffect(()=>iconPage?watchSocialIcons(listRoot.current,iconPage):undefined,[iconPage]);
  const range=useMemo(()=>day?{dateFrom:isoDay(day),dateTo:nextDay(day)}:{dateFrom:null,dateTo:null},[day]);
  async function load(p=1,silent=false,force=false){
   if(document.visibilityState!=="visible")return;
@@ -151,9 +194,16 @@ function SocialHistory({revision=0,hydrationAllowed}:{revision?:number;hydration
   else if(cached)lateView.current.resolved=true;
   try{
    if(!silent){setRows(cached?.rows||[]);setTotal(cached?.total||0);setSavedAt(Number(cached?.__savedViewAt||0));setHistorySummary(cached?.historySummary||null);}
-   const verified=cachedSocial(extra,false,revision),x=await savedSocial(extra,revision,force);
+   const x=await savedSocial(extra,revision,force);
    if(!valid())return;lateView.current.resolved=true;const list=(x.rows||[]).filter((r:Row)=>!String(r.person_key||"").startsWith("aggregate:"));setRows(list);setTotal(Number(x.total||0));setPage(p);setSavedAt(0);setHistorySummary(x.historySummary||null);if(x.latest)setLatest(x.latest);else if(x.run)setLatest(v=>({...v,[peopleDirection]:x.run}));
-   if(force||!verified)void enrich(list).then(value=>{if(valid()){setRows(value);const key=socialKey(extra),cached=SOCIAL_CACHE.get(key);if(cached&&cached.revision===revision){const enriched=new Map(value.map((row:Row)=>[String(row.id||row.person_key||''),row]));SOCIAL_CACHE.set(key,{...cached,value:{...cached.value,rows:cached.value.rows.map((row:Row)=>enriched.get(String(row.id||row.person_key||''))||row)}})}}});
+   const entry=SOCIAL_CACHE.get(socialKey(extra)),record=entry?.value===x?entry:undefined;
+   const checked=record&&socialIconChecks.get(record)||new Set<string>();
+   if(record)socialIconChecks.set(record,checked);
+   setIconPage({rows:list,checked,valid,apply(images){
+    const merge=(row:Row)=>{const image=images.get(noteId(row.actor_url));return image&&image!==row.actor_image_url?{...row,actor_image_url:image}:row};
+    setRows(current=>current.map(merge));
+    if(record)record.value={...record.value,rows:record.value.rows.map(merge)};
+   }});
   }catch(e){if(valid()){const saved=cachedSocial(extra,true,revision);if(saved){setRows(saved.rows||[]);setTotal(Number(saved.total||0));setSavedAt(Number(saved.__savedViewAt||0));setHistorySummary(saved.historySummary||null);if(saved.latest)setLatest(saved.latest);else if(saved.run)setLatest(v=>({...v,[peopleDirection]:saved.run}))}setError(e instanceof Error?e.message:"読込失敗")}}finally{if(valid())setLoading(false)}
  }
  async function inspectPerson(row:Row,candidatePage=1){
@@ -188,7 +238,7 @@ function SocialHistory({revision=0,hydrationAllowed}:{revision?:number;hydration
     {inspection.loading?<p>保存した照合履歴を確認中…</p>:inspection.error?<p className="mis2-error">{inspection.error}</p>:<><p>{inspection.note}</p><CurrentRelationship row={inspectionCurrentRow(inspection)}/>{inspection.relations?.map((r:Row)=><p key={r.direction}><b>{r.direction==="followers"?"相手があなたをフォロー":"あなたが相手をフォロー"}</b> · {r.active?"最新照合に含まれています":"過去の保存一覧です（取得範囲外の場合があります）"}<time>初回 {date(r.first_seen_at)} / 最終確認 {date(r.last_seen_at)}</time></p>)}{inspection.relationshipHistory?.length?<div><b>本人の関係確認履歴</b><ol>{inspection.relationshipHistory.map((r:Row)=><li key={r.id}><strong>{r.observation_kind==="baseline"?"保存開始時の確認":"前回から関係が変化"}</strong><span>あなたが相手をフォロー {r.is_following===true?"フォロー中":r.is_following===false?"フォローなし":"未確認"} · 相手があなたをフォロー {r.is_follower===true?"フォロー中":r.is_follower===false?"フォローなし":"未確認"}</span><time>確認 {date(r.observed_at)}</time></li>)}</ol></div>:null}<ol>{inspectionAuditRows(inspection).map((r:Row)=><li key={r.id}><strong>{changeLabel(r)}</strong><span>{r.direction==="followers"?"相手があなたをフォロー":"あなたが相手をフォロー"} · {r.identity_exact?confirmationLabel(r):isResolvedCandidate(r)?"解決済みの範囲外記録":isUnknown(r)?"人物未特定の人数差分":"取得範囲外の観測"}</span><time>{historyTime(r)}</time></li>)}</ol>{inspection.inspectionPages>1?<div className="mis2-pager"><button disabled={inspection.inspectionPage<=1} onClick={()=>void inspectPerson(inspection.row,inspection.inspectionPage-1)}>←</button><span>{inspection.inspectionPage} / {inspection.inspectionPages}</span><button disabled={inspection.inspectionPage>=inspection.inspectionPages} onClick={()=>void inspectPerson(inspection.row,inspection.inspectionPage+1)}>→</button></div>:null}{inspection.basis==="count_only_investigation"?<><p>最終確認でフォローなし {inspection.verifiedAbsent}人 · 関係未確認 {inspection.unverified}人</p><p>この記録の減少：{n(inspection.event?.change_count)}人。下の候補数は減少人数ではありません。同じ同期で枠外になった人物 {n(inspection.sameScanCandidates||0)}人を優先して表示します。</p>{inspection.candidates?.map((r:Row)=><article key={r.person_key}><Avatar row={r}/><b>{r.actor_name||"noteユーザー"}</b>{r.candidate_source==="same_scan_window_exit"?<p>同じ同期で最新1,000人の取得枠から外れた候補（解除した本人とは未確定）</p>:null}<p>{r.current_relation==="absent"?`フォローなしを確認 ${date(r.verified_at)}`:"関係は未確認・一覧の範囲外の可能性"}</p><small>過去の確認 {date(r.last_seen_at)}</small><div className="mis2-row-actions"><a href={r.actor_url} target="_blank" rel="noreferrer">プロフィール ↗</a><button onClick={()=>void inspectPerson(r)}>人物の履歴</button></div>
     </article>)}{!inspection.candidates?.length?<p>保存済みの証拠では候補を絞れません。過去の保存記録がない人物は特定できません。</p>:null}{inspection.candidatePages>1?<div className="mis2-pager"><button disabled={inspection.candidatePage<=1} onClick={()=>void inspectPerson(inspection.row,inspection.candidatePage-1)}>←</button><span>{inspection.candidatePage} / {inspection.candidatePages}</span><button disabled={inspection.candidatePage>=inspection.candidatePages} onClick={()=>void inspectPerson(inspection.row,inspection.candidatePage+1)}>→</button></div>:null}</>:!inspection.events?.length&&!inspection.relationshipHistory?.length?<p>保存された増減の記録はありません。</p>:null}</>}</section>:null}
   {error?<p className="mis2-error">{error}</p>:null}
-  {loading&&!rows.length?<p className="mis2-empty">保存履歴を読み込み中…</p>:rows.length?<div className={`mis2-list ${view==="people"?"people":""}`}>{rows.map((r,i)=><article key={r.id||r.person_key||i} className={view==="people"?"person":isRemovalCandidate(r)?"candidate":isUnknown(r)?"count-only":r.event_type==="added"?"added":"removed"}><Avatar row={r}/><div className="mis2-body"><div><b>{actorLabel(r)}</b><strong>{view==="people"?(r.active?"最新照合":"過去の保存"):changeLabel(r)}</strong></div>{view!=="people"?<p>{detailLabel(r)}{r.event_type==="removed"&&!isUnknown(r)&&!isResolvedCandidate(r)?<em className={r.identity_exact?"confirmed":"candidate"}>{r.identity_exact?confirmationLabel(r):"候補・未確定"}</em>:null}</p>:null}{view!=="people"||r.current_relation||r.current_direction_verified_at||r.current_following_verified_at||r.current_follower_verified_at?<CurrentRelationship row={r}/>:null}<div className="mis2-row-actions">{r.actor_url?<a href={r.actor_url} target="_blank" rel="noreferrer">プロフィール ↗</a>:null}<button onClick={()=>void inspectPerson(r)}>{isUnknown(r)?"不明分を調査":"調査"}</button></div>
+  {loading&&!rows.length?<p className="mis2-empty">保存履歴を読み込み中…</p>:rows.length?<div ref={listRoot} className={`mis2-list ${view==="people"?"people":""}`}>{rows.map((r,i)=><article key={r.id||r.person_key||i} className={view==="people"?"person":isRemovalCandidate(r)?"candidate":isUnknown(r)?"count-only":r.event_type==="added"?"added":"removed"}><Avatar row={r}/><div className="mis2-body"><div><b>{actorLabel(r)}</b><strong>{view==="people"?(r.active?"最新照合":"過去の保存"):changeLabel(r)}</strong></div>{view!=="people"?<p>{detailLabel(r)}{r.event_type==="removed"&&!isUnknown(r)&&!isResolvedCandidate(r)?<em className={r.identity_exact?"confirmed":"candidate"}>{r.identity_exact?confirmationLabel(r):"候補・未確定"}</em>:null}</p>:null}{view!=="people"||r.current_relation||r.current_direction_verified_at||r.current_following_verified_at||r.current_follower_verified_at?<CurrentRelationship row={r}/>:null}<div className="mis2-row-actions">{r.actor_url?<a href={r.actor_url} target="_blank" rel="noreferrer">プロフィール ↗</a>:null}<button onClick={()=>void inspectPerson(r)}>{isUnknown(r)?"不明分を調査":"調査"}</button></div>
     <time>{view==="people"?`最終確認 ${date(r.last_seen_at)} / 初回 ${date(r.first_seen_at)}`:historyTime(r)}</time></div></article>)}</div>:<p className="mis2-empty">この条件の保存履歴はありません。</p>}
   {pages>1?<div className="mis2-pager"><button disabled={page<=1||loading} onClick={()=>void load(page-1)}>←</button><label><span>ページ</span><select value={page} disabled={loading} onChange={e=>void load(Number(e.target.value))}>{Array.from({length:pages},(_,i)=><option key={i+1} value={i+1}>{i+1} / {pages}</option>)}</select></label><button disabled={page>=pages||loading} onClick={()=>void load(page+1)}>→</button></div>:null}
   <p className="mis2-note">最新1,000人枠から外れただけではフォロワー解除扱いにしません。過去の関係終了と最新確認の状態を分けて表示します。解除・退会・ブロック等の原因は特定できません。</p>
