@@ -458,10 +458,10 @@
       verifiedHere=true;
       await presenceChanged(document.visibilityState!=='hidden');
     }
-    const emit = (type,id) => {
+    const emit = (type,id,hint) => {
       const at=Date.now();
       if (type==='done' || type==='like-saved') void Promise.resolve(set(slot+':last-write',at)).catch(()=>{});
-      void Promise.resolve(set(bus,{type,id,at})).catch(()=>{});
+      void Promise.resolve(set(bus,{type,id,at,...hint})).catch(()=>{});
     };
     const announce = id => document.dispatchEvent(new CustomEvent('insight-owner-job-updated',{detail:JSON.stringify({id})}));
     const engine = start({token,rpc,admit,ready,batchMagazines:api.batchMagazines,completed(id) {
@@ -499,10 +499,17 @@
     }
     const listener = listen && listen(bus,(_key,_old,value,remote)=>{
       if (!remote || !jobId.test(value?.id)) return;
-      if (value.type==='done' || value.type==='like-saved') engine.invalidate();
+      const native=value.type==='like-saved' && articleKey.test(value.article) && Number.isSafeInteger(value.observedAt);
+      if (value.type==='done' || value.type==='like-saved') engine.invalidate(native?{article:value.article}:undefined);
       if (value.type==='ready') engine.wake();
       else if (value.type==='done' && api.appPage) announce(value.id);
-      else if (value.type==='like-saved' && api.appPage) document.dispatchEvent(new Event('insight-owner-native-like-saved'));
+      else if (value.type==='like-saved' && api.appPage && api.localToken()) {
+        // A hint to re-read one saved flag. Never expose the receipt or authorize
+        // an action from an event on the page.
+        document.dispatchEvent(new CustomEvent('insight-owner-native-like-saved',{
+          detail:native?JSON.stringify({article:value.article,observedAt:value.observedAt}):null
+        }));
+      }
     });
     // BFCache suspends timers. The resumed tab can reacquire a fresh lease normally.
     window.addEventListener('pagehide',event=>{ if (!event.persisted) {
@@ -555,7 +562,7 @@
         const response=await rpc(pair,{op:'record-like',...event});
         if(response.id!==event.id)throw new Error('スキ履歴の保存を確認できませんでした。');
         if(listValues&&deleteValue)await deleteValue(outboxKey);
-        emit('like-saved',event.id);
+        emit('like-saved',event.id,{article:event.article,observedAt:Date.parse(event.event?.at)});
       }
     });
   }

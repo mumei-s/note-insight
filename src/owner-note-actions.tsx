@@ -4,7 +4,7 @@ import { readSavedInsightView, writeSavedInsightView } from "./insight-saved-vie
 import { fetchInsightResource } from "./insight-view-lifecycle";
 import { ownerNoteTransport, listenOwnerReply, sendOwnerEnvelope, type OwnerNoteWire } from "./owner-note-handoff";
 import { callOwnerRelay, readSavedOwnerArticleStatus, readOwnerSnapshot, readOwnerArchive, requestOwnerRefresh, reconcileDeviceLike, OwnerRelayProblem, ownerReviews, pendingOwnerRequests, observeOwnerQueue, ownerReceiptEvent, ownerSyncEvent, type OwnerSyncDetail, type OwnerMagazineChange } from "./owner-note-remote";
-import { useOwnerNoteStatus, type OwnerStatusReply } from "./owner-note-status";
+import { rememberNativeSaves, useOwnerNoteStatus, type OwnerStatusReply } from "./owner-note-status";
 import { createPortal } from "react-dom";
 import { ACTIVE_ACCOUNT_KEY, EXPLICIT_LOGOUT_KEY_PREFIX, INSIGHT_TOKEN_KEY } from "./insight-account-store";
 import "./owner-note-actions.css";
@@ -218,6 +218,7 @@ export function OwnerNoteActionProvider({ token, pendingOwnerToken = "", recheck
     };
   }, [scope]);
   useEffect(() => { if (token && sameLogin(token)) return observeOwnerQueue(token); }, [token]);
+  useEffect(() => { if (token && sameLogin(token)) return rememberNativeSaves(token); }, [token]);
   const active = sameLogin(scope);
   return <OwnerContext.Provider value={active ? item => {
     if (!sameLogin(scope)) return;

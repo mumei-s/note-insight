@@ -59,7 +59,7 @@ function fixture(t,options={}) {
       reads.push({w,path});
       if(path.endsWith('/current_user'))return Response.json({data:{user:{urlname:options.noteUser||'ss_yr'}}});
       if(path==='/api/v2/creators/'+creator)return Response.json({data:{id:17,urlname:creator,isFollowing:following}});
-      if(path==='/api/v3/notes/lookup')return Response.json({data:[{key:article,is_liked:liked}]});
+      if(path==='/api/v3/notes/lookup')return Response.json({data:[{key:article,is_liked:liked,like_count:options.likeCount}]});
       if(path==='/api/v3/magazines/add_to_magazines' && options.catalogFailure){
         if(options.catalogFailure==='network')throw new TypeError('suspended note tab');
         return Response.json({error:'too many requests'},{status:429});
@@ -187,11 +187,37 @@ test('read-only lamps follow verified transitions in both directions on the sign
   assert.equal(JSON.stringify(b.calls).includes(secret),false);
 });
 
+test('the signed-in note tab reads only the requested lamp and carries an exact like count without a magazine scan',async t=>{
+  const b=fixture(t,{likeCount:25,preadded:true});b.openNote();
+  const reply=await b.click('status',{articles:[article],fields:['liked']});
+  assert.equal(reply.ok,true,reply.error);
+  assert.deepEqual(b.reads.map(r=>r.path),['/api/v2/current_user','/api/v3/notes/lookup','/api/v2/current_user']);
+  assert.deepEqual({...reply.result.states[0]},{key:article,liked:false,likeCount:25});
+  b.reads.length=0;
+  const membership=await b.click('status',{articles:[article],fields:['added']});
+  assert.equal(membership.ok,true,membership.error);
+  assert.deepEqual({...membership.result.states[0]},{key:article,added:true});
+  assert.ok(!b.reads.some(r=>r.path==='/api/v3/notes/lookup'));
+  assert.deepEqual(b.writes,[]);
+});
+
+test('the note tab rejects malformed counts without changing the signed-in viewer flag',async t=>{
+  const options={likeCount:0}, b=fixture(t,options);b.openNote();
+  for (const count of [0,-1,1.5,'25',Number.MAX_SAFE_INTEGER+1]) {
+    options.likeCount=count;
+    const reply=await b.click('status',{articles:[article],fields:['liked']});
+    assert.equal(reply.ok,true,reply.error);
+    assert.deepEqual({...reply.result.states[0]},{key:article,liked:false,...(count===0?{likeCount:0}:{})});
+  }
+  assert.deepEqual(b.writes,[]);
+});
+
 test('status and mutation relay reject invalid batches and incomplete targets before discovery',async t=>{
   const b=fixture(t);
   for (const action of [
     {action:'status'},{action:'status',articles:[article,article]},
     {action:'status',creator:'@invalid'},{action:'status',articles:['invalid']},
+    ...[[],null,'liked',['liked','liked'],['liked','other'],['liked','added','liked']].map(fields=>({action:'status',articles:[article],fields})),
     {action:'status',articles:Array.from({length:13},(_,i)=>'n'+i.toString(16).padStart(12,'0'))},
     {action:'unfollow',creator:'ss_yr'},{action:'remove',article},
   ]) {

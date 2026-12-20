@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.20.8",
-  "notificationVersion": "3.6.92",
+  "appVersion": "2026.12.20.9",
+  "notificationVersion": "3.6.93",
   "dashboardVersion": "1.8.0",
   "releasedAt": "2026-12-20",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "noteでスキした後、記事一覧に戻ると開いた記事のスキ状態を再確認します。マガジンの追加状態と手動の対応済みは維持します。",
+  "note": "noteでのスキや取り消しの保存が遅れた場合も、該当記事だけ確認します。スキ確認時のマガジン一覧の読み込みを省きました。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",

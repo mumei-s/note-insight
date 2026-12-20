@@ -1,13 +1,13 @@
 import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { readSavedInsightView, writeSavedInsightView } from "./insight-saved-view";
-import { ownerSyncEvent, ownerSessionActive, type OwnerSyncDetail } from "./owner-note-remote";
+import { ownerSyncEvent, ownerSessionActive, reconcileDeviceLike, type OwnerSyncDetail } from "./owner-note-remote";
 
 export type OwnerStatus = boolean | "unknown" | "loading" | "error";
 type ArticleStatus = { liked: OwnerStatus; added: OwnerStatus };
 type ArticlePatch = { liked?: boolean; added?: boolean };
 export type OwnerStatusRequest = { creator?: string; articles?: string[]; fields?: ["liked"] };
-export type OwnerStatusReply = { fresh?:boolean; waitingFor?:string[]; following?: boolean; states?: ({ key: string; fresh?:boolean; likeCount?:number } & ArticlePatch)[] };
+export type OwnerStatusReply = { fresh?:boolean; observedAt?:number; waitingFor?:string[]; following?: boolean; states?: ({ key: string; fresh?:boolean; likeCount?:number } & ArticlePatch)[] };
 type ReadStatus = (args: OwnerStatusRequest, token: string, signal: AbortSignal, since?: number) => Promise<OwnerStatusReply>;
 type ReturnCheck = "checking" | "waiting" | "retry";
 type Snapshot = { counts?:Record<string,number>; returnChecks?: Record<string,ReturnCheck>; following: OwnerStatus; articles: Record<string, ArticleStatus> };
@@ -19,7 +19,7 @@ const visitKind = "owner-gallery-visit";
 type Visit = {key:string; at:number};
 const savedKind = "owner-gallery-lamps";
 const articleKey = /^n[0-9a-f]{12}$/;
-type SavedLamp = {value:boolean; at:number; verified?:boolean; count?:number};
+type SavedLamp = {value:boolean; at:number; verified?:boolean; count?:number; actionAt?:number; pendingAt?:number};
 type SavedLamps = Record<string, Partial<Record<keyof ArticleStatus,SavedLamp>>>;
 const lampScope = (token:string) => ({account:"ss_yr",token});
 function readLamps(token:string): SavedLamps {
@@ -50,6 +50,29 @@ function knownLamps(token:string,keys:readonly string[]) {
   return articles;
 }
 
+function nativeHint(event:Event) {
+  try {
+    const hint=JSON.parse((event as CustomEvent).detail);
+    if (typeof hint?.article==="string" && articleKey.test(hint.article) &&
+        Number.isSafeInteger(hint.observedAt) && hint.observedAt>0 && hint.observedAt<=Date.now())
+      return {key:String(hint.article),at:Number(hint.observedAt)};
+  } catch { /* Ignore malformed page signals. */ }
+}
+
+// A save can arrive after the dialog closes. Queue a targeted read only for
+// protected local lamps that would otherwise hide a newer saved status.
+export function rememberNativeSaves(token:string) {
+  if (!token) return;
+  const remember=(event:Event)=>{
+    const hint=nativeHint(event);
+    if (!hint || !ownerSessionActive(token)) return;
+    const lamp=readLamps(token)[hint.key]?.liked;
+    if (lamp?.verified && hint.at>Math.max(lamp.actionAt||0,lamp.pendingAt||0))
+      saveLamps(token,{[hint.key]:{liked:{...lamp,pendingAt:hint.at}}});
+  };
+  document.addEventListener("insight-owner-native-like-saved",remember,true);
+  return ()=>document.removeEventListener("insight-owner-native-like-saved",remember,true);
+}
 
 // One reader belongs to one verified owner session and one open gallery. A
 // confirmed write always wins over a read that was already in progress.
@@ -62,6 +85,8 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
   const preparing = new Map<string,AbortController>();
   const returning = new Map<string,AbortController>();
   const returnedAt = new Map<string,number>();
+  const visitStart = new Map<string,number>();
+  const nativeReads = new Map<string,{at:number;controller:AbortController}>();
   let visit:Visit | undefined;
   const fullReads = new Set<string>();
   const explicitReads = new Set<string>();
@@ -85,6 +110,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
         // observation. Do not stamp an older copy as newly verified on reopen.
         const live=saved[key]?.liked;
         if (field==="liked" && live?.verified && at-live.at<300000 && !explicitReads.has(key)) {
+          if (live.pendingAt) void nativeSaved(key,live.pendingAt);
           if ((versions.get(key+"/liked")||0)<=start) {
             value.liked=live.value;
             if (typeof live.count==="number") counts[key]=live.count;
@@ -194,6 +220,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
   function visitArticle(key:string) {
     if (!articleKey.test(key) || !ownerSessionActive(token)) return;
     visit={key,at:Date.now()};
+    visitStart.set(key,visit.at);
     writeSavedInsightView(visitKind,lampScope(token),visit);
   }
   function documentHidden() { return typeof document!=="undefined" && document.hidden; }
@@ -208,6 +235,16 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
         (keys && (!keys.includes(pending.key) || returnedAt.has(pending.key)))) return false;
     visit=undefined;
     if (Date.now()-pending.at>30*60000 || pending.at>Date.now()) return false;
+    visitStart.set(pending.key,pending.at);
+    // A second trip is distinct from duplicate focus/pageshow events.
+    returning.get(pending.key)?.abort();
+    returning.delete(pending.key);
+    const known=readLamps(token)[pending.key]?.liked;
+    if (known?.verified && (known.actionAt||0)>pending.at) {
+      writeSavedInsightView(visitKind,lampScope(token),null);
+      setArticle(pending.key,{liked:known.value},known.count,known.actionAt);
+      return true;
+    }
     void checkReturnedLike(pending.key);
     return true;
   }
@@ -219,7 +256,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
     if (stored?.key===key && stored.at<=(returnedAt.get(key)||0) && !visit)
       writeSavedInsightView(visitKind,lampScope(token),null);
   }
-  function setArticle(key: string, patch: ArticlePatch, observedCount?:number) {
+  function setArticle(key: string, patch: ArticlePatch, observedCount?:number, actionAt=Date.now()) {
     const value = { ...(snapshot.articles[key] || empty) };
     const changes:SavedLamps={}, at=Date.now();
     for (const field of fields) {
@@ -235,8 +272,9 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
       delete counts[key];
       if (typeof observedCount==="number" && Number.isSafeInteger(observedCount) && observedCount>=0) counts[key]=observedCount;
       const lamp=changes[key]?.liked;
-      if (lamp && snapshot.returnChecks?.[key]) {
+      if (lamp) {
         lamp.verified=true;
+        lamp.actionAt=actionAt;
         if (key in counts) lamp.count=counts[key];
       }
     }
@@ -244,6 +282,38 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
     const next={ ...snapshot, counts, articles: { ...snapshot.articles, [key]: value } };
     if (typeof patch.liked==="boolean") finishReturn(next,key);
     publish(next);
+  }
+  // The native notification can arrive after an early negative, or while a
+  // device check is pending. Only the authenticated one-field read is proof.
+  async function nativeSaved(key:string, observedAt:number) {
+    if (!active || !savedRead || !ownerSessionActive(token) || !articleKey.test(key) ||
+        !Number.isSafeInteger(observedAt) || observedAt<=0 || observedAt>Date.now() ||
+        (!visible.has(key) && !preparing.has(key) && !(key in snapshot.articles))) return;
+    const previous=nativeReads.get(key);
+    const superseded=()=>observedAt<(visitStart.get(key)||0) ||
+      observedAt<=(readLamps(token)[key]?.liked?.actionAt||0);
+    if ((previous && previous.at>=observedAt) || superseded()) return;
+    previous?.controller.abort();
+    const controller=new AbortController();
+    nativeReads.set(key,{at:observedAt,controller});
+    try {
+      const reply=await savedRead({articles:[key],fields:["liked"]},token,controller.signal);
+      if (!active || controller.signal.aborted || !ownerSessionActive(token) || superseded() ||
+          typeof reply.observedAt!=="number" || !Number.isFinite(reply.observedAt) ||
+          reply.observedAt<observedAt || reply.observedAt>Date.now()) return;
+      const row=reply.states?.find(row=>row.key===key);
+      if (typeof row?.liked!=="boolean") return;
+      returning.get(key)?.abort();
+      returnedAt.set(key,Date.now());
+      attempted.add(key);
+      snapshotChecked.add(key);
+      const count=row.likeCount ?? (snapshot.articles[key]?.liked===row.liked ? snapshot.counts?.[key] : undefined);
+      setArticle(key,{liked:row.liked},count,reply.observedAt);
+      reconcileDeviceLike(token,key,row.liked,reply.observedAt);
+    } catch { /* Never turn a missing receipt into a new action. */ }
+    finally {
+      if (nativeReads.get(key)?.controller===controller) nativeReads.delete(key);
+    }
   }
   async function checkReturnedLike(key:string) {
     if (!active || !initialLikeRead || !articleKey.test(key) || returning.has(key) || !ownerSessionActive(token)) return;
@@ -265,7 +335,8 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
       catch { /* An uncertain response must not enable another write. */ }
       if (!active || controller.signal.aborted || !ownerSessionActive(token) || versions.get(key+"/liked")!==stamp) return;
       const row=reply.states?.find(r=>r.key===key);
-      if (typeof row?.liked==="boolean" && (row.fresh??reply.fresh)!==false) setArticle(key,{liked:row.liked},row.likeCount);
+      if (typeof row?.liked==="boolean" && (row.fresh??reply.fresh)!==false)
+        setArticle(key,{liked:row.liked},row.likeCount,visitStart.get(key)||0);
       else mark(reply.waitingFor?.includes(key)?"waiting":"retry");
     } finally {
       if (returning.get(key)===controller) returning.delete(key);
@@ -283,6 +354,8 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
       preparing.clear();
       for (const controller of returning.values()) controller.abort();
       returning.clear(); returnedAt.clear();
+      for (const {controller} of nativeReads.values()) controller.abort();
+      nativeReads.clear(); visitStart.clear();
       visible.clear(); attempted.clear(); fullReads.clear(); explicitReads.clear(); snapshotChecked.clear(); askedCreator = false;
     },
     async preparePage(keys:readonly string[], signal:AbortSignal, inline?:OwnerStatusReply|null) {
@@ -352,7 +425,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
       followRevision = ++revision; askedCreator = true;
       publish({ ...snapshot, following: value });
     },
-    setArticle, visitArticle, restoreVisit, checkReturnedLike,
+    setArticle, visitArticle, restoreVisit, checkReturnedLike, nativeSaved,
     lastReturn: (key:string) => returnedAt.get(key) || 0,
     synchronized(detail: OwnerSyncDetail) {
       if (!active) return;
@@ -376,7 +449,9 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
           if (next.counts?.[key]!==undefined) {next.counts={...next.counts};delete next.counts[key];}
         }
         next.articles[key]={...(next.articles[key]||empty),[field]:value};
-        if (savedRead) (changes[key] ??= {})[field]={value,at:requestTime,...(rechecked ? {verified:true} : {})};
+        const confirmedWrite=field==="liked" && (detail.action==="like" || detail.action==="unlike");
+        if (savedRead) (changes[key] ??= {})[field]={value,at:requestTime,
+          ...(rechecked || confirmedWrite ? {verified:true,actionAt:confirmedWrite?requestTime:visitStart.get(key)||0} : {})};
         updatedAt.set(key+"/"+field,requestTime); versions.set(key+"/"+field,++revision); changed=true;
       };
       const follow=(value?:boolean) => {
@@ -441,7 +516,13 @@ export function useOwnerNoteStatus(token: string, creator: string, articleKeys: 
     function synchronized(event:Event) {
       if (ownerSessionActive(token)) reader.synchronized((event as CustomEvent<OwnerSyncDetail>).detail);
     }
-    const native = () => { if (ownerSessionActive(token)) reader.refreshSaved(); };
+    const native = (event:Event) => {
+      if (!ownerSessionActive(token)) return;
+      const detail=(event as CustomEvent).detail;
+      if (detail==null) { reader.refreshSaved(); return; } // Older installed script.
+      const hint=nativeHint(event);
+      if (hint) void reader.nativeSaved(hint.key,hint.at);
+    };
     if (savedRead) document.addEventListener("insight-owner-native-like-saved",native);
     window.addEventListener(ownerSyncEvent,synchronized);
     window.addEventListener("pagehide",left);

@@ -13,14 +13,17 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const reply=liked=>({states:[{key,liked}]});
 
 async function gallery(t) {
-  let now=100000, lamps={};
+  let now=100000, lamps={}, visit=null;
   const reads=[], connected=[];
   const galleryReader=runInNewContext(readerSource,{
     AbortController,setTimeout,clearTimeout,
     Date:class extends Date { static now(){return now;} },
     ownerSessionActive:token=>token==='session',
-    readSavedInsightView:()=>({value:structuredClone(lamps)}),
-    writeSavedInsightView:(_kind,_scope,value)=>{lamps=structuredClone(value);},
+    readSavedInsightView:kind=>({value:structuredClone(kind==='owner-gallery-visit'?visit:lamps)}),
+    writeSavedInsightView:(kind,_scope,value)=>{
+      if (kind==='owner-gallery-visit') visit=structuredClone(value);
+      else lamps=structuredClone(value);
+    },
   });
   const inline={states:[
     {key,liked:false,added:true,fresh:true},
@@ -140,4 +143,27 @@ test('a count alone or an unrelated viewer flag never confirms a like, and a ret
   assert.equal(reader.snapshot().counts[key],25);
   assert.equal(reader.snapshot().returnChecks[key],undefined);
   assert.equal(saved().liked.value,true);
+});
+
+test('a new visit replaces an unfinished read, duplicate focus and earlier receipts do not',async t=>{
+  const {reader,connected,reads,advance,saved}=await gallery(t);
+  reader.visitArticle(key);
+  const old=advance();
+  assert.equal(reader.restoreVisit(),true);
+  assert.equal(reader.restoreVisit(),false);
+  assert.equal(connected.length,1);
+  advance();
+  reader.visitArticle(key);
+  advance();
+  assert.equal(reader.restoreVisit(),true);
+  assert.equal(connected.length,2);
+  assert.equal(connected[0].signal.aborted,true);
+  connected[1].resolve(reply(true));
+  await tick();
+  connected[0].resolve(reply(false));
+  await reader.nativeSaved(key,old);
+  await tick();
+  assert.equal(reader.snapshot().articles[key].liked,true);
+  assert.equal(saved().liked.value,true);
+  assert.deepEqual(reads,[]);
 });

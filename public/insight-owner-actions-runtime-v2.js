@@ -557,7 +557,7 @@
           if (state !== undefined) row.liked = state;
           // Display the count already present in this lookup. It never proves a like.
           const count = match?.like_count ?? match?.likeCount;
-          if (appPage && !deviceSession && !addedRequested && keys.length===1 && Number.isSafeInteger(count) && count>=0)
+          if ((appPage || ordinaryNote) && !deviceSession && !addedRequested && keys.length===1 && Number.isSafeInteger(count) && count>=0)
             row.likeCount=count;
         }
       }

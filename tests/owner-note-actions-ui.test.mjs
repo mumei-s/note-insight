@@ -42,7 +42,7 @@ async function fixture(t, props, reply = () => ({}), options = {}) {
       if (request.action === "status" && !result?.states && typeof result?.following !== "boolean") {
         return Response.json({ok:true,result:{following:false,states:(request.articles || []).map(key=>({key,liked:false,added:false}))}});
       }
-      return Response.json({ok:true,result:result ?? null});
+      return Response.json({ok:true,result:result ?? null,updatedAt:options.updatedAt?.(request)});
     }
     let result = await reply(request,op);
     if ((!result || !Object.keys(result).length) && !options.explicitWrites && mutations.has(request.action)) {
@@ -1250,9 +1250,9 @@ test("creator pages paint inline confirmed likes without waiting for other artic
   assert.deepEqual(h.writes(),[]);
 });
 
-test("return from the original article checks only its viewer flag and survives an older page on reopen",async t=>{
+async function stalePatrol(t,reply=()=>({following:false,states:[]}),options={}) {
   const keys=[received,ownArticle];
-  const h=await fixture(t,{creator:actor},()=>({following:false,states:[]}),{patrol:true,fetch:async(url,init)=>{
+  return fixture(t,{creator:actor},reply,{...options,patrol:true,fetch:async(url,init)=>{
     if (!String(url).endsWith("/insight-owner-patrol")) return Response.json({ok:true,rows:[]});
     const req=JSON.parse(init.body);
     if (req.action==="read") return Response.json({ok:true,key:req.key,creator:actor,state:"empty",blocks:[]});
@@ -1260,6 +1260,9 @@ test("return from the original article checks only its viewer flag and survives 
       articles:keys.map((key,i)=>({key,title:i?"別記事":"確認対象",author:actor,url:articleUrl(actor,key),likeCount:24})),
       ownerStatus:{states:keys.map(key=>({key,liked:false,fresh:true,added:key===received}))}});
   }});
+}
+
+async function returnFromPatrol(h,whileAway=()=>{}) {
   const {w}=h, queries=[];
   w.document.documentElement.setAttribute("data-insight-owner-bridge","notification");
   let release;
@@ -1269,7 +1272,7 @@ test("return from the original article checks only its viewer flag and survives 
       detail:JSON.stringify({type:"insight-owner-bundled-response",id:req.id,ok:true,result})}));
     if (req.action==="probe") return reply({installed:true,version:"1.5.6"});
     queries.push([req.action,req.articles,req.fields]);
-    release=()=>reply({states:[{key:received,liked:true,likeCount:25}]});
+    release=state=>reply({states:[{key:received,...state}]});
   });
   await h.render(); await h.open(); await pause();
   const target=()=>h.card("確認対象");
@@ -1279,12 +1282,20 @@ test("return from the original article checks only its viewer flag and survives 
   await h.click(link);
   assert.equal(queries.length,0);
   await React.act(async()=>{
-    for (const type of ["blur","focus","pageshow"]) w.dispatchEvent(new w.Event(type));
+    w.dispatchEvent(new w.Event("blur"));
+    whileAway();
+    for (const type of ["focus","pageshow"]) w.dispatchEvent(new w.Event(type));
     await pause();
   });
   assert.deepEqual(queries,[["status",[received],["liked"]]]);
   assert.equal(h.button(target(),"スキ確認中").disabled,true);
-  await React.act(async()=>{release();await pause();});
+  return {target,queries,release};
+}
+
+test("return from the original article checks only its viewer flag and survives an older page on reopen",async t=>{
+  const h=await stalePatrol(t);
+  const {target,queries,release}=await returnFromPatrol(h);
+  await React.act(async()=>{release({liked:true,likeCount:25});await pause();});
   assert.ok(target().querySelector(".insight-patrol-count").textContent.startsWith("♡ 25"));
   for (const reopen of [false,true]) {
     if (reopen) {await h.close();await h.open();await pause();}
@@ -1294,4 +1305,69 @@ test("return from the original article checks only its viewer flag and survives 
   }
   assert.equal(queries.length,1);
   assert.deepEqual(h.writes(),[]);
+});
+
+test("a late native save supersedes an early negative on return with one saved viewer read",async t=>{
+  let now=Date.now(), observedAt;
+  const h=await stalePatrol(t,req=>req.action==="status" && req.articles?.length
+    ? {states:[{key:received,liked:true}]} : {following:false,states:[]},{
+    globals:{Date:class extends Date {static now(){return now;}}},
+    updatedAt:req=>req.action==="status" && req.articles?.length ? new Date(observedAt).toISOString() : undefined,
+  });
+  const {target,queries,release}=await returnFromPatrol(h,()=>{
+    observedAt=++now;
+    now+=100;
+  });
+  await React.act(async()=>{release({liked:false});await pause();});
+  assert.equal(h.button(target(),"スキ").getAttribute("aria-pressed"),"false");
+  const saved=()=>h.w.document.dispatchEvent(new h.w.CustomEvent("insight-owner-native-like-saved",{
+    detail:JSON.stringify({article:received,observedAt})}));
+  now+=200;
+  await React.act(async()=>{saved();saved();await pause();});
+  assert.equal(h.button(target(),"スキ済み").getAttribute("aria-pressed"),"true");
+  await React.act(async()=>{saved();await pause();});
+  await h.close();await h.open();await pause();
+  assert.equal(h.button(target(),"スキ済み").getAttribute("aria-pressed"),"true");
+  assert.equal(h.button(target(),"マガジン一覧").querySelector("i").dataset.state,"on");
+  assert.equal(h.button(h.card("別記事"),"スキ").getAttribute("aria-pressed"),"false");
+  assert.deepEqual(h.calls.filter(c=>c.action==="status" && c.articles?.length).map(c=>[c.op,c.articles,c.fields]),
+    [["read",[received],["liked"]]]);
+  assert.equal(queries.length,1);
+  assert.deepEqual(h.writes(),[]);
+});
+
+test("a confirmed INSIGHT like survives an older negative on patrol reopen without a second write",async t=>{
+  const h=await stalePatrol(t,req=>req.action==="like" ? {verified:true,already:false} : {following:false,states:[]});
+  await h.render();await h.open();await pause();
+  const target=()=>h.card("確認対象");
+  await h.click(h.button(target(),"スキ"));
+  assert.equal(h.button(target(),"スキ済み").getAttribute("aria-pressed"),"true");
+  await h.close();await h.open();await pause();
+  assert.equal(h.button(target(),"スキ済み").getAttribute("aria-pressed"),"true");
+  assert.equal(h.button(target(),"マガジン一覧").querySelector("i").dataset.state,"on");
+  assert.equal(h.button(h.card("別記事"),"スキ").getAttribute("aria-pressed"),"false");
+  assert.deepEqual(h.writes().map(req=>[req.action,req.article]),[["like",received]]);
+});
+
+test("a native unlike while closed rechecks only the affected lamp on reopen",async t=>{
+  let now=Date.now(), observedAt;
+  const h=await stalePatrol(t,req=>req.action==="like" ? {verified:true,already:false} :
+    req.action==="status" && req.articles?.length ? {states:[{key:received,liked:false}]} : {following:false,states:[]},{
+      globals:{Date:class extends Date {static now(){return now;}}},
+      updatedAt:req=>req.articles?.length ? new Date(observedAt).toISOString() : undefined,
+    });
+  await h.render();await h.open();await pause();
+  await h.click(h.button(h.card("確認対象"),"スキ"));
+  await h.close();await pause();
+  observedAt=++now;
+  h.w.document.dispatchEvent(new h.w.CustomEvent("insight-owner-native-like-saved",{
+    detail:JSON.stringify({article:received,observedAt,liked:true})}));
+  await pause();
+  const checks=()=>h.calls.filter(c=>c.action==="status" && c.articles?.length);
+  assert.equal(checks().length,0);
+  await h.open();await pause();
+  assert.equal(h.button(h.card("確認対象"),"スキ").getAttribute("aria-pressed"),"false");
+  assert.equal(h.button(h.card("確認対象"),"マガジン一覧").querySelector("i").dataset.state,"on");
+  assert.deepEqual(checks().map(c=>[c.op,c.articles,c.fields]),[["read",[received],["liked"]]]);
+  assert.deepEqual(h.writes().map(c=>c.action),["like"]);
 });

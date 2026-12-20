@@ -231,3 +231,39 @@ test('idle polling backs off only for a confirmed subscription and wakes on push
   assert.equal(h.nextDelay(),45000);
   connected=false;lost();await h.flush();assert.ok(h.nextDelay()<=9500);
 });
+
+test('the two tabs send one scoped hint only after a matching saved native receipt',async t=>{
+  const id='10000000-0000-4000-8000-000000000002',at=new Date().toISOString();
+  const slot='insight-owner-device-v1', hints=[], bus=[], requests=[];
+  let receive, matched=false, active=true;
+  function setup(appPage) {
+    const document=new EventTarget(),window=new EventTarget();
+    document.documentElement={setAttribute(){}};
+    document.addEventListener('insight-owner-native-like-saved',e=>hints.push(JSON.parse(e.detail)));
+    const GM={
+      getValue:k=>k===slot?{workerToken:'paired'}:null,
+      setValue(k,v){if(k===slot+':signal'){bus.push(v);receive(k,null,v,true);}},
+      addValueChangeListener(k,fn){if(appPage)receive=fn;return 1;},
+      xmlHttpRequest(r){
+        requests.push(JSON.parse(r.data).op);
+        r.onload({status:200,responseText:JSON.stringify({ok:true,id:matched?id:'wrong'})});
+      }
+    };
+    const realm=vm.createContext({window,document,GM,CustomEvent,Date,Promise,setTimeout:()=>1,clearTimeout});
+    vm.runInContext(script,realm);
+    const engine=realm.InsightOwnerDevice.install({appPage,localToken:()=>active?'session':''});
+    t.after(()=>engine.stop());
+    return engine;
+  }
+  setup(true);
+  const device=setup(false), record={id,article,liked:true,event:{at,creator:'private-author',title:'private-title'}};
+  await assert.rejects(device.recordLike(record,'paired'));
+  assert.equal(hints.length,0);
+  matched=true;
+  await device.recordLike(record,'paired');
+  assert.deepEqual(hints,[{article,observedAt:Date.parse(at)}]);
+  assert.doesNotMatch(JSON.stringify(bus),/private|paired|session|liked"/);
+  active=false;receive(slot+':signal',null,bus[0],true);
+  assert.equal(hints.length,1);
+  assert.deepEqual(requests,['record-like','record-like']);
+});

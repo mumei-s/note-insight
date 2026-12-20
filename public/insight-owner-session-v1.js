@@ -18,7 +18,12 @@
       if ((input.creator !== undefined && !hasCreator) || !Array.isArray(keys) || keys.length > 12 ||
           !keys.every(key => typeof key === 'string' && article.test(key)) ||
           new Set(keys).size !== keys.length || (!hasCreator && !keys.length)) throw new Error('操作対象を確認できません。');
-      return {action, ...(hasCreator ? {creator:input.creator} : {}), articles:[...keys]};
+      const fields = input.fields;
+      if (fields !== undefined && (!Array.isArray(fields) || !fields.length || fields.length > 2 ||
+          new Set(fields).size !== fields.length || [...fields].some(field => field !== 'liked' && field !== 'added')))
+        throw new Error('状態の取得項目を確認できません。');
+      return {action, ...(hasCreator ? {creator:input.creator} : {}), articles:[...keys],
+        ...(fields ? {fields:[...fields]} : {})};
     }
     if (action === 'follow' || action === 'unfollow') {
       if (!hasCreator || input.creator.toLowerCase() === 'ss_yr') throw new Error('操作対象を確認できません。');
@@ -50,11 +55,15 @@
     const action = request.action;
     if (action === 'status') {
       const states = new Map();
+      const fields = request.fields || ['liked','added'];
+      const withCount = request.articles.length === 1 && fields.length === 1 && fields[0] === 'liked';
       if (reply?.states !== undefined && !Array.isArray(reply.states)) throw new Error('記事の状態を確認できません。');
       for (const row of reply?.states || []) {
         if (!request.articles.includes(row?.key)) continue;
-        states.set(row.key, {key:row.key, ...(typeof row.liked === 'boolean' ? {liked:row.liked} : {}),
-          ...(typeof row.added === 'boolean' ? {added:row.added} : {})});
+        states.set(row.key, {key:row.key,
+          ...(fields.includes('liked') && typeof row.liked === 'boolean' ? {liked:row.liked} : {}),
+          ...(fields.includes('added') && typeof row.added === 'boolean' ? {added:row.added} : {}),
+          ...(withCount && Number.isSafeInteger(row.likeCount) && row.likeCount >= 0 ? {likeCount:row.likeCount} : {})});
       }
       return {states:[...states.values()], ...(request.creator && typeof reply?.following === 'boolean' ? {following:reply.following} : {})};
     }

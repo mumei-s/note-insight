@@ -250,7 +250,8 @@ const refreshed = new Map<string,number>();
 export async function readSavedOwnerArticleStatus(args:object,token:string,signal:AbortSignal) {
   const {result,updatedAt}=await send<{result:OwnerRelayReply|null;updatedAt?:string|null}>(token,{op:"read",request:{...args,action:"status"}},signal);
   const at=Date.parse(updatedAt || "");
-  return {...result,fresh:!Number.isFinite(at) || (Date.now()-at>=0 && Date.now()-at<300000)};
+  return {...result,observedAt:Number.isFinite(at)?at:undefined,
+    fresh:!Number.isFinite(at) || (Date.now()-at>=0 && Date.now()-at<300000)};
 }
 
 export async function readOwnerSnapshot(action:string,args:object,token:string,signal:AbortSignal) {
