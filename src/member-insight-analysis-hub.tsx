@@ -8,7 +8,8 @@ import { useVisibleMotion } from "./insight-visible-motion";
 import { loadNotificationSummary } from "./member-insight-analysis-summary-client";
 import { MemberInsightAnalyticsProV3 } from "./member-insight-analytics-pro-v3";
 import { INSIGHT_TOKEN_KEY, currentStoredInsightAccount } from "./insight-account-store";
-import { insightTraffic, isFreshInsightView } from "./insight-view-lifecycle";
+import { isFreshInsightView } from "./insight-view-lifecycle";
+import * as traffic from "./insight-view-lifecycle";
 import "./member-insight-analysis-hub.css";
 import "./member-insight-analysis-menu.css";
 
@@ -23,7 +24,7 @@ const formatBytes=(size:number)=>size<1000?n(size)+" B":size<1e6?(size/1000).toF
 
 function TrafficDetails(){
   const [open,setOpen]=useState(false),[days,setDays]=useState<1|7>(1);
-  const usage=open?insightTraffic(days):null;
+  const usage=open?traffic.insightTraffic?.(days):null;
   return <details onToggle={event=>setOpen(event.currentTarget.open)} style={{marginTop:10,padding:"8px 10px",fontSize:13,lineHeight:1.65,border:"1px solid #36505f",borderRadius:12}}>
     <summary style={{cursor:"pointer"}}>通信量　このブラウザの記録</summary>
     {usage&&<>
