@@ -1,4 +1,5 @@
-INSIGHT 2026.12.20.7 / notification 3.6.91 / dashboard 1.8.0 / DM 1.4.23
+INSIGHT 2026.12.20.8 / notification 3.6.92 / dashboard 1.8.0 / DM 1.4.23
+Recheck the opened article on return from note and capture native like responses before consumption.
 Show daily and seven-day API traffic, compress history, reuse cached rows and defer offscreen icon checks.
 Merge duplicate incoming likes before paging and preserve existing manual completions.
 Return existing like and magazine states with the creator page. Let slow checks finish independently.

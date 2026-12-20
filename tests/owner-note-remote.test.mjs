@@ -295,3 +295,16 @@ test("a failed like stays visible for the owner until the same article is confir
   assert.deepEqual(h.calls.map(r=>r.request.action),["like","status","status"]);
   assert.deepEqual(h.calls[1].request,{articles:[article],fields:["liked"],action:"status"});
 });
+
+test("return checks share a fresh read but cannot join a status queued before the visit",async t=>{
+  const h=await fixture(t,r=>ok({id:r.id,status:"queued"}));
+  const args={articles:[article],fields:["liked"]};
+  const before=await h.requestOwnerRefresh("status",args,token,h.signal);
+  const old=h.pendingOwnerRequests(token)[0].createdAt;
+  await new Promise(resolve=>setTimeout(resolve,10));
+  const next=await h.requestOwnerRefresh("status",args,token,h.signal,old+1);
+  const same=await h.requestOwnerRefresh("status",args,token,h.signal,old+1);
+  assert.notEqual(before.jobId,next.jobId);
+  assert.equal(next.jobId,same.jobId);
+  assert.deepEqual(h.calls.map(r=>r.request.action),["status","status"]);
+});

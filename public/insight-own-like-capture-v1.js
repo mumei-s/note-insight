@@ -69,13 +69,21 @@ function install(page,api) {
     const wrapped=function(input,init) {
       const meta=identify(input,init?.method||input?.method||'GET');
       const reply=Reflect.apply(original,this,arguments);
-      if(meta)void Promise.resolve(api.paired()).then(async pair=>{
-        const r=await reply;
-        if(!pair||!r?.ok||r.redirected||!r.url||
-            !target(r.url,meta.liked?'POST':'DELETE',meta.href))return;
-        const json=await r.clone().json().catch(()=>null);
-        await finish(meta,json,true,pair);
-      }).catch(()=>{});
+      if(meta){
+        let pairing;
+        try{pairing=Promise.resolve(api.paired()).catch(()=>null);}catch{return reply;}
+        // Attach directly to the page's promise before returning it. The caller
+        // can consume the response while the manager is still reading its pair.
+        void reply.then(async r=>{
+          if(!r?.ok||r.redirected||!r.url||
+              !target(r.url,meta.liked?'POST':'DELETE',meta.href))return;
+          const copy=r.clone();
+          const pair=await pairing;
+          if(!pair){await copy.body?.cancel?.();return;}
+          const json=await copy.json().catch(()=>null);
+          await finish(meta,json,true,pair);
+        }).catch(()=>{});
+      }
       return reply;
     };
     try{page.fetch=wrapped;}catch{}

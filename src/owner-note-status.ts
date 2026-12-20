@@ -7,16 +7,19 @@ export type OwnerStatus = boolean | "unknown" | "loading" | "error";
 type ArticleStatus = { liked: OwnerStatus; added: OwnerStatus };
 type ArticlePatch = { liked?: boolean; added?: boolean };
 export type OwnerStatusRequest = { creator?: string; articles?: string[]; fields?: ["liked"] };
-export type OwnerStatusReply = { fresh?:boolean; waitingFor?:string[]; following?: boolean; states?: ({ key: string; fresh?:boolean } & ArticlePatch)[] };
-type ReadStatus = (args: OwnerStatusRequest, token: string, signal: AbortSignal) => Promise<OwnerStatusReply>;
-type Snapshot = { following: OwnerStatus; articles: Record<string, ArticleStatus> };
+export type OwnerStatusReply = { fresh?:boolean; waitingFor?:string[]; following?: boolean; states?: ({ key: string; fresh?:boolean; likeCount?:number } & ArticlePatch)[] };
+type ReadStatus = (args: OwnerStatusRequest, token: string, signal: AbortSignal, since?: number) => Promise<OwnerStatusReply>;
+type ReturnCheck = "checking" | "waiting" | "retry";
+type Snapshot = { counts?:Record<string,number>; returnChecks?: Record<string,ReturnCheck>; following: OwnerStatus; articles: Record<string, ArticleStatus> };
 const empty: ArticleStatus = { liked: "unknown", added: "unknown" };
 const fields = ["liked", "added"] as const;
 const maxBatch = 4;
 const savedBatch = 12;
+const visitKind = "owner-gallery-visit";
+type Visit = {key:string; at:number};
 const savedKind = "owner-gallery-lamps";
 const articleKey = /^n[0-9a-f]{12}$/;
-type SavedLamp = {value:boolean; at:number};
+type SavedLamp = {value:boolean; at:number; verified?:boolean; count?:number};
 type SavedLamps = Record<string, Partial<Record<keyof ArticleStatus,SavedLamp>>>;
 const lampScope = (token:string) => ({account:"ss_yr",token});
 function readLamps(token:string): SavedLamps {
@@ -57,6 +60,9 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
   let visible = new Set<string>();
   const attempted = new Set<string>();
   const preparing = new Map<string,AbortController>();
+  const returning = new Map<string,AbortController>();
+  const returnedAt = new Map<string,number>();
+  let visit:Visit | undefined;
   const fullReads = new Set<string>();
   const explicitReads = new Set<string>();
   const snapshotChecked = new Set<string>();
@@ -70,9 +76,23 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
   }
   function applySaved(savedKeys:string[],reply:OwnerStatusReply,start:number,at:number,askCreator:boolean) {
     const articles={...snapshot.articles}, changes:SavedLamps={};
+    const saved=readLamps(token), counts={...snapshot.counts};
     for (const key of savedKeys) {
       const row=reply.states?.find(row=>row.key===key), value={...(articles[key] || empty)};
       for (const field of fields) {
+        if (field==="liked" && snapshot.returnChecks?.[key]) continue;
+        // A page/snapshot may have been built before the device published its
+        // observation. Do not stamp an older copy as newly verified on reopen.
+        const live=saved[key]?.liked;
+        if (field==="liked" && live?.verified && at-live.at<300000 && !explicitReads.has(key)) {
+          if ((versions.get(key+"/liked")||0)<=start) {
+            value.liked=live.value;
+            if (typeof live.count==="number") counts[key]=live.count;
+            updatedAt.set(key+"/liked",live.at);
+            attempted.add(key);
+          }
+          continue;
+        }
         if (typeof row?.[field]==="boolean" && (versions.get(key+"/"+field)||0)<=start && (updatedAt.get(key+"/"+field)||0)<=at) {
           value[field]=row[field]!;
           (changes[key] ??= {})[field]={value:row[field]!,at};
@@ -85,7 +105,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
     const knownFollowing=askCreator && typeof reply.following==="boolean" && followRevision<=start;
     if (knownFollowing) askedCreator=true;
     saveLamps(token,changes);
-    publish({articles,following:knownFollowing?reply.following!:snapshot.following});
+    publish({...snapshot,articles,counts,following:knownFollowing?reply.following!:snapshot.following});
   }
   function schedule() {
     if (!active || scheduled || current) return;
@@ -132,7 +152,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
       for (const field of requested) if (typeof value[field] !== "boolean") value[field] = "loading";
       articles[key] = value;
     }
-    publish({ articles, following: askCreator && typeof snapshot.following !== "boolean" ? "loading" : snapshot.following });
+    publish({ ...snapshot, articles, following: askCreator && typeof snapshot.following !== "boolean" ? "loading" : snapshot.following });
     let reply: OwnerStatusReply = {};
     let missing: OwnerStatus = "unknown";
     try {
@@ -152,6 +172,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
       const row = Array.isArray(reply.states) ? reply.states.find(value => value?.key === key) : undefined;
       const value = { ...next.articles[key] };
       for (const field of fields) {
+        if (field==="liked" && snapshot.returnChecks?.[key]) continue;
         if ((versions.get(key + "/" + field) || 0) <= start) {
           if (typeof row?.[field] === "boolean") {
             value[field] = row[field];
@@ -168,6 +189,89 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
     schedule();
   }
 
+  // Only an explicit trip to the original article invalidates a known lamp.
+  // Keep the visit across an Android tab discard, scoped to this owner session.
+  function visitArticle(key:string) {
+    if (!articleKey.test(key) || !ownerSessionActive(token)) return;
+    visit={key,at:Date.now()};
+    writeSavedInsightView(visitKind,lampScope(token),visit);
+  }
+  function documentHidden() { return typeof document!=="undefined" && document.hidden; }
+  function savedVisit() {
+    return readSavedInsightView<Visit>(visitKind,lampScope(token))?.value;
+  }
+  function restoreVisit(keys?:readonly string[]) {
+    if (!active || !initialLikeRead || !ownerSessionActive(token)) return false;
+    if (keys && visit) return false; // The tab has not left yet.
+    const pending=keys ? savedVisit() : visit;
+    if (!pending || !articleKey.test(pending.key) || !Number.isFinite(pending.at) ||
+        (keys && (!keys.includes(pending.key) || returnedAt.has(pending.key)))) return false;
+    visit=undefined;
+    if (Date.now()-pending.at>30*60000 || pending.at>Date.now()) return false;
+    void checkReturnedLike(pending.key);
+    return true;
+  }
+  function finishReturn(next:Snapshot,key:string) {
+    if (!next.returnChecks?.[key]) return;
+    next.returnChecks={...next.returnChecks};
+    delete next.returnChecks[key];
+    const stored=savedVisit();
+    if (stored?.key===key && stored.at<=(returnedAt.get(key)||0) && !visit)
+      writeSavedInsightView(visitKind,lampScope(token),null);
+  }
+  function setArticle(key: string, patch: ArticlePatch, observedCount?:number) {
+    const value = { ...(snapshot.articles[key] || empty) };
+    const changes:SavedLamps={}, at=Date.now();
+    for (const field of fields) {
+      if (typeof patch[field] === "boolean") {
+        updatedAt.set(key + "/" + field,Date.now());
+        versions.set(key + "/" + field, ++revision);
+        value[field] = patch[field];
+        if (savedRead) (changes[key] ??= {})[field]={value:patch[field]!,at};
+      }
+    }
+    const counts={...snapshot.counts};
+    if (typeof patch.liked==="boolean") {
+      delete counts[key];
+      if (typeof observedCount==="number" && Number.isSafeInteger(observedCount) && observedCount>=0) counts[key]=observedCount;
+      const lamp=changes[key]?.liked;
+      if (lamp && snapshot.returnChecks?.[key]) {
+        lamp.verified=true;
+        if (key in counts) lamp.count=counts[key];
+      }
+    }
+    if (savedRead) saveLamps(token,changes);
+    const next={ ...snapshot, counts, articles: { ...snapshot.articles, [key]: value } };
+    if (typeof patch.liked==="boolean") finishReturn(next,key);
+    publish(next);
+  }
+  async function checkReturnedLike(key:string) {
+    if (!active || !initialLikeRead || !articleKey.test(key) || returning.has(key) || !ownerSessionActive(token)) return;
+    const controller=new AbortController(), at=Date.now(), stamp=++revision;
+    returning.set(key,controller);
+    returnedAt.set(key,at);
+    versions.set(key+"/liked",stamp);
+    updatedAt.set(key+"/liked",at);
+    attempted.add(key);
+    snapshotChecked.add(key);
+    const mark=(state:ReturnCheck)=>publish({...snapshot,returnChecks:{...snapshot.returnChecks,[key]:state},
+      articles:{...snapshot.articles,[key]:{...(snapshot.articles[key]||empty),liked:state==="retry"?"error":"loading"}}});
+    mark("checking");
+    try {
+      // Bypass the ordinary five-minute snapshot, even for an explicit false.
+      // Only read the viewer flag. Never replay an action or request magazines.
+      let reply:OwnerStatusReply={};
+      try { reply=await initialLikeRead({articles:[key],fields:["liked"]},token,controller.signal,at); }
+      catch { /* An uncertain response must not enable another write. */ }
+      if (!active || controller.signal.aborted || !ownerSessionActive(token) || versions.get(key+"/liked")!==stamp) return;
+      const row=reply.states?.find(r=>r.key===key);
+      if (typeof row?.liked==="boolean" && (row.fresh??reply.fresh)!==false) setArticle(key,{liked:row.liked},row.likeCount);
+      else mark(reply.waitingFor?.includes(key)?"waiting":"retry");
+    } finally {
+      if (returning.get(key)===controller) returning.delete(key);
+    }
+  }
+
   return {
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     snapshot: () => snapshot,
@@ -177,6 +281,8 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
       current?.abort(); current = null; savedFlight=false;
       for (const controller of new Set(preparing.values())) controller.abort();
       preparing.clear();
+      for (const controller of returning.values()) controller.abort();
+      returning.clear(); returnedAt.clear();
       visible.clear(); attempted.clear(); fullReads.clear(); explicitReads.clear(); snapshotChecked.clear(); askedCreator = false;
     },
     async preparePage(keys:readonly string[], signal:AbortSignal, inline?:OwnerStatusReply|null) {
@@ -184,6 +290,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
       const ids=[...new Set(keys)].filter(k=>articleKey.test(k) && !preparing.has(k) && !snapshotChecked.has(k));
       if (!ids.length) return;
       const start=revision, at=Date.now(), controller=new AbortController();
+      if (!documentHidden()) restoreVisit(keys);
       const abort=()=>controller.abort();
       const valid=()=>active && !signal.aborted && !controller.signal.aborted && ownerSessionActive(token);
       const cached=knownLamps(token,ids);
@@ -245,30 +352,31 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
       followRevision = ++revision; askedCreator = true;
       publish({ ...snapshot, following: value });
     },
-    setArticle(key: string, patch: ArticlePatch) {
-      const value = { ...(snapshot.articles[key] || empty) };
-      const changes:SavedLamps={}, at=Date.now();
-      for (const field of fields) {
-        if (typeof patch[field] === "boolean") {
-          updatedAt.set(key + "/" + field,Date.now());
-          versions.set(key + "/" + field, ++revision);
-          value[field] = patch[field];
-          if (savedRead) (changes[key] ??= {})[field]={value:patch[field]!,at};
+    setArticle, visitArticle, restoreVisit, checkReturnedLike,
+    lastReturn: (key:string) => returnedAt.get(key) || 0,
+    synchronized(detail: OwnerSyncDetail) {
+      if (!active) return;
+      if (detail.action==="status" && detail.articles?.length) {
+        for (const key of detail.articles) {
+          if (!snapshot.returnChecks?.[key] || (detail.requestedAt??0)<(returnedAt.get(key)||0)) continue;
+          if (typeof detail.result?.states?.find(r=>r.key===key)?.liked!=="boolean")
+            publish({...snapshot,returnChecks:{...snapshot.returnChecks,[key]:"retry"}});
         }
       }
-      if (savedRead) saveLamps(token,changes);
-      publish({ ...snapshot, articles: { ...snapshot.articles, [key]: value } });
-    },
-    synchronized(detail: OwnerSyncDetail) {
-      if (!active || !detail.result) return;
+      if (!detail.result) return;
       const result=detail.result, requestTime=detail.requestedAt ?? Date.now();
       const next = {...snapshot, articles:{...snapshot.articles}};
       let changed=false;
       const changes:SavedLamps={};
       const take=(key:string,field:keyof ArticleStatus,value?:boolean) => {
         if (typeof value !== "boolean" || (!(key in next.articles) && !(savedRead && (visible.has(key) || preparing.has(key)))) || (updatedAt.get(key+"/"+field)||0)>requestTime) return;
+        const rechecked=field==="liked" && next.returnChecks?.[key];
+        if (field==="liked") {
+          finishReturn(next,key);
+          if (next.counts?.[key]!==undefined) {next.counts={...next.counts};delete next.counts[key];}
+        }
         next.articles[key]={...(next.articles[key]||empty),[field]:value};
-        if (savedRead) (changes[key] ??= {})[field]={value,at:requestTime};
+        if (savedRead) (changes[key] ??= {})[field]={value,at:requestTime,...(rechecked ? {verified:true} : {})};
         updatedAt.set(key+"/"+field,requestTime); versions.set(key+"/"+field,++revision); changed=true;
       };
       const follow=(value?:boolean) => {
@@ -295,7 +403,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
       if (savedRead) snapshotChecked.clear();
       if (typeof snapshot.following !== "boolean") askedCreator = false;
       for (const key of visible) {
-        if (typeof snapshot.articles[key]?.liked !== "boolean") attempted.delete(key);
+        if (!snapshot.returnChecks?.[key] && typeof snapshot.articles[key]?.liked !== "boolean") attempted.delete(key);
       }
       schedule();
     },
@@ -325,7 +433,9 @@ export function useOwnerNoteStatus(token: string, creator: string, articleKeys: 
     let away = false;
     const left = () => { away = true; };
     const returned = () => {
-      if (away && !document.hidden) { away = false; reader.retryMissing(); }
+      if (document.hidden) return;
+      if (!reader.restoreVisit() && away) reader.retryMissing();
+      away = false;
     };
     const visibility = () => { if (document.hidden) left(); else returned(); };
     function synchronized(event:Event) {
@@ -334,12 +444,16 @@ export function useOwnerNoteStatus(token: string, creator: string, articleKeys: 
     const native = () => { if (ownerSessionActive(token)) reader.refreshSaved(); };
     if (savedRead) document.addEventListener("insight-owner-native-like-saved",native);
     window.addEventListener(ownerSyncEvent,synchronized);
+    window.addEventListener("pagehide",left);
+    window.addEventListener("pageshow",returned);
     window.addEventListener("blur",left);
     window.addEventListener("focus",returned);
     document.addEventListener("visibilitychange",visibility);
     return () => {
       if (savedRead) document.removeEventListener("insight-owner-native-like-saved",native);
       window.removeEventListener(ownerSyncEvent,synchronized);
+      window.removeEventListener("pagehide",left);
+      window.removeEventListener("pageshow",returned);
       window.removeEventListener("blur",left);
       window.removeEventListener("focus",returned);
       document.removeEventListener("visibilitychange",visibility);
@@ -348,6 +462,7 @@ export function useOwnerNoteStatus(token: string, creator: string, articleKeys: 
   }, [reader,token,savedRead]);
 
   useLayoutEffect(() => {
+    if (keys && !document.hidden) reader.restoreVisit(keys.split(","));
     const viewport = viewportRef.current;
     if (!viewport) return;
     if (wholePage) {
@@ -397,10 +512,11 @@ export function useOwnerNoteStatus(token: string, creator: string, articleKeys: 
     const current=state.articles[key];
     if (!current) continue;
     articles[key]={
-      liked:typeof current.liked==="boolean"?current.liked:typeof last.liked==="boolean"?last.liked:current.liked,
+      liked:state.returnChecks?.[key]?current.liked:typeof current.liked==="boolean"?current.liked:typeof last.liked==="boolean"?last.liked:current.liked,
       added:typeof current.added==="boolean"?current.added:typeof last.added==="boolean"?last.added:current.added,
     };
   }
   return { ...state, articles, confirmedArticles:state.articles, viewportRef, setFollowing: reader.setFollowing, setArticle: reader.setArticle,
+    visitArticle:reader.visitArticle, checkReturnedLike:reader.checkReturnedLike, lastReturn:reader.lastReturn,
     preparePage: reader.preparePage, refreshArticle: reader.refreshArticle, refreshFollowing: reader.refreshFollowing };
 }

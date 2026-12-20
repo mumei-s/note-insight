@@ -1249,3 +1249,49 @@ test("creator pages paint inline confirmed likes without waiting for other artic
   assert.equal(h.button(second,"スキ済み").getAttribute("aria-pressed"),"true");
   assert.deepEqual(h.writes(),[]);
 });
+
+test("return from the original article checks only its viewer flag and survives an older page on reopen",async t=>{
+  const keys=[received,ownArticle];
+  const h=await fixture(t,{creator:actor},()=>({following:false,states:[]}),{patrol:true,fetch:async(url,init)=>{
+    if (!String(url).endsWith("/insight-owner-patrol")) return Response.json({ok:true,rows:[]});
+    const req=JSON.parse(init.body);
+    if (req.action==="read") return Response.json({ok:true,key:req.key,creator:actor,state:"empty",blocks:[]});
+    return Response.json({ok:true,page:1,pages:1,hasMore:false,checkedAt:new Date().toISOString(),
+      articles:keys.map((key,i)=>({key,title:i?"別記事":"確認対象",author:actor,url:articleUrl(actor,key),likeCount:24})),
+      ownerStatus:{states:keys.map(key=>({key,liked:false,fresh:true,added:key===received}))}});
+  }});
+  const {w}=h, queries=[];
+  w.document.documentElement.setAttribute("data-insight-owner-bridge","notification");
+  let release;
+  w.document.addEventListener("insight-owner-bundled-request",event=>{
+    const req=JSON.parse(event.detail);
+    const reply=result=>w.document.dispatchEvent(new w.CustomEvent("insight-owner-bundled-response",{
+      detail:JSON.stringify({type:"insight-owner-bundled-response",id:req.id,ok:true,result})}));
+    if (req.action==="probe") return reply({installed:true,version:"1.5.6"});
+    queries.push([req.action,req.articles,req.fields]);
+    release=()=>reply({states:[{key:received,liked:true,likeCount:25}]});
+  });
+  await h.render(); await h.open(); await pause();
+  const target=()=>h.card("確認対象");
+  await h.click(h.button(target(),"本文だけ読む")); await pause();
+  const link=target().querySelector(".insight-patrol-original");
+  link.addEventListener("click",e=>e.preventDefault());
+  await h.click(link);
+  assert.equal(queries.length,0);
+  await React.act(async()=>{
+    for (const type of ["blur","focus","pageshow"]) w.dispatchEvent(new w.Event(type));
+    await pause();
+  });
+  assert.deepEqual(queries,[["status",[received],["liked"]]]);
+  assert.equal(h.button(target(),"スキ確認中").disabled,true);
+  await React.act(async()=>{release();await pause();});
+  assert.ok(target().querySelector(".insight-patrol-count").textContent.startsWith("♡ 25"));
+  for (const reopen of [false,true]) {
+    if (reopen) {await h.close();await h.open();await pause();}
+    assert.equal(h.button(target(),"スキ済み").getAttribute("aria-pressed"),"true");
+    assert.equal(h.button(target(),"マガジン一覧").querySelector("i").dataset.state,"on");
+    assert.equal(h.button(h.card("別記事"),"スキ").getAttribute("aria-pressed"),"false");
+  }
+  assert.equal(queries.length,1);
+  assert.deepEqual(h.writes(),[]);
+});

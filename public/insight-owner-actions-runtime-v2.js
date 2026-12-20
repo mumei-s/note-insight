@@ -555,6 +555,10 @@
           const match = lookup.data.find(value => value?.key === row.key);
           const state = firstBoolean(match?.is_liked, match?.isLiked);
           if (state !== undefined) row.liked = state;
+          // Display the count already present in this lookup. It never proves a like.
+          const count = match?.like_count ?? match?.likeCount;
+          if (appPage && !deviceSession && !addedRequested && keys.length===1 && Number.isSafeInteger(count) && count>=0)
+            row.likeCount=count;
         }
       }
       // Only missing fields stay unknown. One unavailable magazine must not
@@ -922,10 +926,10 @@
           const receiptAuthor=receipt?.user||receipt?.author;
           const exactReceipt=receiptKey===meta.article&&receiptState===meta.liked&&creatorPattern.test(String(receiptAuthor?.urlname||receiptAuthor?.url_name||""));
           const [detail] = await Promise.all([exactReceipt?Promise.resolve({article:receipt,data:receipt,json:reply}):articleDetail(meta.article,10000),checkNoteAccount()]);
-          // Article metadata does not always include the viewer's current like flag.
+          // Article metadata can omit the viewer flag or lag behind a successful action.
           // Use the same exact-article viewer projection as INSIGHT's like button.
           let viewerState=likedFromDetail(detail);
-          if (typeof viewerState!=='boolean') {
+          if (viewerState!==meta.liked) {
             const lookup=await note('/api/v3/notes/lookup?keys='+meta.article+'&fields=key,is_liked','GET',undefined,false,10000);
             const row=Array.isArray(lookup?.data)?lookup.data.find(item=>item?.key===meta.article):null;
             viewerState=firstBoolean(row?.is_liked,row?.isLiked);

@@ -768,8 +768,8 @@ test('owned magazine source order survives mixed editable groups and canonical m
 });
 
 
-test('Edge article capture reads the exact viewer flag only when article metadata omits it', async () => {
-  for (const [lane, accepted] of [['exact',true],['other',false],['wrong-account',false],['negative',false],['known',true]]) {
+test('Edge article capture reads the exact viewer flag when article metadata omits it or lags behind', async () => {
+  for (const [lane, accepted] of [['exact',true],['other',false],['wrong-account',false],['negative',false],['known',true],['lagging',true]]) {
     let capture;
     const reads=[];
     harness({path:'https://note.com/'+creator+'/n/'+article,both:true,
@@ -779,7 +779,7 @@ test('Edge article capture reads the exact viewer flag only when article metadat
         assert.equal(init.method,'GET');
         reads.push(u.pathname);
         if(u.pathname==='/api/v2/current_user')return Response.json({data:{user:{urlname:lane==='wrong-account'?'other':'ss_yr'}}});
-        if(u.pathname==='/api/v3/notes/'+article)return Response.json({data:{key:article,user:{urlname:creator},...(lane==='known'?{is_liked:true}:{})}});
+        if(u.pathname==='/api/v3/notes/'+article)return Response.json({data:{key:article,user:{urlname:creator},...(lane==='known'?{is_liked:true}:lane==='lagging'?{is_liked:false}:{})}});
         assert.equal(u.pathname,'/api/v3/notes/lookup');
         assert.equal(u.searchParams.get('keys'),article);
         return Response.json({data:[{key:lane==='other'?'n111111111111':article,is_liked:lane!=='negative'}]});
@@ -810,4 +810,12 @@ test('a lookup rate limit does not trigger a per-article request or assume unlik
   assert.deepEqual((await h.run('status',{articles:[article],fields:['liked']})).result,{states:[{key:article}]});
   assert.equal(h.calls.filter(c=>c.path==='/api/v3/notes/'+article).length,0);
   assert.deepEqual(h.writes(),[]);
+});
+
+test('a single viewer lookup returns the exact count with no extra reads or writes',async()=>{
+  const h=harness({envelope(url,data){return {data:url.pathname.endsWith('/lookup')?[{key:article,is_liked:false,like_count:25}]:data};}});
+  const response=await h.run('status',{articles:[article],fields:['liked']});
+  assert.deepEqual(response.result,{states:[{key:article,liked:false,likeCount:25}]});
+  assert.deepEqual(h.writes(),[]);
+  assert.equal(h.calls.filter(row=>row.path.startsWith('/api/v3/notes')).length,1);
 });

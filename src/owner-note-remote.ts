@@ -201,10 +201,11 @@ export function remindOwnerDevice(token:string) {
   if(!receipt)return false;
   signalDevice(receipt.id);return true;
 }
-async function enqueue(request:OwnerRelayRequest,token:string,signal:AbortSignal,nudgeRead=false,labels?:LocalLabels) {
+async function enqueue(request:OwnerRelayRequest,token:string,signal:AbortSignal,nudgeRead=false,labels?:LocalLabels,statusSince=0) {
   guard(token,signal);
   const entries = receipts(token), signatureKey=signature(request);
-  const previous = [...entries.values()].find(row => signature(row.request) === signatureKey);
+  const previous = [...entries.values()].find(row => signature(row.request) === signatureKey &&
+    (request.action!=="status" || row.createdAt>=statusSince));
   // Resending the same id to enqueue also resolves an acknowledgement lost in transit.
   const receipt = previous || {id:window.crypto.randomUUID(),request,createdAt:Date.now(),labels};
   entries.set(receipt.id,receipt); persist(token,receipt);
@@ -277,13 +278,22 @@ export async function readOwnerArchive(creator:string,page:number,token:string,s
   const {result}=await send<{result:OwnerRelayReply|null}>(token,{op:"archive",request:{action:"articles",creator,page}},signal);
   return result;
 }
-export async function requestOwnerRefresh(action:"articles"|"magazines"|"status",args:object,token:string,signal:AbortSignal) {
+// A local device check has no queue receipt. Resolve only reviews that predate
+// this observation, with the same rules used by the remote device.
+export function reconcileDeviceLike(token:string,article:string,liked:boolean,at:number) {
+  if (!ownerSessionActive(token) || !ownerReviews(token).some(row=>!row.magazine && row.article===article && row.at<=at)) return;
+  reviewResult(token,{id:"",createdAt:at,request:{action:"status",articles:[article],fields:["liked"]}},
+    {id:"",status:"done",result:{states:[{key:article,liked}]}});
+  window.dispatchEvent(new Event(ownerReceiptEvent));
+}
+export async function requestOwnerRefresh(action:"articles"|"magazines"|"status",args:object,token:string,signal:AbortSignal,statusSince=0) {
   const request={...args,action};
   if(action==="status" || action==="magazines") {
-    const active=[...receipts(token).values()].find(row=>row.acknowledged && !row.authRequired && signature(row.request)===signature(request));
+    const active=[...receipts(token).values()].find(row=>row.acknowledged && !row.authRequired &&
+      (action!=="status" || row.createdAt>=statusSince) && signature(row.request)===signature(request));
     if(active) { if(!active.running) signalDevice(active.id); return {pending:true,jobId:active.id}; }
   }
-  return enqueue(request,token,signal,action==="status" || action==="magazines");
+  return enqueue(request,token,signal,action==="status" || action==="magazines",undefined,statusSince);
 }
 export async function callOwnerRelay(action:string,args:object,token:string,signal:AbortSignal,labels?:LocalLabels):Promise<OwnerRelayReply> {
   if (reads.has(action)) {
