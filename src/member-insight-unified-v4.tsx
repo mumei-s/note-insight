@@ -1,4 +1,5 @@
-import { knownInsightRows, restoreInsightRows, watchInsightReturn, insightDeltaSavings } from "./insight-page-delta";
+import { knownInsightRows, restoreInsightRows, watchInsightReturn } from "./insight-page-delta";
+import * as historyDelta from "./insight-page-delta";
 import { MemberInsightOwnLikes } from "./member-insight-own-likes";
 import { ownerSyncEvent } from "./owner-note-remote";
 import { InsightTagDiscovery } from "./insight-tag-discovery";
@@ -6,7 +7,8 @@ import { OwnerNoteActions } from "./owner-note-actions";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { readSavedInsightView, writeSavedInsightView, removeSavedInsightView } from "./insight-saved-view";
-import { canRetainInsightView, fetchInsightResource, insightPayloadBytes, recordInsightDelta } from "./insight-view-lifecycle";
+import { canRetainInsightView, fetchInsightResource } from "./insight-view-lifecycle";
+import * as traffic from "./insight-view-lifecycle";
 import { pendingCompletion, queueCompletion } from "./insight-completion-queue";
 import { CreatorAvatar, creatorImage } from "./creator-avatar";
 import { MemberInsightMagazines } from "./member-insight-magazines";
@@ -130,7 +132,7 @@ async function post(endpoint:string,action:string,extra:Record<string,unknown>={
    const order=p?.rowOrder,compact=p?.rows;
    if(order!==undefined){p.rows=restoreInsightRows(p,baseline,knownRows,deltaLimit);delete p.rowOrder}
    if(knownRows&&Array.isArray(p?.rows)){
-    try {recordInsightDelta(insightDeltaSavings(p.rows,compact,order,knownRows,insightPayloadBytes))}catch{/* diagnostics are optional */}
+    try {traffic.recordInsightDelta?.(historyDelta.insightDeltaSavings(p.rows,compact,order,knownRows,traffic.insightPayloadBytes))}catch{/* diagnostics are optional */}
    }
    if(!validDataPayload(endpoint,action,p))throw new Error("INSIGHT_INVALID_RESPONSE");
    if(externalSignal?.aborted)throw new Error("通信を中断しました");if(!valid())throw new Error("INSIGHT_ACCOUNT_CHANGED");
