@@ -93,12 +93,19 @@ async function sync(req:Request){
       const {count,error}=await db.from("insight_public_likes").select("liker_key",{count:"exact",head:true}).eq("member_id",dataMember).eq("article_key",art.key);
       if(error)throw error;
       if(!old||art.likes!==Number(old.like_count??-1)||Number(count||0)<art.likes){
-        const rows=await likes(art.key),{data:known,error:knownError}=await db.from("insight_public_likes").select("liker_key").eq("member_id",dataMember).eq("article_key",art.key);
-        if(knownError)throw knownError;
+        const known:any[]=[];
+        do{
+          const query=db.from("insight_public_likes").select("liker_key,actor_url,liked_at").eq("member_id",dataMember).eq("article_key",art.key);
+          const {data,error:knownError}=await (Number(count)>1000?query.order("liker_key").range(known.length,known.length+999):query);
+          if(knownError)throw knownError;
+          if(!data?.length)break;
+          known.push(...data);
+        }while(Number(count)>1000&&known.length<Number(count));
+        const rows=await likes(art.key,known);
         const keys=new Set((known||[]).map((x:any)=>String(x.liker_key)));
         for(const x of rows){
           if(keys.has(x.key)){confirmedCounts.likes++;continue}
-          const {error:saveError}=await db.from("insight_public_likes").upsert({member_id:dataMember,article_key:art.key,liker_key:x.key,actor_name:x.name,actor_url:x.url,actor_image_url:x.image,liked_at:validDate(x.at)},{onConflict:"member_id,article_key,liker_key"});
+          const {error:saveError}=await db.from("insight_public_likes").upsert({member_id:dataMember,article_key:art.key,liker_key:x.key,actor_name:x.name,actor_url:x.url,actor_image_url:x.image,liked_at:validDate(x.at)?x.at:null},{onConflict:"member_id,article_key,liker_key"});
           if(saveError){report("likes",saveError,detail);continue}
           savedCounts.likes++;confirmedCounts.likes++;keys.add(x.key);
           if(!baseline)try{if(await notice(watchMember,`like|${art.key}|${x.key}`,"like",`${x.name}さんが「${art.title}」にスキしました`,x.name,x.url,art.title,art.url,x.at,{articleKey:art.key}))added++}catch(e){report("notifications",e,detail)}
