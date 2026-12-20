@@ -280,7 +280,11 @@ export function observeOwnerQueue(token:string) {
   function nextCheck(receipt:Receipt) {
     let next=nextChecks.get(receipt);
     if (!next) {
-      next={at:Date.now()+600,delay:600};
+      // On a return or slow acknowledgement the initial interval already elapsed.
+      // The same batch and backoff limits still apply to every subsequent check.
+      const now=Date.now();
+      const start=!reads.has(receipt.request.action) && receipt.acknowledged ? Math.min(now,receipt.createdAt) : now;
+      next={at:start+600,delay:600};
       nextChecks.set(receipt,next);
     }
     return next;
@@ -388,6 +392,7 @@ export function observeOwnerQueue(token:string) {
       if (validReceipt(receipt) && receipt.id===id && !reads.has(receipt.request.action)) {
         const old=pending.get(id);
         pending.set(id,receipt);
+        window.dispatchEvent(new Event(ownerReceiptEvent));
         if(visible()&&receipt.acknowledged&&!receipt.running&&!old?.acknowledged&&document.documentElement.getAttribute("data-insight-owner-device")==="1")signalDevice(receipt.id);
         wake();
       }

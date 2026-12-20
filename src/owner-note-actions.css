@@ -154,3 +154,11 @@ dialog.insight-owner-dialog {
 .insight-owner-dialog[data-notice-compact="true"] .insight-patrol-count{margin:.12rem 0 0;font-size:.74rem;line-height:1.2}
 .insight-owner-dialog[data-notice-compact="true"] .insight-owner-card-actions[data-with-preview="true"]{grid-template-columns:minmax(0,1.1fr) minmax(0,.78fr) minmax(0,1.12fr);gap:.25rem;padding:0;border:0}
 .insight-owner-dialog[data-notice-compact="true"] .insight-owner-card-actions[data-with-preview="true"]>button{box-sizing:border-box;justify-self:stretch;min-width:0;min-height:44px;padding:.12rem .15rem;font-size:.75rem;line-height:1.15}
+
+/* Pending writes are a reversible projection, visually distinct from verified green lamps. */
+.insight-owner-dialog .insight-owner-card-actions button[data-syncing] {opacity:1;background:#382f1b;border-color:#c79a45;color:#ffe6af}
+.insight-owner-sync-label {display:inline-grid;justify-items:center;gap:2px;line-height:1.15}
+.insight-owner-sync-label small {font-size:.72rem;font-weight:500;color:#ffd17a}
+.insight-owner-magazine-row .insight-owner-magazine-title .insight-owner-sync-row {display:inline-block;margin-left:.35rem;color:#ffd17a;font-weight:650}
+.insight-owner-sr {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.insight-owner-dialog .insight-owner-card-actions button[data-added]::after {content:"済";display:inline-block;margin-left:.25em;font-size:.72rem;border-radius:.3em;padding:.06em .28em;color:#a8edcc;background:#18352c}

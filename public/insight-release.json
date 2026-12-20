@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.20.3",
+  "appVersion": "2026.12.20.4",
   "notificationVersion": "3.6.91",
   "dashboardVersion": "1.8.0",
   "releasedAt": "2026-12-20",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "記事一覧の再開位置を保持し、マガジン確認とDM一覧の重複送信を削減。アイコンと表紙は画面に近いものから取得します。",
+  "note": "スキとマガジン追加は押した直後に同期中の印を表示。お互いの応答を待たずに操作でき、確認後に確定します。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",

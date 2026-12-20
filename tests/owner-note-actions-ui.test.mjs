@@ -842,7 +842,7 @@ test("queued magazine changes remain pending until the matching INSIGHT receipt 
     if(req.action==="magazines")return {magazines:[{key:magazineKey,title:"保存先",added:false}]};
     if(req.action==="magazine-batch")return {pending:true};
     return {};
-  });
+  },{job:job=>({...job,status:"done",result:{added:true,changes:[{magazine:magazineKey,added:true,verified:true}]}})});
   await h.render();await h.open();const card=h.card("待機中");
   await h.click(h.button(card,"マガジン一覧"));const row=h.checkbox(card,"保存先");
   await h.click(row);await h.click(h.button(card,"このマガジンに追加"));
@@ -854,7 +854,12 @@ test("queued magazine changes remain pending until the matching INSIGHT receipt 
     await pause();
   });
   await report(received);assert.equal(row.disabled,true);
-  await report(ownArticle);
+  assert.match(row.closest("label").textContent,/追加済み・同期中/);
+  await React.act(async()=>{
+    h.w.document.dispatchEvent(new h.w.CustomEvent("insight-owner-job-updated",{detail:JSON.stringify({id:h.writes()[0].id})}));
+    await pause();
+  });
+  assert.equal(row.disabled,false);
   assert.equal(badge(row),"追加済み");
   assert.equal(row.checked,false);assert.equal(h.writes().length,1);
 });
@@ -1102,4 +1107,69 @@ test("classic owner gallery checks missing likes in one read-only bridge batch b
   assert.ok(h.button(h.card("INSIGHTに保存済み"),"スキ済み"));
   assert.equal(h.card("noteで確認できない").querySelector("button[aria-pressed]")?.getAttribute("aria-pressed"),"mixed");
   assert.deepEqual(h.writes(),[]);
+});
+
+test("a slow like and magazine change show independently before either acknowledgement, then settle by receipt",async t=>{
+  const defer=new Map();
+  const h=await fixture(t,{creator:actor},req=>{
+    if (req.action==="articles") return {articles:[{key:ownArticle,title:"同時操作"},{key:received,title:"別の記事"}]};
+    if (req.action==="magazines") return {magazines:[{key:magazineKey,title:"今月のマガジン",added:false}]};
+    if (req.action==="like" || req.action==="magazine-batch")
+      return new Promise(resolve=>defer.set(req.action,()=>resolve({pending:true})));
+    return {};
+  },{job:job=>job.id===h.writes()[0].id ? {...job,status:"failed",error:"スキ失敗"} :
+    {...job,status:"done",result:{added:true,changes:[{magazine:magazineKey,added:true,verified:true}]}}});
+  await h.render();await h.open();
+  const card=h.card("同時操作"),like=h.button(card,"スキ"),picker=h.button(card,"マガジン一覧");
+  await h.click(like);
+  assert.match(like.textContent,/スキ済み.*送信中/);
+  assert.equal(like.getAttribute("aria-pressed"),"mixed");
+  assert.equal(like.disabled,true);
+  await h.click(like);
+  await h.click(picker);
+  const box=h.checkbox(card,"今月のマガジン");
+  assert.equal(box.disabled,false);
+  await h.click(box);await h.click(h.button(card,"このマガジンに追加"));
+  assert.match(picker.textContent,/追加済み.*送信中/);
+  assert.equal(box.disabled,true);assert.equal(badge(box),null);
+  assert.equal(h.card("別の記事").querySelector("[data-syncing]"),null);
+  assert.deepEqual(h.writes().map(r=>r.action),["like","magazine-batch"]);
+  await React.act(async()=>{defer.get("magazine-batch")();defer.get("like")();await pause()});
+  assert.match(like.textContent,/同期中/);assert.match(picker.textContent,/同期中/);
+  const settle=async id=>React.act(async()=>{
+    h.w.document.dispatchEvent(new h.w.CustomEvent("insight-owner-job-updated",{detail:JSON.stringify({id})}));
+    await pause();
+  });
+  await settle(h.writes()[1].id);
+  assert.equal(badge(box),"追加済み");assert.equal(picker.dataset.added,"true");
+  assert.match(like.textContent,/同期中/);
+  await settle(h.writes()[0].id);
+  assert.match(card.textContent,/スキ失敗/);assert.equal(like.disabled,false);
+  assert.equal(like.getAttribute("aria-pressed"),"false");
+  assert.equal(badge(box),"追加済み");
+  assert.equal(card.querySelector("[data-syncing]"),null);
+  assert.equal(h.writes().length,2);
+});
+
+test("pending actions survive reopening without storing optimistic values as confirmed",async t=>{
+  const h=await fixture(t,{article:ownArticle,articleTitle:"再表示中"},req=>{
+    if (req.action==="magazines") return {magazines:[{key:magazineKey,title:"再表示テスト",added:false}]};
+    return mutations.has(req.action)?{pending:true}:{};
+  });
+  await h.render();await h.open();
+  const card=h.card("再表示中");
+  await h.click(h.button(card,"スキ"));
+  await h.click(h.button(card,"マガジン一覧"));
+  await h.click(h.checkbox(card,"再表示テスト"));await h.click(h.button(card,"このマガジンに追加"));
+  await h.close();await h.open();
+  const restored=h.card("再表示中");
+  const buttons=restored.querySelectorAll("button[data-syncing]");
+  assert.equal(buttons.length,2);
+  assert.match(buttons[0].textContent,/スキ済み.*同期中/);
+  assert.equal(buttons[0].disabled,true);
+  await h.click(buttons[1]);
+  const box=h.checkbox(restored,"再表示テスト");
+  assert.match(box.closest("label").textContent,/追加済み・同期中/);
+  assert.equal(box.disabled,true);assert.equal(badge(box),null);
+  assert.equal(h.writes().length,2);
 });

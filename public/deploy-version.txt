@@ -1,4 +1,5 @@
-INSIGHT 2026.12.20.3 / notification 3.6.91 / dashboard 1.8.0 / DM 1.4.23
+INSIGHT 2026.12.20.4 / notification 3.6.91 / dashboard 1.8.0 / DM 1.4.23
+Show provisional like and magazine changes immediately, track each write independently and confirm only from matching results.
 Preserve archive boundaries across gallery visits and share fallback reads within the same verified article check.
 Reuse the current DM document and retain the separate HTML fallback if it lacks room data.
 Load nearby avatars and covers at display size. Share icon reads, reuse verified automatic article checks and send only changed DM list rows between reconciliations.

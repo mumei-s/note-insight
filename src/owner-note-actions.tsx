@@ -484,9 +484,16 @@ function mergeMagazineChoices(live: Choice[] | null, saved: Choice[]) {
   }).sort((a,b) => Number(b.owned === true) - Number(a.owned === true));
 }
 
+function SyncLabel({text,phase}:{text:string;phase:string}) {
+  return <span className="insight-owner-sync-label" role="status">
+    <span>{text}</span><small>{phase}<span className="insight-owner-sr">・noteへの反映待ち</span></small>
+  </span>;
+}
+
 function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError,patrolHeading,patrolAction,patrolReader,showMagazineLamp=false }: {row: Choice; token: string; status:StatusView;
   cache:PickerCache;catalog:CatalogChoice[];catalogBusy:boolean;onCoverError?: () => void;patrolHeading?: ReactNode; showMagazineLamp?:boolean;patrolAction?: ReactNode;patrolReader?: ReactNode}) {
-  const op = useOperation(token), listOp = useOperation(token);
+  // A slow like acknowledgement must not hold the magazine picker (or vice versa).
+  const op = useOperation(token), listOp = useOperation(token), batchOp = useOperation(token);
   const [choices, setChoices] = useState<Choice[] | null>(null);
   const [selected,setSelected] = useState<string[]>([]), [outcomes,setOutcomes] = useState<Record<string,MagazineOutcome>>({});
   const [listOpen,setListOpen] = useState(false);
@@ -500,13 +507,24 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
     m.recentKeys?.includes(row.key) ? {...m,added:true} : m)) : [];
   const needle = query.trim().toLocaleLowerCase("ja");
   const shownChoices = visibleChoices.filter(m => !needle || m.title.toLocaleLowerCase("ja").includes(needle));
-  const jobs = pendingOwnerRequests(token).filter(job => job.article === row.key);
-  const waiting = new Map(jobs.flatMap(job => (job.changes || []).map(change => [change.magazine,job] as const)));
+  const pending = pendingOwnerRequests(token);
+  // Project only the current session's matching receipts. Pending changes never
+  // enter the confirmed lamp store, catalog, history filters or handling flags.
+  const jobs = pending.filter(job => job.article === row.key);
+  const waiting = new Map(jobs.flatMap(job => (job.changes || []).map(change => [change.magazine,{job,added:change.added}] as const)));
+  const batches = jobs.filter(job => job.action==="magazine-batch" && job.changes?.length);
+  const batchAuth = batches.some(job=>job.authRequired);
+  const batchPending = batches.length>0 && !batchAuth;
+  const adding = batches.some(job=>job.changes?.some(c=>c.added));
+  const removing = batches.some(job=>job.changes?.some(c=>!c.added));
   const protectedKey = (key:string) => waiting.has(key) || outcomes[key]?.state === "unverified";
   const readRequest = jobs.find(job => job.action === "magazines");
   function waitLabel(key:string) {
-    const receipt=waiting.get(key);
-    return receipt?.authRequired ? "ログイン再確認" : receipt?.running?"処理中・反映待ち":receipt?.acknowledged ? "反映待ち" : receipt ? "受付確認中" : "";
+    const entry=waiting.get(key);
+    if (!entry) return "";
+    if (entry.job.authRequired) return "ログイン再確認";
+    if (!entry.job.acknowledged && !batchOp.busy) return "受付確認中";
+    return (entry.added ? "追加済み" : "解除済み") + (entry.job.acknowledged ? "・同期中" : "・送信中");
   }
   const picked = visibleChoices.filter(m => selected.includes(m.key) && m.editable !== false && !protectedKey(m.key));
   const remove = picked.filter(m => m.added === true), addCount = picked.length - remove.length;
@@ -519,7 +537,12 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
     cache.articles.get(row.key)?.some(entry=>entry.added===true) ? true : addedStatus;
   const likeRequest = jobs.find(job => job.action === "like" || job.action === "unlike");
   const likePending = !!likeRequest;
-  const statusRequest = pendingOwnerRequests(token).find(job => job.action==="status" && job.articles?.includes(row.key));
+  const likeSync = likeRequest && !likeRequest.authRequired && (likeRequest.acknowledged || op.busy);
+  const likeText = likeRequest?.action==="like" ? "スキ済み" : "取消済み";
+  const likePhase = likeRequest?.acknowledged ? "同期中" : "送信中";
+  const batchText = adding && removing ? "変更済み" : adding ? "追加済み" : "解除済み";
+  const batchPhase = batches.some(job=>!job.acknowledged) ? (batchOp.busy?"送信中":"受付確認中") : "同期中";
+  const statusRequest = pending.find(job => job.action==="status" && job.articles?.includes(row.key));
   useEffect(()=>{
     if (!statusRequest || typeof liked==="boolean") return;
     const timer=window.setTimeout(()=>setLikeNotice("反映待ちです。note側のスキは変更していません。"),12000);
@@ -575,7 +598,7 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
       result => receiveList(result,requestedAt,fresh));
   }
   function magazines() {
-    op.clearProblem(); setConfirm(null);
+    setConfirm(null);
     if (listOpen) { setListOpen(false); setSelected([]); setQuery(""); return; }
     setListOpen(true);
     if (choices || listOp.busy) return;
@@ -584,13 +607,13 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
     refreshCatalog();
   }
   function finishBatch(changes:MagazineChange[], result:Reply, error?:string) {
-    setConfirm(null);
     if (result.pending && result.jobId) return;
+    batchOp.clearProblem();
     const verified = new Map<string,boolean>(), problems:Record<string,MagazineOutcome> = {};
     const received = result.changes || [];
     for (const change of changes) {
       const key = change.magazine, reply = received.find(entry => entry.magazine === key);
-      if (reply?.verified === true && reply.added === change.added) {
+      if (!error && reply?.verified === true && !reply.error && reply.added === change.added) {
         verified.set(key,reply.added); confirmedWrites.current.set(key,{at:Date.now(),added:reply.added});
       }
       else {
@@ -621,19 +644,20 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
       return entry && entry.editable !== false && !protectedKey(entry.key) && entry.added !== change.added;
     }).map(({magazine,added}) => ({magazine,added}));
     if (!changes.length) {setConfirm(null);return;}
-    setBatchMessage("");
-    op.run(signal => callOwnerRelay("magazine-batch",{article:row.key,changes},token,signal),
+    setConfirm(null); setBatchMessage("");
+    batchOp.run(signal => callOwnerRelay("magazine-batch",{article:row.key,changes},token,signal),
       result => finishBatch(changes,result));
   }
   function finishLike(action:"like"|"unlike", result?:Reply, error?:string) {
-    setConfirm(null);
     if (result?.pending && result.jobId) return;
-    const verified = result && !unverified(result);
+    op.clearProblem();
+    const verified = !error && result && !unverified(result);
     if (verified) status.setArticle(row.key,{liked:action === "like"});
     setCheckLike(!verified && !error);
     setLikeNotice(error || (!verified ? "スキの状態を確認できませんでした。" : ""));
   }
   function like(action:"like"|"unlike") {
+    setConfirm(null); setLikeNotice("");
     op.run(signal => callOwnerRelay(action,{article:row.key},token,signal), result => finishLike(action,result));
   }
   function receiveLikeState(result?:Reply, showMissing=false) {
@@ -675,22 +699,28 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
     {patrolHeading ?? <ArticleHeading row={row} cover={cover} onCoverError={onCoverError} />}
     <div className="insight-owner-card-actions" data-with-preview={patrolAction != null || undefined}>
       {patrolAction}
-      <button type="button" aria-pressed={typeof liked==="boolean"?liked:"mixed"} aria-description={stateHint(liked)}
-        title={liked===true?"スキを取り消す":stateHint(liked)} disabled={op.busy || likePending || checkLike || !!statusRequest || liked==="loading"}
+      <button type="button" aria-pressed={likeSync?"mixed":typeof liked==="boolean"?liked:"mixed"}
+        data-syncing={likeSync || undefined} aria-busy={likePending}
+        aria-description={likeSync ? "noteへの反映待ち" : stateHint(liked)}
+        title={likeSync ? "noteへの反映待ち" : liked===true?"スキを取り消す":stateHint(liked)} disabled={op.busy || likePending || checkLike || !!statusRequest || liked==="loading"}
         onClick={()=>{
           op.clearProblem();setListOpen(false);
           if(liked===true)setConfirm("unlike");
           else if(liked===false)like("like");
           else verifyExistingLike();
         }}>
-        <Lamp value={liked}/>{liked===true?"スキ済み":liked===false?"スキ":(liked==="loading"||statusRequest||op.busy)?"スキ確認中":"スキ状態を確認"}</button>
-      <button type="button" aria-expanded={listOpen} onClick={magazines}
-        aria-description={showMagazineLamp ? (added===true?"マガジン追加済み":added===false?"マガジン未追加":stateHint(added)) : undefined}>
-        {showMagazineLamp && <Lamp value={added}/>}マガジン一覧</button>
+        {likeSync ? <SyncLabel text={likeText} phase={likePhase}/> :
+          <><Lamp value={liked}/>{liked===true?"スキ済み":liked===false?"スキ":(liked==="loading"||statusRequest||op.busy)?"スキ確認中":"スキ状態を確認"}</>}</button>
+      <button type="button" aria-expanded={listOpen} onClick={magazines} data-syncing={batchPending || undefined}
+        data-added={!batchPending && added===true || undefined}
+        aria-description={batchPending ? "マガジンの反映待ち" : added===true ? "マガジン追加済み" :
+          showMagazineLamp ? (added===false?"マガジン未追加":stateHint(added)) : undefined}>
+        {batchPending ? <SyncLabel text={batchPhase==="受付確認中" ? "マガジン" : "マガジン"+batchText} phase={batchPhase}/> :
+          <>{showMagazineLamp && <Lamp value={added}/>}マガジン一覧</>}</button>
     </div>
     {patrolReader}
-    {likeRequest && <span className="insight-owner-message" role="status">{likeRequest.authRequired ? receiptAuthMessage : likeRequest.running?"スキの変更を処理中です（反映待ち）。":likeRequest.acknowledged ?
-      "スキの変更は反映待ちです。" : op.busy ? "スキの変更を送信中…" : "スキの変更の受付を確認中…"}</span>}
+    {(likeRequest?.authRequired || batchAuth) && <span className="insight-owner-message" role="status">{receiptAuthMessage}</span>}
+    {likeRequest && !likeRequest.authRequired && !likeSync && <span className="insight-owner-message" role="status">スキの変更の受付を確認中…</span>}
     {likeNotice && <span className="insight-owner-message" role="status">{likeNotice}{checkLike && <button type="button"
       disabled={op.busy} onClick={()=>op.run(signal => requestOwnerRefresh("status",{articles:[row.key],fields:["liked"]},token,signal),receiveLikeState)}>状態を再確認</button>}</span>}
     {listOpen && <fieldset className="insight-owner-magazines"><legend>マガジン一覧（複数選択）</legend>
@@ -706,39 +736,38 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
               <input type="checkbox" aria-label={m.title + (m.added === true ? "（追加済み）" : "")} value={m.key}
                 aria-description={waitLabel(m.key) || (m.editable === false ? "閲覧のみ" :
                   m.added === true ? "追加済み" : m.added === false ? "未追加" : "追加状況未確認")}
-                checked={selected.includes(m.key)} disabled={m.editable === false || op.busy || protectedKey(m.key)}
+                checked={selected.includes(m.key)} disabled={m.editable === false || batchOp.busy || protectedKey(m.key)}
                 onChange={event => {
                   const checked = event.target.checked;
                   setSelected(previous => checked ? [...previous,m.key] : previous.filter(k => k !== m.key));
-                  setConfirm(null); setBatchMessage(""); op.clearProblem();
+                  setConfirm(null); setBatchMessage(""); batchOp.clearProblem();
                 }} />
               <Cover kind="magazine" src={m.thumbnail}/>
               <span className="insight-owner-magazine-title">{m.title}
-                {m.added === true && <small className="insight-owner-magazine-badge">追加済み</small>}
-                {waiting.has(m.key) && <small>{waitLabel(m.key)}</small>}
+                {m.added === true && !waiting.has(m.key) && <small className="insight-owner-magazine-badge">追加済み</small>}
+                {waiting.has(m.key) && <small className="insight-owner-sync-row" role="status">{waitLabel(m.key)}</small>}
                 {!waiting.has(m.key) && outcomes[m.key] && <small className="insight-owner-row-error">{outcomes[m.key].message}</small>}
               </span>
             </label>)}</div>;
         })}
         {!shownChoices.length && <p>一致するマガジンはありません。</p>}</div>
-        {confirm !== "magazines" && <button type="button" disabled={!picked.length || op.busy}
+        {confirm !== "magazines" && <button type="button" disabled={!picked.length || batchOp.busy}
           onClick={()=>{
             const items = picked.map(m => ({magazine:m.key,added:m.added !== true,title:m.title}));
             if (remove.length) {setReview(items);setConfirm("magazines");} else saveBatch(items);
-          }}>{op.busy ? "反映中…" : submitLabel}</button>}</>}
+          }}>{!picked.length && batchPending ? batchPhase : submitLabel}</button>}</>}
       {!visibleChoices.length && !listOp.problem && (readRequest ? <span role="status">{readRequest.authRequired ? receiptAuthMessage : "連携端末からのマガジン一覧を待っています。"}</span> : listOp.busy || catalogBusy ? <span role="status">追加先を読み込み中…</span> :
         <span>保存済みのマガジンはまだありません。</span>)}
       {listOp.problem && <span className="insight-owner-message" role="status">{listOp.problem.message}</span>}
       {(listOp.problem || Object.values(outcomes).some(m => m.state === "unverified")) &&
         <button type="button" onClick={()=>refreshCatalog(true)} disabled={listOp.busy || !!readRequest}>追加状況を再確認</button>}
-      {[...waiting.values()].some(job=>job.authRequired) && <span role="status">{receiptAuthMessage}</span>}
       {batchMessage && <span className="insight-owner-batch-status" role="status">{batchMessage}</span>}
       {confirm === "magazines" && <div className="insight-owner-inline-confirm" role="group" aria-label="マガジン変更の確認">
         <span>{review.length === 1 ? review[0].title+"から外しますか？" :
           review.filter(m => !m.added).length+"件のマガジンから外し"+(review.some(m => m.added) ?
             "、"+review.filter(m => m.added).length+"件に追加しますか？" : "ますか？")}</span>
-        <button type="button" disabled={op.busy} onClick={()=>setConfirm(null)}>キャンセル</button>
-        <button type="button" disabled={op.busy} onClick={()=>saveBatch(review)}>{review.some(m => m.added) ? "変更を反映" : "外す"}</button>
+        <button type="button" disabled={batchOp.busy} onClick={()=>setConfirm(null)}>キャンセル</button>
+        <button type="button" disabled={batchOp.busy} onClick={()=>saveBatch(review)}>{review.some(m => m.added) ? "変更を反映" : "外す"}</button>
       </div>}
     </fieldset>}
     {confirm === "unlike" && <div className="insight-owner-inline-confirm" role="group" aria-label="取り消しの確認">
@@ -746,6 +775,8 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
       <button type="button" disabled={op.busy} onClick={()=>setConfirm(null)}>キャンセル</button>
       <button type="button" disabled={op.busy} onClick={()=>like("unlike")}>スキを取り消す</button>
     </div>}
+    {!listOpen && !batchPending && Object.keys(outcomes).length>0 && <span className="insight-owner-message" role="status">マガジンの追加状況を確認してください。</span>}
+    {batchOp.problem && <OperationMessage problem={batchOp.problem} />}
     {op.problem && <OperationMessage problem={op.problem} />}
   </article>;
 }
