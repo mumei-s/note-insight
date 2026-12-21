@@ -1,4 +1,5 @@
-import { ACTIVE_ACCOUNT_KEY, EXPLICIT_LOGOUT_KEY_PREFIX, INSIGHT_TOKEN_KEY } from "./insight-account-store";
+import { ownerSessionActive, saveLamps, type SavedLamps } from "./owner-note-lamps";
+export { ownerSessionActive } from "./owner-note-lamps";
 import { savedInsightViewKey } from "./insight-saved-view";
 import { fetchInsightResource } from "./insight-view-lifecycle";
 import { listenForOwnerReceipts } from "./owner-note-wake";
@@ -13,7 +14,7 @@ export type OwnerRelayRequest = { action: string; creator?: string; article?: st
 export type OwnerMagazineChange = { magazine: string; added?: boolean; verified?: boolean; error?: string };
 export type OwnerRelayRow = { key: string; title: string; added?: boolean; editable?: boolean; publishedAt?: number;
   thumbnail?: string; url?: string; author?: string; excerpt?: string; owner?: boolean | string; owned?: boolean; relation?: string };
-export type OwnerRelayReply = { added?: boolean; following?: boolean; liked?: boolean; states?: {key:string; liked?:boolean; added?:boolean}[];
+export type OwnerRelayReply = { observedAt?: number; fresh?:boolean; added?: boolean; following?: boolean; liked?: boolean; states?: {key:string; liked?:boolean; added?:boolean; observedAt?:number; fresh?:boolean}[];
   magazine?: string; verified?: boolean; pending?: boolean; magazineTitle?: string; articles?: OwnerRelayRow[];
   magazines?: OwnerRelayRow[]; changes?: OwnerMagazineChange[]; hasMore?: boolean; already?: boolean; catalogOnly?: boolean; jobId?: string };
 type Job = { id: string; status: "queued"|"running"|"done"|"failed"; result?: OwnerRelayReply; error?: string; wake?:unknown };
@@ -21,11 +22,6 @@ export type OwnerSyncDetail = OwnerRelayRequest & {jobId:string; requestedAt?:nu
 type Receipt = { labels?:LocalLabels; id: string; request: OwnerRelayRequest; createdAt: number; running?:boolean; acknowledged?:boolean; authRequired?:boolean };
 export class OwnerRelayProblem extends Error {
   constructor(message: string, readonly code = "", readonly reason = "") { super(message); }
-}
-export function ownerSessionActive(token: string) {
-  const account = localStorage.getItem(ACTIVE_ACCOUNT_KEY);
-  return !!token && localStorage.getItem(INSIGHT_TOKEN_KEY) === token &&
-    (!account || account.toLowerCase() === "ss_yr") && localStorage.getItem(EXPLICIT_LOGOUT_KEY_PREFIX + "ss_yr") !== "1";
 }
 function guard(token: string, signal?: AbortSignal) {
   if (signal?.aborted) throw new DOMException("操作を閉じました", "AbortError");
@@ -166,6 +162,24 @@ function notify(receipt:Receipt, job:Job) {
     {error:job.error || "連携端末で操作を完了できませんでした。"} : {result:job.result || {}})};
   window.dispatchEvent(new CustomEvent<OwnerSyncDetail>(ownerSyncEvent, {detail}));
 }
+// The receipt often outlives the dialog. Commit its exact viewer flags before
+// dropping the pending marker, even when no card is currently subscribed.
+function rememberResult(token:string,receipt:Receipt,job:Job) {
+  const result=job.result, q=receipt.request;
+  if (job.status!=="done" || !result || result.pending || result.verified===false) return;
+  const changes:SavedLamps={};
+  if ((q.action==="like" || q.action==="unlike") && q.article &&
+      (result.verified===true || typeof result.already==="boolean")) {
+    const at=result.observedAt ?? receipt.createdAt;
+    changes[q.article]={liked:{value:q.action==="like",at,verified:true,actionAt:at}};
+  } else if (q.action==="status" && (!q.fields || q.fields.includes("liked"))) {
+    for (const row of result.states||[]) {
+      if (!q.articles?.includes(row.key) || typeof row.liked!=="boolean" || (row.fresh??result.fresh)===false) continue;
+      changes[row.key]={liked:{value:row.liked,at:row.observedAt ?? receipt.createdAt,verified:true}};
+    }
+  }
+  saveLamps(token,changes);
+}
 function settle(receipt:Receipt,job:Job,token:string,announce:boolean):OwnerRelayReply {
   if (job.id !== receipt.id || !["queued","running","done","failed"].includes(job.status))
     throw new Error("INSIGHTの受付番号を確認できませんでした。");
@@ -179,13 +193,23 @@ function settle(receipt:Receipt,job:Job,token:string,announce:boolean):OwnerRela
     }
     return {pending:true,jobId:job.id};
   }
+  // Both the durable copy and the mounted card use the same clock for
+  // a completed write. Bound a server clock slightly ahead of the device.
+  if (job.result?.observedAt && job.result.verified && (receipt.request.action==="like" || receipt.request.action==="unlike"))
+    job={...job,result:{...job.result,observedAt:Math.min(job.result.observedAt,Date.now())}};
   if (receipts(token).delete(receipt.id)) {
+    rememberResult(token,receipt,job);
     reviewResult(token,receipt,job);
     persist(token,receipt);
     if (announce) notify(receipt,job);
   }
   if (job.status === "failed") throw new OwnerRelayProblem(job.error || "連携端末で操作を完了できませんでした。");
-  return job.result || {};
+  const result=job.result || {};
+  if (receipt.request.action==="like" || receipt.request.action==="unlike")
+    return {...result,observedAt:result.observedAt??receipt.createdAt};
+  if (receipt.request.action==="status" && result.states)
+    return {...result,states:result.states.map(row=>({...row,observedAt:row.observedAt??receipt.createdAt}))};
+  return result;
 }
 function signature(request: OwnerRelayRequest) {
   return JSON.stringify([request.action,request.creator,request.article,request.page,request.magazine,request.fields && [...request.fields].sort(),
@@ -273,6 +297,10 @@ export async function readOwnerSnapshot(action:string,args:object,token:string,s
       }).catch(()=>{});
     }
   }
+  // Do not turn an old saved status into a live device observation. A mixed
+  // batch timestamp belongs to its oldest field, not necessarily this like.
+  if (action==="status" && Number.isFinite(savedAt))
+    return {...data.result,fresh:Date.now()>=savedAt && Date.now()-savedAt<300000};
   return data.result;
 }
 export async function readOwnerArchive(creator:string,page:number,token:string,signal:AbortSignal) {

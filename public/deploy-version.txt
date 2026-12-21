@@ -1,4 +1,5 @@
-INSIGHT 2026.12.20.9 / notification 3.6.93 / dashboard 1.8.0 / DM 1.4.23
+INSIGHT 2026.12.21.1 / notification 3.6.93 / dashboard 1.8.0 / DM 1.4.23
+Show confirmed viewer likes on first paint, persist late confirmations and open the magazine catalog only on demand.
 Reconcile late native saves and keep confirmed likes on reopen. Preserve like-only reads across note tabs.
 Recheck the opened article on return from note and capture native like responses before consumption.
 Show daily and seven-day API traffic, compress history, reuse cached rows and defer offscreen icon checks.

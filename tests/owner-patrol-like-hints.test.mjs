@@ -29,10 +29,13 @@ test('one exact page read supplies both like and magazine states, including a co
   assert.deepEqual(probes, []);
   assert.equal(byKey(result, a).liked, true);
   assert.equal(byKey(result, a).fresh, true);
+  assert.equal(byKey(result, a).observedAt, now - 1000);
   assert.equal(byKey(result, a).added, false);
   assert.equal(byKey(result, b).liked, false);
+  assert.equal(byKey(result, b).observedAt, now - 1000);
   assert.equal(byKey(result, b).added, true);
   assert.equal(byKey(result, c)?.liked, undefined);
+  assert.equal(byKey(result, c)?.observedAt, undefined);
 });
 
 test('a newer magazine observation cannot make a stale like appear fresh', async () => {
@@ -42,7 +45,56 @@ test('a newer magazine observation cannot make a stale like appear fresh', async
   ], undefined, now);
   assert.equal(byKey(result, a).liked, true);
   assert.equal(byKey(result, a).fresh, false);
+  assert.equal(byKey(result, a).observedAt, now - 600000);
   assert.equal(byKey(result, b).fresh, true);
+  assert.equal(byKey(result, b).observedAt, now - 1000);
+});
+
+test('invalid or future observation dates do not give saved likes a new timestamp', async () => {
+  const result = await pageStatus([article(a), article(b)], async () => [
+    { ...saved('liked/' + a, true), observed_at: 'invalid' },
+    { ...saved('liked/' + b, false), observed_at: new Date(now + 1).toISOString() },
+  ], undefined, now);
+  for (const row of result.states) {
+    assert.equal(row.observedAt, undefined);
+    assert.equal(row.fresh, false);
+  }
+});
+
+test('the saved status endpoint returns the same timestamps in a single like-only lookup', async () => {
+  const compile = async name => ts.transpileModule(await readFile(
+    new URL('../supabase/functions/insight-owner-actions/' + name, import.meta.url), 'utf8'
+  ), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const protocol = {}, calls = [];
+  runInNewContext(await compile('protocol.ts'), { exports: protocol });
+  const rows = [saved('liked/' + a, true),
+    { ...saved('liked/' + b, false), observed_at: new Date(now - 300000).toISOString() }];
+  const db = { from: table => ({
+    select() { return this; },
+    in(field, keys) {
+      calls.push([table, field, ...keys]);
+      return { data: rows };
+    },
+  }) };
+  const read = runInNewContext(await compile('index.ts') + '\nreadSnapshot', {
+    exports: {}, crypto, TextEncoder, Date: class extends Date { static now() { return now; } },
+    Deno: { env: { get: () => 'fixture' }, serve() {} },
+    require(name) {
+      if (name === './protocol.ts') return protocol;
+      if (name === './wake.ts') return { ownerWake() {} };
+      if (name === './push.ts') return {};
+      assert.match(name, /^npm:@supabase\/supabase-js@/);
+      return { createClient: () => db };
+    },
+  });
+  const response = await read({ action: 'status', articles: [a, b, c], fields: ['liked'] });
+  assert.deepEqual(calls, [['insight_owner_action_snapshots', 'key', 'liked/' + a, 'liked/' + b, 'liked/' + c]]);
+  assert.equal(response.updatedAt, rows[1].observed_at);
+  assert.deepEqual(structuredClone(response.result.states), [
+    { key: a, liked: true, observedAt: now - 1000, fresh: true },
+    { key: b, liked: false, observedAt: now - 300000, fresh: false },
+    { key: c },
+  ]);
 });
 
 test('public hints inspect only the first two positions and accept only the owner account', async () => {
@@ -54,6 +106,7 @@ test('public hints inspect only the first two positions and accept only the owne
   }, now);
   assert.deepEqual(probes.sort(), [a, b]);
   assert.equal(byKey(result, a).liked, true);
+  assert.equal(byKey(result, a).observedAt, undefined);
   assert.equal(byKey(result, b)?.liked, undefined);
   assert.equal(byKey(result, c)?.liked, undefined);
 });

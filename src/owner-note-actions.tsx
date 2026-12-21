@@ -122,7 +122,7 @@ function sameLogin(token: string) {
 }
 
 type Transport = ReturnType<typeof ownerNoteTransport>;
-type Reply = { catalogOnly?:boolean; changes?: OwnerMagazineChange[]; jobId?:string; added?:boolean; following?: boolean; states?: {key:string; liked?:boolean; added?:boolean}[]; magazine?:string; installed?: boolean; version?: string; verified?: boolean; pending?: boolean; magazineTitle?: string;  articles?: Choice[]; magazines?: Choice[]; hasMore?: boolean; already?: boolean };
+type Reply = { observedAt?:number; catalogOnly?:boolean; changes?: OwnerMagazineChange[]; jobId?:string; added?:boolean; following?: boolean; states?: {key:string; liked?:boolean; added?:boolean; observedAt?:number; fresh?:boolean}[]; magazine?:string; installed?: boolean; version?: string; verified?: boolean; pending?: boolean; magazineTitle?: string;  articles?: Choice[]; magazines?: Choice[]; hasMore?: boolean; already?: boolean };
 class BridgeProblem extends Error { constructor(message: string, readonly code: string, readonly transport?: Transport, readonly wire?:OwnerNoteWire, readonly minor?:number) { super(message); } }
 function request(action: string, args: object, signal: AbortSignal, transport: Transport, wire:OwnerNoteWire): Promise<Reply> {
   const prefix = transport === "notification" ? "insight-owner-bundled" : "insight-owner";
@@ -458,6 +458,22 @@ function primeCatalog(cache:PickerCache) {
   return cache.loading;
 }
 
+// A gallery shares its saved choices immediately. Only opening a picker
+// requests the catalog, independently of the article's membership check.
+function usePickerCatalog(token:string) {
+  const cache=ownerPickerCache(token);
+  const [requested,setRequested]=useState(false);
+  const [catalog,setCatalog]=useState(cache.catalog), [catalogBusy,setCatalogBusy]=useState(!cache.checkedAt);
+  useEffect(()=>{
+    if (!requested) return;
+    let active=true;
+    void primeCatalog(cache).then(()=>{if(active && sameLogin(token))setCatalog(cache.catalog);})
+      .catch(()=>{}).finally(()=>{if(active)setCatalogBusy(false);});
+    return ()=>{active=false;};
+  },[cache,token,requested]);
+  return {cache,catalog,catalogBusy,requestCatalog:()=>setRequested(true)};
+}
+
 function articleLink(row:Choice) {
   if (!keyPattern.test(row.key)) return "";
   const target = targetFor({article:row.url});
@@ -525,8 +541,8 @@ function SyncLabel({text,phase}:{text:string;phase:string}) {
   </span>;
 }
 
-function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError,patrolHeading,patrolAction,patrolReader,showMagazineLamp=false }: {row: Choice; token: string; status:StatusView;
-  cache:PickerCache;catalog:CatalogChoice[];catalogBusy:boolean;onCoverError?: () => void;patrolHeading?: ReactNode; showMagazineLamp?:boolean;patrolAction?: ReactNode;patrolReader?: ReactNode}) {
+function ArticleCard({ row, token, status,cache,catalog,catalogBusy,requestCatalog,onCoverError,patrolHeading,patrolAction,patrolReader,showMagazineLamp=false }: ReturnType<typeof usePickerCatalog> & {row: Choice; token: string; status:StatusView;
+  onCoverError?: () => void;patrolHeading?: ReactNode; showMagazineLamp?:boolean;patrolAction?: ReactNode;patrolReader?: ReactNode}) {
   // A slow like acknowledgement must not hold the magazine picker (or vice versa).
   const op = useOperation(token), listOp = useOperation(token), batchOp = useOperation(token);
   const lookup = useOperation(token), likeStarted = useRef(0);
@@ -576,11 +592,11 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
     remove.length ? (remove.length === 1 ? "このマガジンから外す" : remove.length+"件のマガジンから外す") :
     addCount > 1 ? addCount+"件のマガジンに追加" : "このマガジンに追加";
   const returnCheck=status.returnChecks?.[row.key];
-  const liked = returnCheck ? (returnCheck==="retry"?"error":"loading") : likeReview?.state==="unknown" && !checkLike ? "unknown" : status.articles[row.key]?.liked;
+  const likeRequest = jobs.find(job => job.action === "like" || job.action === "unlike");
+  const liked = likeRequest && !(likeRequest.action==="unlike" && status.articles[row.key]?.liked===true) ? "loading" : returnCheck ? (returnCheck==="retry"?"error":"loading") : likeReview?.state==="unknown" && !checkLike ? "unknown" : status.articles[row.key]?.liked;
   const addedStatus = status.articles[row.key]?.added;
   const added = typeof addedStatus==="boolean" ? addedStatus :
     cache.articles.get(row.key)?.some(entry=>entry.added===true) ? true : addedStatus;
-  const likeRequest = jobs.find(job => job.action === "like" || job.action === "unlike");
   const likePending = !!likeRequest;
   const likeLate = !!likeRequest && late(likeRequest.createdAt);
   const likeSync = likeRequest?.action==="like" && !likeRequest.authRequired && (likeRequest.acknowledged || op.busy);
@@ -607,7 +623,7 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
     lookup.run(signal => requestOwnerRefresh("status",{articles:[row.key],fields:["liked"]},token,signal),result => {
       if (start!==likeStarted.current || requestedAt<status.lastReturn(row.key)) return;
       if (result.pending) { setLikeNotice("状態を確認中です。スキは送信していません。"); return; }
-      receiveLikeState(result,true);
+      receiveLikeState(result,true,requestedAt);
     });
   }
   const cover = imageUrl(row.thumbnail);
@@ -658,6 +674,7 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
     setConfirm(null);
     if (listOpen) { setListOpen(false); setSelected([]); setQuery(""); return; }
     setListOpen(true);
+    requestCatalog();
     if (choices || listOp.busy) return;
     const saved=cache.articles.get(row.key);
     if (saved) setChoices(saved);
@@ -708,11 +725,13 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
     }),
       result => finishBatch(changes,result));
   }
-  function finishLike(action:"like"|"unlike", result?:Reply, error?:string) {
+  function finishLike(action:"like"|"unlike", result?:Reply, error?:string, fromSync=false) {
     if (result?.pending && result.jobId) return;
     op.clearProblem();
     const verified = !error && result && !unverified(result);
-    if (verified) status.setArticle(row.key,{liked:action === "like"});
+    // Async events have already passed the gallery reader's ordering guard.
+    // Never timestamp the same receipt again at component delivery time.
+    if (verified && !fromSync) status.setArticle(row.key,{liked:action === "like"},undefined,result.observedAt??likeStarted.current);
     setCheckLike(!verified && !error);
     setLikeNotice(error || (!verified ? "スキの状態を確認できませんでした。" : ""));
   }
@@ -721,10 +740,11 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
     setConfirm(null); setLikeNotice("");
     op.run(signal => callOwnerRelay(action,{article:row.key},token,signal,{title:row.title.slice(0,100)}), result => { if (likeStarted.current>=status.lastReturn(row.key)) finishLike(action,result); });
   }
-  function receiveLikeState(result?:Reply, showMissing=false) {
-    const value = result?.states?.find(m => m.key === row.key)?.liked;
-    if (typeof value === "boolean") {
-      status.setArticle(row.key,{liked:value}); setCheckLike(false); setLikeNotice("");
+  function receiveLikeState(result?:Reply, showMissing=false, requestedAt?:number) {
+    const observed = result?.states?.find(m => m.key === row.key);
+    if (!result?.pending && observed?.fresh!==false && typeof observed?.liked === "boolean") {
+      if (requestedAt!==undefined) status.setArticle(row.key,{liked:observed.liked},undefined,observed.observedAt??requestedAt);
+      setCheckLike(false); setLikeNotice("");
     } else if (showMissing) {
       setLikeNotice("スキ状態を確認できませんでした。");
     }
@@ -751,7 +771,7 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
       if (changes.length) finishBatch(changes,item.result || {},item.error);
     }
     if (item.action === "like" || item.action === "unlike") {
-      finishLike(item.action,item.result,item.error);
+      finishLike(item.action,item.result,item.error,true);
     }
   };
   useEffect(() => {
@@ -778,7 +798,7 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,onCoverError
           else verifyExistingLike();
         }}>
         {likeSync ? <SyncLabel text={likeText} phase={likePhase}/> :
-          <><Lamp value={liked}/>{liked===true?"スキ済み":liked===false?"スキ":unknownLike?"スキする":(readingLike||op.busy)?"スキ確認中":"スキ状態を確認"}</>}</button>
+          <><Lamp value={liked}/>{likeRequest?.authRequired?"スキ":liked===true?"スキ済み":liked===false?"スキ":unknownLike?"スキする":(readingLike||op.busy)?"スキ確認中":"スキ状態を確認"}</>}</button>
       <button type="button" aria-label="マガジン一覧" aria-expanded={listOpen} onClick={magazines} data-syncing={batchPending || undefined}
         data-added={!batchPending && !batchAuth && !needsReview && added===true && showMagazineLamp || undefined}
         aria-description={batchPending ? "マガジンの反映待ち" : needsReview ? "追加先を要確認" : added===true ? "マガジン追加済み" :
@@ -882,14 +902,7 @@ function galleryPages(token:string){
   return previousGallery.pages;
 }
 function Gallery({ item, token }: { item: Target; token: string }) {
-  const cache=ownerPickerCache(token);
-  const [catalog,setCatalog]=useState(cache.catalog),[catalogBusy,setCatalogBusy]=useState(!cache.checkedAt);
-  useEffect(()=>{
-    let active=true;
-    void primeCatalog(cache).then(()=>{if(active && sameLogin(token))setCatalog(cache.catalog);})
-      .catch(()=>{}).finally(()=>{if(active)setCatalogBusy(false);});
-    return ()=>{active=false;};
-  },[cache,token]);
+  const picker=usePickerCatalog(token);
   const previous=useRef(item.hasActor?galleryPages(token).get(item.creator):undefined);
   const hit=previous.current&&Date.now()>=previous.current.at&&Date.now()-previous.current.at<30000?previous.current:undefined;
   const source = useRef<"insight" | "tool" | "archive" | null>(hit?.source||null);
@@ -1003,7 +1016,7 @@ function Gallery({ item, token }: { item: Target; token: string }) {
     const first = imageUrl(row.thumbnail) || (row.key === item.key ? item.thumbnail : "");
     const src = first && first !== failedCovers[row.key] ? first : covers[row.key];
     return <ArticleCard key={row.key} row={{...row,thumbnail:src}} status={status} token={token}
-      cache={cache} catalog={catalog} catalogBusy={catalogBusy} showMagazineLamp={item.hasActor}
+      {...picker} showMagazineLamp={item.hasActor}
       onCoverError={first && src === first ? () => setFailedCovers(previous => previous[row.key] === first ? previous : {...previous,[row.key]:first}) : undefined} />;
   }
   const history: Choice = {key:item.key,author:item.articleAuthor,title:item.title || item.key,thumbnail:item.thumbnail};
@@ -1071,19 +1084,12 @@ function PatrolReader({ row,token,close }: {row:Choice;token:string;close:()=>vo
 }
 
 function PatrolGallery({item,token,classic}: {item:Target;token:string;classic:()=>void}) {
-  const cache=ownerPickerCache(token);
-  const [catalog,setCatalog]=useState(cache.catalog), [catalogBusy,setCatalogBusy]=useState(!cache.checkedAt);
+  const picker=usePickerCatalog(token);
   const [data,setData]=useState<PatrolPage|null>(null), [unliked,setUnliked]=useState(false), [open,setOpen]=useState("");
   const [targetPage,setTargetPage]=useState("1"), [requestedPage,setRequestedPage]=useState(1);
   const op=useOperation(token);
   const rows=data?.articles??[];
   const status=useOwnerNoteStatus(token,item.creator==="ss_yr"?"":item.creator,rows.map(row=>row.key),readStatus,unliked,readSavedOwnerArticleStatus,readConnectedLikes);
-  useEffect(()=>{
-    let active=true;
-    void primeCatalog(cache).then(()=>{if(active&&sameLogin(token))setCatalog(cache.catalog);})
-      .catch(()=>{}).finally(()=>{if(active)setCatalogBusy(false);});
-    return ()=>{active=false;};
-  },[cache,token]);
   function load(page:number) {
     if(op.busy||!Number.isSafeInteger(page)||page<1||page>500||data?.pages&&page>data.pages) return;
     setRequestedPage(page);
@@ -1125,8 +1131,8 @@ function PatrolGallery({item,token,classic}: {item:Target;token:string;classic:(
     {unliked && data && !visible.length && <p role="status">このページに未スキと確認できた記事はありません。</p>}
     {!unliked && data && !rows.length && <p role="status">このページに表示できる公開記事はありません。</p>}
     <div className="insight-owner-article-list">
-      {visible.map(row=><ArticleCard key={row.key} row={row} status={status} token={token} cache={cache}
-        catalog={catalog} catalogBusy={catalogBusy} showMagazineLamp={item.hasActor}
+      {visible.map(row=><ArticleCard key={row.key} row={row} status={status} token={token}
+        {...picker} showMagazineLamp={item.hasActor}
         patrolAction={item.compactNotice ? <button className="insight-patrol-read" type="button" data-preview-button={row.key} aria-expanded={open===row.key}
           onClick={()=>open===row.key?closeReader(row.key):setOpen(row.key)}>本文だけ読む</button> : undefined}
         patrolReader={item.compactNotice && open===row.key ? <PatrolReader row={row} token={token} close={()=>closeReader(row.key)} /> : undefined}

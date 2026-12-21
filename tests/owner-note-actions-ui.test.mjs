@@ -345,6 +345,7 @@ test("a shared list renders before article checks and gives each article only it
   });
   await h.render();await h.open();
   const first=h.card(posts[0].title),second=h.card(posts[1].title);
+  assert.deepEqual(h.calls.filter(q=>q.action==="catalog" || q.action==="magazines"),[]);
   for(const card of [first,second]) {
     await h.click(h.button(card,"マガジン一覧"));
     assert.equal(badge(h.checkbox(card,magazine.title)),null);
@@ -595,7 +596,7 @@ test("owner avatar stays inside the same gallery while the saved session is bein
   await render(verifiedToken);
   assert.equal(h.w.document.querySelector("dialog[open]"),gallery);
   assert.equal(gallery.querySelector("details"),null,"the received article must not flash as the gallery's only entry");
-  assert.deepEqual([...calls].sort(),["articles","catalog","status"]);
+  assert.deepEqual([...calls].sort(),["articles","status"]);
   await React.act(async()=>{releaseFeed();await pause();});
   assert.equal(h.w.document.querySelector("dialog[open]"),gallery);
   assert.match(gallery.querySelector("article").textContent,/選んだ人の記事/);
@@ -620,7 +621,8 @@ test("マガジンを押すとnote連携の応答を待たず本人の保存済�
     ]});
   }});
   await h.render();await h.open();
-  const card=h.card("対象の記事");assert.equal(requests.length,1);
+  const card=h.card("対象の記事");assert.equal(requests.length,0);
+  assert.deepEqual(h.calls.filter(q=>q.action==="catalog" || q.action==="magazines"),[]);
   await h.click(h.button(card,"マガジン一覧"));
   assert.equal(requests.length,1);
   await h.click(h.checkbox(card,"参加中の共同マガジン"));
@@ -982,6 +984,11 @@ test("ss_yr省通信巡回：サムネとスキ数・本文の一件取得・現
   assert.equal(h.gallery().querySelector(".insight-patrol-reader"),null);
   await h.click(h.button(h.card("次ページ"),"スキ")); await pause();
   assert.deepEqual(h.writes().map(x=>[x.action,x.article]),[["like",otherKey]]);
+  const pickerRequests=()=>h.calls.filter(q=>q.action==="catalog" || q.action==="magazines").map(q=>q.action).sort();
+  assert.deepEqual(pickerRequests(),[],"checking likes and changing pages never loads the magazine list");
+  await h.click(h.button(h.gallery(),"すべて"));
+  await h.click(h.button(h.card("次ページ"),"マガジン一覧"));
+  assert.deepEqual(pickerRequests(),["catalog","magazines"]);
 });
 
 test("本文取得中に別の記事を開いても取り違えず、通信を中断する", async t=>{

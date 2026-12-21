@@ -17,7 +17,7 @@ function announce(work:Promise<void>) {
   if (typeof EdgeRuntime !== 'undefined') EdgeRuntime.waitUntil(work);
 }
 const deviceTable='insight_owner_action_devices',jobTable='insight_owner_action_jobs',snapTable='insight_owner_action_snapshots';
-const jobFields='id,request,status,result,error,expires_at';
+const jobFields='id,request,status,result,error,expires_at,finished_at';
 type Row=Record<string,any>;
 function data<T>(reply:{data:T,error:unknown}) { if(reply.error)throw new Fault(503,'SYNC_UNAVAILABLE');return reply.data; }
 
@@ -89,8 +89,22 @@ async function readSnapshot(q:Row) {
   if(q.action==='status'){
     const keys=q.articles||[],following='following/'+q.creator, requested=statusFields(q);
     const fields=await snapshots([...(q.creator?[following]:[]),...keys.flatMap((k:string)=>requested.map(field=>field+'/'+k))]);
-    const result:Row={states:keys.map((k:string)=>{const state:Row={key:k};
-      for(const field of requested){const b=fields.get(field+'/'+k)?.value;if(typeof b==='boolean')state[field]=b;}return state;})};
+    const readAt=Date.now();
+    const result:Row={states:keys.map((k:string)=>{
+      const state:Row={key:k};
+      for(const field of requested){
+        const row=fields.get(field+'/'+k);
+        if(typeof row?.value!=='boolean')continue;
+        state[field]=row.value;
+        if(field==='liked'){
+          // The batch updatedAt below can belong to a different article or field.
+          const at=Date.parse(row.observed_at);
+          if(at>0 && at<=readAt)state.observedAt=at;
+          state.fresh=state.observedAt!==undefined && readAt-at<300000;
+        }
+      }
+      return state;
+    })};
     if(typeof fields.get(following)?.value==='boolean')result.following=fields.get(following)!.value;
     return {result:fields.size?result:null,updatedAt:[...fields.values()].map(r=>r.observed_at).sort()[0]??null};
   }
@@ -137,7 +151,12 @@ async function archive(q:Row) {
 }
 function view(j:Row){if(['queued','running'].includes(j.status)&&Date.parse(j.expires_at)<=Date.now())
   return {id:j.id,status:'failed',error:'操作の有効期限が切れました。'};
-  return {id:j.id,status:j.status,...(j.result!==null?{result:j.result}:{}),...(j.error?{error:j.error}:{})};}
+  // A queued write can finish long after submission. A late status read,
+  // however, must keep its original request time rather than delivery time.
+  const at=Date.parse(j.finished_at);
+  const result=j.status==='done' && j.result?.verified===true && at>0
+    ? {...j.result,observedAt:at} : j.result;
+  return {id:j.id,status:j.status,...(result!==null?{result}:{}),...(j.error?{error:j.error}:{})};}
 function canonical(value:unknown):string {
   if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';
   if(value&&typeof value==='object')return '{'+Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>JSON.stringify(k)+':'+canonical(v)).join(',')+'}';
@@ -245,7 +264,7 @@ Deno.serve(async req=>{
       const ids=b.ids;
       check(Array.isArray(ids) && ids.length>0 && ids.length<=40 &&
         ids.every(id=>typeof id==='string' && uuid.test(id)) && new Set(ids).size===ids.length);
-      const rows=data(await db.from(jobTable).select('id,status,result,error,expires_at').eq('session_id',session.id).in('id',ids));
+      const rows=data(await db.from(jobTable).select('id,status,result,error,expires_at,finished_at').eq('session_id',session.id).in('id',ids));
       const jobs=rows!.map(view);
       const channel=jobs.some(job=>job.status==='queued'||job.status==='running') ? await wake.config() : null;
       if(b.wakeQueued===true&&jobs.some(j=>j.status==='queued'))announce(wake.broadcast('queued',channel));

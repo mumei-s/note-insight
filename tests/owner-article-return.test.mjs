@@ -5,9 +5,10 @@ import {stripTypeScriptTypes} from 'node:module';
 import {runInNewContext} from 'node:vm';
 
 const source=readFileSync('src/owner-note-status.ts','utf8');
-const readerSource=stripTypeScriptTypes(source.slice(
+const lamps=readFileSync('src/owner-note-lamps.ts','utf8');
+const readerSource=stripTypeScriptTypes((lamps.slice(lamps.indexOf('export const savedKind'))+'\n'+source.slice(
   source.indexOf('export type OwnerStatus'),source.indexOf('export function useOwnerNoteStatus')
-).replace(/^export /gm,''))+'\ngalleryReader';
+ )).replace(/^export /gm,''))+'\ngalleryReader';
 const key='n0123456789ab', other='n0123456789ac';
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const reply=liked=>({states:[{key,liked}]});
@@ -166,4 +167,61 @@ test('a new visit replaces an unfinished read, duplicate focus and earlier recei
   assert.equal(reader.snapshot().articles[key].liked,true);
   assert.equal(saved().liked.value,true);
   assert.deepEqual(reads,[]);
+});
+
+test('first paint after a reload compares each article clock and resolves a saved native hint once', async t=>{
+  const now=1800000000000, reads=[], live=[];
+  let lamps={
+    [key]:{liked:{value:false,verified:true,at:now-2000,actionAt:now-3000,pendingAt:now-2100}},
+    [other]:{liked:{value:true,verified:true,at:now-400000}},
+  };
+  const make=runInNewContext(readerSource,{
+    AbortController,setTimeout,clearTimeout,
+    Date:class extends Date {static now(){return now;}},
+    ownerSessionActive:()=>true,
+    readSavedInsightView:kind=>kind==='owner-gallery-lamps'?{value:structuredClone(lamps)}:null,
+    writeSavedInsightView:(_kind,_scope,value)=>{lamps=structuredClone(value);},
+    reconcileDeviceLike(){},
+  });
+  const saved=async args=>{reads.push(args);return {...reply(true),observedAt:now-2100};};
+  const device=async args=>{live.push(args);return {};};
+  const reader=make('session','',device,saved,device);
+  t.after(()=>reader.stop());
+  reader.start();
+  await reader.preparePage([key,other],new AbortController().signal,{states:[
+    {key,liked:false,fresh:true,observedAt:now-4000},
+    {key:other,liked:false,fresh:false,observedAt:now-600000},
+  ]});
+  await tick();
+  assert.equal(reader.snapshot().articles[key].liked,true);
+  assert.equal(lamps[key].liked.pendingAt,undefined);
+  assert.equal(reader.snapshot().articles[other].liked,true);
+  assert.deepEqual(structuredClone(reads),[{articles:[key],fields:['liked']}]);
+  assert.deepEqual(live,[]);
+});
+
+test('a legacy OFF cannot mask an actual like, and a later dated unlike wins on the first page', async t=>{
+  const now=Date.now(), requests=[];
+  let lamps={
+    [key]:{liked:{value:false,at:now-10}},
+    [other]:{liked:{value:true,at:now-900000,verified:true,actionAt:now-900000}},
+  };
+  const make=runInNewContext(readerSource,{
+    AbortController,setTimeout,clearTimeout,ownerSessionActive:()=>true,
+    readSavedInsightView:kind=>kind==='owner-gallery-lamps'?{value:structuredClone(lamps)}:null,
+    writeSavedInsightView:(_kind,_scope,value)=>{lamps=structuredClone(value);},
+  });
+  const read=async args=>{requests.push(args);return {};};
+  const reader=make('owner','',read,read,read);
+  t.after(()=>reader.stop());
+  reader.start();
+  await reader.preparePage([key,other],new AbortController().signal,{states:[
+    {key,liked:true,fresh:true,observedAt:now-2000},
+    {key:other,liked:false,fresh:false,observedAt:now-600000},
+  ]});
+  assert.equal(reader.snapshot().articles[key].liked,true);
+  assert.equal(reader.snapshot().articles[other].liked,false);
+  assert.equal(lamps[key].liked.at,now-2000);
+  assert.equal(lamps[other].liked.at,now-600000);
+  assert.deepEqual(requests,[]);
 });
