@@ -161,11 +161,11 @@ test('installing the extension in a cloud controller never probes note without p
   const key='mumei_insight_notification_sync_token_v2:ss_yr', heart='insight-owner-device-v1:note-active';
   const fingerprint=Buffer.from(await webcrypto.subtle.digest('SHA-256',new TextEncoder().encode('owner-session'))).toString('hex');
   const values=new Map([['insight-owner-device-v1',{session:fingerprint,workerToken:'scoped-device'}]]);
-  const timers=new Map(),posts=[]; let seq=0, noteProbes=0;
+  const timers=new Map(),posts=[],listeners=new Map(); let seq=0, noteProbes=0;
   const window=new EventTarget(), document=new EventTarget();
   document.documentElement={setAttribute(){}};document.visibilityState='visible';
   const realm=vm.createContext({window,document,Map,Set,Promise,Date,crypto:{subtle:{async digest(){return Buffer.from(fingerprint,'hex');}}},TextEncoder,AbortController,
-    GM:{async getValue(k,other){return values.get(k)??other;},async setValue(k,v){values.set(k,v);}},
+    GM:{async getValue(k,other){return values.get(k)??other;},async setValue(k,v){values.set(k,v);},addValueChangeListener(k,fn){listeners.set(k,fn);return listeners.size;}},
     async fetch(url,init){assert.ok(String(url).endsWith('/functions/v1/insight-owner-actions'));posts.push(JSON.parse(init.body));return Response.json({ok:true,job:null});},
     setTimeout(fn,ms){timers.set(++seq,{fn,ms});return seq;},clearTimeout(id){timers.delete(id);},
     setInterval(){return ++seq;},clearInterval(){}});
@@ -186,8 +186,14 @@ test('installing the extension in a cloud controller never probes note without p
   assert.equal(posts.filter(b=>b.op==='claim').length,1);
   values.set(heart,Date.now());await step();
   assert.equal(posts.filter(b=>b.op==='claim').length,1,'yield immediately to an active first-party device even when ready is cached');
-  values.set(heart,{at:Date.now(),visible:false,tab:'hidden'});await step();
-  assert.equal(posts.filter(b=>b.op==='claim').length,2,'a hidden note tab permits a paired INSIGHT tab to claim');
+  const prior=values.get(heart), hidden={at:Date.now(),visible:false,tab:'hidden'};
+  values.set(heart,hidden);listeners.get(heart)(heart,prior,hidden,true);
+  for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(posts.filter(b=>b.op==='claim').length,2,'a hidden note tab immediately permits a paired INSIGHT tab to claim');
+  const next={...hidden,at:Date.now()+1};values.set(heart,next);
+  listeners.get(heart)(heart,hidden,next,true);
+  for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(posts.filter(b=>b.op==='claim').length,2,'periodic hidden heartbeats do not trigger extra claims');
 });
 
 test('the batch receiver uses owner keys from the leased job envelope only',async t=>{

@@ -534,7 +534,7 @@
     const presenceListener = api.appPage && listen && listen(presence,(_key,_old,value,remote)=>{
       // A foreground return can precede the asynchronous GM visibility write.
       // Catch that transition, without waiting for the next idle timer.
-      if (remote && value?.visible===false && document.visibilityState==='visible') engine.wake();
+      if (remote && value?.visible===false && _old?.visible!==false && document.visibilityState==='visible') engine.wake();
     });
     // BFCache suspends timers. The resumed tab can reacquire a fresh lease normally.
     window.addEventListener('pagehide',event=>{ if (!event.persisted) {
