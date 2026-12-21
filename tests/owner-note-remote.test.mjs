@@ -397,3 +397,45 @@ test("cross-device open / closed-return: original IDs, confirmed flags and recei
     }
   }
 });
+
+test("manual like check reuses one matching receipt and never turns untrusted or expired data into OFF",async t=>{
+  const other="n111111111111";
+  let saved, state="queued";
+  const h=await fixture(t,b=>{
+    if(b.op==="enqueue") return ok({id:b.id,status:"queued"});
+    if(b.op==="read") return ok({result:saved});
+    return ok({jobs:[{id:b.ids[0],status:state,result:state==="done"?{states:[{key:article,liked:true}]}:undefined}]});
+  });
+  await h.requestOwnerRefresh("status",{articles:[article],fields:["added"]},token,h.signal);
+  const receipt=await h.requestOwnerRefresh("status",{articles:[other,article],fields:["liked"]},token,h.signal);
+  const off={key:article,liked:false,observedAt:Date.now()};
+  for (saved of [
+    {states:[{key:article}]},{states:[{...off,key:other}]},{states:[{key:article,liked:false}]},
+    {states:[{...off,observedAt:Date.now()-300001}]},{states:[{...off,observedAt:Date.now()+60000}]},
+    {states:[off],pending:true},{states:[off],verified:false},{states:[off],fresh:false},
+    {states:[{...off,verified:false}]},{states:[{...off,fresh:false}]}
+  ]) {
+    const result=await h.recheckOwnerLike(article,token,h.signal);
+    assert.equal(result.pending,true);assert.equal(result.jobId,receipt.jobId);
+    assert.deepEqual(h.calls.slice(-2),[
+      {op:"read",request:{action:"status",articles:[article],fields:["liked"]}},
+      {op:"jobs",ids:[receipt.jobId],wakeQueued:true}
+    ]);
+  }
+  state="running";assert.equal((await h.recheckOwnerLike(article,token,h.signal)).pending,true);
+  assert.equal(h.pendingOwnerRequests(token).find(r=>r.jobId===receipt.jobId).running,true);
+  state="done";assert.equal((await h.recheckOwnerLike(article,token,h.signal)).states[0].liked,true);
+  assert.equal(h.pendingOwnerRequests(token).length,1);
+  assert.equal(h.calls.filter(b=>b.op==="enqueue").length,2);
+});
+
+test("a pending lookup cannot read into a different owner session",async t=>{
+  let release;
+  const h=await fixture(t,b=>b.op==="enqueue"?ok({id:b.id,status:"queued"}):
+    new Promise(resolve=>{release=()=>resolve(ok({result:{states:[{key:article,liked:false,observedAt:Date.now()}]}}));}));
+  await h.requestOwnerRefresh("status",{articles:[article],fields:["liked"]},token,h.signal);
+  const response=h.recheckOwnerLike(article,token,h.signal);
+  h.w.localStorage.setItem(h.keys.INSIGHT_TOKEN_KEY,"different-token");release();
+  await assert.rejects(response,/ログイン/);
+  assert.deepEqual(h.calls.map(r=>r.op),["enqueue","read"]);
+});

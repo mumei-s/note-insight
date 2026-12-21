@@ -12,6 +12,18 @@ export function ownerSessionActive(token: string) {
 export const savedKind = "owner-gallery-lamps";
 export const articleKey = /^n[0-9a-f]{12}$/;
 export const freshWindow = 300000;
+// A missing viewer flag (even on an article with zero likes) proves nothing.
+// Only a live, authenticated reply may fall back to its own request time.
+export function confirmedLike(reply: {pending?:boolean; verified?:boolean; fresh?:boolean;
+    states?:{key:string; liked?:boolean; observedAt?:number; fresh?:boolean; verified?:boolean}[]} | undefined,
+    key:string, fallbackAt?:number, since=0) {
+  if (!reply || reply.pending || reply.verified===false || reply.fresh===false) return;
+  const row=reply.states?.find(r=>r.key===key), at=row?.observedAt??fallbackAt;
+  const now=Date.now();
+  if (typeof row?.liked!=="boolean" || row.fresh===false || row.verified===false ||
+      typeof at!=="number" || !Number.isSafeInteger(at) || at<=0 || at<since || at>now || now-at>=freshWindow) return;
+  return {key,liked:row.liked,observedAt:at};
+}
 export type SavedLamp = {value:boolean; at:number; verified?:boolean; count?:number; actionAt?:number; pendingAt?:number};
 export type SavedLamps = Record<string, Partial<Record<"liked"|"added",SavedLamp>>>;
 export const lampScope = (token:string) => ({account:"ss_yr",token});

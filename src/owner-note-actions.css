@@ -167,3 +167,6 @@ dialog.insight-owner-dialog {
 .insight-owner-review > div {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:.3rem;border-bottom:1px solid #5e898c;padding:.35em 0}
 .insight-owner-review button {min-height:40px}
 .insight-owner-dialog .insight-owner-article .insight-like-lookup {grid-column:1/-1;justify-self:start;min-height:36px;padding:0 .55rem;background:transparent;color:#bdd6df;font-size:.77rem}
+.insight-like-state {font-size:.77rem;font-weight:600;color:#c3e6e2;white-space:nowrap}
+.insight-patrol-count .insight-like-state {margin-inline-start:.6em}
+.insight-owner-article > .insight-like-state {grid-column:1/-1}

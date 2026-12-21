@@ -294,10 +294,68 @@ test('foreground tab drains queued writes even if a frozen same-origin tab still
   }
   assert.deepEqual(h.posts.filter(p=>p.op==='finish').map(p=>p.id).sort(),['like','magazine']);
   assert.deepEqual(h.actions.map(p=>p.action).sort(),['add','like']);
-  assert.ok(h.posts.filter(p=>p.op==='claim').every(p=>p.writesOnly===true));
+  assert.equal(h.posts.find(p=>p.op==='claim').writesOnly,undefined,'the idle slot accepts server-prioritized writes or reads');
   assert.equal(h.posts.some(p=>p.op==='enqueue'||p.op==='publish'),false);
   const count=h.posts.length;
   await h.step();await h.step();
   assert.equal(h.posts.length,count,'no extra idle network polling without a foreground or realtime hint');
   assert.ok(lockRequests>0);
+});
+
+test('foreground recovery reads only the queued liked flags while another tab holds the lock',async t=>{
+  const locks={async request(_name,_options,callback){await callback(null);}};
+  const other='n000000000002';
+  const jobs=[article,other].map((key,i)=>({id:'read'+i,lease:'l'+i,request:{action:'status',articles:[key],fields:['liked']}}));
+  let resume,checkpoints=0;
+  const held=new Promise(resolve=>{resume=resolve;});
+  const h=fixture(t,{navigator:{locks},visibility:'hidden',jobs,
+    api:{loadCheckpoint(){checkpoints++;},saveCheckpoint(){checkpoints++;}},
+    async read(q){
+      const key=q.articles[0];
+      if(key===article)await held;
+      return {states:[{key,liked:key===other}]};
+    }});
+  await h.step();
+  assert.deepEqual(h.posts,[]);
+  h.document.visibilityState='visible';
+  h.document.dispatchEvent(new Event('visibilitychange'));
+  await h.flush();
+  assert.deepEqual(h.actions,[jobs[0].request],'receive the pending check without another timer or click');
+  h.engine.wake();await h.flush();
+  const claims=h.posts.filter(p=>p.op==='claim');
+  assert.ok(claims.length>=2 && claims.slice(1).every(p=>p.writesOnly),'one free slot remains reserved for writes');
+  assert.equal(h.queue.length,1);
+  resume();await h.flush();
+  assert.deepEqual(h.actions,jobs.map(j=>j.request));
+  assert.deepEqual(h.posts.filter(p=>p.op==='finish').map(p=>[p.id,p.lease,p.result.states]),[
+    ['read0','l0',[{key:article,liked:false}]],['read1','l1',[{key:other,liked:true}]]
+  ]);
+  assert.ok(h.posts.every(p=>p.op==='claim'||p.op==='finish'));
+  const count=h.posts.length;
+  await h.step();await h.step();
+  assert.equal(h.posts.length,count,'idle lock checks do no network work');
+  assert.equal(checkpoints,0,'no background hydration in the foreground fallback');
+});
+
+test('a resumed former leader only finishes leased reads without changing the hydration queue',async t=>{
+  let available=true,loads=0,saves=0;
+  const locks={async request(_name,_options,callback){await callback(available?{}:null);}};
+  const now=Date.now();
+  const h=fixture(t,{navigator:{locks},api:{
+    checkpointScope:()=>'session',loadCheckpoint(){loads++;return {at:now,scope:'session',rows:[[article,now]]};},
+    saveCheckpoint(){saves++;}
+  },read(q){return q.action==='articles'?{articles:[{key:article}],hasMore:true}:{states:[{key:article,liked:false}]};}});
+  await h.step();
+  assert.equal(loads,1);
+  h.window.dispatchEvent(new Event('pagehide'));await h.flush();
+  available=false;
+  h.queue.push({id:'status',lease:'a',request:{action:'status',articles:[article],fields:['liked']}},
+    {id:'page',lease:'b',request:{action:'articles',creator:'test_creator',page:1}});
+  h.window.dispatchEvent(new Event('pageshow'));await h.flush();
+  assert.deepEqual(h.posts.filter(p=>p.op==='finish').map(p=>p.id),['status','page']);
+  assert.equal(saves,0,'do not overwrite the other tab’s checkpoint');
+  available=true;
+  await h.step();await h.step();
+  assert.deepEqual(h.actions.map(q=>q.action),['status','articles'],'no new related reads when the lock is regained');
+  assert.equal(saves,0);
 });
