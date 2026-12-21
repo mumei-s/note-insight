@@ -2,7 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { articleKey, confirmedLike, currentLamp, freshWindow, lampScope, preferLike, readLamps, saveLamps, type SavedLamp, type SavedLamps } from "./owner-note-lamps";
 import { readSavedInsightView, writeSavedInsightView } from "./insight-saved-view";
-import { ownerSyncEvent, ownerSessionActive, reconcileDeviceLike, type OwnerSyncDetail } from "./owner-note-remote";
+import { coversLikeRead, ownerSyncEvent, ownerSessionActive, pendingOwnerRequests, reconcileDeviceLike, type OwnerSyncDetail } from "./owner-note-remote";
 
 export type OwnerStatus = boolean | "unknown" | "loading" | "error";
 type ArticleStatus = { liked: OwnerStatus; added: OwnerStatus };
@@ -514,10 +514,15 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
       publish({ ...snapshot, following: "unknown" }); schedule();
     },
     retryMissing() {
-      if (savedRead) snapshotChecked.clear();
+      // The existing queue observer already resumes pending jobs on focus.
+      // Do not issue a second page lookup for those cards or for known likes.
+      const jobs=pendingOwnerRequests(token);
       if (typeof snapshot.following !== "boolean") askedCreator = false;
       for (const key of visible) {
-        if (!snapshot.returnChecks?.[key] && typeof snapshot.articles[key]?.liked !== "boolean") attempted.delete(key);
+        if (snapshot.returnChecks?.[key] || typeof snapshot.articles[key]?.liked==="boolean" ||
+            jobs.some(j=>coversLikeRead(j,key) || j.article===key && (j.action==="like" || j.action==="unlike"))) continue;
+        if (savedRead) snapshotChecked.delete(key);
+        attempted.delete(key);
       }
       schedule();
     },

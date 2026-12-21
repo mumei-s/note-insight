@@ -687,15 +687,25 @@ test("existing reactions light up on gallery open; each confirmed undo targets i
 });
 
 test("a missing mutation receipt never lights a lamp or permits a blind retry",async t=>{
-  const h=await fixture(t,{article:ownArticle,articleTitle:"結果待ち"},()=>({}),{explicitWrites:true});
+  let explicitCheck=false;
+  const h=await fixture(t,{article:ownArticle,articleTitle:"結果待ち"},(q,op)=>
+    explicitCheck && q.action==="status" && op==="enqueue" ? {states:[{key:ownArticle,liked:false}]} : {},{explicitWrites:true});
   await h.render();await h.open();
   const card=h.card("結果待ち"),like=h.button(card,"スキ");
   await h.click(like);
-  assert.equal(like.querySelector(".insight-owner-lamp").dataset.state,"off");
+  // OFF was known before the write. An absent receipt cannot prove it is still OFF.
+  assert.equal(like.querySelector(".insight-owner-lamp").dataset.state,"unknown");
+  assert.equal(card.querySelector(".insight-like-state").textContent,"未確認");
+  assert.equal(like.getAttribute("aria-pressed"),"mixed");
   assert.equal(like.disabled,true);
   assert.ok(h.button(card,"状態を再確認"));
   assert.equal(card.querySelector('.insight-owner-card-actions a'),null);
   await h.click(like);
+  assert.equal(h.writes().length,1);
+  explicitCheck=true;
+  await h.click(h.button(card,"状態を再確認"));
+  assert.equal(card.querySelector(".insight-like-state").textContent,"未スキ");
+  assert.equal(like.getAttribute("aria-pressed"),"false");
   assert.equal(h.writes().length,1);
 });
 
@@ -1400,6 +1410,10 @@ test("recheck one unknown in a queued batch after reopening without a write or s
   const state=card=>card.querySelector(".insight-like-state").textContent;
   assert.equal(state(card),"連携端末待ち");
   assert.equal(h.button(card,"スキする").getAttribute("aria-pressed"),"mixed");
+  await React.act(async()=>{
+    for(const type of ["blur","focus","pageshow"])h.w.dispatchEvent(new h.w.Event(type));
+    await pause();
+  });
   saved=true;
   await h.click(lookup);await pause();
   assert.equal(state(card),"未スキ");

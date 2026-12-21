@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState
 import { readSavedInsightView, writeSavedInsightView } from "./insight-saved-view";
 import { fetchInsightResource } from "./insight-view-lifecycle";
 import { ownerNoteTransport, listenOwnerReply, sendOwnerEnvelope, type OwnerNoteWire } from "./owner-note-handoff";
-import { callOwnerRelay, readSavedOwnerArticleStatus, readOwnerSnapshot, readOwnerArchive, requestOwnerRefresh, recheckOwnerLike, reconcileDeviceLike, OwnerRelayProblem, ownerReviews, pendingOwnerRequests, observeOwnerQueue, ownerReceiptEvent, ownerSyncEvent, type OwnerSyncDetail, type OwnerMagazineChange } from "./owner-note-remote";
+import { callOwnerRelay, coversLikeRead, readSavedOwnerArticleStatus, readOwnerSnapshot, readOwnerArchive, requestOwnerRefresh, recheckOwnerLike, reconcileDeviceLike, OwnerRelayProblem, ownerReviews, pendingOwnerRequests, observeOwnerQueue, ownerReceiptEvent, ownerSyncEvent, type OwnerSyncDetail, type OwnerMagazineChange } from "./owner-note-remote";
 import { confirmedLike } from "./owner-note-lamps";
 import { rememberNativeSaves, useOwnerNoteStatus, type OwnerStatusReply } from "./owner-note-status";
 import { createPortal } from "react-dom";
@@ -281,7 +281,7 @@ async function readConnectedLikes(args: {articles?:string[]}, token:string, sign
     const keys=(args.articles||[]).slice(0,4);
     const jobs=pendingOwnerRequests(token);
     const waitingFor=keys.filter(key=>jobs.some(j=>(!since || j.createdAt>=since) && (
-      j.action==="status" && j.articles?.includes(key) && (!j.fields || j.fields.includes("liked")) ||
+      coversLikeRead(j,key) ||
       j.article===key && (j.action==="like" || j.action==="unlike"))));
     const articles=keys.filter(key=>!waitingFor.includes(key));
     if (!articles.length) return {waitingFor,checked:keys};
@@ -606,8 +606,7 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,requestCatal
   const batchText = batchLate ? "未確認" : adding && removing ? "変更" : adding ? "追加" : "解除";
   const batchPhase = batches.some(job=>!job.acknowledged) ? (batchOp.busy?"送信中":"受付確認中") :
     batchLate ? (batches.some(job=>job.running)?"処理中":"端末待ち") : "同期中";
-  const statusRequest = pending.find(job => job.action==="status" && job.articles?.includes(row.key) &&
-    (!job.fields || job.fields.includes("liked")) && job.createdAt>=status.lastReturn(row.key));
+  const statusRequest = pending.find(job=>coversLikeRead(job,row.key) && job.createdAt>=status.lastReturn(row.key));
   // A status read never consumes a tap intended for a like. The device applies
   // a positive like idempotently. Removing one always has its own confirmation.
   const unknownLike=!returnCheck && typeof liked!=="boolean" && !likePending && !checkLike && likeReview?.state!=="unknown";

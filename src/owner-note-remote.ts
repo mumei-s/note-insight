@@ -11,6 +11,9 @@ const wakeEvent = "insight-owner-queue-changed";
 const reads = new Set(["articles", "magazines", "status"]);
 export type OwnerRelayRequest = { action: string; creator?: string; article?: string; articles?: string[]; fields?:("liked"|"added")[]; page?: number;
   magazine?: string; changes?: { magazine: string; added: boolean }[]; confirmed?: boolean };
+export function coversLikeRead(request:OwnerRelayRequest,key:string) {
+  return request.action==="status" && request.articles?.includes(key) && (!request.fields || request.fields.includes("liked"));
+}
 export type OwnerMagazineChange = { magazine: string; added?: boolean; verified?: boolean; error?: string };
 export type OwnerRelayRow = { key: string; title: string; added?: boolean; editable?: boolean; publishedAt?: number;
   thumbnail?: string; url?: string; author?: string; excerpt?: string; owner?: boolean | string; owned?: boolean; relation?: string };
@@ -310,8 +313,7 @@ export async function readSavedOwnerArticleStatus(args:object,token:string,signa
 export async function recheckOwnerLike(key:string,token:string,signal:AbortSignal,since=0):Promise<OwnerRelayReply|undefined> {
   guard(token,signal);
   const entries=receipts(token);
-  const receipt=[...entries.values()].find(r=>r.request.action==="status" && r.createdAt>=since &&
-    r.request.articles?.includes(key) && (!r.request.fields || r.request.fields.includes("liked")));
+  const receipt=[...entries.values()].find(r=>r.createdAt>=since && coversLikeRead(r.request,key));
   const args={articles:[key],fields:["liked"]};
   if (!receipt) return requestOwnerRefresh("status",args,token,signal,since);
   const saved=await readSavedOwnerArticleStatus(args,token,signal);
