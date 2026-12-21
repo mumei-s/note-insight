@@ -20,6 +20,7 @@ test('one authenticated query reads a bounded group of receipts from this owner 
   const exports={}; runInNewContext(protocol,{exports});
   const pending=crypto.randomUUID(),complete=crypto.randomUUID(),missing=crypto.randomUUID();
   let handler,reads=0;
+  const acceptedAt=new Date(Date.now()-1000).toISOString(),claimedAt=new Date(Date.now()-500).toISOString(),noteAt=new Date(Date.now()-250).toISOString(),finishedAt=new Date().toISOString();
   const db={from(table){
     const query={select(){return query;},is(){return query;},gt(){return query;},not(){return query;},
       eq(field,value){
@@ -30,8 +31,8 @@ test('one authenticated query reads a bounded group of receipts from this owner 
       in(field,ids){
         reads++;assert.equal(table,'insight_owner_action_jobs');assert.equal(field,'id');
         assert.deepEqual([...ids],[pending,complete,missing]);
-        return {data:[{id:complete,status:'done',result:{liked:true}},
-          {id:pending,status:'queued',result:null,expires_at:new Date(Date.now()+60000).toISOString()}]};
+        return {data:[{id:complete,status:'done',result:{liked:true,noteConfirmedAt:noteAt},created_at:acceptedAt,first_claimed_at:claimedAt,last_claimed_at:claimedAt,finished_at:finishedAt},
+          {id:pending,status:'queued',result:null,created_at:acceptedAt,expires_at:new Date(Date.now()+60000).toISOString()}]};
       }};
     return query;
   }};
@@ -51,7 +52,10 @@ test('one authenticated query reads a bounded group of receipts from this owner 
   const reply=await call([pending,complete,missing]);
   assert.equal(reply.status,200);assert.equal(reply.headers.get('Cache-Control'),'no-store');
   const result=await reply.json();
-  assert.deepEqual(result.jobs,[{id:complete,status:'done',result:{liked:true}},{id:pending,status:'queued'}]);
+  assert.deepEqual(result.jobs,[
+    {id:complete,status:'done',result:{liked:true,noteConfirmedAt:noteAt},timing:{acceptedAt,firstClaimedAt:claimedAt,lastClaimedAt:claimedAt,finishedAt,noteConfirmedAt:noteAt}},
+    {id:pending,status:'queued',timing:{acceptedAt,firstClaimedAt:null,lastClaimedAt:null,finishedAt:null,noteConfirmedAt:null}}
+  ]);
   assert.equal(reads,1);assert.ok(result.wake.topic);
   const preflight=await handler(new Request('https://example.test',{method:'OPTIONS'}));
   assert.equal(preflight.headers.get('Access-Control-Max-Age'),'600');

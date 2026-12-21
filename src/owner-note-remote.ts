@@ -17,7 +17,9 @@ export type OwnerRelayRow = { key: string; title: string; added?: boolean; edita
 export type OwnerRelayReply = { observedAt?: number; fresh?:boolean; added?: boolean; following?: boolean; liked?: boolean; states?: {key:string; liked?:boolean; added?:boolean; observedAt?:number; fresh?:boolean}[];
   magazine?: string; verified?: boolean; pending?: boolean; magazineTitle?: string; articles?: OwnerRelayRow[];
   magazines?: OwnerRelayRow[]; changes?: OwnerMagazineChange[]; hasMore?: boolean; already?: boolean; catalogOnly?: boolean; jobId?: string };
-type Job = { id: string; status: "queued"|"running"|"done"|"failed"; result?: OwnerRelayReply; error?: string; wake?:unknown };
+type DeliveryTiming = {acceptedAt?:string|null; firstClaimedAt?:string|null; lastClaimedAt?:string|null; finishedAt?:string|null; noteConfirmedAt?:string|null};
+export type OwnerDeliveryTiming = DeliveryTiming & {jobId:string; action:string; receiptAppliedAt:number};
+type Job = { timing?:DeliveryTiming; id: string; status: "queued"|"running"|"done"|"failed"; result?: OwnerRelayReply; error?: string; wake?:unknown };
 export type OwnerSyncDetail = OwnerRelayRequest & {jobId:string; requestedAt?:number; result?:OwnerRelayReply; error?:string};
 type Receipt = { labels?:LocalLabels; id: string; request: OwnerRelayRequest; createdAt: number; running?:boolean; acknowledged?:boolean; authRequired?:boolean };
 export class OwnerRelayProblem extends Error {
@@ -157,6 +159,27 @@ export function pendingOwnerRequests(token: string) {
   return ownerSessionActive(token) ? [...receipts(token).values()].map(item => ({...item.request,jobId:item.id,
     running:item.running===true,createdAt:item.createdAt,acknowledged:item.acknowledged===true,authRequired:item.authRequired===true})) : [];
 }
+// Keep a small private, per-session diagnostic ring. No history/thumbnail
+// download and no extra requests; only timestamps from authenticated receipts.
+function timingKey(token:string) { return savedInsightViewKey("owner-delivery-timing",{account:"ss_yr",token}); }
+export function ownerDeliveryTimings(token:string):OwnerDeliveryTiming[] {
+  if(!ownerSessionActive(token))return [];
+  try {
+    const rows=JSON.parse(localStorage.getItem(timingKey(token))||"[]");
+    return Array.isArray(rows)?rows.filter(r=>r&&typeof r.jobId==="string"&&typeof r.action==="string"&&Number.isFinite(r.receiptAppliedAt)).slice(-40):[];
+  } catch { return []; }
+}
+function rememberTiming(token:string, receipt:Receipt, job:Job) {
+  if(reads.has(receipt.request.action)||!job.timing||!ownerSessionActive(token))return;
+  try {
+    const row:OwnerDeliveryTiming={jobId:receipt.id,action:receipt.request.action,receiptAppliedAt:Date.now()};
+    for(const key of ["acceptedAt","firstClaimedAt","lastClaimedAt","finishedAt","noteConfirmedAt"] as const) {
+      const value=job.timing[key];
+      if(typeof value==="string"&&Number.isFinite(Date.parse(value)))row[key]=value;
+    }
+    localStorage.setItem(timingKey(token),JSON.stringify([...ownerDeliveryTimings(token).filter(r=>r.jobId!==receipt.id),row].slice(-40)));
+  } catch { /* Diagnostics must never block confirmation. */ }
+}
 function notify(receipt:Receipt, job:Job) {
   const detail:OwnerSyncDetail = {...receipt.request, jobId:job.id, requestedAt:receipt.createdAt, ...(job.status === "failed" ?
     {error:job.error || "連携端末で操作を完了できませんでした。"} : {result:job.result || {}})};
@@ -202,6 +225,7 @@ function settle(receipt:Receipt,job:Job,token:string,announce:boolean):OwnerRela
     reviewResult(token,receipt,job);
     persist(token,receipt);
     if (announce) notify(receipt,job);
+    rememberTiming(token,receipt,job);
   }
   if (job.status === "failed") throw new OwnerRelayProblem(job.error || "連携端末で操作を完了できませんでした。");
   const result=job.result || {};
@@ -522,9 +546,13 @@ export function observeOwnerQueue(token:string) {
       }
     } catch { /* Ignore a malformed storage event. */ }
   }
+  let lastResume=0;
   function resume() {
     syncSubscription();
+    if (!visible()) { lastResume=0; return; }
     if (visible()){
+      if(Date.now()-lastResume<250)return;
+      lastResume=Date.now();
       if(Date.now()-lastHint>=3000&&remindOwnerDevice(token))lastHint=Date.now();
       checkNow([...pending.values()]);
     }
@@ -556,6 +584,7 @@ export function observeOwnerQueue(token:string) {
   document.addEventListener("insight-owner-job-updated",completed);
   document.addEventListener("visibilitychange",resume);
   window.addEventListener("pageshow",resume);
+  window.addEventListener("focus",resume);
   window.addEventListener("online",resume);
   wake();
   return ()=>{
@@ -566,6 +595,7 @@ export function observeOwnerQueue(token:string) {
     document.removeEventListener("insight-owner-job-updated",completed);
     document.removeEventListener("visibilitychange",resume);
     window.removeEventListener("pageshow",resume);
+    window.removeEventListener("focus",resume);
     window.removeEventListener("online",resume);
   };
 }

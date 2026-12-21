@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import vm from 'node:vm';
+import {readFileSync} from 'node:fs';
 import {sceneFixture} from "./react-scene-fixture.mjs";
 
 const token="private-owner-session",article="naaaaaaaaaaaa",magazine="mbbbbbbbbbbbb";
@@ -307,4 +309,91 @@ test("return checks share a fresh read but cannot join a status queued before th
   assert.notEqual(before.jobId,next.jobId);
   assert.equal(next.jobId,same.jobId);
   assert.deepEqual(h.calls.map(r=>r.request.action),["status","status"]);
+});
+
+test("cross-device open / closed-return: original IDs, confirmed flags and receipt timing without reload",async t=>{
+  const workerSource=readFileSync(new URL('../public/insight-owner-device-v1.js',import.meta.url),'utf8');
+  for(const closed of [false,true]){
+    const rows=new Map(), writes=[], claimTimes=new Map(), noteTimes=new Map(), updates=new Map();
+    let queuedHint, settledHint, worker, claimReady;
+    const wake={listen(event,callback){assert.equal(event,'queued');queuedHint=callback;return {update(){},stop(){},connected:()=>true};}};
+    const config={topic:'fixture',apiKey:'fixture'};
+    const h=await fixture(t,body=>{
+      if(body.op==='enqueue'){
+        assert.ok(!rows.has(body.id),'duplicate enqueue');
+        rows.set(body.id,{id:body.id,status:'queued',request:body.request,timing:{acceptedAt:new Date().toISOString()}});
+        setImmediate(()=>queuedHint?.());
+        return ok({id:body.id,status:'queued',wake:config});
+      }
+      const reply=id=>{const {request,...receipt}=rows.get(id);return receipt;};
+      if(body.op==='job')return ok({...reply(body.id),wake:config});
+      assert.equal(body.op,'jobs');return ok({jobs:body.ids.map(reply),wake:config});
+    },{'./owner-note-wake':{listenForOwnerReceipts(cb){settledHint=cb;return {update(){},stop(){}};}}});
+    const stop=h.observeOwnerQueue(token);t.after(stop);
+    function startDevice(){
+      const w=new EventTarget(),d=new EventTarget();d.visibilityState='visible';
+      const realm=vm.createContext({window:w,document:d,Date,Promise,Map,Set,InsightOwnerWake:wake,
+        navigator:closed?{locks:{async request(_name,options,cb){assert.equal(options.ifAvailable,true);await cb(null);}}}:undefined,
+        setTimeout,clearTimeout,setInterval,clearInterval});
+      vm.runInContext(workerSource,realm);
+      worker=realm.InsightOwnerDevice.start({prefetch:false,batchMagazines:true,async token(){return 'fixture-worker';},async ready(){},
+        async rpc(_token,b){
+          if(b.op==='claim'){
+            const row=[...rows.values()].find(r=>r.status==='queued');
+            if(!row){claimReady?.();return {job:null,wake:config};}
+            row.status='running';claimTimes.set(row.id,Date.now());row.timing.firstClaimedAt=new Date().toISOString();row.timing.lastClaimedAt=row.timing.firstClaimedAt;
+            return {job:{id:row.id,lease:'lease-'+row.id,request:row.request},wake:config};
+          }
+          if(b.op==='renew')return {ok:true};
+          assert.equal(b.op,'finish');const row=rows.get(b.id);
+          assert.equal(row.status,'running');assert.equal(b.lease,'lease-'+b.id);
+          row.status='done';row.result=b.result;row.timing.noteConfirmedAt=b.noteResultAt;row.timing.finishedAt=new Date().toISOString();
+          assert.ok(Date.parse(b.noteResultAt)>=noteTimes.get(b.id));
+          setImmediate(()=>settledHint?.());
+          return {ok:true};
+        },
+        async act(q,current,authorize){
+          await current();await authorize();writes.push(structuredClone(q));
+          await new Promise(r=>setTimeout(r,25));
+          const row=[...rows.values()].find(r=>r.request.action===q.action);
+          noteTimes.set(row.id,Date.now());
+          return q.action==='like'?{verified:true,already:false}:{changes:q.changes.map(c=>({...c,verified:true})),added:true};
+        }});
+      t.after(()=>worker?.stop());w.dispatchEvent(new Event('focus'));
+    }
+    if(!closed){const started=new Promise(r=>claimReady=r);startDevice();await started;}
+    const confirmed=new Promise(resolve=>h.w.addEventListener(h.ownerSyncEvent,e=>{
+      updates.set(e.detail.jobId,{at:Date.now(),detail:e.detail});if(updates.size===2)resolve();
+    }));
+    const like=await h.callOwnerRelay('like',{article},token,h.signal);
+    const batch=await h.callOwnerRelay('magazine-batch',{article,changes:[{magazine,added:true}]},token,h.signal);
+    assert.equal(like.pending,true);assert.equal(batch.pending,true);
+    assert.equal(like.verified,undefined);assert.equal(batch.verified,undefined);
+    if(closed){
+      await new Promise(r=>setTimeout(r,80));assert.equal(writes.length,0);
+      assert.equal(h.pendingOwnerRequests(token).length,2);
+      assert.ok(h.pendingOwnerRequests(token).every(r=>r.acknowledged&&!r.running));
+      startDevice();
+    }
+    const resumedAt=Date.now();
+    let timer;
+    try{await Promise.race([confirmed,new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('receipt not displayed within 2 seconds')),2000))]);}
+    finally{clearTimeout(timer);worker.stop();stop();}
+    assert.equal(h.pendingOwnerRequests(token).length,0);
+    assert.equal(updates.get(like.jobId).detail.result.verified,true);
+    assert.equal(updates.get(batch.jobId).detail.result.changes[0].verified,true);
+    assert.equal(updates.get(batch.jobId).detail.result.changes[0].magazine,magazine);
+    assert.deepEqual(writes.map(q=>q.action).sort(),['like','magazine-batch']);
+    assert.equal(h.calls.filter(q=>q.op==='enqueue').length,2);
+    assert.equal(h.calls.some(q=>!['enqueue','job','jobs'].includes(q.op)),false);
+    const timings=h.ownerDeliveryTimings(token);
+    assert.equal(timings.length,2);
+    for(const id of [like.jobId,batch.jobId]){
+      const timing=timings.find(row=>row.jobId===id),accepted=Date.parse(timing.acceptedAt);
+      assert.ok(timing.receiptAppliedAt>=Date.parse(timing.finishedAt));
+      t.diagnostic(JSON.stringify({scenario:closed?'closed-return/frozen-lock':'open',action:timing.action,
+        acceptedToClaimMs:claimTimes.get(id)-accepted,resumeToClaimMs:closed?Math.max(0,claimTimes.get(id)-resumedAt):null,
+        claimToNoteMs:noteTimes.get(id)-claimTimes.get(id),noteToAppliedMs:timing.receiptAppliedAt-noteTimes.get(id)}));
+    }
+  }
 });

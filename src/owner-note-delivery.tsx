@@ -115,7 +115,7 @@ export function OwnerDelivery({token}:{token:string}){
     })}
   </div>}
   {reviewMessage&&<p role="status">{reviewMessage}</p>}
-  {jobs.length>0&&<p role="status">端末待ち {waiting}件・処理中 {running}件・受付確認中 {jobs.length-waiting-running}件。次の記事に進めます。</p>}
+  {jobs.length>0&&<p role="status">連携端末待ち {waiting}件・処理中 {running}件・受付確認中 {jobs.length-waiting-running}件。次の記事に進めます。</p>}
   {jobs.some(x=>x.authRequired)&&<p>ログインの再確認が必要です。</p>}
   {jobs.slice(-6).map(x=><small key={x.jobId}>{verbs[x.action]}　{new Date(x.createdAt).toLocaleTimeString("ja-JP",{timeZone:"Asia/Tokyo"})}　{x.authRequired?"再ログイン":x.running?"処理中":x.acknowledged?"連携端末待ち":"受付確認中"}</small>)}
   {waiting>0&&paired&&<button onClick={()=>{

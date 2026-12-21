@@ -17,7 +17,8 @@ function announce(work:Promise<void>) {
   if (typeof EdgeRuntime !== 'undefined') EdgeRuntime.waitUntil(work);
 }
 const deviceTable='insight_owner_action_devices',jobTable='insight_owner_action_jobs',snapTable='insight_owner_action_snapshots';
-const jobFields='id,request,status,result,error,expires_at,finished_at';
+const receiptFields='id,status,result,error,expires_at,created_at,first_claimed_at,last_claimed_at,finished_at';
+const jobFields=receiptFields+',request';
 type Row=Record<string,any>;
 function data<T>(reply:{data:T,error:unknown}) { if(reply.error)throw new Fault(503,'SYNC_UNAVAILABLE');return reply.data; }
 
@@ -149,14 +150,20 @@ async function archive(q:Row) {
   const articles=row.value.articles.map(({publishAt,...v}:Row)=>({...v,...(Number.isFinite(Date.parse(publishAt))?{publishedAt:Date.parse(publishAt)}:{})}));
   return {result:{...row.value,articles},updatedAt:row.observed_at};
 }
+function jobTiming(j:Row) {
+  // These are stored server timestamps, not a guessed duration from a lease.
+  return {acceptedAt:j.created_at??null,firstClaimedAt:j.first_claimed_at??null,
+    lastClaimedAt:j.last_claimed_at??null,finishedAt:j.finished_at??null,
+    noteConfirmedAt:j.result?.noteConfirmedAt??null};
+}
 function view(j:Row){if(['queued','running'].includes(j.status)&&Date.parse(j.expires_at)<=Date.now())
-  return {id:j.id,status:'failed',error:'操作の有効期限が切れました。'};
+  return {id:j.id,status:'failed',error:'操作の有効期限が切れました。',timing:jobTiming(j)};
   // A queued write can finish long after submission. A late status read,
   // however, must keep its original request time rather than delivery time.
   const at=Date.parse(j.finished_at);
   const result=j.status==='done' && j.result?.verified===true && at>0
     ? {...j.result,observedAt:at} : j.result;
-  return {id:j.id,status:j.status,...(result!==null?{result}:{}),...(j.error?{error:j.error}:{})};}
+  return {id:j.id,status:j.status,timing:jobTiming(j),...(result!==null?{result}:{}),...(j.error?{error:j.error}:{})};}
 function canonical(value:unknown):string {
   if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';
   if(value&&typeof value==='object')return '{'+Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>JSON.stringify(k)+':'+canonical(v)).join(',')+'}';
@@ -183,12 +190,21 @@ Deno.serve(async req=>{
       check(uuid.test(b.id)&&uuid.test(b.lease));
       let result:Row|null=null,items:Row={},error:string|null=null,finishedWrite=false;
       if(b.op==='finish'){
-        const current=data(await db.from(jobTable).select('request').eq('id',b.id).eq('lease',b.lease).eq('lease_owner',who).maybeSingle());
+        const current=data(await db.from(jobTable).select('request,last_claimed_at').eq('id',b.id).eq('lease',b.lease).eq('lease_owner',who).maybeSingle());
         if(!current)throw new Fault(409,'LEASE_LOST');
         finishedWrite=!reads.has(current.request.action);
         if(typeof b.error==='string'&&b.error)error=b.error.slice(0,350);
         else {
           ({result,items}=observation(current.request,b.result));
+          // A complete, matching verification must precede this time. Do not
+          // invent a note timestamp for old clients, partial or failed writes.
+          const confirmed=result.verified===true || (current.request.action==='magazine-batch' &&
+            !result.pending && result.changes?.length===current.request.changes.length &&
+            result.changes.every((c:Row)=>c.verified===true&&!c.pending&&!c.error));
+          const noteAt=typeof b.noteResultAt==='string'?Date.parse(b.noteResultAt):NaN;
+          const claimedAt=Date.parse(current.last_claimed_at);
+          if(finishedWrite&&confirmed&&Number.isFinite(claimedAt)&&noteAt>=claimedAt&&noteAt<=Date.now())
+            result.noteConfirmedAt=new Date(noteAt).toISOString();
           const event=outgoingLikeEvent(current.request,b.result,b.id);
           if(event)items[event.key]=event.value;
         }
@@ -264,7 +280,7 @@ Deno.serve(async req=>{
       const ids=b.ids;
       check(Array.isArray(ids) && ids.length>0 && ids.length<=40 &&
         ids.every(id=>typeof id==='string' && uuid.test(id)) && new Set(ids).size===ids.length);
-      const rows=data(await db.from(jobTable).select('id,status,result,error,expires_at,finished_at').eq('session_id',session.id).in('id',ids));
+      const rows=data(await db.from(jobTable).select(receiptFields).eq('session_id',session.id).in('id',ids));
       const jobs=rows!.map(view);
       const channel=jobs.some(job=>job.status==='queued'||job.status==='running') ? await wake.config() : null;
       if(b.wakeQueued===true&&jobs.some(j=>j.status==='queued'))announce(wake.broadcast('queued',channel));
