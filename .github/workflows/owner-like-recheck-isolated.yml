@@ -1,0 +1,46 @@
+name: Isolated owner like recheck
+on:
+  push:
+    branches: [test/owner-like-recheck-20261222]
+permissions:
+  contents: read
+jobs:
+  gallery:
+    name: ${{ matrix.channel }} with isolated account fixtures
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            channel: chrome
+          - os: windows-latest
+            channel: msedge
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install test dependencies
+        shell: bash
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund
+          npm install --prefix "$RUNNER_TEMP/gallery" --no-save --no-audit --no-fund playwright-core@1.57.0 esbuild@0.25.12
+      - name: Check foreground recovery, recheck and previous first-paint scenarios
+        shell: bash
+        env:
+          NODE_PATH: ${{ runner.temp }}/gallery/node_modules
+          BROWSER_CHANNEL: ${{ matrix.channel }}
+        run: |
+          node tests/owner-like-foreground-browser.cjs
+          node tests/owner-like-recheck-browser.cjs
+          node tests/owner-gallery-first-paint.cjs "$BROWSER_CHANNEL"
+      - name: Verify owner and history regressions on the repository checkout
+        if: matrix.channel == 'chrome'
+        run: |
+          npm run build
+          node --experimental-vm-modules --test --test-concurrency=2 tests/owner-note-{actions-ui,device,handoff,remote,legacy-device,actions-bridge,magazine-latency}.test.mjs tests/owner-article-return.test.mjs tests/like-completion-current.test.mjs tests/notification-stable-reading.test.mjs
