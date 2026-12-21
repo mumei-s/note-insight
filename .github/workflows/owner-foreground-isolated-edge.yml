@@ -1,0 +1,25 @@
+name: Isolated owner delivery Edge test
+on:
+  push:
+    branches: [test/owner-delivery-edge-20261221]
+permissions:
+  contents: read
+jobs:
+  isolated-edge:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned test tool
+        shell: bash
+        run: npm install --prefix "$RUNNER_TEMP/owner-edge" --no-save --no-audit --no-fund playwright-core@1.57.0
+      - name: Compare old and new receiver in Edge
+        shell: bash
+        env:
+          NODE_PATH: ${{ runner.temp }}/owner-edge/node_modules
+        run: node tests/owner-note-foreground-edge.cjs
