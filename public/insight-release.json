@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.21.1",
-  "notificationVersion": "3.6.93",
+  "appVersion": "2026.12.21.2",
+  "notificationVersion": "3.6.94",
   "dashboardVersion": "1.8.0",
   "releasedAt": "2026-12-21",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "記事一覧の初回表示に確認済みのスキと解除を反映します。一覧を閉じた後に届いた確認結果も保存し、マガジン一覧は開いた時に読み込みます。",
+  "note": "連携Edgeを開く・前面に戻す時の操作受取を改善し、確認済みの結果を対象記事に反映します。既存の受付IDを維持します。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",

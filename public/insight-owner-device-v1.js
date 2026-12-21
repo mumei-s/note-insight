@@ -15,6 +15,7 @@
     let checkpointScope = '', hydrationEpoch = 0;
     const activeJobs = new Map();
     let signal, signalToken, retryAt = 0, writeGeneration = 0;
+    let foregroundDrain = document.visibilityState === 'visible';
     function disconnect() { signal?.stop(); signal = undefined; signalToken = undefined; }
     const closed = () => { if (stopped) throw new Error('同期を終了しました。'); };
     const keyOf = r => r.action + ':' + (r.creator || '') + ':' + (r.page || '') + ':' +
@@ -216,8 +217,11 @@
           result = await api.act(request,current,authorize,
             request.action==='magazine-batch' && Array.isArray(job.ownedMagazines) ? job.ownedMagazines : undefined);
         }
+        // Only the server's validated result can establish a confirmation.
+        // This sample is taken before the receipt RPC, not when the UI sees it.
+        const noteResultAt = writes.has(request.action) ? iso() : undefined;
         await current();
-        try { await api.rpc(token,{op:'finish',...claim,result,observedAt:seenAt}); }
+        try { await api.rpc(token,{op:'finish',...claim,result,observedAt:seenAt,...(noteResultAt?{noteResultAt}:{})}); }
         catch (error) { if (error?.status===409) lostLease(); throw error; }
         if (writes.has(request.action)) api.completed?.(id);
         if (reads.has(request.action)) {
@@ -282,15 +286,29 @@
         }
       } finally { warming = false; checkpoint(); }
     }
-    // Hold the origin's reader lock through idle periods. Additional tabs remain available for failover.
+    // The origin lock protects background hydration, not write authorization.
+    // A frozen tab can retain it indefinitely; an explicit foreground wake may
+    // use the existing server's atomic, resource-scoped write lease instead.
     function tick() {
       const locks = typeof navigator !== 'undefined' && navigator.locks;
       if (stopped || seeking) return;
-      if (!locks || leader) { void cycle(); return; }
+      if (!locks || leader) { foregroundDrain=false; void cycle(); return; }
       seeking = true;
       void ownerToken().then(()=>locks.request('insight-owner-cloud-device-v1',{ifAvailable:true},async lock => {
         seeking = false;
-        if (stopped || !lock) { if (!stopped) later(12500); return; }
+        if (stopped) return;
+        if (!lock) {
+          if (foregroundDrain && document.visibilityState==='visible') {
+            foregroundDrain=false;
+            await cycle(true);
+          } else {
+            // Do not retain an extra WebSocket after a fallback tab is hidden.
+            if (document.visibilityState==='hidden') disconnect();
+            later(12500);
+          }
+          return;
+        }
+        foregroundDrain=false;
         leader = true;
         const released = new Promise(resolve=>{ unlock = resolve; });
         void cycle();
@@ -298,7 +316,7 @@
         leader = false; unlock = undefined;
       })).catch(()=>{seeking=false;later(12500);});
     }
-    async function cycle() {
+    async function cycle(foregroundWritesOnly=false) {
       if (busy || stopped) return;
       busy = true; let delay = 6500;
       try {
@@ -307,9 +325,9 @@
         if (signalToken && signalToken !== token) disconnect();
         await api.admit?.();
         await ready();
-        if (api.prefetch !== false) await loadCheckpoint(token);
+        if (!foregroundWritesOnly && api.prefetch !== false) await loadCheckpoint(token);
         closed();
-        const {job,wake:config} = await api.rpc(token,{op:'claim',...(activeJobs.size || warming?{writesOnly:true}:{})});
+        const {job,wake:config} = await api.rpc(token,{op:'claim',...(foregroundWritesOnly || activeJobs.size || warming?{writesOnly:true}:{})});
         if (config) {
           if (!signal) { signal=globalThis.InsightOwnerWake?.listen('queued',wake,wake); signalToken=token; }
           signal?.update(config);
@@ -321,12 +339,13 @@
             if (activeJobs.get(job.id)===job.lease) { activeJobs.delete(job.id); wake(); }
           });
           // Drain an available second slot directly when background timers may be suspended.
-          if (document.visibilityState==='hidden' && activeJobs.size<2) wakeAgain=true;
+          if ((document.visibilityState==='hidden' || foregroundWritesOnly) && activeJobs.size<2) wakeAgain=true;
+          if (foregroundWritesOnly && document.visibilityState==='visible') foregroundDrain=true;
           delay=120;
         }
         else {
           idle++;
-          if (!activeJobs.size) void warm(token).catch(()=>{});
+          if (!foregroundWritesOnly && !activeJobs.size) void warm(token).catch(()=>{});
           // Only back off after a confirmed join and several empty checks.
           // An actual push, lost channel, foreground return or job completion
           // interrupts the safety timer. Never slow down background read work.
@@ -347,6 +366,7 @@
     function wake() {
       if (stopped) return;
       idle=0;
+      if (document.visibilityState==='visible') foregroundDrain=true;
       if (retryAt>Date.now()) { later(retryAt-Date.now()); return; }
       if (busy) { wakeAgain=true; return; }
       clearTimeout(timer);
@@ -354,7 +374,7 @@
       // tab's timer queue is throttled. Locks and busy still serialize claims.
       tick();
     }
-    function suspend() { disconnect(); unlock?.(); clearTimeout(timer); }
+    function suspend() { foregroundDrain=false; disconnect(); unlock?.(); clearTimeout(timer); }
     function stop() {
       stopped = true; suspend();
       window.removeEventListener('online',wake); window.removeEventListener('pageshow',wake);
@@ -511,12 +531,18 @@
         }));
       }
     });
+    const presenceListener = api.appPage && listen && listen(presence,(_key,_old,value,remote)=>{
+      // A foreground return can precede the asynchronous GM visibility write.
+      // Catch that transition, without waiting for the next idle timer.
+      if (remote && value?.visible===false && _old?.visible!==false && document.visibilityState==='visible') engine.wake();
+    });
     // BFCache suspends timers. The resumed tab can reacquire a fresh lease normally.
     window.addEventListener('pagehide',event=>{ if (!event.persisted) {
       stopped = true; engine.stop(); document.removeEventListener('insight-owner-job-ready',jobReady);
       document.removeEventListener('visibilitychange',visible); document.removeEventListener('freeze',inactive);
       window.removeEventListener('pagehide',inactive);
       if (listener != null && unlisten) void Promise.resolve(listener).then(id=>unlisten(id)).catch(()=>{});
+      if (presenceListener != null && presenceListener!==false && unlisten) void Promise.resolve(presenceListener).then(id=>unlisten(id)).catch(()=>{});
     } });
     if (api.appPage) {
       const mark = () => document.documentElement?.setAttribute('data-insight-owner-device','1');
