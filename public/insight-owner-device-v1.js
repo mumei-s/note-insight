@@ -75,6 +75,8 @@
     }
     function checkpoint() {
       if (!api.saveCheckpoint || !warmIdentity) return;
+      // A restored tab can still have its old queue in memory after losing the lock.
+      if (!leader && typeof navigator !== 'undefined' && navigator.locks) return;
       // A missing first-page boundary makes a restart look like an entirely
       // new archive. Keep it even after browsing many other galleries.
       const selected = [...pages].filter(([creator])=>creator!=='ss_yr').slice(-16);
@@ -167,7 +169,7 @@
         else if (request.creator) enqueue({action:'status',creator:request.creator},true);
       }
     }
-    async function work(token, job) {
+    async function work(token, job, foregroundLeaseOnly) {
       const {id,lease,request} = job;
       if (writes.has(request?.action) || ['status','magazines'].includes(request?.action)) invalidate(request,true);
       const claim = {id,lease};
@@ -225,8 +227,8 @@
         catch (error) { if (error?.status===409) lostLease(); throw error; }
         if (writes.has(request.action)) api.completed?.(id);
         if (reads.has(request.action)) {
-          // The server has committed the read atomically with finish. Articles also start prefetching related rows.
-          if (request.action === 'articles') await observe(request,result,seenAt,token,true);
+          // finish committed this read. Only the regular worker should queue related pages and rows.
+          if (!foregroundLeaseOnly && request.action === 'articles') await observe(request,result,seenAt,token,true);
         } else refreshAfter(request,result);
       } catch (error) {
         if (!active || stopped || lost) return;
@@ -286,9 +288,9 @@
         }
       } finally { warming = false; checkpoint(); }
     }
-    // The origin lock protects background hydration, not write authorization.
-    // A frozen tab can retain it indefinitely; an explicit foreground wake may
-    // use the existing server's atomic, resource-scoped write lease instead.
+    // A frozen tab can retain the hydration lock indefinitely. On an explicit
+    // foreground wake, handle only jobs leased by the server, including queued
+    // status checks. The lock holder alone owns prefetch and its checkpoint.
     function tick() {
       const locks = typeof navigator !== 'undefined' && navigator.locks;
       if (stopped || seeking) return;
@@ -316,7 +318,7 @@
         leader = false; unlock = undefined;
       })).catch(()=>{seeking=false;later(12500);});
     }
-    async function cycle(foregroundWritesOnly=false) {
+    async function cycle(foregroundLeaseOnly=false) {
       if (busy || stopped) return;
       busy = true; let delay = 6500;
       try {
@@ -325,9 +327,10 @@
         if (signalToken && signalToken !== token) disconnect();
         await api.admit?.();
         await ready();
-        if (!foregroundWritesOnly && api.prefetch !== false) await loadCheckpoint(token);
+        if (!foregroundLeaseOnly && api.prefetch !== false) await loadCheckpoint(token);
         closed();
-        const {job,wake:config} = await api.rpc(token,{op:'claim',...(foregroundWritesOnly || activeJobs.size || warming?{writesOnly:true}:{})});
+        // The server prioritizes writes. Always reserve the second slot for them.
+        const {job,wake:config} = await api.rpc(token,{op:'claim',...(activeJobs.size || warming?{writesOnly:true}:{})});
         if (config) {
           if (!signal) { signal=globalThis.InsightOwnerWake?.listen('queued',wake,wake); signalToken=token; }
           signal?.update(config);
@@ -335,17 +338,17 @@
         if (job && activeJobs.get(job.id)!==job.lease) {
           idle=0; activeJobs.set(job.id,job.lease);
           if (writes.has(job.request?.action)) writeGeneration++;
-          void work(token,job).catch(()=>{}).finally(()=>{
+          void work(token,job,foregroundLeaseOnly).catch(()=>{}).finally(()=>{
             if (activeJobs.get(job.id)===job.lease) { activeJobs.delete(job.id); wake(); }
           });
           // Drain an available second slot directly when background timers may be suspended.
-          if ((document.visibilityState==='hidden' || foregroundWritesOnly) && activeJobs.size<2) wakeAgain=true;
-          if (foregroundWritesOnly && document.visibilityState==='visible') foregroundDrain=true;
+          if ((document.visibilityState==='hidden' || foregroundLeaseOnly) && activeJobs.size<2) wakeAgain=true;
+          if (foregroundLeaseOnly && document.visibilityState==='visible') foregroundDrain=true;
           delay=120;
         }
         else {
           idle++;
-          if (!foregroundWritesOnly && !activeJobs.size) void warm(token).catch(()=>{});
+          if (!foregroundLeaseOnly && !activeJobs.size) void warm(token).catch(()=>{});
           // Only back off after a confirmed join and several empty checks.
           // An actual push, lost channel, foreground return or job completion
           // interrupts the safety timer. Never slow down background read work.

@@ -1,14 +1,14 @@
 import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
-import { articleKey, currentLamp, freshWindow, lampScope, preferLike, readLamps, saveLamps, type SavedLamp, type SavedLamps } from "./owner-note-lamps";
+import { articleKey, confirmedLike, currentLamp, freshWindow, lampScope, preferLike, readLamps, saveLamps, type SavedLamp, type SavedLamps } from "./owner-note-lamps";
 import { readSavedInsightView, writeSavedInsightView } from "./insight-saved-view";
-import { ownerSyncEvent, ownerSessionActive, reconcileDeviceLike, type OwnerSyncDetail } from "./owner-note-remote";
+import { coversLikeRead, ownerSyncEvent, ownerSessionActive, pendingOwnerRequests, reconcileDeviceLike, type OwnerSyncDetail } from "./owner-note-remote";
 
 export type OwnerStatus = boolean | "unknown" | "loading" | "error";
 type ArticleStatus = { liked: OwnerStatus; added: OwnerStatus };
 type ArticlePatch = { liked?: boolean; added?: boolean };
 export type OwnerStatusRequest = { creator?: string; articles?: string[]; fields?: ["liked"] };
-export type OwnerStatusReply = { pending?:boolean; fresh?:boolean; observedAt?:number; waitingFor?:string[]; following?: boolean; states?: ({ key: string; fresh?:boolean; observedAt?:number; likeCount?:number } & ArticlePatch)[] };
+export type OwnerStatusReply = { pending?:boolean; verified?:boolean; fresh?:boolean; observedAt?:number; checked?:string[]; waitingFor?:string[]; following?: boolean; states?: ({ key: string; verified?:boolean; fresh?:boolean; observedAt?:number; likeCount?:number } & ArticlePatch)[] };
 type ReadStatus = (args: OwnerStatusRequest, token: string, signal: AbortSignal, since?: number) => Promise<OwnerStatusReply>;
 type ReturnCheck = "checking" | "waiting" | "retry";
 type Snapshot = { counts?:Record<string,number>; returnChecks?: Record<string,ReturnCheck>; following: OwnerStatus; articles: Record<string, ArticleStatus> };
@@ -96,7 +96,8 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
         const fresh=(row?.fresh??reply.fresh)!==false;
         const stamp=row?.observedAt;
         let best=last;
-        if (typeof row?.liked==="boolean") {
+        if (typeof row?.liked==="boolean" && row.verified!==false && reply.verified!==false &&
+            (!reply.checked || confirmedLike(reply,key,at))) {
           // Old clients did not date the individual fields. Undated copies
           // cannot reverse a newer confirmed action, nor prove an expired OFF.
           const dated=stamp!==undefined && Number.isSafeInteger(stamp) && stamp>0 && stamp<=Date.now();
@@ -309,7 +310,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
       const row=reply.states?.find(row=>row.key===key);
       const confirmedAt=row?.observedAt??reply.observedAt;
       if (!active || controller.signal.aborted || !ownerSessionActive(token) || superseded() ||
-          reply.pending || typeof row?.liked!=="boolean" ||
+          typeof row?.liked!=="boolean" || !confirmedLike(reply,key,confirmedAt,observedAt) ||
           typeof confirmedAt!=="number" || !Number.isFinite(confirmedAt) ||
           confirmedAt<observedAt || confirmedAt>Date.now()) return;
       returning.get(key)?.abort();
@@ -346,7 +347,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
       catch { /* An uncertain response must not enable another write. */ }
       if (!active || controller.signal.aborted || !ownerSessionActive(token) || versions.get(key+"/liked")!==stamp) return;
       const row=reply.states?.find(r=>r.key===key);
-      if (!reply.pending && typeof row?.liked==="boolean" && (row.fresh??reply.fresh)!==false && (row.observedAt??at)>=at)
+      if (typeof row?.liked==="boolean" && confirmedLike(reply,key,at,at))
         setArticle(key,{liked:row.liked},row.likeCount,visitStart.get(key)||0,row.observedAt??at);
       if (snapshot.returnChecks?.[key]) mark(reply.waitingFor?.includes(key)?"waiting":"retry");
     } finally {
@@ -371,7 +372,13 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
     },
     async preparePage(keys:readonly string[], signal:AbortSignal, inline?:OwnerStatusReply|null) {
       if (!active || !savedRead || !ownerSessionActive(token) || signal.aborted) return;
-      const ids=[...new Set(keys)].filter(k=>articleKey.test(k) && !preparing.has(k) && !snapshotChecked.has(k));
+      const pageKeys=[...new Set(keys)].filter(k=>articleKey.test(k));
+      // snapshotChecked suppresses network requests only. A revisited page can
+      // carry a newer observation even if its first lookup is still queued.
+      const revisited=pageKeys.filter(k=>snapshotChecked.has(k) && inline?.states?.some(r=>r.key===k && typeof r.liked==="boolean"));
+      if (revisited.length && inline?.states)
+        applySaved(revisited,{...inline,states:inline.states.map(({added,...like})=>like)},revision,Date.now(),false);
+      const ids=pageKeys.filter(k=>!preparing.has(k) && !snapshotChecked.has(k));
       if (!ids.length) return;
       const start=revision, at=Date.now(), controller=new AbortController();
       if (!documentHidden()) restoreVisit(keys);
@@ -411,9 +418,11 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
           const checkedAt=Date.now();
           const reply=await initialLikeRead({articles:missing,fields:["liked"]},token,controller.signal);
           if (!valid()) return;
-          for(const key of reply.waitingFor || []) if(missing.includes(key))attempted.add(key);
+          // A successful read can legitimately omit the flag. Do not repeat
+          // that same read at first intersection. The card can retry explicitly.
+          for(const key of reply.checked || reply.waitingFor || []) if(missing.includes(key))attempted.add(key);
           if(reply.states?.length && !reply.pending) applySaved(missing,{...reply,
-            states:reply.states.map(({key,liked,observedAt,fresh,likeCount})=>({key,liked,observedAt,fresh,likeCount}))},
+            states:reply.states.map(({key,liked,observedAt,fresh,likeCount,verified})=>({key,liked,observedAt,fresh,likeCount,verified}))},
             start,checkedAt,false,true);
         } catch { /* The normal visible-card reader handles unresolved keys. */ }
         finally {
@@ -451,7 +460,7 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
       if (detail.action==="status" && detail.articles?.length) {
         for (const key of detail.articles) {
           if (!snapshot.returnChecks?.[key] || (detail.requestedAt??0)<(returnedAt.get(key)||0)) continue;
-          if (typeof detail.result?.states?.find(r=>r.key===key)?.liked!=="boolean")
+          if (!confirmedLike(detail.result,key,detail.requestedAt,returnedAt.get(key)))
             publish({...snapshot,returnChecks:{...snapshot.returnChecks,[key]:"retry"}});
         }
       }
@@ -487,8 +496,9 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
         follow(result.following);
         for (const row of result.states || []) {
           if (!detail.articles?.includes(row.key)) continue;
-          if ((row.fresh??result.fresh)!==false) take(row.key,"liked",row.liked,row.observedAt??requestTime);
-          take(row.key,"added",row.added);
+          const like=confirmedLike(result,row.key,requestTime,returnedAt.get(row.key));
+          if (like && (!detail.fields || detail.fields.includes("liked"))) take(row.key,"liked",like.liked,like.observedAt);
+          if (!detail.fields || detail.fields.includes("added")) take(row.key,"added",row.added);
         }
       } else if (detail.action === "magazines" && detail.article) {
         take(detail.article,"added",result.added);
@@ -504,10 +514,15 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
       publish({ ...snapshot, following: "unknown" }); schedule();
     },
     retryMissing() {
-      if (savedRead) snapshotChecked.clear();
+      // The existing queue observer already resumes pending jobs on focus.
+      // Do not issue a second page lookup for those cards or for known likes.
+      const jobs=pendingOwnerRequests(token);
       if (typeof snapshot.following !== "boolean") askedCreator = false;
       for (const key of visible) {
-        if (!snapshot.returnChecks?.[key] && typeof snapshot.articles[key]?.liked !== "boolean") attempted.delete(key);
+        if (snapshot.returnChecks?.[key] || typeof snapshot.articles[key]?.liked==="boolean" ||
+            jobs.some(j=>coversLikeRead(j,key) || j.article===key && (j.action==="like" || j.action==="unlike"))) continue;
+        if (savedRead) snapshotChecked.delete(key);
+        attempted.delete(key);
       }
       schedule();
     },

@@ -687,15 +687,25 @@ test("existing reactions light up on gallery open; each confirmed undo targets i
 });
 
 test("a missing mutation receipt never lights a lamp or permits a blind retry",async t=>{
-  const h=await fixture(t,{article:ownArticle,articleTitle:"結果待ち"},()=>({}),{explicitWrites:true});
+  let explicitCheck=false;
+  const h=await fixture(t,{article:ownArticle,articleTitle:"結果待ち"},(q,op)=>
+    explicitCheck && q.action==="status" && op==="enqueue" ? {states:[{key:ownArticle,liked:false}]} : {},{explicitWrites:true});
   await h.render();await h.open();
   const card=h.card("結果待ち"),like=h.button(card,"スキ");
   await h.click(like);
-  assert.equal(like.querySelector(".insight-owner-lamp").dataset.state,"off");
+  // OFF was known before the write. An absent receipt cannot prove it is still OFF.
+  assert.equal(like.querySelector(".insight-owner-lamp").dataset.state,"unknown");
+  assert.equal(card.querySelector(".insight-like-state").textContent,"未確認");
+  assert.equal(like.getAttribute("aria-pressed"),"mixed");
   assert.equal(like.disabled,true);
   assert.ok(h.button(card,"状態を再確認"));
   assert.equal(card.querySelector('.insight-owner-card-actions a'),null);
   await h.click(like);
+  assert.equal(h.writes().length,1);
+  explicitCheck=true;
+  await h.click(h.button(card,"状態を再確認"));
+  assert.equal(card.querySelector(".insight-like-state").textContent,"未スキ");
+  assert.equal(like.getAttribute("aria-pressed"),"false");
   assert.equal(h.writes().length,1);
 });
 
@@ -857,7 +867,7 @@ test("queued magazine changes remain pending until the matching INSIGHT receipt 
     await pause();
   });
   await report(received);assert.equal(row.disabled,true);
-  assert.match(row.closest("label").textContent,/追加済み・同期中/);
+  assert.match(row.closest("label").textContent,/追加・同期中/);
   await React.act(async()=>{
     h.w.document.dispatchEvent(new h.w.CustomEvent("insight-owner-job-updated",{detail:JSON.stringify({id:h.writes()[0].id})}));
     await pause();
@@ -1130,7 +1140,7 @@ test("a slow like and magazine change show independently before either acknowled
   await h.render();await h.open();
   const card=h.card("同時操作"),like=h.button(card,"スキ"),picker=h.button(card,"マガジン一覧");
   await h.click(like);
-  assert.match(like.textContent,/スキ済み.*送信中/);
+  assert.match(like.textContent,/スキ.*送信中/);assert.doesNotMatch(like.textContent,/スキ済み/);
   assert.equal(like.getAttribute("aria-pressed"),"mixed");
   assert.equal(like.disabled,true);
   await h.click(like);
@@ -1138,7 +1148,7 @@ test("a slow like and magazine change show independently before either acknowled
   const box=h.checkbox(card,"今月のマガジン");
   assert.equal(box.disabled,false);
   await h.click(box);await h.click(h.button(card,"このマガジンに追加"));
-  assert.match(picker.textContent,/追加済み.*送信中/);
+  assert.match(picker.textContent,/追加.*送信中/);assert.doesNotMatch(picker.textContent,/追加済み/);
   assert.equal(box.disabled,true);assert.equal(badge(box),null);
   assert.equal(h.card("別の記事").querySelector("[data-syncing]"),null);
   assert.deepEqual(h.writes().map(r=>r.action),["like","magazine-batch"]);
@@ -1173,11 +1183,13 @@ test("pending actions survive reopening without storing optimistic values as con
   const restored=h.card("再表示中");
   const buttons=restored.querySelectorAll("button[data-syncing]");
   assert.equal(buttons.length,2);
-  assert.match(buttons[0].textContent,/スキ済み.*同期中/);
+  assert.match(buttons[0].textContent,/スキ.*同期中/);
+  assert.doesNotMatch(restored.textContent,/スキ済み|マガジン追加済み/);
+  assert.equal(restored.querySelector(".insight-like-state").textContent,"連携端末待ち");
   assert.equal(buttons[0].disabled,true);
   await h.click(buttons[1]);
   const box=h.checkbox(restored,"再表示テスト");
-  assert.match(box.closest("label").textContent,/追加済み・同期中/);
+  assert.match(box.closest("label").textContent,/追加・同期中/);
   assert.equal(box.disabled,true);assert.equal(badge(box),null);
   assert.equal(h.writes().length,2);
 });
@@ -1377,4 +1389,59 @@ test("a native unlike while closed rechecks only the affected lamp on reopen",as
   assert.equal(h.button(h.card("確認対象"),"マガジン一覧").querySelector("i").dataset.state,"on");
   assert.deepEqual(checks().map(c=>[c.op,c.articles,c.fields]),[["read",[received],["liked"]]]);
   assert.deepEqual(h.writes().map(c=>c.action),["like"]);
+});
+
+test("recheck one unknown in a queued batch after reopening without a write or second enqueue",async t=>{
+  const author="another_reader", keys=[received,ownArticle];
+  let saved=false;
+  const h=await fixture(t,{creator:author},(q,op)=>{
+    if(q.action!=="status"||!q.articles?.length)return {following:false,states:[]};
+    if(op==="enqueue")return {pending:true};
+    return {states:q.articles.map(key=>({key,...(saved&&key===received?{liked:false,observedAt:Date.now()}:{} )}))};
+  },{patrol:true,fetch:async(url)=>{
+    if(!String(url).endsWith("/insight-owner-patrol"))return Response.json({ok:true,rows:[]});
+    return Response.json({ok:true,page:1,pages:1,hasMore:false,checkedAt:new Date().toISOString(),
+      articles:keys.map((key,i)=>({key,title:"確認"+i,author,url:articleUrl(author,key),likeCount:0})),
+      ownerStatus:{states:keys.map(key=>({key}))}});
+  }});
+  await h.render();await h.open();await pause();await h.close();await h.open();await pause();
+  const card=h.card("確認0"), lookup=card.querySelector(".insight-like-lookup");
+  assert.equal(lookup.disabled,false,"an outstanding receipt must not disable the per-card read");
+  const state=card=>card.querySelector(".insight-like-state").textContent;
+  assert.equal(state(card),"連携端末待ち");
+  assert.equal(h.button(card,"スキする").getAttribute("aria-pressed"),"mixed");
+  await React.act(async()=>{
+    for(const type of ["blur","focus","pageshow"])h.w.dispatchEvent(new h.w.Event(type));
+    await pause();
+  });
+  saved=true;
+  await h.click(lookup);await pause();
+  assert.equal(state(card),"未スキ");
+  assert.equal(h.button(card,"スキ").getAttribute("aria-pressed"),"false");
+  assert.equal(state(h.card("確認1")),"連携端末待ち");
+  assert.deepEqual(h.calls.filter(c=>c.action==="status"&&c.articles?.length).map(c=>[c.op,c.articles,c.fields]),
+    [["enqueue",keys,["liked"]],["read",[received],["liked"]]]);
+  assert.deepEqual(h.writes(),[]);
+});
+
+test("revisiting a page consumes new inline like flags without fetching the page status twice",async t=>{
+  const author="sample_writer", keys=[received,ownArticle], other="ncc0000000001";
+  let visits=0;
+  const h=await fixture(t,{creator:author},(q,op)=>q.articles?.length&&op==="enqueue"?{pending:true}:{following:false,states:[]},
+    {patrol:true,fetch:async(url,init)=>{
+      if(!String(url).endsWith("/insight-owner-patrol"))return Response.json({ok:true,rows:[]});
+      const {page}=JSON.parse(init.body), items=page===1?keys:[other];
+      if(page===1)visits++;
+      return Response.json({ok:true,page,pages:2,hasMore:page===1,checkedAt:new Date().toISOString(),
+        articles:items.map((key,i)=>({key,title:"対象"+i,author,url:articleUrl(author,key)})),
+        ownerStatus:{states:items.map((key,i)=>page===1&&visits===1?{key}:{key,liked:i===0,observedAt:Date.now()})}});
+    }});
+  await h.render();await h.open();await pause();
+  await h.click(h.button(h.gallery(),"次へ"));await pause();
+  await h.click(h.button(h.gallery(),"前へ"));await pause();
+  assert.equal(visits,2);
+  assert.equal(h.button(h.card("対象0"),"スキ済み").getAttribute("aria-pressed"),"true");
+  assert.equal(h.button(h.card("対象1"),"スキ").getAttribute("aria-pressed"),"false");
+  assert.deepEqual(h.calls.filter(c=>c.action==="status"&&c.articles?.length).map(c=>[c.op,c.articles]),[["enqueue",keys]]);
+  assert.deepEqual(h.writes(),[]);
 });

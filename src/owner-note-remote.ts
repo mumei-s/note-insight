@@ -1,4 +1,4 @@
-import { ownerSessionActive, saveLamps, type SavedLamps } from "./owner-note-lamps";
+import { confirmedLike, ownerSessionActive, saveLamps, type SavedLamps } from "./owner-note-lamps";
 export { ownerSessionActive } from "./owner-note-lamps";
 import { savedInsightViewKey } from "./insight-saved-view";
 import { fetchInsightResource } from "./insight-view-lifecycle";
@@ -11,6 +11,9 @@ const wakeEvent = "insight-owner-queue-changed";
 const reads = new Set(["articles", "magazines", "status"]);
 export type OwnerRelayRequest = { action: string; creator?: string; article?: string; articles?: string[]; fields?:("liked"|"added")[]; page?: number;
   magazine?: string; changes?: { magazine: string; added: boolean }[]; confirmed?: boolean };
+export function coversLikeRead(request:OwnerRelayRequest,key:string) {
+  return request.action==="status" && request.articles?.includes(key) && (!request.fields || request.fields.includes("liked"));
+}
 export type OwnerMagazineChange = { magazine: string; added?: boolean; verified?: boolean; error?: string };
 export type OwnerRelayRow = { key: string; title: string; added?: boolean; editable?: boolean; publishedAt?: number;
   thumbnail?: string; url?: string; author?: string; excerpt?: string; owner?: boolean | string; owned?: boolean; relation?: string };
@@ -84,7 +87,8 @@ function reviewResult(token:string,receipt:Receipt,job:Job) {
       const actual=receipt.createdAt<r.at ? undefined :
         r.magazine ? (q.action==="magazines" && q.article===r.article ?
           result.magazines?.find(m=>m.key===r.magazine)?.added : undefined) :
-        q.action==="status" && q.articles?.includes(r.article) ? result.states?.find(m=>m.key===r.article)?.liked : undefined;
+        q.action==="status" && (!q.fields || q.fields.includes("liked")) && q.articles?.includes(r.article) ?
+          confirmedLike(result,r.article,receipt.createdAt,r.at)?.liked : undefined;
       if (typeof actual!=="boolean") { next.push(r); continue; }
       changed=true;
       if (actual!==r.wanted) next.push({...r,state:"different",at:receipt.createdAt});
@@ -197,8 +201,9 @@ function rememberResult(token:string,receipt:Receipt,job:Job) {
     changes[q.article]={liked:{value:q.action==="like",at,verified:true,actionAt:at}};
   } else if (q.action==="status" && (!q.fields || q.fields.includes("liked"))) {
     for (const row of result.states||[]) {
-      if (!q.articles?.includes(row.key) || typeof row.liked!=="boolean" || (row.fresh??result.fresh)===false) continue;
-      changes[row.key]={liked:{value:row.liked,at:row.observedAt ?? receipt.createdAt,verified:true}};
+      const known=confirmedLike(result,row.key,receipt.createdAt);
+      if (!q.articles?.includes(row.key) || !known) continue;
+      changes[row.key]={liked:{value:known.liked,at:known.observedAt,verified:true}};
     }
   }
   saveLamps(token,changes);
@@ -299,7 +304,29 @@ export async function readSavedOwnerArticleStatus(args:object,token:string,signa
   const {result,updatedAt}=await send<{result:OwnerRelayReply|null;updatedAt?:string|null}>(token,{op:"read",request:{...args,action:"status"}},signal);
   const at=Date.parse(updatedAt || "");
   return {...result,observedAt:Number.isFinite(at)?at:undefined,
-    fresh:!Number.isFinite(at) || (Date.now()-at>=0 && Date.now()-at<300000)};
+    fresh:result?.fresh!==false && (!Number.isFinite(at) || (Date.now()-at>=0 && Date.now()-at<300000))};
+}
+
+// A card may be part of a multi-article receipt restored after a reload.
+// Read just this viewer flag. Reuse that receipt even while its initial
+// acknowledgement is in flight; the single-key signature would be different.
+export async function recheckOwnerLike(key:string,token:string,signal:AbortSignal,since=0):Promise<OwnerRelayReply|undefined> {
+  guard(token,signal);
+  const entries=receipts(token);
+  const receipt=[...entries.values()].find(r=>r.createdAt>=since && coversLikeRead(r.request,key));
+  const args={articles:[key],fields:["liked"]};
+  if (!receipt) return requestOwnerRefresh("status",args,token,signal,since);
+  const saved=await readSavedOwnerArticleStatus(args,token,signal);
+  guard(token,signal);
+  const row=confirmedLike(saved,key,saved.observedAt,since);
+  if (row) return {states:[row]};
+  if (!entries.has(receipt.id)) return; // The queue observer already applied it.
+  const {jobs}=await send<{jobs:Job[]}>(token,{op:"jobs",ids:[receipt.id],wakeQueued:true},signal);
+  guard(token,signal);
+  const job=jobs.find(j=>j.id===receipt.id);
+  if (!entries.has(receipt.id)) return;
+  if (!job) return {};
+  return settle(receipt,job,token,true);
 }
 
 export async function readOwnerSnapshot(action:string,args:object,token:string,signal:AbortSignal) {
