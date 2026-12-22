@@ -1,4 +1,5 @@
-INSIGHT 2026.12.22.4 / notification 3.6.96 / dashboard 1.8.0 / DM 1.4.23
+INSIGHT 2026.12.23.1 / notification 3.6.96 / dashboard 1.8.0 / DM 1.4.23
+Expose notification categories directly in the owner inbox. Do not double-request history on open.
 Recover unresolved destinations once after owner sign-in. Reuse the page's indexed status read on slow connections.
 Keep interrupted checks eligible and preserve observation times of protected membership rows.
 Keep confirmed magazine destinations across card changes. Recheck only the unresolved article and destination without resubmitting.

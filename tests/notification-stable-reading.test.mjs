@@ -324,3 +324,33 @@ test('owner opening notification history rechecks the saved page and applies a b
  await React.act(async()=>{w.dispatchEvent(new w.MessageEvent('message',{origin:w.location.origin,source:w,data:{source:'mumei-notification-status-bridge-v1',type:'state',noteId,status:{lastSaveAt:Date.now()}}}));for(let i=0;i<5;i++)await pause()});
  assert.deepEqual(ids(),['received','opened','old']);
 });
+
+test('owner can select a saved notification category immediately without opening history',async t=>{
+ const noteId='ss_yr',requests=[];
+ const tip=records('tip','2026-12-22T00:00:00Z');
+ const purchase={...records('purchase','2026-12-22T01:00:00Z'),notification_type:'purchase',display_category:'purchase',raw_text:'記事が購入されました'};
+ const h=await sceneFixture(t,{fetch:async(url,init)=>{
+  const body=JSON.parse(init.body||'{}');
+  if(!String(url).includes('insight-notification-feed-final'))return Response.json({ok:true,checked:0,nextCursor:null});
+  requests.push(body);
+  const rows=body.action==='recent'?[tip,purchase]:body.kind==='purchase'?[purchase]:[tip,purchase];
+  return Response.json({ok:true,noteId,rows,total:rows.length,watermark:purchase.captured_at,categoryCounts:{tip:1,purchase:1}});
+ }});
+ const {w}=h,d=w.document;
+ w.localStorage.setItem('mumei-insight-access-token','category-inbox-fixture');
+ w.localStorage.setItem('mumei-notification-reclassify-version:'+noteId,'action-v28-context:evidence-v2-articles');
+ const C=h.load('src/member-insight-notifications-final.tsx').MemberInsightNotificationsFinal;
+ await h.render(C,{noteId,primaryInbox:true});
+ assert.equal(d.querySelector('.minf-history-heading'),null);
+ const loaded=requests.filter(r=>!r.action).length;
+ await h.click(d.querySelector('.minf-history-category'));
+ const dialog=d.querySelector('.minf-category-dialog');
+ assert.ok(dialog?.open);
+ for(const label of ['購入','チップ・サポート','話題'])assert.ok([...dialog.querySelectorAll('button')].some(b=>b.querySelector('span')?.textContent===label));
+ assert.equal(requests.filter(r=>!r.action).length,loaded,'opening categories performs no history read');
+ await h.click([...dialog.querySelectorAll('button')].find(b=>b.querySelector('span')?.textContent==='購入'));
+ assert.equal(requests.filter(r=>!r.action).length,loaded+1);
+ assert.equal(requests.filter(r=>!r.action).at(-1).kind,'purchase');
+ assert.match(d.querySelector('.minf-history-category').textContent,/購入/);
+ assert.deepEqual([...d.querySelectorAll('.minf-list [data-notification-row]')].map(e=>e.dataset.notificationRow),['purchase']);
+});

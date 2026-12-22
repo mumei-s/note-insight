@@ -273,3 +273,6 @@ html[data-insight-layout] #minf-notifications.minf-owner-inbox .minf-head h2,
   #minf-notifications.minf-owner-inbox{box-sizing:border-box;max-width:calc(100% - 32px)!important;margin-inline:20px 12px!important}
   .minf-owner-inbox .minf-personal-fresh ol{overscroll-behavior-y:auto}
 }
+
+/* Category selection is available even before opening the archived history. */
+#minf-notifications.minf-owner-inbox .minf-history-category{display:block;min-height:34px;max-width:100%;padding:4px 8px;margin:4px 0 0;border:1px solid #57c7e8;border-radius:8px;background:#102737;color:#dff8ff;font-size:.78rem;font-weight:750;text-align:left;cursor:pointer}

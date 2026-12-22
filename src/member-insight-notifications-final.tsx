@@ -758,7 +758,12 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     setKind("all");setHandlingStatus("all");setSelectedDay("");setPage(1);
   }
   function selectNotificationKind(next:string){
-    if(next===kind){void load(1,kind,false,selectedDay,true);return}
+    if(!historyOpen){
+      historyJump.current=ownerInbox;
+      setPage(1);setKind(next);setHistoryOpen(true);
+      return;
+    }
+    if(next===kind){setPage(1);void load(1,kind,false,selectedDay,true);return}
     setPage(1);setKind(next);
   }
   const readerMode=String(readerStatus?.lastRunMode||"");
@@ -768,7 +773,19 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   const pageControls=()=>pages>1?<nav className="minf-pager" aria-label="本人通知のページ送り"><button disabled={page<=1||loading} onClick={()=>void load(page-1,kind,false,selectedDay)}>← 前</button><label><span>ページ</span><select value={page} disabled={loading} onChange={e=>void load(Number(e.target.value),kind,false,selectedDay)}>{Array.from({length:pages},(_,i)=><option key={i+1} value={i+1}>{i+1} / {pages}</option>)}</select></label><button disabled={page>=pages||loading} onClick={()=>void load(page+1,kind,false,selectedDay)}>次 →</button>{loading?<small role="status">ページを読み込み中…</small>:null}</nav>:null;
   if(visibleOwner!==selectionKey)return <section id="minf-notifications" className="minf" aria-busy="true"><p className="minf-empty">通知を読み込み中…</p></section>;
   return <section id="minf-notifications" className={ownerInbox?"minf minf-owner-inbox":"minf"} aria-busy={!ownerInbox&&(loading||checking)}>
-    <header className="minf-head"><div>{!ownerNoticeLayout&&<small>PRIVATE NOTIFICATION HISTORY</small>}<h2>本人通知</h2>{!ownerNoticeLayout&&<p>保存済み通知を即表示。分類・日付・精度確認は1パネルにまとめています。</p>}</div><div className="minf-actions"><button ref={historyToggle} type="button" className="minf-history-toggle" aria-expanded={historyOpen} onClick={() => {if(historyOpen)closeHistory();else{historyJump.current=ownerInbox;setHistoryOpen(true);if(ownerInbox)void load(page,kind,true,selectedDay,true)}}}>{historyOpen ? "履歴を閉じる" : "履歴を開く"}</button><button type="button" disabled={ownerInbox&&inboxStatus.checking} onClick={()=>void (ownerInbox&&(!historyOpen||page!==1)?refreshOwnerInbox(true):load(pendingRows?1:page,kind,true,selectedDay,true))}>{(!ownerInbox||historyOpen&&page===1)&&pendingRows?`新着・変更 ${pendingRows}件を表示`:"今すぐ更新"}</button>{!ownerNoticeLayout&&<a className="minf-note" href="https://note.com/">🔔 note通知</a>}</div></header>
+    <header className="minf-head"><div>{!ownerNoticeLayout&&<small>PRIVATE NOTIFICATION HISTORY</small>}<h2>本人通知</h2>{!ownerNoticeLayout&&<p>保存済み通知を即表示。分類・日付・精度確認は1パネルにまとめています。</p>}{ownerInbox&&<button type="button" className="minf-history-category" aria-haspopup="dialog" aria-expanded={categoryDialogOpen} onClick={()=>setCategoryDialogOpen(true)}>分類：{LABEL[kind]||"すべて"} ▾</button>}</div><div className="minf-actions"><button ref={historyToggle} type="button" className="minf-history-toggle" aria-expanded={historyOpen} onClick={() => {if(historyOpen)closeHistory();else{historyJump.current=ownerInbox;setHistoryOpen(true)}}}>{historyOpen ? "履歴を閉じる" : "履歴を開く"}</button><button type="button" disabled={ownerInbox&&inboxStatus.checking} onClick={()=>void (ownerInbox&&(!historyOpen||page!==1)?refreshOwnerInbox(true):load(pendingRows?1:page,kind,true,selectedDay,true))}>{(!ownerInbox||historyOpen&&page===1)&&pendingRows?`新着・変更 ${pendingRows}件を表示`:"今すぐ更新"}</button>{!ownerNoticeLayout&&<a className="minf-note" href="https://note.com/">🔔 note通知</a>}</div></header>
+    {categoryDialogOpen ? createPortal(<dialog ref={categoryDialogRef} className="minf-category-dialog" aria-label="本人通知の分類を選ぶ" onCancel={e=>{e.preventDefault();setCategoryDialogOpen(false)}} onClose={()=>{setCategoryDialogOpen(false);setCategoryQuery("")}}>
+      <header><strong>通知の分類を選ぶ</strong><button type="button" className="minf-category-close" aria-label="閉じる" onClick={()=>setCategoryDialogOpen(false)}>閉じる ×</button></header>
+      <input type="search" value={categoryQuery} onChange={e=>setCategoryQuery(e.target.value)} placeholder="項目名で検索" aria-label="分類名で検索" autoComplete="off" />
+      <div className="minf-category-dialog-list" tabIndex={0} aria-label="分類の一覧（この枠内だけをスクロール）">
+        {CATEGORY_SECTIONS.map(section=>{
+          const q=categoryQuery.trim().toLocaleLowerCase("ja-JP"),options=CATS.filter(([id,label])=>sectionForCategory(id)===section&&(!q||label.toLocaleLowerCase("ja-JP").includes(q)||id.includes(q)));
+          return options.length?<section key={section}><h3>{section}</h3>{options.map(([id,label])=><button key={id} type="button" className={kind===id?"active":""} aria-pressed={kind===id} onClick={()=>{selectNotificationKind(id);setCategoryDialogOpen(false);setCategoryQuery("")}}><span>{label}</span>{categoryCounts[id]!==undefined?<b>{categoryCounts[id]}</b>:null}</button>)}</section>:null;
+        })}
+        {categoryQuery&&!CATS.some(([id,label])=>label.toLocaleLowerCase("ja-JP").includes(categoryQuery.trim().toLocaleLowerCase("ja-JP"))||id.includes(categoryQuery.trim().toLocaleLowerCase("ja-JP")))?<p>該当する分類はありません。</p>:null}
+      </div>
+      <footer>数字は保存済み通知の件数です。未取得の通知は含まれません。</footer>
+    </dialog>,document.body) : null}
     {ownerInbox&&<p className="minf-inbox-check" role="status">{inboxStatus.checking?"保存済み通知を確認中…":inboxStatus.error|| (inboxStatus.checkedAt?`確認 ${date(new Date(inboxStatus.checkedAt).toISOString())}`:"保存分を表示中")}</p>}
     {ownerNoticeLayout && <details className="minf-personal-fresh" open={ownerInbox?personalOpen:undefined}>
       <summary className="minf-personal-fresh-head" onClick={ownerInbox?e=>{e.preventDefault();setPersonalOpen(v=>!v)}:undefined}><span>本人通知の新着・保存分</span><small role="status">{freshCount?"新着あり · "+freshCount+"件":error?"新着未確認":loading?"確認中":"直近24時間の新着なし（保存分）"}</small></summary>
@@ -836,18 +853,6 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
       <label><span>日付</span><input type="date" value={selectedDay} onChange={e=>{setPage(1);setSelectedDay(e.target.value)}}/></label>
       {selectedDay?<button type="button" onClick={()=>{setPage(1);setSelectedDay("")}}>全期間</button>:<span className="minf-filter-total">全期間</span>}
     </div>
-    {categoryDialogOpen ? createPortal(<dialog ref={categoryDialogRef} className="minf-category-dialog" aria-label="本人通知の分類を選ぶ" onCancel={e=>{e.preventDefault();setCategoryDialogOpen(false)}} onClose={()=>{setCategoryDialogOpen(false);setCategoryQuery("")}}>
-      <header><strong>通知の分類を選ぶ</strong><button type="button" className="minf-category-close" aria-label="閉じる" onClick={()=>setCategoryDialogOpen(false)}>閉じる ×</button></header>
-      <input type="search" value={categoryQuery} onChange={e=>setCategoryQuery(e.target.value)} placeholder="項目名で検索" aria-label="分類名で検索" autoComplete="off" />
-      <div className="minf-category-dialog-list" tabIndex={0} aria-label="分類の一覧（この枠内だけをスクロール）">
-        {CATEGORY_SECTIONS.map(section=>{
-          const q=categoryQuery.trim().toLocaleLowerCase("ja-JP"),options=CATS.filter(([id,label])=>sectionForCategory(id)===section&&(!q||label.toLocaleLowerCase("ja-JP").includes(q)||id.includes(q)));
-          return options.length?<section key={section}><h3>{section}</h3>{options.map(([id,label])=><button key={id} type="button" className={kind===id?"active":""} aria-pressed={kind===id} onClick={()=>{selectNotificationKind(id);setCategoryDialogOpen(false);setCategoryQuery("")}}><span>{label}</span>{categoryCounts[id]!==undefined?<b>{categoryCounts[id]}</b>:null}</button>)}</section>:null;
-        })}
-        {categoryQuery&&!CATS.some(([id,label])=>label.toLocaleLowerCase("ja-JP").includes(categoryQuery.trim().toLocaleLowerCase("ja-JP"))||id.includes(categoryQuery.trim().toLocaleLowerCase("ja-JP")))?<p>該当する分類はありません。</p>:null}
-      </div>
-      <footer>数字は保存済み通知の件数です。未取得の通知は含まれません。</footer>
-    </dialog>,document.body) : null}
     <details className="minf-detail">
       <summary>詳細・精度・再分類 <span>開く / 閉じる ▾</span></summary>
       <div className="minf-detail-body">

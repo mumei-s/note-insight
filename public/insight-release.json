@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.22.4",
+  "appVersion": "2026.12.23.1",
   "notificationVersion": "3.6.96",
   "dashboardVersion": "1.8.0",
-  "releasedAt": "2026-12-22",
+  "releasedAt": "2026-12-23",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "一覧を閉じた後に届いたマガジンの追加・解除結果も保存し、次に開いたときから表示します。未確認の追加先だけを再照合します。",
+  "note": "本人通知の上部から購入・チップ・話題などの分類を選べるようにしました。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",
