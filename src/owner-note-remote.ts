@@ -228,6 +228,49 @@ function checkUnresolved(token:string,jobId?:string) {
   }
   for(let i=0,n=Math.min(2,targets.length);i<n;i++)void drain();
 }
+// Re-authentication changes the local storage scope. Import only unresolved
+// destinations of this same verified owner once, without reattaching another
+// session's job IDs, credentials or send queue.
+const recovering=new Map<string,Promise<void>>();
+const recovered=new Set<string>();
+export function recoverOwnerReviews(token:string):Promise<void>{
+  if(!ownerSessionActive(token))return Promise.resolve();
+  const key=savedInsightViewKey("owner-destination-recovery", {account:"ss_yr",token});
+  const flight=recovering.get(key);
+  if(flight)return flight;
+  async function restore(){
+    if(!ownerSessionActive(token)||recovered.has(key))return;
+    try{if(localStorage.getItem(key)==="done")return;}catch{/* Storage can be unavailable. */}
+    const {targets}=await send<{targets:Partial<OwnerReview>[]}>(token,{op:"membership-recovery"},new AbortController().signal);
+    if(!ownerSessionActive(token)||!Array.isArray(targets))return;
+    const rows=ownerReviews(token),pending=pendingOwnerRequests(token);
+    const missing:OwnerReview[]=[];
+    for(const {article,magazine,wanted,since,requestedAt} of targets.slice(0,12)){
+      if(!article||!/^n[0-9a-f]{12}$/.test(article)||!magazine||!/^m[0-9a-f]{12}$/.test(magazine)||
+          typeof wanted!=="boolean"||!since||!requestedAt||!Number.isSafeInteger(since)||!Number.isSafeInteger(requestedAt)||
+          requestedAt<=0||since<requestedAt||since>Date.now()+60000||
+          (memberships(token,article)[magazine]?.at||0)>=since||
+          pending.some(p=>p.article===article&&p.changes?.some(c=>c.magazine===magazine))||
+          [...rows,...missing].some(r=>r.article===article&&r.magazine===magazine))continue;
+      missing.push({article,magazine,wanted,title:article,since,requestedAt,at:since,state:"unknown"});
+    }
+    if(missing.length){
+      saveReviews(token,[...missing.reverse(),...rows]);
+      window.dispatchEvent(new Event(ownerReceiptEvent));
+      checkUnresolved(token);
+    }
+    recovered.add(key);
+    try{localStorage.setItem(key,"done");}catch{/* In-memory guard still applies. */}
+  }
+  const run=Promise.resolve().then(async()=>{
+    if(window.navigator?.locks?.request)await window.navigator.locks.request(key,restore);
+    else await restore();
+  }).catch(()=>{/* The existing queue remains usable. */})
+    .finally(()=>recovering.delete(key));
+  recovering.set(key,run);
+  return run;
+}
+
 export function checkOwnerReview(token:string,row:OwnerReview,signal:AbortSignal) {
   return row.magazine ? readMembership(token,row,signal) :
     requestOwnerRefresh("status",{articles:[row.article],fields:["liked"]},token,signal);

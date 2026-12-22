@@ -52,6 +52,7 @@ async function exercise(browser,bundle,touch) {
   const snapshot=article=>({key:article,liked:true,fresh:true,observedAt:old,added:previous(article)});
   const rows=article=>catalog.map(m=>({...m,added:previous(article)&&m.key===dest}));
   function relay({op,request:q,id,ids,article,magazine,since}) {
+    if(op==="membership-recovery")return {ok:true,targets:[]};
     if(op==="job")return jobs.get(id);
     if(op==="jobs")return {ok:true,jobs:ids.map(id=>jobs.get(id))};
     if(op==="membership"){

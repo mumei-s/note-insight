@@ -49,9 +49,12 @@ Deno.serve(async (req:Request) => {
       // Keep the original list API compatible. One indexed projection replaces
       // the client's extra round trip. Edge can query its own signed-in session.
       if (b.likeCheck!=="device" && b.likeCheck!=="cloud") return out({ok:true,...page});
+      // A cold database route can exceed 400 ms. Losing a completed lookup
+      // forces an additional request after first paint. Keep the same one
+      // indexed query and allow for that route before invoking the fallback.
       const ownerStatus=await pageStatus(page.articles,async keys=>{
         const {data,error}=await db.from("insight_owner_action_snapshots")
-          .select("key,value,observed_at").in("key",keys).abortSignal(AbortSignal.timeout(400));
+          .select("key,value,observed_at").in("key",keys).abortSignal(AbortSignal.timeout(1400));
         if (error || !data) throw Error("STATUS_UNAVAILABLE");
         return data;
       },b.likeCheck==="cloud" ? key=>noteJson("/api/v3/notes/"+key+"/likes?page=1&per=50",550,256*1024) : undefined);

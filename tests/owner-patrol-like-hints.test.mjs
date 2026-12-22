@@ -147,3 +147,37 @@ test('a connected browser needs no public lookup, and storage failure allows the
   assert.equal(byKey(result, b)?.liked, undefined);
   assert.equal(await pageStatus(articles, async () => { throw Error('offline'); }, undefined, now), null);
 });
+
+test('a slow but successful projection is kept in the first creator page without a second lookup',async()=>{
+  const code=ts.transpileModule(await readFile(new URL('../supabase/functions/insight-owner-patrol/index.ts',import.meta.url),'utf8'),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}
+  }).outputText;
+  let serve,reads=0,publicRequests=0;
+  const db={from:table=>({
+    select(){return this;},eq(){return this;},is(){return this;},not(){return this;},
+    maybeSingle(){return {data:table==='insight_member_sessions'?{application_id:'app',expires_at:new Date(Date.now()+60000).toISOString()}:{id:'app'}};},
+    in(field,keys){assert.deepEqual([...keys],['liked/'+a,'added/'+a]);return this;},
+    async abortSignal(signal){
+      reads++;
+      await new Promise(resolve=>setTimeout(resolve,610));
+      if(signal.aborted)return {error:new Error('deadline')};
+      return {data:[saved('liked/'+a,true),saved('added/'+a,true)]};
+    }
+  })};
+  runInNewContext(code,{exports:{},crypto,Request,Response,AbortSignal,TextEncoder,TextDecoder,
+    Deno:{env:{get:()=>''},serve:fn=>{serve=fn;}},
+    require(name){
+      if(name==='./status.ts')return exports;
+      if(name==='./article.ts')return {CREATOR:/^writer$/,PAGE_SIZE:10,catalog:()=>({articles:[article(a)]})};
+      return {createClient:()=>db};
+    },
+    fetch:async()=>{publicRequests++;return Response.json({data:{}});}
+  });
+  const response=await serve(new Request('https://fixture.test',{method:'POST',headers:{'X-Insight-Token':'fixture'},
+    body:JSON.stringify({action:'list',creator:'writer',page:1,likeCheck:'cloud'})}));
+  assert.equal(response.status,200);
+  const {ownerStatus}=await response.json();
+  assert.equal(byKey(ownerStatus,a).liked,true);
+  assert.equal(byKey(ownerStatus,a).added,true);
+  assert.equal(reads,1);assert.equal(publicRequests,1);
+});

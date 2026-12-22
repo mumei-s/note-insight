@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from "react";
-import {ownerReceiptEvent,ownerSessionActive,ownerSyncEvent,pendingOwnerRequests,ownerReviews,checkOwnerReview,type OwnerReview,remindOwnerDevice,ownerPush,type OwnerSyncDetail} from "./owner-note-remote";
+import {recoverOwnerReviews,ownerReceiptEvent,ownerSessionActive,ownerSyncEvent,pendingOwnerRequests,ownerReviews,checkOwnerReview,type OwnerReview,remindOwnerDevice,ownerPush,type OwnerSyncDetail} from "./owner-note-remote";
 
 const verbs:Record<string,string>={like:"スキ",unlike:"スキ取消",add:"マガジン追加",remove:"マガジン解除","magazine-batch":"マガジン",follow:"フォロー",unfollow:"フォロー解除"};
 const queued=(token:string)=>pendingOwnerRequests(token).filter(x=>Object.hasOwn(verbs,x.action));
@@ -45,6 +45,7 @@ export function OwnerDelivery({token}:{token:string}){
   }
   window.addEventListener(ownerReceiptEvent,refresh);
   window.addEventListener(ownerSyncEvent,complete);
+  void recoverOwnerReviews(token);
   return()=>{window.removeEventListener(ownerReceiptEvent,refresh);window.removeEventListener(ownerSyncEvent,complete);operation.current?.abort();};
  },[token]);
  async function verify(row:OwnerReview){

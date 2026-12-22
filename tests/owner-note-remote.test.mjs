@@ -498,3 +498,28 @@ test("interrupted legacy membership checks leave outstanding destinations eligib
   assert.equal(new Set(h.calls.map(c=>c.magazine)).size,7);
   assert.ok(h.calls.every(r=>r.op==="membership"&&r.article===article));
 });
+
+test("one owner login recovers only missing destinations, even after the old session is gone",async t=>{
+  const since=Date.now()-120000,requestedAt=since-2000;
+  const record={article,magazine,wanted:true,since,requestedAt};
+  const other="mcccccccccccc";
+  const h=await fixture(t,r=>r.op==="membership-recovery"?
+    ok({targets:[record,record,{...record,magazine:other},{...record,magazine:"invalid"}]}):
+    ok({article,magazine,added:true,observedAt:Date.now()}));
+  const {memberships,recordMemberships}=h.load("src/owner-note-membership.ts");
+  recordMemberships(token,article,{[other]:{at:since+1000,requestedAt:since+200,added:false}});
+  const received=new Promise(resolve=>h.w.addEventListener(h.ownerSyncEvent,e=>{
+    if(e.detail.action==="membership")resolve();
+  }));
+  await Promise.all([h.recoverOwnerReviews(token),h.recoverOwnerReviews(token)]);
+  await received;
+  await h.recoverOwnerReviews(token);
+  assert.deepEqual(h.calls,[{op:"membership-recovery"},{op:"membership",article,magazine,since}]);
+  assert.equal(memberships(token,article)[magazine].added,true);
+  assert.equal(memberships(token,article)[other].added,false);
+  assert.equal(h.ownerReviews(token).length,0);
+  h.w.localStorage.setItem(h.keys.ACTIVE_ACCOUNT_KEY,"other");
+  assert.deepEqual(Object.keys(memberships(token,article)),[]);
+  await h.recoverOwnerReviews(token);
+  assert.equal(h.calls.length,2);
+});

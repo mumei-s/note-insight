@@ -27,6 +27,10 @@ function fixture({rows=[],responses=[],jobs=[]}={}) {
     const result=()=>{
       if(table==='insight_member_sessions')return [{id:'owner-session',application_id:'application'}];
       if(table==='insight_access_applications')return [{id:'application'}];
+      if(table==='insight_owner_action_jobs' && call.actions)return jobs.filter(j=>
+        j.application===call.eq['insight_member_sessions.application_id'] && call.actions.includes(j.request.action) &&
+        j.created_at>=call.start && j.created_at<=call.end)
+        .sort((a,b)=>b.created_at.localeCompare(a.created_at)||b.id.localeCompare(a.id)).slice(0,call.limit);
       if(table==='insight_owner_action_jobs')return jobs.filter(j=>!call.ids||call.ids.includes(j.id))
         .map(row=>call.select.includes('action:request->>action') ? {...row,request:undefined,action:row.request.action} : row);
       assert.equal(table,'insight_owner_action_snapshots');
@@ -41,7 +45,9 @@ function fixture({rows=[],responses=[],jobs=[]}={}) {
     return {
       select(v){call.select=v;reads.push(call);return this;},
       eq(k,v){call.eq[k]=v;return this;},gt(){return this;},is(){return this;},not(){return this;},
-      in(k,values){call[k==='id'?'ids':'keys']=values;return this;},
+      in(k,values){call[k==='id'?'ids':k==='request->>action'?'actions':'keys']=[...values];return this;},
+      lte(k,v){assert.equal(k,'created_at');call.end=v;return this;},
+      limit(n){call.limit=n;return this;},
       contains(field,v){assert.equal(field,'value');[call.contains]=JSON.parse(v);return this;},
       like(k,v){assert.equal(k,'key');call.prefix=v.slice(0,-1);return this;},
       or(filter){
@@ -49,7 +55,8 @@ function fixture({rows=[],responses=[],jobs=[]}={}) {
         assert.ok(parsed);
         call.after=parsed[1];call.includeProtected=true;return this;
       },
-      gte(k,v){assert.equal(k,'observed_at');call.after=v;return this;},order(){return this;},range(){return this;},
+      gte(k,v){call[k==='observed_at'?'after':'start']=v;return this;},
+      order(k,o){(call.order??=[]).push([k,o?.ascending]);return this;},range(){return this;},
       async maybeSingle(){return {data:result()[0]??null};},
       then(resolve){resolve({data:result()});}
     };
@@ -96,6 +103,52 @@ test('membership requires the authenticated owner and a valid single pair and lo
   assert.ok(!f.reads.some(r=>r.table==='insight_owner_action_snapshots'));
 });
 
+const recovery={op:'membership-recovery'};
+const destination=i=>'m'+i.toString(16).padStart(12,'0');
+function batch(i,at=now-6000) {
+  const edit={magazine:destination(i),added:true};
+  return {id:'private-'+i,session_id:'previous-session',application:'application',status:'done',
+    request:{action:'magazine-batch',article,changes:[edit]},result:{changes:[{...edit,verified:false}]},
+    created_at:iso(at),finished_at:iso(at+1000)};
+}
+test('recovery reads only the latest owner operation per pair and exposes no private receipt fields',async()=>{
+  const mixed=batch(1), jobs=[mixed];
+  for(const [index,change] of [{verified:true},{pending:true},{error:'private'},{added:false},{verified:undefined},null].entries()){
+    const {request,result}=batch(index+2);
+    mixed.request.changes.push(request.changes[0]);
+    if(change)mixed.result.changes.push({...result.changes[0],...change});
+  }
+  for(const [index,status] of ['queued','running','failed','done'].entries()){
+    const i=10+index;
+    jobs.push(batch(i),{...batch(i,now-2000),status,request:{action:'remove',article,magazine:destination(i)},
+      result:status==='done'?{verified:true}:null});
+  }
+  jobs.push({...batch(19),error:'blocked'},{...batch(20),application:'other'},batch(21,now-72*3600000-1),
+    {...batch(22),request:{action:'like',article,magazine:destination(22)},result:{verified:false}},
+    {...batch(23,now-3000),request:{action:'remove',article,magazine:destination(23)},result:{verified:false}});
+  const f=fixture({jobs});
+  await f.send(recovery,false,401);
+  assert.deepEqual(await f.send({...recovery,applicationId:'other'}),{ok:true,targets:[
+    {article,magazine:destination(23),wanted:false,since:now-2000,requestedAt:now-3000},
+    {article,magazine:destination(1),wanted:true,since:now-5000,requestedAt:now-6000}
+  ]});
+  assert.deepEqual(f.gets,[]);
+  const reads=f.reads.filter(r=>r.table==='insight_owner_action_jobs');
+  assert.equal(reads.length,1);
+  const [call]=reads;
+  assert.match(call.select,/insight_member_sessions!inner\(application_id\)/);
+  assert.deepEqual(call.eq,{'insight_member_sessions.application_id':'application'});
+  assert.deepEqual(call.actions,['magazine-batch','add','remove']);
+  assert.equal(call.start,iso(now-72*3600000));
+  assert.equal(call.limit,160);
+  assert.deepEqual(call.order,[['created_at',false],['id',false]]);
+});
+test('recovery bounds the number of exact targets even on a new device',async()=>{
+  const jobs=Array.from({length:90},(_,i)=>batch(i,now-6000+i));
+  const {targets}=await fixture({jobs}).send(recovery);
+  assert.deepEqual(targets.map(row=>row.magazine),Array.from({length:12},(_,i)=>destination(89-i)));
+});
+
 test('the later article picker resolves one previously unconfirmed destination without reading the catalog',async()=>{
   const f=fixture({rows:[selection(true),saved('added/'+article,false)]});
   assert.deepEqual(await f.send(),match());
@@ -138,6 +191,22 @@ test('a targeted GET can only confirm the exact addition, including an article n
   assert.deepEqual(await h.send(),match(true,now));
 });
 
+test('article detail survives a blocked magazine page and goes first for older edits',async()=>{
+  const page='https://note.com/api/v1/magazines/'+magazine+'/notes?page=1&limit=10';
+  const detail='https://note.com/api/v3/notes/'+article;
+  const proof={key:article,belonging_magazine_keys:[magazine]};
+  const fresh=fixture({responses:[new Response(null,{status:403}),proof]});
+  assert.deepEqual(await fresh.send(),match(true,now));
+  assert.deepEqual(fresh.gets,[page,detail]);
+  const old={...query,since:now-600001};
+  const direct=fixture({responses:[proof]});
+  assert.deepEqual(await direct.send(old),match(true,now));
+  assert.deepEqual(direct.gets,[detail]);
+  const fallback=fixture({responses:[{key:article},{notes:[{key:article}]}]});
+  assert.deepEqual(await fallback.send(old),match(true,now));
+  assert.deepEqual(fallback.gets,[detail,page]);
+});
+
 test('unrelated records, missing rows, invalid data, blocked reads and private responses never establish OFF',async()=>{
   for(const responses of [
     [{notes:[{key:'ncccccccccccc'}]},{key:article,belonging_magazine_keys:[second]}],
@@ -150,7 +219,7 @@ test('unrelated records, missing rows, invalid data, blocked reads and private r
     const f=fixture({responses,rows:[saved('added/'+article,true),saved(picker,[{key:second,added:true}])]});
     assert.deepEqual(await f.send(),unknown);
     assert.ok(f.gets.length<=2);
-    if(responses.length<2)assert.equal(f.gets.length,1);
+    if(responses[0] instanceof Response)assert.equal(f.gets.length,1);
   }
 });
 

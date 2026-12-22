@@ -5,7 +5,11 @@ import {sceneFixture,pause} from "./react-scene-fixture.mjs";
 
 async function setup(t,fetch){
  let user="ss_yr";
- const h=await sceneFixture(t,{fetch,dependencies:{"./insight-account-store":{INSIGHT_TOKEN_KEY:"token",EXPLICIT_LOGOUT_KEY_PREFIX:"logout:",currentStoredInsightAccount:()=>({noteId:user})}}});
+ const h=await sceneFixture(t,{fetch:(url,init)=>{
+   if(String(url).endsWith("/insight-owner-actions") && JSON.parse(init.body).op==="membership-recovery")
+     return Response.json({ok:true,targets:[]});
+   return fetch(url,init);
+ },dependencies:{"./insight-account-store":{INSIGHT_TOKEN_KEY:"token",EXPLICIT_LOGOUT_KEY_PREFIX:"logout:",currentStoredInsightAccount:()=>({noteId:user})}}});
  const {OwnerWorkspace}=h.load("src/owner-workspace.tsx");
  const doc=h.w.document,ls=h.w.localStorage;ls.setItem("token","current");
  const btn=value=>[...doc.querySelectorAll("button")].find(x=>x.textContent.startsWith(value));

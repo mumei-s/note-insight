@@ -53,11 +53,11 @@ async function activeSession(field:'token_hash'|'id',value:string) {
   const app=data(await db.from('insight_access_applications').select('id').eq('id',s.application_id).eq('status','active')
     .eq('note_id','ss_yr').is('revoked_at',null).not('verified_at','is',null).maybeSingle());
   if(!app)throw new Fault(403,'OWNER_REQUIRED');
-  return s.id;
+  return {id:s.id,applicationId:s.application_id};
 }
 async function owner(req:Request) {
   const token=req.headers.get('X-Insight-Token');if(!token||token.length>512)throw new Fault(401,'OWNER_SESSION_REQUIRED');
-  return {token,id:await activeSession('token_hash',await sha(token))};
+  return {token,...await activeSession('token_hash',await sha(token))};
 }
 async function worker(req:Request){
   const token=req.headers.get('X-Owner-Worker');if(!token||!/^w1_[0-9a-f]{64}$/.test(token))throw new Fault(401,'OWNER_WORKER_REQUIRED');
@@ -84,14 +84,54 @@ async function snapshots(keys:string[]){
   return new Map<string,Row>(rows!.map(r=>[r.key,r]));
 }
 
+// Restore just enough context for a read after the initiating session changed.
+// Include every status: a later failed, pending or verified edit supersedes an
+// older uncertain one. No cross-session receipt or session ID leaves this path.
+async function membershipRecovery(applicationId:string) {
+  const now=Date.now();
+  const rows=data(await db.from(jobTable)
+    .select('status,created_at,finished_at,request,result,error,insight_member_sessions!inner(application_id)')
+    .eq('insight_member_sessions.application_id',applicationId)
+    .in('request->>action',['magazine-batch','add','remove'])
+    .gte('created_at',new Date(now-72*3600000).toISOString()).lte('created_at',new Date(now).toISOString())
+    .order('created_at',{ascending:false}).order('id',{ascending:false}).limit(160));
+  const seen=new Set<string>(), targets=[];
+  for(const row of rows!) {
+    const q=row.request, article=q?.article, result=row.result;
+    if(typeof article!=='string'||!/^n[0-9a-f]{12}$/.test(article))continue;
+    const batch=q.action==='magazine-batch';
+    const edits=batch?q.changes:[{magazine:q.magazine,added:q.action==='add'}];
+    if(!Array.isArray(edits))continue;
+    const outcomes=new Map<string,Row>();
+    if(batch&&Array.isArray(result?.changes))for(const change of result.changes)
+      if(change?.magazine)outcomes.set(change.magazine,change);
+    const since=Date.parse(row.finished_at), requestedAt=Date.parse(row.created_at);
+    for(const edit of edits) {
+      const magazine=edit?.magazine, wanted=edit?.added;
+      if(typeof magazine!=='string'||!/^m[0-9a-f]{12}$/.test(magazine))continue;
+      const key=article+'/'+magazine;
+      if(seen.has(key))continue;
+      seen.add(key);
+      const change=batch?outcomes.get(magazine):result;
+      if(row.status!=='done'||row.error||!(requestedAt<=since && since<=now)||typeof wanted!=='boolean'||
+        result?.pending||result?.error||change?.verified!==false||change.pending||change.error||
+        (batch && change.added!==wanted))continue;
+      targets.push({article,magazine,wanted,since,requestedAt});
+      if(targets.length===12)return targets;
+    }
+  }
+  return targets;
+}
+
 // A positive public match is useful if the linked device could not verify an
 // addition. Neither an omitted destination nor a short page can prove removal.
-async function publicMembership(article:string,magazine:string) {
+async function publicMembership(article:string,magazine:string,detailFirst:boolean) {
   const signal=AbortSignal.timeout(1800);
   async function get(path:string) {
     const response=await fetch('https://note.com'+path,{method:'GET',credentials:'omit',redirect:'error',
-      cache:'no-store',signal,headers:{Accept:'application/json'}});
-    if(!response.ok || !response.body)throw Error('NOTE_UNAVAILABLE');
+      cache:'no-store',signal,headers:{Accept:'application/json'}}).catch(()=>null);
+    if(response?.status===429)throw Error('NOTE_RATE_LIMIT');
+    if(!response?.ok || !response.body)return null;
     const reader=response.body.getReader(), decoder=new TextDecoder();
     let size=0, text='';
     try {
@@ -103,23 +143,25 @@ async function publicMembership(article:string,magazine:string) {
         text+=decoder.decode(value,{stream:true});
       }
     } finally {reader.releaseLock();}
-    return JSON.parse(text+decoder.decode())?.data;
+    try { return JSON.parse(text+decoder.decode())?.data; } catch { return null; }
   }
-  const page=await get('/api/v1/magazines/'+magazine+'/notes?page=1&limit=10');
-  if(!Array.isArray(page?.notes) || [page.key,page.magazine?.key,page.magazine_key,page.magazineKey]
-    .some(key=>key!==undefined && key!==magazine))return false;
   function matches(entry?:Row) {
     const keys=[entry?.key,entry?.note_key,entry?.noteKey,entry?.note?.key,entry?.note?.note_key,entry?.note?.noteKey];
     return keys.includes(article) && keys.every(key=>key===undefined || key===article);
   }
-  if(page.notes.slice(0,10).some(matches))return true;
-  // The selected note may already have left this magazine's first page.
-  // Do not paginate or request the user's full picker.
-  const detail=await get('/api/v3/notes/'+article);
-  const note=detail?.note??detail;
-  if(!matches(detail))return false;
-  return [note,detail].some(part=>[part?.belonging_magazine_keys,part?.belongingMagazineKeys]
-    .some(keys=>Array.isArray(keys)&&keys.includes(magazine)));
+  async function inPage() {
+    const page=await get('/api/v1/magazines/'+magazine+'/notes?page=1&limit=10');
+    return Array.isArray(page?.notes) && [page.key,page.magazine?.key,page.magazine_key,page.magazineKey]
+      .every(key=>key===undefined || key===magazine) && page.notes.slice(0,10).some(matches);
+  }
+  async function inDetail() {
+    const detail=await get('/api/v3/notes/'+article);
+    if(!matches(detail))return false;
+    return [detail.note,detail].some(part=>[part?.belonging_magazine_keys,part?.belongingMagazineKeys]
+      .some(keys=>Array.isArray(keys)&&keys.includes(magazine)));
+  }
+  // Older notes may have left the first page. Never paginate or read a picker.
+  return detailFirst ? await inDetail() || await inPage() : await inPage() || await inDetail();
 }
 
 // Read-only. Never enqueue a mutation or publish a partial picker. JSONB
@@ -149,7 +191,7 @@ async function membership(b:Row) {
   if(!member?.confirmed_at && hasPicker)
     return {...key,added:!!yes,observedAt:listAt};
   try {
-    if(await publicMembership(article,magazine))return {...key,added:true,observedAt:now};
+    if(await publicMembership(article,magazine,now-since>600000))return {...key,added:true,observedAt:now};
   } catch { /* Private, unavailable or rate-limited results stay unknown. */ }
   return key;
 }
@@ -298,6 +340,7 @@ Deno.serve(async req=>{
       return out({ok:true,id:b.id});
     }
     const session=await owner(req);
+    if(b.op==='membership-recovery')return out({ok:true,targets:await membershipRecovery(session.applicationId)});
     if(b.op==='membership')return out({ok:true,...await membership(b)});
     if(b.op==='pair'){
       const workerToken='w1_'+hex(await crypto.subtle.sign('HMAC',await hmac,bytes.encode('insight-owner-actions-worker-v1\u0000'+session.token)));
