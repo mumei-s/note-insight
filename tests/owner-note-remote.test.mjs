@@ -216,7 +216,7 @@ test("staggered submissions share a fallback status request when realtime is una
   const h=await fixture(t,body=>{
     if (body.op==="enqueue") return ok({id:body.id,status:"queued"});
     assert.equal(body.op,"jobs");
-    return ok({jobs:body.ids.map(id=>({id,status:"done",result:{verified:true}}))});
+    return ok({jobs:body.ids.map(id=>({id,status:"done",result:id===second.jobId?{changes:[{magazine,added:true,verified:true}]}:{verified:true}}))});
   });
   const stop=h.observeOwnerQueue(token);t.after(stop);
   const first=await h.callOwnerRelay("like",{article},token,h.signal);
@@ -256,8 +256,9 @@ test("running writes are labelled and never woken as queued, repeated pending re
 
 test("a different magazine or overall added flag cannot confirm this destination, and checking never resubmits",async t=>{
   const other="mcccccccccccc";
-  let result={added:true,changes:[{magazine:other,added:true,verified:true},{magazine,added:true,verified:false}]};
-  const h=await fixture(t,r=>ok({id:r.id,status:"done",result}));
+  let evidence={};
+  const result={added:true,changes:[{magazine:other,added:true,verified:true},{magazine,added:true,verified:false}]};
+  const h=await fixture(t,r=>r.op==="membership"?ok({article,magazine,...evidence}):ok({id:r.id,status:"done",result}));
   await h.callOwnerRelay("magazine-batch",{article,changes:[{magazine:other,added:true},{magazine,added:true}]},
     token,h.signal,{title:"確認対象",magazines:{[magazine]:"選んだ追加先"}});
   const [row]=h.ownerReviews(token);
@@ -265,16 +266,20 @@ test("a different magazine or overall added flag cannot confirm this destination
   assert.equal(row.destination,"選んだ追加先");
   assert.equal(row.state,"unknown");
   assert.equal(JSON.stringify(h.calls).includes("選んだ追加先"),false);
-  result={added:true,magazines:[{key:other,added:true}]};
+  await new Promise(resolve=>setTimeout(resolve,5));
+  evidence={magazine:other,added:true,observedAt:Date.now()};
   await h.checkOwnerReview(token,row,h.signal);
   assert.equal(h.ownerReviews(token)[0].state,"unknown");
-  result={added:true,magazines:[{key:magazine,added:false},{key:other,added:true}]};
+  evidence={added:false,observedAt:Date.now()};
   await h.checkOwnerReview(token,row,h.signal);
   assert.equal(h.ownerReviews(token)[0].state,"different");
-  result={magazines:[{key:magazine,added:true}]};
+  await new Promise(resolve=>setTimeout(resolve,5));
+  evidence={added:true,observedAt:Date.now()};
   await h.checkOwnerReview(token,row,h.signal);
   assert.equal(h.ownerReviews(token).length,0);
-  assert.deepEqual(h.calls.map(r=>r.request.action),["magazine-batch","magazines","magazines","magazines"]);
+  assert.equal(h.calls[0].request.action,"magazine-batch");
+  assert.equal(h.calls.length,5);
+  for(const call of h.calls.slice(1))assert.deepEqual(call,{op:"membership",article,magazine,since:call.since});
 });
 
 test("a failed like stays visible for the owner until the same article is confirmed",async t=>{
@@ -438,4 +443,31 @@ test("a pending lookup cannot read into a different owner session",async t=>{
   h.w.localStorage.setItem(h.keys.INSIGHT_TOKEN_KEY,"different-token");release();
   await assert.rejects(response,/ログイン/);
   assert.deepEqual(h.calls.map(r=>r.op),["enqueue","read"]);
+});
+
+test("a picker requested first can prove the write only when the device actually read it later",async t=>{
+  let release, started;
+  const waiting=new Promise(resolve=>{started=resolve;});
+  const h=await fixture(t,r=>{
+    if(r.op==="membership")return ok({article,magazine});
+    if(r.request.action==="magazines")return new Promise(resolve=>{
+      release=()=>resolve(ok({id:r.id,status:"done",timing:{firstClaimedAt:new Date().toISOString()},
+        result:{magazines:[{key:magazine,added:true}]}}));
+      started();
+    });
+    return ok({id:r.id,status:"done",result:{observedAt:Date.now(),changes:[{magazine,added:true,verified:false}]}});
+  });
+  const first=h.requestOwnerRefresh("magazines",{article},token,h.signal);
+  await waiting;
+  await new Promise(resolve=>setTimeout(resolve,8));
+  await h.callOwnerRelay("magazine-batch",{article,changes:[{magazine,added:true}]},token,h.signal);
+  const [row]=h.ownerReviews(token);
+  assert.equal(row.state,"unknown");
+  h.acceptMagazineRead(token,article,{observedAt:row.since-1,magazines:[{key:magazine,added:true}]});
+  assert.equal(h.ownerReviews(token).length,1);
+  release();await first;
+  assert.equal(h.ownerReviews(token).length,0);
+  const {memberships}=h.load("src/owner-note-membership.ts");
+  assert.equal(memberships(token,article)[magazine].added,true);
+  assert.deepEqual(h.calls.map(r=>r.request?.action||r.op),["magazines","magazine-batch","membership"]);
 });

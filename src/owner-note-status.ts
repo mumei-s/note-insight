@@ -506,7 +506,10 @@ function galleryReader(token: string, creator: string, read: ReadStatus, savedRe
         if (detail.action === "like" || detail.action === "unlike") take(detail.article || "","liked",detail.action==="like",result.observedAt??requestTime);
         if (detail.action === "follow" || detail.action === "unfollow") follow(detail.action==="follow");
       }
-      if (detail.action === "magazine-batch" && detail.article) take(detail.article,"added",result.added);
+      if (detail.action === "magazine-batch" && detail.article && !result.pending && result.verified!==false &&
+          detail.changes?.length && detail.changes.every(c=>result.changes?.some(m=>
+            m.magazine===c.magazine && m.verified===true && !m.pending && !m.error && m.added===c.added)))
+        take(detail.article,"added",result.added);
       if (changed) { if (savedRead) saveLamps(token,changes); publish(next); }
     },
     refreshFollowing() {

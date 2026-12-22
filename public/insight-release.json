@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.22.1",
-  "notificationVersion": "3.6.95",
+  "appVersion": "2026.12.22.2",
+  "notificationVersion": "3.6.96",
   "dashboardVersion": "1.8.0",
   "releasedAt": "2026-12-22",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "記事一覧でスキ済み・未スキ・未確認・連携端末待ちを区別します。未確認の記事だけ、スキやマガジンを変更せずに確認できます。",
+  "note": "一覧を閉じた後に届いたマガジンの追加・解除結果も保存し、次に開いたときから表示します。未確認の追加先だけを再照合します。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",

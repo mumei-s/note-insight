@@ -1,3 +1,4 @@
+import {membershipStorageKey,memberships,recordMemberships,type MembershipMap} from "./owner-note-membership";
 import { confirmedLike, ownerSessionActive, saveLamps, type SavedLamps } from "./owner-note-lamps";
 export { ownerSessionActive } from "./owner-note-lamps";
 import { savedInsightViewKey } from "./insight-saved-view";
@@ -14,14 +15,14 @@ export type OwnerRelayRequest = { action: string; creator?: string; article?: st
 export function coversLikeRead(request:OwnerRelayRequest,key:string) {
   return request.action==="status" && request.articles?.includes(key) && (!request.fields || request.fields.includes("liked"));
 }
-export type OwnerMagazineChange = { magazine: string; added?: boolean; verified?: boolean; error?: string };
-export type OwnerRelayRow = { key: string; title: string; added?: boolean; editable?: boolean; publishedAt?: number;
+export type OwnerMagazineChange = { magazine: string; added?: boolean; verified?: boolean; pending?: boolean; error?: string };
+export type OwnerRelayRow = { observedAt?:number; key: string; title: string; added?: boolean; editable?: boolean; publishedAt?: number;
   thumbnail?: string; url?: string; author?: string; excerpt?: string; owner?: boolean | string; owned?: boolean; relation?: string };
 export type OwnerRelayReply = { observedAt?: number; fresh?:boolean; added?: boolean; following?: boolean; liked?: boolean; states?: {key:string; liked?:boolean; added?:boolean; observedAt?:number; fresh?:boolean}[];
   magazine?: string; verified?: boolean; pending?: boolean; magazineTitle?: string; articles?: OwnerRelayRow[];
   magazines?: OwnerRelayRow[]; changes?: OwnerMagazineChange[]; hasMore?: boolean; already?: boolean; catalogOnly?: boolean; jobId?: string };
 type DeliveryTiming = {acceptedAt?:string|null; firstClaimedAt?:string|null; lastClaimedAt?:string|null; finishedAt?:string|null; noteConfirmedAt?:string|null};
-export type OwnerDeliveryTiming = DeliveryTiming & {jobId:string; action:string; receiptAppliedAt:number};
+export type OwnerDeliveryTiming = DeliveryTiming & {jobId:string; action:string; receivedAt?:number; receiptAppliedAt:number; cardCommittedAt?:number};
 type Job = { timing?:DeliveryTiming; id: string; status: "queued"|"running"|"done"|"failed"; result?: OwnerRelayReply; error?: string; wake?:unknown };
 export type OwnerSyncDetail = OwnerRelayRequest & {jobId:string; requestedAt?:number; result?:OwnerRelayReply; error?:string};
 type Receipt = { labels?:LocalLabels; id: string; request: OwnerRelayRequest; createdAt: number; running?:boolean; acknowledged?:boolean; authRequired?:boolean };
@@ -50,7 +51,7 @@ const wakeConfigs = new Map<string,unknown>();
 // A completed relay job can still contain unverified destinations. Keep these
 // separately from live receipts: this list never authorizes another write.
 type LocalLabels = {title:string; magazines?:Record<string,string>};
-export type OwnerReview = {article:string; magazine?:string; wanted:boolean; at:number;
+export type OwnerReview = {jobId?:string; since?:number; requestedAt?:number; checked?:boolean; article:string; magazine?:string; wanted:boolean; at:number;
   title:string; destination?:string; state:"unknown"|"failed"|"different"};
 function reviewKey(token:string) { return savedInsightViewKey("owner-write-review",{account:"ss_yr",token}); }
 const volatileReviews=new Map<string,OwnerReview[]>();
@@ -77,7 +78,28 @@ function saveReviews(token:string,rows:OwnerReview[]) {
 function reviewResult(token:string,receipt:Receipt,job:Job) {
   if (!ownerSessionActive(token)) return;
   const q=receipt.request, result=job.result;
-  if (!["like","unlike","magazine-batch","status","magazines"].includes(q.action)) return;
+  if(q.action==="magazine-batch" && q.article) {
+    const article=q.article, proved=memberships(token,article);
+    let rows=ownerReviews(token);
+    for (const c of q.changes||[]) {
+      const key=c.magazine, old=rows.find(r=>r.article===article && r.magazine===key);
+      const known=proved[key];
+      if((old?.requestedAt??old?.at??0)>receipt.createdAt ||
+          known && known.requestedAt>receipt.createdAt)continue;
+      rows=rows.filter(r=>r!==old);
+      if(known?.jobId===job.id && known.added===c.added)continue;
+      const change=result?.changes?.find(r=>r.magazine===key);
+      const failed=job.status==="failed" || !!change?.error;
+      const since=operationAt(receipt,job);
+      if(known && known.at>since)continue;
+      rows.push({jobId:job.id,article,magazine:key,wanted:c.added,at:Date.now(),since,
+        requestedAt:receipt.createdAt,title:receipt.labels?.title||article,
+        destination:receipt.labels?.magazines?.[key],state:failed?"failed":"unknown"});
+    }
+    saveReviews(token,rows);
+    return;
+  }
+  if (!["like","unlike","status"].includes(q.action)) return;
   let rows=ownerReviews(token);
   if (reads.has(q.action)) {
     if (!rows.length || job.status!=="done" || !result || result.pending || result.catalogOnly) return;
@@ -85,8 +107,7 @@ function reviewResult(token:string,receipt:Receipt,job:Job) {
     const next:OwnerReview[]=[];
     for (const r of rows) {
       const actual=receipt.createdAt<r.at ? undefined :
-        r.magazine ? (q.action==="magazines" && q.article===r.article ?
-          result.magazines?.find(m=>m.key===r.magazine)?.added : undefined) :
+        r.magazine ? undefined :
         q.action==="status" && (!q.fields || q.fields.includes("liked")) && q.articles?.includes(r.article) ?
           confirmedLike(result,r.article,receipt.createdAt,r.at)?.liked : undefined;
       if (typeof actual!=="boolean") { next.push(r); continue; }
@@ -108,20 +129,93 @@ function reviewResult(token:string,receipt:Receipt,job:Job) {
       state:job.status==="failed" || error ? "failed" : "unknown"});
     if (previous || !verified) changed=true;
   }
-  if (q.action==="magazine-batch") {
-    for (const c of q.changes||[]) {
-      const match=result?.changes?.find(m=>m.magazine===c.magazine);
-      record(c.added,job.status==="done" && match?.verified===true && !match.error && match.added===c.added,c.magazine,match?.error);
-    }
-  } else {
-    record(q.action==="like",job.status==="done" && !!result && !result.pending && result.verified!==false &&
-      (result.verified===true || typeof result.already==="boolean"));
-  }
+  record(q.action==="like",job.status==="done" && !!result && !result.pending && result.verified!==false &&
+    (result.verified===true || typeof result.already==="boolean"));
   if (changed) saveReviews(token,rows);
 }
-// This only submits a status or list read. A missing value is never a negative.
+function operationAt(receipt:Receipt,job:Job) {
+  const at=job.result?.observedAt??Date.parse(job.timing?.finishedAt||"");
+  return Number.isSafeInteger(at)&&at>0 ? at : receipt.createdAt;
+}
+
+// A read is evidence only for its own dated destination. A newer queue
+// request must not be cleared by an earlier selection or an old snapshot.
+export function acceptMagazineRead(token:string,article:string,result:OwnerRelayReply,readAt?:number) {
+  if(!ownerSessionActive(token)||!result.magazines?.length||result.pending||result.catalogOnly||result.verified===false)return;
+  const saved=memberships(token,article),reviews=ownerReviews(token);
+  const updates:MembershipMap={}, pending=pendingOwnerRequests(token);
+  for(const row of result.magazines){
+    const old=saved[row.key], review=reviews.find(r=>r.article===article && r.magazine===row.key);
+    const at=row.observedAt??result.observedAt??readAt;
+    if((!old&&!review)||typeof row.added!=="boolean"||!at||!Number.isSafeInteger(at)||at<=0||
+        at<(review?.since??review?.at??0) || (old && at<=old.at))continue;
+    if(pending.some(p=>p.article===article&&p.changes?.some(c=>c.magazine===row.key)))continue;
+    updates[row.key]={at,added:row.added,requestedAt:at,
+      ...(typeof result.added==="boolean"?{anyAdded:result.added}:{}),
+      ...(review && review.wanted===row.added && review.jobId?{jobId:review.jobId}:{})};
+  }
+  if(!recordMemberships(token,article,updates))return;
+  const current=memberships(token,article);
+  let changed=false;
+  const next:OwnerReview[]=[];
+  for(const r of reviews){
+    const m=r.magazine, proof=r.article===article&&m&&updates[m] && current[m];
+    if(!proof||!m||proof.at!==updates[m].at){next.push(r);continue;}
+    changed=true;
+    if(proof.added!==r.wanted)next.push({...r,state:"different",at:proof.at,since:proof.at});
+  }
+  if(changed)saveReviews(token,next);
+  window.dispatchEvent(new Event(ownerReceiptEvent));
+  if(changed)window.dispatchEvent(new CustomEvent(ownerSyncEvent,{detail:{
+    action:"membership",article,jobId:"",result:{changes:Object.entries(updates).filter(([m,r])=>
+      current[m]?.at===r.at).map(([magazine,r])=>({magazine,added:r.added,verified:true}))}
+  }}));
+}
+
+const checks=new Map<string,Promise<OwnerRelayReply>>();
+function readMembership(token:string,row:OwnerReview,signal:AbortSignal):Promise<OwnerRelayReply>{
+  const {article,magazine}=row;
+  const live=ownerReviews(token).find(r=>r.article===article && r.magazine===magazine);
+  if(!magazine||!live||live.jobId!==row.jobId || pendingOwnerRequests(token).some(
+      p=>p.article===article&&p.changes?.some(c=>c.magazine===magazine)))return Promise.resolve({});
+  const since=live.since??live.at;
+  const key=scopeKey(token)+"/"+article+"/"+magazine+"/"+since;
+  const flight=checks.get(key);
+  if(flight)return flight;
+  const check=send<{article:string;magazine:string;added?:boolean;observedAt?:number;pending?:boolean;verified?:boolean}>(token,
+    {op:"membership",article,magazine,since},signal).then(data=>{
+    const at=data.observedAt;
+    if(data.pending||data.verified===false||data.article!==article||data.magazine!==magazine||typeof data.added!=="boolean"||
+      !at || !Number.isSafeInteger(at)||at<since||!ownerSessionActive(token))return {};
+    const current=ownerReviews(token).find(r=>r.article===article&&r.magazine===magazine);
+    if(!current||current.jobId!==live.jobId||(current.since??current.at)!==since)return {};
+    acceptMagazineRead(token,article,{observedAt:at,magazines:[{key:magazine,title:magazine,added:data.added}]});
+    return {};
+  }).finally(()=>checks.delete(key));
+  checks.set(key,check);
+  return check;
+}
+
+// One read per unresolved write, including records left by the previous
+// release. Do not schedule retries, re-enqueue a write or scan the catalog.
+function checkUnresolved(token:string,jobId?:string) {
+  const rows=ownerReviews(token), targets=rows.filter(r=>r.magazine && !r.checked && r.state==="unknown" &&
+    (!jobId || r.jobId===jobId) && !pendingOwnerRequests(token).some(p=>
+      p.article===r.article&&p.changes?.some(c=>c.magazine===r.magazine)));
+  if(!targets.length)return;
+  for(const row of targets)row.checked=true;
+  saveReviews(token,rows);
+  const signal=new AbortController().signal;
+  async function drain(){
+    while(targets.length&&ownerSessionActive(token)){
+      const row=targets.shift()!;
+      try{await readMembership(token,row,signal);}catch{/* The exact destination remains available for a manual check. */}
+    }
+  }
+  for(let i=0,n=Math.min(2,targets.length);i<n;i++)void drain();
+}
 export function checkOwnerReview(token:string,row:OwnerReview,signal:AbortSignal) {
-  return row.magazine ? requestOwnerRefresh("magazines",{article:row.article},token,signal) :
+  return row.magazine ? readMembership(token,row,signal) :
     requestOwnerRefresh("status",{articles:[row.article],fields:["liked"]},token,signal);
 }
 
@@ -173,16 +267,26 @@ export function ownerDeliveryTimings(token:string):OwnerDeliveryTiming[] {
     return Array.isArray(rows)?rows.filter(r=>r&&typeof r.jobId==="string"&&typeof r.action==="string"&&Number.isFinite(r.receiptAppliedAt)).slice(-40):[];
   } catch { return []; }
 }
-function rememberTiming(token:string, receipt:Receipt, job:Job) {
+function rememberTiming(token:string, receipt:Receipt, job:Job, receivedAt:number) {
   if(reads.has(receipt.request.action)||!job.timing||!ownerSessionActive(token))return;
   try {
-    const row:OwnerDeliveryTiming={jobId:receipt.id,action:receipt.request.action,receiptAppliedAt:Date.now()};
+    const row:OwnerDeliveryTiming={jobId:receipt.id,action:receipt.request.action,receivedAt,receiptAppliedAt:Date.now()};
     for(const key of ["acceptedAt","firstClaimedAt","lastClaimedAt","finishedAt","noteConfirmedAt"] as const) {
       const value=job.timing[key];
       if(typeof value==="string"&&Number.isFinite(Date.parse(value)))row[key]=value;
     }
     localStorage.setItem(timingKey(token),JSON.stringify([...ownerDeliveryTimings(token).filter(r=>r.jobId!==receipt.id),row].slice(-40)));
   } catch { /* Diagnostics must never block confirmation. */ }
+}
+// Record a committed, visible card separately from receipt handling. No network.
+export function markMagazineCard(token:string,ids:string[]){
+  if(!ids.length||document.hidden||!ownerSessionActive(token))return;
+  const rows=ownerDeliveryTimings(token);
+  let changed=false;
+  for(const row of rows)if(!row.cardCommittedAt&&ids.includes(row.jobId)){
+    row.cardCommittedAt=Date.now();changed=true;
+  }
+  if(changed)try{localStorage.setItem(timingKey(token),JSON.stringify(rows));}catch{/* Optional diagnostics. */}
 }
 function notify(receipt:Receipt, job:Job) {
   const detail:OwnerSyncDetail = {...receipt.request, jobId:job.id, requestedAt:receipt.createdAt, ...(job.status === "failed" ?
@@ -193,7 +297,24 @@ function notify(receipt:Receipt, job:Job) {
 // dropping the pending marker, even when no card is currently subscribed.
 function rememberResult(token:string,receipt:Receipt,job:Job) {
   const result=job.result, q=receipt.request;
-  if (job.status!=="done" || !result || result.pending || result.verified===false) return;
+  if(job.status!=="done"||!result)return;
+  if(q.action==="magazine-batch" && q.article){
+    const updates:MembershipMap={}, at=operationAt(receipt,job);
+    for(const desired of q.changes||[]){
+      const row=result.changes?.find(r=>r.magazine===desired.magazine);
+      if(row?.verified!==true||row.pending||row.error||row.added!==desired.added)continue;
+      updates[desired.magazine]={added:desired.added,at,requestedAt:receipt.createdAt,jobId:job.id,
+        ...(typeof result.added==="boolean"?{anyAdded:result.added}:{})};
+    }
+    recordMemberships(token,q.article,updates);
+    return;
+  }
+  if(q.action==="magazines"&&q.article){
+    const started=Date.parse(job.timing?.firstClaimedAt||"");
+    acceptMagazineRead(token,q.article,result,Number.isFinite(started)?started:receipt.createdAt);
+    return;
+  }
+  if(result.pending || result.verified===false)return;
   const changes:SavedLamps={};
   if ((q.action==="like" || q.action==="unlike") && q.article &&
       (result.verified===true || typeof result.already==="boolean")) {
@@ -226,14 +347,17 @@ function settle(receipt:Receipt,job:Job,token:string,announce:boolean):OwnerRela
   if (job.result?.observedAt && job.result.verified && (receipt.request.action==="like" || receipt.request.action==="unlike"))
     job={...job,result:{...job.result,observedAt:Math.min(job.result.observedAt,Date.now())}};
   if (receipts(token).delete(receipt.id)) {
+    const receivedAt=Date.now();
     rememberResult(token,receipt,job);
     reviewResult(token,receipt,job);
+    rememberTiming(token,receipt,job,receivedAt);
     persist(token,receipt);
     if (announce) notify(receipt,job);
-    rememberTiming(token,receipt,job);
+    if(receipt.request.action==="magazine-batch")checkUnresolved(token,job.id);
   }
   if (job.status === "failed") throw new OwnerRelayProblem(job.error || "連携端末で操作を完了できませんでした。");
   const result=job.result || {};
+  if(receipt.request.action==="magazine-batch")return {...result,observedAt:operationAt(receipt,job)};
   if (receipt.request.action==="like" || receipt.request.action==="unlike")
     return {...result,observedAt:result.observedAt??receipt.createdAt};
   if (receipt.request.action==="status" && result.states)
@@ -330,10 +454,14 @@ export async function recheckOwnerLike(key:string,token:string,signal:AbortSigna
 }
 
 export async function readOwnerSnapshot(action:string,args:object,token:string,signal:AbortSignal) {
-  const request={...args,action};
+  const request:OwnerRelayRequest={...args,action};
   const data = await send<{result:OwnerRelayReply|null;updatedAt?:string|null}>(token,{op:"read",request},signal);
   if (!data.result || action==="catalog") return data.result;
   const savedAt=Date.parse(data.updatedAt || "");
+  if(action==="magazines"&&request.article&&!data.result.catalogOnly){
+    if(!data.result.observedAt && Number.isFinite(savedAt))data.result.observedAt=savedAt;
+    acceptMagazineRead(token,request.article,data.result);
+  }
   const maxAge=action==="articles" ? 900000 : 300000;
   if (!completeRead(request,data.result) || Number.isFinite(savedAt) && Date.now()-savedAt>maxAge) {
     const signatureKey=signature(request), scopedKey=scopeKey(token)+":"+signatureKey;
@@ -554,7 +682,7 @@ export function observeOwnerQueue(token:string) {
   }
   function otherTab(event:StorageEvent) {
     if (!ownerSessionActive(token)) return;
-    if (event.key===reviewKey(token)) { window.dispatchEvent(new Event(ownerReceiptEvent));return; }
+    if (event.key===reviewKey(token)||event.key===membershipStorageKey(token)) { window.dispatchEvent(new Event(ownerReceiptEvent));return; }
     if (!event.key?.startsWith(scope+":")) return;
     const id=event.key.slice(scope.length+1);
     if (!event.newValue) {
@@ -613,6 +741,7 @@ export function observeOwnerQueue(token:string) {
   window.addEventListener("pageshow",resume);
   window.addEventListener("focus",resume);
   window.addEventListener("online",resume);
+  checkUnresolved(token);
   wake();
   return ()=>{
     controller.abort(); clearTimeout(timer); disconnect(); wakeConfigs.delete(scope);

@@ -5,7 +5,7 @@ const verbs:Record<string,string>={like:"スキ",unlike:"スキ取消",add:"マ�
 const queued=(token:string)=>pendingOwnerRequests(token).filter(x=>Object.hasOwn(verbs,x.action));
 function verified(d:OwnerSyncDetail){
  if(!d.result||d.error||d.result.pending||d.result.verified===false)return false;
- if(d.action==="magazine-batch")return !!d.changes?.length&&d.changes.every(x=>d.result?.changes?.some(y=>x.magazine===y.magazine&&y.verified===true&&!y.error&&y.added===x.added));
+ if(d.action==="magazine-batch")return !!d.changes?.length&&d.changes.every(x=>d.result?.changes?.some(y=>x.magazine===y.magazine&&y.verified===true&&!y.pending&&!y.error&&y.added===x.added));
  return d.result.verified===true||typeof d.result.already==="boolean";
 }
 const capable=()=>typeof window!=="undefined"&&!!window.navigator.serviceWorker&&"Notification" in window&&"PushManager" in window;
@@ -33,6 +33,9 @@ export function OwnerDelivery({token}:{token:string}){
   function complete(e:Event){
    const d=(e as CustomEvent<OwnerSyncDetail>).detail;
    if(!ownerSessionActive(token)||!d)return;
+   if(d.action==="membership"){
+     setRecent("");setReviewMessage("");refresh();return;
+   }
    const row=verifying.current.get(d.jobId);
    if(row){verifying.current.delete(d.jobId);reviewed(row);return;}
    if(!Object.hasOwn(verbs,d.action))return;

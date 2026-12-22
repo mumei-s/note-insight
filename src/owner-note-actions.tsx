@@ -1,9 +1,10 @@
+import {memberships,magazineLamp} from "./owner-note-membership";
 import { startLegacyOwnerDevice } from "./owner-note-legacy-device";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { readSavedInsightView, writeSavedInsightView } from "./insight-saved-view";
 import { fetchInsightResource } from "./insight-view-lifecycle";
 import { ownerNoteTransport, listenOwnerReply, sendOwnerEnvelope, type OwnerNoteWire } from "./owner-note-handoff";
-import { callOwnerRelay, coversLikeRead, readSavedOwnerArticleStatus, readOwnerSnapshot, readOwnerArchive, requestOwnerRefresh, recheckOwnerLike, reconcileDeviceLike, OwnerRelayProblem, ownerReviews, pendingOwnerRequests, observeOwnerQueue, ownerReceiptEvent, ownerSyncEvent, type OwnerSyncDetail, type OwnerMagazineChange } from "./owner-note-remote";
+import { checkOwnerReview, markMagazineCard, callOwnerRelay, coversLikeRead, readSavedOwnerArticleStatus, readOwnerSnapshot, readOwnerArchive, requestOwnerRefresh, recheckOwnerLike, reconcileDeviceLike, OwnerRelayProblem, ownerReviews, pendingOwnerRequests, observeOwnerQueue, ownerReceiptEvent, ownerSyncEvent, type OwnerSyncDetail, type OwnerMagazineChange } from "./owner-note-remote";
 import { confirmedLike } from "./owner-note-lamps";
 import { rememberNativeSaves, useOwnerNoteStatus, type OwnerStatusReply } from "./owner-note-status";
 import { createPortal } from "react-dom";
@@ -555,9 +556,12 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,requestCatal
   const [review,setReview] = useState<(MagazineChange & {title:string})[]>([]);
   const [likeNotice,setLikeNotice] = useState("");
   const [checkLike,setCheckLike] = useState(false);
-  const confirmedWrites = useRef(new Map<string,{at:number;added:boolean}>());
+  const confirmed=memberships(token,row.key);
+  const confirmedIds=Object.values(confirmed).flatMap(r=>r.jobId?[r.jobId]:[]).join(",");
+  const [reviewBusy,setReviewBusy]=useState(false);
   const visibleChoices = listOpen || choices ? mergeMagazineChoices(choices,catalog.map(m=>
-    m.recentKeys?.includes(row.key) ? {...m,added:true} : m)) : [];
+    m.recentKeys?.includes(row.key) ? {...m,added:true} : m)).map(m=>
+      confirmed[m.key]?{...m,added:confirmed[m.key].added}:m) : [];
   const needle = query.trim().toLocaleLowerCase("ja");
   const shownChoices = visibleChoices.filter(m => !needle || m.title.toLocaleLowerCase("ja").includes(needle));
   const pending = pendingOwnerRequests(token);
@@ -567,7 +571,16 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,requestCatal
   const reviews=ownerReviews(token).filter(r=>r.article===row.key);
   const likeReview=reviews.find(r=>!r.magazine);
   const magazineReviews=reviews.filter(r=>r.magazine);
-  const needsReview=magazineReviews.length>0 || Object.keys(outcomes).length>0;
+  const needsReview=magazineReviews.length>0;
+  // A targeted read may resolve the review while this picker stays mounted.
+  // Discard its old warning and selection before the next paint.
+  useLayoutEffect(()=>{
+    const resolved=Object.keys(outcomes).filter(key=>confirmed[key]&&!magazineReviews.some(r=>r.magazine===key));
+    if(!resolved.length)return;
+    setOutcomes(previous=>Object.fromEntries(Object.entries(previous).filter(([key])=>!resolved.includes(key))));
+    setSelected(previous=>previous.filter(key=>!resolved.includes(key)));
+    setBatchMessage("追加状況を再確認しました。");
+  },[confirmed,outcomes,magazineReviews]);
   const unresolved=(key:string)=>magazineReviews.some(r=>r.magazine===key && r.state==="unknown");
   const waiting = new Map(jobs.flatMap(job => (job.changes || []).map(change => [change.magazine,{job,added:change.added}] as const)));
   const batches = jobs.filter(job => job.action==="magazine-batch" && job.changes?.length);
@@ -596,8 +609,12 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,requestCatal
   const likeRequest = jobs.find(job => job.action === "like" || job.action === "unlike");
   const liked = likeRequest && !(likeRequest.action==="unlike" && status.articles[row.key]?.liked===true) ? "loading" : returnCheck ? (returnCheck==="retry"?"error":"loading") : likeReview?.state==="unknown" || checkLike ? "unknown" : status.articles[row.key]?.liked;
   const addedStatus = status.articles[row.key]?.added;
-  const added = typeof addedStatus==="boolean" ? addedStatus :
-    cache.articles.get(row.key)?.some(entry=>entry.added===true) ? true : addedStatus;
+  const added = magazineLamp(confirmed) ?? (typeof addedStatus==="boolean" ? addedStatus :
+    cache.articles.get(row.key)?.some(entry=>entry.added===true) ? true : addedStatus);
+  useLayoutEffect(()=>{
+    if(confirmedIds && !batchPending && !batchAuth && !needsReview && (listOpen || showMagazineLamp && typeof added==="boolean"))
+      markMagazineCard(token,confirmedIds.split(","));
+  },[confirmedIds,token,batchPending,batchAuth,needsReview,listOpen,showMagazineLamp,added]);
   const likePending = !!likeRequest;
   const likeLate = !!likeRequest && late(likeRequest.createdAt);
   const likeSync = likeRequest?.action==="like" && !likeRequest.authRequired && (likeRequest.acknowledged || op.busy);
@@ -635,7 +652,7 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,requestCatal
   }
   const cover = imageUrl(row.thumbnail);
 
-  function receiveList(data:Reply, requestedAt:number, fresh = false) {
+  function receiveList(data:Reply, requestedAt:number) {
     if (data.pending && data.jobId) return;
     if (!Array.isArray(data.magazines)) {
       listOp.reportProblem("追加先のマガジン一覧を確認できませんでした。");
@@ -644,38 +661,39 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,requestCatal
     listOp.clearProblem();
     const prior=cache.articles.get(row.key) || [];
     const priorByKey=new Map(prior.map(m=>[m.key,m]));
+    const latest=memberships(token,row.key);
     const current = data.magazines.map(m => {
-      const confirmed = confirmedWrites.current.get(m.key);
+      const proof = latest[m.key];
       const previous=priorByKey.get(m.key);
-      return {...m,thumbnail:coverOf(m,true),added:confirmed && confirmed.at >= requestedAt ? confirmed.added :
+      return {...m,thumbnail:coverOf(m,true),added:proof ? proof.added :
         data.catalogOnly && typeof m.added !== "boolean" ? previous?.added : m.added};
     });
     const present = new Set(current.map(m => m.key));
-    const retained = prior.filter(m => !present.has(m.key) && (confirmedWrites.current.get(m.key)?.at ?? -1) >= requestedAt);
+    const retained = prior.filter(m => !present.has(m.key) && latest[m.key] && latest[m.key].at >= (data.observedAt??requestedAt));
     const rows=[...current,...retained];
     setChoices(rows);savePickerRows(cache,row.key,rows);
     if (current.some(m => m.added === true)) status.setArticle(row.key,{added:true});
-    else if (typeof data.added === "boolean" && ![...confirmedWrites.current.values()].some(m => m.at >= requestedAt)) {
+    else if (typeof data.added === "boolean" && magazineLamp(latest)===undefined && !data.catalogOnly)
       status.setArticle(row.key,{added:data.added});
-    }
-    if (fresh && !data.pending && !data.catalogOnly) {
-      const checked = data.magazines.filter(m => typeof m.added === "boolean" &&
-        (confirmedWrites.current.get(m.key)?.at ?? -1) < requestedAt &&
-        !magazineReviews.some(r=>r.magazine===m.key && r.at>requestedAt));
-      if (checked.some(m => outcomes[m.key])) setBatchMessage("追加状況を再確認しました。");
-      setOutcomes(previous => {
-        const next = {...previous};
-        for (const m of checked) if (next[m.key]) delete next[m.key];
-        return next;
-      });
-      setSelected(previous => previous.filter(key => !(outcomes[key] &&
-        checked.find(m => m.key === key)?.added === outcomes[key].added)));
-    }
+  }
+  async function verifyDestinations(){
+    if(!magazineReviews.length){refreshCatalog(true);return;}
+    if(reviewBusy)return;
+    setReviewBusy(true);
+    try{
+      for(const entry of magazineReviews){
+        if(!sameLogin(token))return;
+        await checkOwnerReview(token,entry,new AbortController().signal);
+      }
+      if(sameLogin(token)&&ownerReviews(token).some(r=>r.article===row.key&&r.magazine))
+        setBatchMessage("追加先の反映を確認できませんでした。");
+    }catch{setBatchMessage("追加状況を確認できませんでした。");}
+    finally{setReviewBusy(false);}
   }
   function refreshCatalog(fresh = false) {
     const requestedAt = Date.now();
     listOp.run(signal => (fresh ? requestOwnerRefresh : callOwnerRelay)("magazines",{article:row.key},token,signal),
-      result => receiveList(result,requestedAt,fresh));
+      result => receiveList(result,requestedAt));
   }
   function magazines() {
     setConfirm(null);
@@ -687,21 +705,25 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,requestCatal
     if (saved) setChoices(saved);
     refreshCatalog();
   }
-  function finishBatch(changes:MagazineChange[], result:Reply, error?:string) {
+  function finishBatch(changes:MagazineChange[], result:Reply, error?:string, jobId?:string, requestedAt?:number) {
     if (result.pending && result.jobId) return;
     batchOp.clearProblem();
     const verified = new Map<string,boolean>(), problems:Record<string,MagazineOutcome> = {};
-    const received = result.changes || [];
+    // settle already persisted the result, even if another author was open.
+    // A late event can only update this card for the currently owned result.
+    const latest=memberships(token,row.key), currentReviews=ownerReviews(token);
     for (const change of changes) {
-      const key = change.magazine, reply = received.find(entry => entry.magazine === key);
-      if (!error && reply?.verified === true && !reply.error && reply.added === change.added) {
-        verified.set(key,reply.added); confirmedWrites.current.set(key,{at:Date.now(),added:reply.added});
-      }
-      else {
-        const message = reply?.error || error;
-        problems[key] = {state:message ? "failed" : "unverified",message:message || "追加状況の再確認が必要です",added:change.added};
-      }
+      const key=change.magazine, proof=latest[key], reply=result.changes?.find(entry=>entry.magazine===key);
+      const review=currentReviews.find(r=>r.article===row.key&&r.magazine===key);
+      if(jobId && jobId!==proof?.jobId && jobId!==review?.jobId)continue;
+      if(requestedAt && (proof?.requestedAt||0)>requestedAt && proof?.jobId!==jobId)continue;
+      if(review){
+        const message=reply?.error||error;
+        problems[key]={state:review.state==="unknown"?"unverified":"failed",
+          message:message||(review.state==="different"?"未反映です":"追加状況の再確認が必要です"),added:change.added};
+      }else if(proof?.added===change.added)verified.set(key,proof.added);
     }
+    if(!verified.size&&!Object.keys(problems).length)return;
     setOutcomes(previous => {
       const next = {...previous,...problems};
       for (const key of verified.keys()) delete next[key];
@@ -711,8 +733,8 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,requestCatal
       const source=cache.articles.get(row.key) || (visibleChoices.length ? visibleChoices : catalog);
       const updated = source.map(m => verified.has(m.key) ? {...m,added:verified.get(m.key)} : m);
       if (updated.length) {setChoices(updated);savePickerRows(cache,row.key,updated);}
-      if (typeof result.added === "boolean") status.setArticle(row.key,{added:result.added});
-      else if (updated.some(m => m.added === true)) status.setArticle(row.key,{added:true});
+      const any=magazineLamp(latest);
+      if(typeof any==="boolean")status.setArticle(row.key,{added:any});
       setSelected(previous => previous.filter(key => !verified.has(key)));
     }
     const failed = Object.values(problems).filter(r => r.state === "failed").length;
@@ -767,7 +789,7 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,requestCatal
         (item.requestedAt??Infinity)<status.lastReturn(row.key)) return;
     if (item.action === "magazines") {
       if (item.error) listOp.reportProblem(item.error);
-      else receiveList(item.result || {},item.requestedAt || 0,true);
+      else receiveList(item.result || {},item.requestedAt || 0);
     }
     if (item.action === "status") {
       if (!likePending && (item.requestedAt??Infinity)>=Math.max(likeStarted.current,likeReview?.at??0) &&
@@ -778,7 +800,7 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,requestCatal
     }
     if (item.action === "magazine-batch") {
       const changes = item.changes || [];
-      if (changes.length) finishBatch(changes,item.result || {},item.error);
+      if (changes.length) finishBatch(changes,item.result || {},item.error,item.jobId,item.requestedAt);
     }
     if (item.action === "like" || item.action === "unlike") {
       finishLike(item.action,item.result,item.error,true);
@@ -864,7 +886,7 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,requestCatal
         <span>保存済みのマガジンはまだありません。</span>)}
       {listOp.problem && <span className="insight-owner-message" role="status">{listOp.problem.message}</span>}
       {(listOp.problem || needsReview) &&
-        <button type="button" onClick={()=>refreshCatalog(true)} disabled={listOp.busy || !!readRequest}>追加状況を再確認</button>}
+        <button type="button" onClick={()=>void verifyDestinations()} disabled={reviewBusy || listOp.busy || !!readRequest}>追加状況を再確認</button>}
       {batchMessage && <span className="insight-owner-batch-status" role="status">{batchMessage}</span>}
       {confirm === "magazines" && <div className="insight-owner-inline-confirm" role="group" aria-label="マガジン変更の確認">
         <span>{review.length === 1 ? review[0].title+"から外しますか？" :

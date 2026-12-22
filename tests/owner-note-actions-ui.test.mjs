@@ -27,6 +27,11 @@ async function fixture(t, props, reply = () => ({}), options = {}) {
     assert.equal(init.method,"POST");
     assert.equal(init.headers["X-Insight-Token"],verifiedToken);
     const {op,request,id,ids} = JSON.parse(init.body);
+    if(op==="membership"){
+      const {article,magazine,since}=JSON.parse(init.body);
+      calls.push({op,action:"membership",article,magazine,since});
+      return Response.json({ok:true,article,magazine,...await options.membership?.({article,magazine,since})});
+    }
     if (op === "job" || op === "jobs") {
       const values=(op === "job" ? [id] : ids).map(key=>options.job?.(jobs.get(key)) ?? jobs.get(key));
       const error=values.find(value=>value instanceof Response);
@@ -812,11 +817,11 @@ test("a saved selection can finish before a slow catalog without losing its conf
 });
 
 test("an unverified batch can recheck memberships from INSIGHT before any retry",async t=>{
-  let reads=0;
+  let reads=0,targeted=0;
   const h=await fixture(t,{article:ownArticle,articleTitle:"要再確認"},req=>{
     if(req.action==="magazines") return {magazines:[{key:magazineKey,title:"再確認用",added:++reads>1}]};
     return {};
-  },{explicitWrites:true});
+  },{explicitWrites:true,membership:()=>++targeted>1?{added:true,observedAt:Date.now()}:{}});
   await h.render();await h.open();const card=h.card("要再確認");
   await h.click(h.button(card,"マガジン一覧"));const entry=h.checkbox(card,"再確認用");
   await h.click(entry);await h.click(h.button(card,"このマガジンに追加"));
@@ -824,6 +829,9 @@ test("an unverified batch can recheck memberships from INSIGHT before any retry"
   await h.click(h.button(card,"追加状況を再確認"));
   assert.equal(entry.disabled,false);assert.equal(entry.checked,false);
   assert.equal(badge(entry),"追加済み");
+  assert.equal(reads,1);
+  const checks=h.calls.filter(r=>r.op==="membership");
+  assert.deepEqual(checks.map(r=>[r.article,r.magazine]),Array(2).fill([ownArticle,magazineKey]));
   assert.equal(h.writes().length,1);
 });
 
@@ -880,13 +888,13 @@ test("queued magazine changes remain pending until the matching INSIGHT receipt 
 test("a terminal partial batch clears waiting and keeps only the unverified magazine locked for a readback",async t=>{
   const other="m111111111111";
   const changes=[{magazine:magazineKey,added:true},{magazine:other,added:true}];
-  let reads=0;
+  let reads=0,targeted=0;
   const h=await fixture(t,{article:ownArticle,articleTitle:"一部確認"},req=>{
     if(req.action==="magazine-batch") return {pending:true};
     if(req.action==="magazines") return {magazines:[
       {key:magazineKey,title:"成功した誌面",added:reads>0},{key:other,title:"再確認する誌面",added:++reads>1}]};
     return {};
-  },{job:job=>({...job,status:"done",result:{changes:[
+  },{membership:()=>++targeted>1?{added:true,observedAt:Date.now()}:{},job:job=>({...job,status:"done",result:{changes:[
     {...changes[0],verified:true}, {...changes[1],verified:false,pending:true}
   ]}})});
   await h.render();await h.open();const card=h.card("一部確認");
@@ -904,6 +912,9 @@ test("a terminal partial batch clears waiting and keeps only the unverified maga
   assert.match(card.textContent,/1件反映済み・1件要確認/);
   await h.click(h.button(card,"追加状況を再確認"));
   assert.equal(badge(second),"追加済み");assert.equal(second.disabled,false);
+  assert.equal(reads,1);
+  const checks=h.calls.filter(r=>r.op==="membership");
+  assert.deepEqual(checks.map(r=>[r.article,r.magazine]),Array(2).fill([ownArticle,other]));
   assert.equal(h.writes().length,1);
 });
 
@@ -1229,7 +1240,7 @@ test("a rechecked failed addition cannot turn into an accidental removal",async 
     if(req.action==="magazines")return {magazines:[{key:magazineKey,title:"選択先",added:++reads>1}]};
     if(req.action==="magazine-batch")return {changes:[{magazine:magazineKey,added:true,error:"応答なし"}]};
     return {};
-  });
+  },{membership:()=>({added:true,observedAt:Date.now()})});
   await h.render();await h.open();
   const card=h.card("追加結果の照合");
   await h.click(h.button(card,"マガジン一覧"));
@@ -1238,6 +1249,9 @@ test("a rechecked failed addition cannot turn into an accidental removal",async 
   assert.equal(box.checked,true);
   await h.click(h.button(card,"追加状況を再確認"));
   assert.equal(box.checked,false);assert.equal(badge(box),"追加済み");
+  assert.equal(reads,1);
+  const checks=h.calls.filter(r=>r.op==="membership");
+  assert.deepEqual(checks.map(r=>[r.article,r.magazine]),Array(1).fill([ownArticle,magazineKey]));
   assert.equal(h.writes().length,1);
 });
 

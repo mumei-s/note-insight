@@ -17,7 +17,9 @@ function announce(work:Promise<void>) {
   if (typeof EdgeRuntime !== 'undefined') EdgeRuntime.waitUntil(work);
 }
 const deviceTable='insight_owner_action_devices',jobTable='insight_owner_action_jobs',snapTable='insight_owner_action_snapshots';
-const jobFields='id,request,status,result,error,expires_at,finished_at';
+const receiptFields='id,status,result,error,expires_at,finished_at,created_at,first_claimed_at,last_claimed_at';
+const jobFields=`${receiptFields},request` as const;
+const batchFields=`${receiptFields},action:request->>action` as const;
 type Row=Record<string,any>;
 function data<T>(reply:{data:T,error:unknown}) { if(reply.error)throw new Fault(503,'SYNC_UNAVAILABLE');return reply.data; }
 
@@ -81,6 +83,77 @@ async function snapshots(keys:string[]){
   const rows=data(await db.from(snapTable).select('key,value,observed_at').in('key',keys));
   return new Map<string,Row>(rows!.map(r=>[r.key,r]));
 }
+
+// A positive public match is useful if the linked device could not verify an
+// addition. Neither an omitted destination nor a short page can prove removal.
+async function publicMembership(article:string,magazine:string) {
+  const signal=AbortSignal.timeout(1800);
+  async function get(path:string) {
+    const response=await fetch('https://note.com'+path,{method:'GET',credentials:'omit',redirect:'error',
+      cache:'no-store',signal,headers:{Accept:'application/json'}});
+    if(!response.ok || !response.body)throw Error('NOTE_UNAVAILABLE');
+    const reader=response.body.getReader(), decoder=new TextDecoder();
+    let size=0, text='';
+    try {
+      for(;;) {
+        const {done,value}=await reader.read();
+        if(done)break;
+        size+=value.byteLength;
+        if(size>256*1024){await reader.cancel();throw Error('NOTE_RESPONSE_TOO_LARGE');}
+        text+=decoder.decode(value,{stream:true});
+      }
+    } finally {reader.releaseLock();}
+    return JSON.parse(text+decoder.decode())?.data;
+  }
+  const page=await get('/api/v1/magazines/'+magazine+'/notes?page=1&limit=10');
+  if(!Array.isArray(page?.notes) || [page.key,page.magazine?.key,page.magazine_key,page.magazineKey]
+    .some(key=>key!==undefined && key!==magazine))return false;
+  function matches(entry?:Row) {
+    const keys=[entry?.key,entry?.note_key,entry?.noteKey,entry?.note?.key,entry?.note?.note_key,entry?.note?.noteKey];
+    return keys.includes(article) && keys.every(key=>key===undefined || key===article);
+  }
+  if(page.notes.slice(0,10).some(matches))return true;
+  // The selected note may already have left this magazine's first page.
+  // Do not paginate or request the user's full picker.
+  const detail=await get('/api/v3/notes/'+article);
+  const note=detail?.note??detail;
+  if(!matches(detail))return false;
+  return [note,detail].some(part=>[part?.belonging_magazine_keys,part?.belongingMagazineKeys]
+    .some(keys=>Array.isArray(keys)&&keys.includes(magazine)));
+}
+
+// Read-only. Never enqueue a mutation or publish a partial picker. JSONB
+// containment selects only this article/target pair, without transferring
+// the article's other magazine rows, titles or thumbnails to the function.
+async function membership(b:Row) {
+  const {article,magazine,since}=b;
+  check(typeof article==='string' && /^n[0-9a-f]{12}$/.test(article) &&
+    typeof magazine==='string' && /^m[0-9a-f]{12}$/.test(magazine) && Number.isSafeInteger(since) && since>0);
+  const key={article,magazine};
+  if(since>Date.now())return key;
+  const picker=async (added:boolean)=>data(await db.from(snapTable).select('observed_at')
+    .eq('key','magazines/'+article).contains('value',JSON.stringify([{key:magazine,added}])).maybeSingle());
+  const [memberResult,yes,no]=await Promise.all([
+    db.from(snapTable).select('value,observed_at,confirmed_at').eq('key','member/'+article+'/'+magazine).maybeSingle(),
+    picker(true),picker(false)
+  ]);
+  const member=data(memberResult);
+  const now=Date.now();
+  const memberAt=Date.parse(member?.observed_at);
+  const listAt=Date.parse((yes||no)?.observed_at);
+  const hasPicker=!!yes!==!!no && listAt>=since && listAt<=now;
+  if(typeof member?.value==='boolean' && memberAt>=since && memberAt<=now &&
+      (!hasPicker || memberAt>=listAt || member.confirmed_at))return {...key,added:member.value,observedAt:memberAt};
+  // A guarded picker can include a projection of an older confirmed write.
+  // Its newer download time does not date that particular destination.
+  if(!member?.confirmed_at && hasPicker)
+    return {...key,added:!!yes,observedAt:listAt};
+  try {
+    if(await publicMembership(article,magazine))return {...key,added:true,observedAt:now};
+  } catch { /* Private, unavailable or rate-limited results stay unknown. */ }
+  return key;
+}
+
 async function readSnapshot(q:Row) {
   if(q.action==='articles'||q.action==='catalog'){
     const key=q.action==='catalog'?'catalog':'articles/'+q.creator+'/'+q.page, row=(await snapshots([key])).get(key);
@@ -113,21 +186,28 @@ async function readSnapshot(q:Row) {
   const fields=await snapshots([listKey,addedKey,'catalog']);
   const list=fields.get(listKey),catalog=fields.get('catalog'),source=list||catalog;
   if(!source)return {result:null,updatedAt:null};
-  const overrides=new Map<string,boolean>();
+  const overrides=new Map<string,Row>();
   for(let n=0;;n+=500){
-    let query=db.from(snapTable).select('key,value').like('key',prefix+'%').order('key').range(n,n+499);
+    let query=db.from(snapTable).select('key,value,observed_at').like('key',prefix+'%').order('key').range(n,n+499);
     if(list)query=query.gte('observed_at',list.observed_at);
-    const rows=data(await query)!;for(const row of rows)if(typeof row.value==='boolean')overrides.set(row.key.slice(prefix.length),row.value);
+    const rows=data(await query)!;for(const row of rows)if(typeof row.value==='boolean')overrides.set(row.key.slice(prefix.length),row);
     if(rows.length<500)break;
   }
   const catalogByKey=new Map<string,Row>((catalog?.value||[]).map((row:Row)=>[row.key,row]));
   const ownedOrder=new Map<string,number>();(catalog?.value||[]).forEach((row:Row,i:number)=>ownedOrder.set(row.key,i));
-  const magazines:Row[]=source.value.map((row:Row)=>({...catalogByKey.get(row.key),...row,...(overrides.has(row.key)?{added:overrides.get(row.key)}:{})}));
+  const magazines:Row[]=source.value.map((row:Row)=>{
+    const override=overrides.get(row.key);
+    const observedAt=Date.parse(override?.observed_at);
+    return {...catalogByKey.get(row.key),...row,...(override?{added:override.value}:{}),
+      ...(observedAt>0?{observedAt}:{})};
+  });
   // Stable sort retains the article-specific order of editors and new magazines.
   magazines.sort((a,b)=>Number(b.owned===true)-Number(a.owned===true)||
     (a.owned===true&&b.owned===true?(ownedOrder.get(a.key)??Infinity)-(ownedOrder.get(b.key)??Infinity):0));
   const added=fields.get(addedKey)?.value;
-  return {result:{magazines,...(typeof added==='boolean'?{added}:{}),...(!list?{catalogOnly:true}:{})},updatedAt:source.observed_at};
+  const observedAt=Date.parse(list?.observed_at);
+  return {result:{magazines,...(typeof added==='boolean'?{added}:{}),...(!list?{catalogOnly:true}:{}),
+    ...(observedAt>0?{observedAt}:{})},updatedAt:source.observed_at};
 }
 async function archive(q:Row) {
   check(q.action==='articles');
@@ -154,9 +234,15 @@ function view(j:Row){if(['queued','running'].includes(j.status)&&Date.parse(j.ex
   // A queued write can finish long after submission. A late status read,
   // however, must keep its original request time rather than delivery time.
   const at=Date.parse(j.finished_at);
-  const result=j.status==='done' && j.result?.verified===true && at>0
+  const action=j.request?.action??j.action;
+  const result=j.status==='done' && (j.result?.verified===true || (action==='magazine-batch' && Array.isArray(j.result?.changes))) && at>0
     ? {...j.result,observedAt:at} : j.result;
-  return {id:j.id,status:j.status,...(result!==null?{result}:{}),...(j.error?{error:j.error}:{})};}
+  // The server records acknowledgement, not the time note committed the
+  // operation, the client received it, or the card became visible.
+  const timing=action && (action==='magazines'||!reads.has(action)) && (j.status==='done'||j.status==='failed')
+    ? {acceptedAt:j.created_at,firstClaimedAt:j.first_claimed_at,lastClaimedAt:j.last_claimed_at,finishedAt:j.finished_at}
+    : undefined;
+  return {id:j.id,status:j.status,...(result!==null?{result}:{}),...(j.error?{error:j.error}:{}),...(timing?{timing}:{})};}
 function canonical(value:unknown):string {
   if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';
   if(value&&typeof value==='object')return '{'+Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>JSON.stringify(k)+':'+canonical(v)).join(',')+'}';
@@ -210,6 +296,7 @@ Deno.serve(async req=>{
       return out({ok:true,id:b.id});
     }
     const session=await owner(req);
+    if(b.op==='membership')return out({ok:true,...await membership(b)});
     if(b.op==='pair'){
       const workerToken='w1_'+hex(await crypto.subtle.sign('HMAC',await hmac,bytes.encode('insight-owner-actions-worker-v1\u0000'+session.token)));
       data(await db.from(deviceTable).upsert({token_hash:await sha(workerToken),session_id:session.id},{onConflict:'token_hash',ignoreDuplicates:true}));
@@ -264,7 +351,7 @@ Deno.serve(async req=>{
       const ids=b.ids;
       check(Array.isArray(ids) && ids.length>0 && ids.length<=40 &&
         ids.every(id=>typeof id==='string' && uuid.test(id)) && new Set(ids).size===ids.length);
-      const rows=data(await db.from(jobTable).select('id,status,result,error,expires_at,finished_at').eq('session_id',session.id).in('id',ids));
+      const rows=data(await db.from(jobTable).select(batchFields).eq('session_id',session.id).in('id',ids));
       const jobs=rows!.map(view);
       const channel=jobs.some(job=>job.status==='queued'||job.status==='running') ? await wake.config() : null;
       if(b.wakeQueued===true&&jobs.some(j=>j.status==='queued'))announce(wake.broadcast('queued',channel));

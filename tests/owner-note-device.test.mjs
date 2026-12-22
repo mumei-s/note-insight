@@ -208,15 +208,18 @@ test('the batch receiver uses owner keys from the leased job envelope only',asyn
   assert.deepEqual(received,[[magazines[0]],undefined]);
 });
 
-test('fully confirmed batch avoids a redundant picker but partial confirmation still rereads',async t=>{
+test('confirmed and partial batches finish once without fetching a picker or liked status',async t=>{
   for(const verified of [true,false]) {
-    const changes=[{magazine:magazines[0],added:true}];
+    const changes=[{magazine:magazines[0],added:true},{magazine:magazines[1],added:false}];
+    const expected=changes.map((r,i)=>({...r,verified:i===0||verified})), calls=[];
     const h=fixture(t,{jobs:[job({action:'magazine-batch',article,changes})],api:{batchMagazines:true,catalog:false,async act(q,current,authorize){
-      await current();if(q.action==='magazine-batch'){await authorize();return {changes:q.changes.map(r=>({...r,verified}))};}
+      calls.push(q.action);
+      await current();if(q.action==='magazine-batch'){await authorize();return {changes:expected};}
       return q.action==='magazines'?{magazines:[]}:q.action==='articles'?{articles:[],hasMore:false}:{states:[]};
     }}});
     for(let i=0;i<6;i++)await h.step();
-    assert.equal(h.posts.filter(q=>q.op==='publish'&&q.request.action==='magazines'&&q.request.article===article).length,verified?0:1);
+    assert.deepEqual(h.posts.filter(q=>q.op==='finish').map(q=>q.result.changes),[expected]);
+    assert.deepEqual(calls.filter(action=>action!=='articles'),['magazine-batch']);
   }
 });
 

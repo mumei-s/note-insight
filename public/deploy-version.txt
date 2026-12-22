@@ -1,4 +1,5 @@
-INSIGHT 2026.12.22.1 / notification 3.6.95 / dashboard 1.8.0 / DM 1.4.23
+INSIGHT 2026.12.22.2 / notification 3.6.96 / dashboard 1.8.0 / DM 1.4.23
+Keep confirmed magazine destinations across card changes. Recheck only the unresolved article and destination without resubmitting.
 Refresh one unresolved viewer like from its existing receipt or connected device and merge current page observations.
 Wake the linked owner receiver on foreground return without resending operations; refresh only confirmed receipts.
 Show confirmed viewer likes on first paint, persist late confirmations and open the magazine catalog only on demand.
