@@ -451,7 +451,7 @@ test("a picker requested first can prove the write only when the device actually
   const h=await fixture(t,r=>{
     if(r.op==="membership")return ok({article,magazine});
     if(r.request.action==="magazines")return new Promise(resolve=>{
-      release=()=>resolve(ok({id:r.id,status:"done",timing:{firstClaimedAt:new Date().toISOString()},
+      release=()=>resolve(ok({id:r.id,status:"done",timing:{firstClaimedAt:new Date(Date.now()-20000).toISOString(),lastClaimedAt:new Date().toISOString()},
         result:{magazines:[{key:magazine,added:true}]}}));
       started();
     });
@@ -470,4 +470,31 @@ test("a picker requested first can prove the write only when the device actually
   const {memberships}=h.load("src/owner-note-membership.ts");
   assert.equal(memberships(token,article)[magazine].added,true);
   assert.deepEqual(h.calls.map(r=>r.request?.action||r.op),["magazines","magazine-batch","membership"]);
+});
+
+test("interrupted legacy membership checks leave outstanding destinations eligible, completed checks run once",async t=>{
+  const pending=[];
+  const h=await fixture(t,r=>new Promise(resolve=>pending.push(()=>resolve(ok({article:r.article,magazine:r.magazine})))));
+  const key=h.load("src/insight-saved-view.ts").savedInsightViewKey("owner-write-review",{account:"ss_yr",token});
+  const reviews=Array.from({length:7},(_,i)=>({article,magazine:"maaaaaaaaaaa"+i,title:"確認対象",wanted:true,at:Date.now()-2000,state:"unknown"}));
+  h.w.localStorage.setItem(key,JSON.stringify(reviews));
+  const waitFor=async fn=>{
+    for(let i=0;i<100&&!fn();i++)await new Promise(resolve=>setTimeout(resolve,5));
+    assert.ok(fn());
+  };
+  const stop=h.observeOwnerQueue(token);t.after(stop);
+  await waitFor(()=>pending.length===2);
+  const checked=()=>h.ownerReviews(token).filter(r=>r.checked).length;
+  assert.equal(checked(),0);
+  for(let i=0;i<reviews.length;i++){
+    await waitFor(()=>pending.length>0);
+    pending.shift()();
+    await waitFor(()=>checked()===i+1);
+  }
+  stop();
+  const stopAgain=h.observeOwnerQueue(token);t.after(stopAgain);
+  await new Promise(resolve=>setTimeout(resolve,15));
+  assert.equal(h.calls.length,7);
+  assert.equal(new Set(h.calls.map(c=>c.magazine)).size,7);
+  assert.ok(h.calls.every(r=>r.op==="membership"&&r.article===article));
 });

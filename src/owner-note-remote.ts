@@ -84,7 +84,7 @@ function reviewResult(token:string,receipt:Receipt,job:Job) {
     for (const c of q.changes||[]) {
       const key=c.magazine, old=rows.find(r=>r.article===article && r.magazine===key);
       const known=proved[key];
-      if((old?.requestedAt??old?.at??0)>receipt.createdAt ||
+      if(old?.jobId===job.id || (old?.requestedAt??old?.at??0)>receipt.createdAt ||
           known && known.requestedAt>receipt.createdAt)continue;
       rows=rows.filter(r=>r!==old);
       if(known?.jobId===job.id && known.added===c.added)continue;
@@ -184,11 +184,17 @@ function readMembership(token:string,row:OwnerReview,signal:AbortSignal):Promise
   if(flight)return flight;
   const check=send<{article:string;magazine:string;added?:boolean;observedAt?:number;pending?:boolean;verified?:boolean}>(token,
     {op:"membership",article,magazine,since},signal).then(data=>{
-    const at=data.observedAt;
-    if(data.pending||data.verified===false||data.article!==article||data.magazine!==magazine||typeof data.added!=="boolean"||
-      !at || !Number.isSafeInteger(at)||at<since||!ownerSessionActive(token))return {};
-    const current=ownerReviews(token).find(r=>r.article===article&&r.magazine===magazine);
+    if(data.pending||data.verified===false||data.article!==article||data.magazine!==magazine||!ownerSessionActive(token))return {};
+    const rows=ownerReviews(token);
+    const current=rows.find(r=>r.article===article&&r.magazine===magazine);
     if(!current||current.jobId!==live.jobId||(current.since??current.at)!==since)return {};
+    // Mark only a completed, matching read. A reload must not skip the
+    // remaining destinations that have not yet left the local queue.
+    const at=data.observedAt;
+    if(typeof data.added!=="boolean" || !at || !Number.isSafeInteger(at)||at<since){
+      if(!current.checked)saveReviews(token,rows.map(r=>r===current?{...r,checked:true}:r));
+      return {};
+    }
     acceptMagazineRead(token,article,{observedAt:at,magazines:[{key:magazine,title:magazine,added:data.added}]});
     return {};
   }).finally(()=>checks.delete(key));
@@ -203,13 +209,21 @@ function checkUnresolved(token:string,jobId?:string) {
     (!jobId || r.jobId===jobId) && !pendingOwnerRequests(token).some(p=>
       p.article===r.article&&p.changes?.some(c=>c.magazine===r.magazine)));
   if(!targets.length)return;
-  for(const row of targets)row.checked=true;
-  saveReviews(token,rows);
   const signal=new AbortController().signal;
   async function drain(){
     while(targets.length&&ownerSessionActive(token)){
       const row=targets.shift()!;
-      try{await readMembership(token,row,signal);}catch{/* The exact destination remains available for a manual check. */}
+      const read=async()=>{
+        if(!ownerReviews(token).some(r=>r.article===row.article&&r.magazine===row.magazine&&
+            r.jobId===row.jobId&&!r.checked&&r.state==="unknown"&&r.at===row.at))return;
+        await readMembership(token,row,signal);
+      };
+      try{
+        // Another active tab can settle the same receipt. Recheck after it
+        // releases the lock so it cannot start a redundant read.
+        if(window.navigator?.locks?.request)await window.navigator.locks.request("insight-review:"+scopeKey(token)+":"+row.article+":"+row.magazine,read);
+        else await read();
+      }catch{/* The exact destination remains available for a manual check. */}
     }
   }
   for(let i=0,n=Math.min(2,targets.length);i<n;i++)void drain();
@@ -310,7 +324,7 @@ function rememberResult(token:string,receipt:Receipt,job:Job) {
     return;
   }
   if(q.action==="magazines"&&q.article){
-    const started=Date.parse(job.timing?.firstClaimedAt||"");
+    const started=Date.parse(job.timing?.lastClaimedAt||job.timing?.firstClaimedAt||"");
     acceptMagazineRead(token,q.article,result,Number.isFinite(started)?started:receipt.createdAt);
     return;
   }

@@ -189,7 +189,9 @@ async function readSnapshot(q:Row) {
   const overrides=new Map<string,Row>();
   for(let n=0;;n+=500){
     let query=db.from(snapTable).select('key,value,observed_at').like('key',prefix+'%').order('key').range(n,n+499);
-    if(list)query=query.gte('observed_at',list.observed_at);
+    // project_read copies protected values into a newer picker without
+    // re-observing them. Only unprotected rows may age out behind that picker.
+    if(list)query=query.or(`observed_at.gte."${list.observed_at}",confirmed_at.not.is.null`);
     const rows=data(await query)!;for(const row of rows)if(typeof row.value==='boolean')overrides.set(row.key.slice(prefix.length),row);
     if(rows.length<500)break;
   }

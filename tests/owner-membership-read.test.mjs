@@ -33,7 +33,7 @@ function fixture({rows=[],responses=[],jobs=[]}={}) {
       return rows.filter(r=>{
         if(call.eq.key && r.key!==call.eq.key || call.keys && !call.keys.includes(r.key))return false;
         if(call.prefix && !r.key.startsWith(call.prefix))return false;
-        if(call.after && r.observed_at<call.after)return false;
+        if(call.after && r.observed_at<call.after && !(call.includeProtected && r.confirmed_at))return false;
         if(call.contains && !r.value.some(m=>m.key===call.contains.key && m.added===call.contains.added))return false;
         return true;
       }).map(row=>Object.fromEntries(call.select.split(',').map(name=>[name,row[name]])));
@@ -44,6 +44,11 @@ function fixture({rows=[],responses=[],jobs=[]}={}) {
       in(k,values){call[k==='id'?'ids':'keys']=values;return this;},
       contains(field,v){assert.equal(field,'value');[call.contains]=JSON.parse(v);return this;},
       like(k,v){assert.equal(k,'key');call.prefix=v.slice(0,-1);return this;},
+      or(filter){
+        const parsed=/^observed_at\.gte\."([^"]+)",confirmed_at\.not\.is\.null$/.exec(filter);
+        assert.ok(parsed);
+        call.after=parsed[1];call.includeProtected=true;return this;
+      },
       gte(k,v){assert.equal(k,'observed_at');call.after=v;return this;},order(){return this;},range(){return this;},
       async maybeSingle(){return {data:result()[0]??null};},
       then(resolve){resolve({data:result()});}
@@ -154,6 +159,23 @@ test('a regular saved picker and a newer per-destination override retain their d
   const {result}=await f.send({op:'read',request:{action:'magazines',article}});
   assert.equal(result.observedAt,now-2000);
   assert.deepEqual(result.magazines,[{key:second,added:true},{key:magazine,added:true,observedAt:now-1000}]);
+  assert.deepEqual(f.gets,[]);
+});
+
+test('a later picker projecting a protected OFF cannot re-date it past a recovered ON',async()=>{
+  const oldAt=now-3500, recoveredAt=now-3000, listAt=now-1000;
+  const f=fixture({rows:[
+    {...saved(pair,false,oldAt),confirmed_at:iso(oldAt)},
+    saved('member/'+article+'/'+second,false,oldAt),
+    selection(false,listAt)
+  ]});
+  const {result}=await f.send({op:'read',request:{action:'magazines',article}});
+  assert.equal(result.observedAt,listAt);
+  const [fresh,projected]=result.magazines;
+  assert.deepEqual(fresh,{key:second,added:true});
+  assert.deepEqual(projected,{key:magazine,added:false,observedAt:oldAt});
+  assert.ok((projected.observedAt??result.observedAt)<recoveredAt);
+  assert.equal(f.reads.filter(r=>r.table==='insight_owner_action_snapshots').length,2);
   assert.deepEqual(f.gets,[]);
 });
 

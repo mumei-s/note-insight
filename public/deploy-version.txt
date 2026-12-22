@@ -1,4 +1,5 @@
-INSIGHT 2026.12.22.2 / notification 3.6.96 / dashboard 1.8.0 / DM 1.4.23
+INSIGHT 2026.12.22.3 / notification 3.6.96 / dashboard 1.8.0 / DM 1.4.23
+Keep interrupted checks eligible and preserve observation times of protected membership rows.
 Keep confirmed magazine destinations across card changes. Recheck only the unresolved article and destination without resubmitting.
 Refresh one unresolved viewer like from its existing receipt or connected device and merge current page observations.
 Wake the linked owner receiver on foreground return without resending operations; refresh only confirmed receipts.

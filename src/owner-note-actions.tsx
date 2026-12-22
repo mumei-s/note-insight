@@ -556,6 +556,7 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,requestCatal
   const [review,setReview] = useState<(MagazineChange & {title:string})[]>([]);
   const [likeNotice,setLikeNotice] = useState("");
   const [checkLike,setCheckLike] = useState(false);
+  const articleEl=useRef<HTMLElement>(null);
   const confirmed=memberships(token,row.key);
   const confirmedIds=Object.values(confirmed).flatMap(r=>r.jobId?[r.jobId]:[]).join(",");
   const [reviewBusy,setReviewBusy]=useState(false);
@@ -612,8 +613,21 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,requestCatal
   const added = magazineLamp(confirmed) ?? (typeof addedStatus==="boolean" ? addedStatus :
     cache.articles.get(row.key)?.some(entry=>entry.added===true) ? true : addedStatus);
   useLayoutEffect(()=>{
-    if(confirmedIds && !batchPending && !batchAuth && !needsReview && (listOpen || showMagazineLamp && typeof added==="boolean"))
-      markMagazineCard(token,confirmedIds.split(","));
+    if(!confirmedIds || batchPending || batchAuth || needsReview || !(listOpen || showMagazineLamp && typeof added==="boolean"))return;
+    const card=articleEl.current;
+    if(!card)return;
+    const details=card.closest("details");
+    const record=()=>{
+      if(!document.hidden && !card.closest("details:not([open])") && card.getClientRects().length)
+        markMagazineCard(token,confirmedIds.split(","));
+    };
+    record();
+    details?.addEventListener("toggle",record);
+    document.addEventListener("visibilitychange",record);
+    return ()=>{
+      details?.removeEventListener("toggle",record);
+      document.removeEventListener("visibilitychange",record);
+    };
   },[confirmedIds,token,batchPending,batchAuth,needsReview,listOpen,showMagazineLamp,added]);
   const likePending = !!likeRequest;
   const likeLate = !!likeRequest && late(likeRequest.createdAt);
@@ -811,7 +825,7 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,requestCatal
     window.addEventListener(ownerSyncEvent,receive);
     return () => window.removeEventListener(ownerSyncEvent,receive);
   },[]);
-  return <article className="insight-owner-article" data-owner-status-key={row.key}
+  return <article ref={articleEl} className="insight-owner-article" data-owner-status-key={row.key}
     onClickCapture={event=>{
       if ((event.target as Element).closest?.("a[data-owner-note-original]")) status.visitArticle(row.key);
     }}>
