@@ -580,3 +580,29 @@ test('wrapperが起動していなくても、別ページでパネルを消し�
  let finish,nativePush;const h=page(t,'<p>ページビュー 8</p><details><summary>日別グラフ</summary></details>',{watchHref:true,stats:()=>new Promise(r=>finish=r),before:w=>{nativePush=w.history.pushState.bind(w.history);w.document.documentElement.setAttribute('data-mumei-dashboard-wrapper',coreVersion);w.document.querySelector('summary').onclick=()=>void w.fetch('/api/v1/stats/daily')}});
  for(let i=0;i<80&&!finish;i++)await pause(10);assert.ok(finish);nativePush(null,'','/tester/n/ordinary');await pause(80);assert.equal(h.w.document.getElementById('mumei-dashboard-sync'),null);finish({page_views:{'2026-09-20':8}});await saved(h);assert.equal(h.saves[0].contentSections.article.scope,'partial-read');assert.equal(h.saves[0].metricSeries[0].pageViews,8);assert.equal(h.w.document.getElementById('mumei-dashboard-sync'),null);
 });
+
+test('記事20件で追加ページを開かず、全体集計・日別PV・メンバーシップは保存する',async t=>{
+ let clicks=0;
+ const h=page(t,'<p>ページビュー 1234</p><button role="tab" aria-selected="true">記事</button><button role="tab" aria-selected="false">メンバーシップ</button><section id="list"><table><thead><tr><th>タイトル</th><th>PV</th></tr></thead><tbody>'+Array.from({length:20},(_,i)=>'<tr><td>記事'+i+'</td><td>1</td></tr>').join('')+'</tbody></table><button id="more">もっとみる</button></section><script type="application/json">{"page_views":{"2026-09-20":1234}}</script>',{before:w=>{
+  w.document.getElementById('more').onclick=()=>clicks++;
+  w.document.querySelectorAll('[role=tab]')[1].onclick=()=>{for(const el of w.document.querySelectorAll('[role=tab]'))el.setAttribute('aria-selected',String(el.textContent==='メンバーシップ'));w.document.getElementById('list').innerHTML=tabRows('会員記事')};
+ }});
+ await saved(h);await readFinished(h);const p=h.saves[0];assert.equal(clicks,0);assert.equal(p.articles.filter(a=>a.contentType==='article').length,20);assert.ok(p.articles.some(a=>a.contentType==='membership'));assert.equal(p.totals.pageViews,1234);assert.equal(p.metricSeries[0].pageViews,1234);assert.equal(p.contentSections.article.requestedLimit,'20');assert.equal(p.contentSections.article.scope,'selected-limit');
+});
+for(const [limit,expected,expectedClicks] of [['20',20,0],['50',50,2],['100',65,3],['all',65,3]])test('記事取得件数:'+limit,async t=>{
+ let clicks=0;const rows=(start,n)=>Array.from({length:n},(_,i)=>'<tr><td>記事'+(start+i)+'</td><td>1</td></tr>').join('');
+ const h=page(t,'<p>ページビュー 1234</p><section><table><thead><tr><th>タイトル</th><th>PV</th></tr></thead><tbody>'+rows(0,20)+'</tbody></table><button id="more">もっとみる</button></section><script type="application/json">{"page_views":{"2026-09-20":1234}}</script>',{before:w=>{
+  w.localStorage.setItem('mumei-dashboard-article-limit-v1:tester',limit);
+  w.document.getElementById('more').onclick=e=>{clicks++;w.document.querySelector('tbody').insertAdjacentHTML('beforeend',rows(clicks*20,clicks===3?5:20));if(clicks===3)e.target.remove()};
+ }});
+ await saved(h);await readFinished(h);assert.equal(h.w.document.getElementById('mumei-dash-limit').value,limit);assert.equal(clicks,expectedClicks);assert.equal(h.saves[0].articles.length,expected);assert.equal(h.saves[0].totals.pageViews,1234);
+});
+test('取得件数の選択を変えて再読込すると旧チェックポイントを流用しない',async t=>{
+ let clicks=0;const rows=(start,n)=>Array.from({length:n},(_,i)=>'<tr><td>記事'+(start+i)+'</td><td>1</td></tr>').join('');
+ const h=page(t,'<p>ページビュー 1234</p><section><table><thead><tr><th>タイトル</th><th>PV</th></tr></thead><tbody>'+rows(0,20)+'</tbody></table><button id="more">もっとみる</button></section><script type="application/json">{"page_views":{"2026-09-20":1234}}</script>',{before:w=>{
+  w.document.getElementById('more').onclick=e=>{clicks++;w.document.querySelector('tbody').insertAdjacentHTML('beforeend',rows(20,20));e.target.remove()};
+ }});
+ await saved(h);await readFinished(h);assert.equal(clicks,0);
+ const pick=h.w.document.getElementById('mumei-dash-limit');pick.value='all';pick.dispatchEvent(new h.w.Event('change',{bubbles:true}));assert.equal(h.w.localStorage.getItem('mumei-dashboard-article-limit-v1:tester'),'all');
+ h.w.document.getElementById('mumei-dash-run').click();await saved(h,2);await readFinished(h);assert.equal(clicks,1);assert.equal(h.saves[1].articles.length,40);assert.equal(h.saves[1].contentSections.article.requestedLimit,'all');
+});

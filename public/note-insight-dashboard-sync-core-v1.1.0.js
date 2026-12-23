@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note INSIGHT｜公式Dashboard同期
 // @namespace    https://mumei-s.github.io/note-insight/
-// @version      1.8.0
+// @version      1.8.1
 // @description  note公式Dashboardを本人アカウント完全一致でINSIGHTへ読み込み。インプレッション・PV・スキ・コメント・売上・流入元・日別系列・記事/メンシプ/マガジン対応。本人通知とは独立しています。
 // @match        https://note.com/sitesettings/stats*
 // @match        https://note.com/dashboard*
@@ -26,13 +26,27 @@
     });return;
   }
   if(!document.documentElement){const ready=new MutationObserver(()=>{if(document.documentElement){ready.disconnect();startDashboardCore()}});ready.observe(document,{childList:true});return}
-  const VERSION='1.8.0';
+  const VERSION='1.8.1';
   if(document.documentElement?.getAttribute('data-mumei-dashboard-core'))return;
   document.documentElement?.setAttribute('data-mumei-dashboard-core',VERSION);
   const TOKEN_API='https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-dashboard-import-token';
   const DASH_API='https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-dashboard-data';
   const TOKEN_KEY='mumei-dashboard-ingest-token-v1';
   const NOTE_KEY='mumei-dashboard-note-id-v1';
+  const ARTICLE_LIMIT_KEY='mumei-dashboard-article-limit-v1:';
+  const normalizeArticleLimit=value=>['20','50','100','all'].includes(String(value))?String(value):'20';
+  const articleLimitLabel=value=>value==='all'?'全件':value+'件';
+  function articleLimitStorageKey(){return ARTICLE_LIMIT_KEY+(localStorage.getItem(NOTE_KEY)||'').toLowerCase()}
+  function selectedArticleLimit(){try{return normalizeArticleLimit(localStorage.getItem(articleLimitStorageKey()))}catch{return '20'}}
+  let runArticleLimit='20';
+  const isArticleRow=row=>!row.contentType||row.contentType==='article';
+  function limitArticleRows(rows,limit){
+    if(limit==='all')return rows;
+    let count=0;return rows.filter(row=>!isArticleRow(row)||++count<=Number(limit));
+  }
+  function articleLimitReached(rows,limit){return limit!=='all'&&rows.filter(isArticleRow).length>=Number(limit)}
+  function isArticlePagination(el,activeLabel){return activeLabel==='記事'&&!contentTab(el)&&/^(?:もっと(?:見る|みる)|さらに表示|続きを表示)$/.test(text(el.getAttribute('aria-label')||el.textContent))&&!/流入元|参照元|日別|グラフ/.test(panelLabel(el))}
+
   const autoOn=()=>false;let activeReadAutomatic=false;
   const CAPTURE=[];
   let panel=null,panelResizeObserver=null,status=null,busy=false,pendingStats=0,captureRevision=0,autoTimer=0,lastSnapshotSignature='',lastCollection=null,autoBlockedScope=null,lastCaptureDataSignature='',resumeLabel='',readStage='準備',cancelRequested=false,stickyStatus=null,lastPresentation=null,runStarted=0,viewLease=null,userViewChanged=false,featureResumePending=false;
@@ -375,10 +389,11 @@
       ensureRunning();
       if(!isDashboard()||dashboardLocation()!==href||(initialPeriod!==null&&periodKey()!==initialPeriod))throw new Error('表示期間または画面が変わりました。変更前の読込は停止しました [VIEW_CHANGED]');
       await readDashboardCharts(href,initialPeriod,read,checkpoint);
-      const candidates=panelControls().filter(el=>!progress.done.includes(controlKey(el,progress)));
+      const capped=articleLimitReached(read.result.articles,checkpoint.articleLimit);
+      const candidates=panelControls().filter(el=>!progress.done.includes(controlKey(el,progress))&&!(capped&&isArticlePagination(el,progress.activeLabel)));
       const control=candidates.find(el=>!contentTab(el))||candidates[0];
       if(!control){
-        if(!progress.scannedBottom){progress.scannedBottom=true;dashboardRoot().lastElementChild?.scrollIntoView?.({block:'end',behavior:'instant'});await waitForDashboard(href,initialPeriod);collect();continue}
+        if(!progress.scannedBottom&&!(capped&&progress.activeLabel==='記事')){progress.scannedBottom=true;dashboardRoot().lastElementChild?.scrollIntoView?.({block:'end',behavior:'instant'});await waitForDashboard(href,initialPeriod);collect();continue}
         progress.complete=true;saveCheckpoint(checkpoint);return progress.opened;
       }
       const key=controlKey(control,progress),tab=contentTab(control),label=text(control.getAttribute('aria-label')||control.textContent);
@@ -485,13 +500,18 @@
     return mergeMetrics(rows);
   }
   function currentContentType(){const label=activeContentLabel();return label==='マガジン'?'magazine':label==='メンバーシップ'?'membership':'article'}
-  function collector(seed){
+  function collector(seed,limit=runArticleLimit){
     let activeType=currentContentType();
     const result=seed?JSON.parse(JSON.stringify(seed)):{articles:[],sources:[],trafficSeries:[],metricSeries:[],chartSeries:[],totals:{},summary:{}},freshTotals=new Set();
     return {result,collect(label=''){
       if(label)activeType=label==='マガジン'?'magazine':label==='メンバーシップ'?'membership':'article';
       readHydration();const mined=mineNetwork();
-      result.articles=uniq([...result.articles,...mined.articles,...(activeType==='magazine'?[]:tableArticles(activeType))],r=>r.url||r.key||r.title);
+      const visible=activeType==='magazine'?[]:tableArticles(activeType);
+      // In a limited refresh, prioritize the currently displayed official article order.
+      // Existing rows remain available for merging, but cannot crowd out a newly visible article.
+      const combined=uniq([...result.articles,...mined.articles,...visible],r=>r.url||r.key||r.title);
+      const preferred=activeType==='article'&&articleLimitReached(combined,limit)?visible:[];
+      result.articles=limitArticleRows(preferred.length?uniq([...preferred,...combined],r=>r.url||r.key||r.title):combined,limit);
       result.sources=uniq([...result.sources,...mined.sources,...detectTraffic()],r=>r.source.toLowerCase());
       result.trafficSeries=uniq([...result.trafficSeries,...mined.trafficSeries],r=>r.date+':'+r.source);
       // React may expose the previous period's chart props until its next metric render.
@@ -522,18 +542,18 @@
     try{saveQueue.remember(CHECKPOINT_KEY,JSON.stringify({...safe,version:VERSION}))}catch{/* Memory checkpoint still permits retry if browser storage is full. */}
   }
   async function getCheckpoint(scope){
-    if(lastCollection&&currentCapture(lastCollection.scope)&&Date.now()-lastCollection.at<CHECKPOINT_AGE)return lastCollection;
-    const hash=await checkpointHash(scope);
+    if(lastCollection&&lastCollection.articleLimit===runArticleLimit&&currentCapture(lastCollection.scope)&&Date.now()-lastCollection.at<CHECKPOINT_AGE)return lastCollection;
+    const hash=await checkpointHash({...scope,articleLimit:runArticleLimit});
     if(hash)try{const cached=JSON.parse(await saveQueue.recall(CHECKPOINT_KEY)||sessionStorage.getItem(CHECKPOINT_KEY)||'null');if(cached?.hash===hash&&Date.now()-cached.at<CHECKPOINT_AGE&&cached.result&&cached.progress){lastCollection={...cached,scope};return lastCollection}}catch{}
     // A loading page may not expose its period yet; keep the last checkpoint until a new read is collected.
-    return {scope,hash,period:detectPeriod(),at:Date.now(),result:null,progress:{started:false,activeLabel:activeContentLabel()||'記事',done:[],opened:0,pending:null,complete:false},pendingSave:null};
+    return {scope,hash,articleLimit:runArticleLimit,period:detectPeriod(),at:Date.now(),result:null,progress:{started:false,activeLabel:activeContentLabel()||'記事',done:[],opened:0,pending:null,complete:false},pendingSave:null};
   }
   function payloadFor(checkpoint,paired,partial=false){
-    const mined=checkpoint.result,articles=mined.articles;
+    const mined=checkpoint.result,limit=normalizeArticleLimit(checkpoint.articleLimit),articles=limitArticleRows(mined.articles,limit);
     return {action:'ingest',schemaVersion:5,connectorVersion:VERSION,noteId:paired,articles,
       totals:{impressions:null,pageViews:null,likes:null,comments:null,salesYen:null,...mined.totals},
       trafficSources:mined.sources,trafficSeries:mined.trafficSeries,metricSeries:mined.metricSeries,chartSeries:mined.chartSeries,summary:mined.summary,
-      contentSections:{article:{count:articles.length,scope:partial?'partial-read':'current-period-expanded'},openedPanels:checkpoint.progress.opened,...(Object.keys(checkpoint.progress.graph?.failed||{}).length?{unselectedChartMetrics:checkpoint.progress.graph.failed}:{})},
+      contentSections:{article:{count:articles.length,scope:partial?'partial-read':articleLimitReached(articles,limit)?'selected-limit':'current-period-expanded',requestedLimit:limit},openedPanels:checkpoint.progress.opened,...(Object.keys(checkpoint.progress.graph?.failed||{}).length?{unselectedChartMetrics:checkpoint.progress.graph.failed}:{})},
       officialCollectedAt:detectCollected(),...checkpoint.period,pages:1};
   }
   async function finishCaptured(checkpoint){
@@ -541,7 +561,7 @@
     for(let tick=0;pendingStats&&tick<67&&checkpoint.scope.connection===connectionKey();tick++)await sleep(150);
     if(checkpoint.scope.connection!==connectionKey())return;
     const mined=mineNetwork(checkpoint.scope),result=checkpoint.result;
-    result.articles=uniq([...result.articles,...mined.articles],r=>r.url||r.key||r.title);
+    result.articles=limitArticleRows(uniq([...result.articles,...mined.articles],r=>r.url||r.key||r.title),normalizeArticleLimit(checkpoint.articleLimit));
     result.sources=uniq([...result.sources,...mined.sources],r=>r.source.toLowerCase());
     result.trafficSeries=uniq([...result.trafficSeries,...mined.trafficSeries],r=>r.date+':'+r.source);
     result.metricSeries=mergeMetrics([...result.metricSeries,...mined.metricSeries]);
@@ -561,7 +581,7 @@
     let entryResult='failed';
     if(entry&&(busy||!isDashboard()||stickyStatus?.kind==='paused')){finishEntry('skipped');return}
     if(automatic&&(!autoOn()||autoBlockedScope||stickyStatus||cancelRequested))return;
-    if(busy||!isDashboard()||panel?.dataset.coreVersion!==VERSION||document.documentElement.getAttribute('data-mumei-dashboard-wrapper')&&document.documentElement.getAttribute('data-mumei-dashboard-wrapper')!==VERSION){finishEntry('skipped');return}clearTimeout(autoTimer);cancelRequested=false;userViewChanged=false;stickyStatus=null;resumeLabel='';busy=true;activeReadAutomatic=automatic;runStarted=Date.now();mount();setStatus('公式データを確認中…');
+    if(busy||!isDashboard()||panel?.dataset.coreVersion!==VERSION||document.documentElement.getAttribute('data-mumei-dashboard-wrapper')&&document.documentElement.getAttribute('data-mumei-dashboard-wrapper')!==VERSION){finishEntry('skipped');return}clearTimeout(autoTimer);cancelRequested=false;userViewChanged=false;stickyStatus=null;resumeLabel='';busy=true;runArticleLimit=selectedArticleLimit();activeReadAutomatic=automatic;runStarted=Date.now();mount();setStatus('公式データを確認中…');
     const tokenAtStart=localStorage.getItem(TOKEN_KEY);let runScope=captureScope(),checkpoint=null,connectionVerified=false;
     if(!automatic){autoBlockedScope=null;surfaceSuspended=false}
     const button=panel?.querySelector('#mumei-dash-read');if(button)button.disabled=true;
@@ -587,7 +607,7 @@
         await waitForDashboard(startLocation,checkpoint.progress.started?selectedPeriod:null);
         if(periodKey()!==selectedPeriod){selectedPeriod=periodKey();scope=captureScope();runScope=scope;checkpoint=await getCheckpoint(scope)}
         if(!checkpoint.pendingSave){
-        const read=collector(checkpoint.result);
+        const read=collector(checkpoint.result,checkpoint.articleLimit);
         if(!checkpoint.progress.complete)await expandDashboardPanels(startLocation,selectedPeriod,read,checkpoint);
         await refreshChartSources();await waitForDashboard(startLocation,selectedPeriod);read.collect();
         const mined=read.result,articles=mined.articles;
@@ -714,6 +734,7 @@
     line.dataset.kind=kind;
   }
   function paintMode(){
+    const limit=panel?.querySelector('#mumei-dash-limit');if(limit){limit.disabled=busy||connecting;limit.value=busy?runArticleLimit:selectedArticleLimit()}
     const quick=panel?.querySelector('#mumei-dash-run');
     if(quick){quick.dataset.action=needsPair?'connect':'read';quick.textContent=busy?(cancelRequested?'一時停止中':'一時停止'):needsPair?'連携':'読み込み';quick.disabled=busy&&cancelRequested;panel?.setAttribute('aria-busy',String(busy));quick.setAttribute('aria-label',busy?'ダッシュボードの読込を一時停止して取得済み分を保存':'ダッシュボードを読み込む')}
   }
@@ -726,6 +747,7 @@
 #mumei-dashboard-sync button{flex-shrink:0;border:1px solid #5fd7f0;background:#103048;color:#eafaff;border-radius:5px;font:700 10px/1.2 system-ui;min-height:28px!important;height:28px!important;margin:0!important;padding:0 5px!important;white-space:nowrap;touch-action:manipulation}
 #mumei-dashboard-sync .settings-note{display:block;text-align:right;color:#bed9e6;font:9px/1.4 system-ui;padding-top:2px}
 #mumei-dashboard-sync button:disabled{opacity:.55}
+ #mumei-dashboard-sync select{flex-shrink:0;min-height:28px;max-width:70px;background:#103048;color:#eafaff;border:1px solid #5fd7f0;border-radius:5px;font:700 10px system-ui;padding:0 2px}
 #mumei-dashboard-sync #mumei-dash-brief{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #mumei-dashboard-sync .status{white-space:pre-wrap;overflow-wrap:anywhere;padding:8px 0;font-size:12px}
 #mumei-dashboard-sync [data-kind=ok]{color:#aaffcf}
@@ -741,9 +763,11 @@
 #mumei-dashboard-sync textarea{display:block;box-sizing:border-box;width:100%;height:16vh;min-height:70px;resize:none;color:#eaf6ff;background:#07131d;border:1px solid #466677;border-radius:6px;font:12px/1.5 system-ui;padding:6px}
 #mumei-dashboard-sync [hidden]{display:none!important}
 #mumei-dashboard-clearance{height:58px;pointer-events:none}
-</style><div class="row"><span id="mumei-dash-brief" role="status" aria-live="polite">読み込みで開始</span><button id="mumei-dash-run" type="button">読み込み</button><button id="mumei-dash-insight" type="button" aria-label="INSIGHTメインの分析ボタンへ戻る">INSIGHT</button><button id="mumei-dash-feature-off" type="button" aria-label="ダッシュボード パネルをOFFにする。再びONにするにはメイン🔔を開いてください">OFF</button></div><div class="footer"><details id="mumei-dash-history"><summary>履歴</summary><div class="status"></div><textarea readonly aria-label="読込履歴"></textarea><button type="button" id="mumei-dash-copy">履歴をコピー</button></details><a id="mumei-dash-settings" class="settings-note" href="https://mumei-s.github.io/note-insight/notification-connection.html?from=note#dashboard-panel-settings">ON/OFFはメイン🔔から</a></div>`;
+</style><div class="row"><span id="mumei-dash-brief" role="status" aria-live="polite">読み込みで開始</span><select id="mumei-dash-limit" aria-label="記事取得件数" title="記事取得件数"><option value="20">20件</option><option value="50">50件</option><option value="100">100件</option><option value="all">全件</option></select><button id="mumei-dash-run" type="button">読み込み</button><button id="mumei-dash-insight" type="button" aria-label="INSIGHTメインの分析ボタンへ戻る">INSIGHT</button><button id="mumei-dash-feature-off" type="button" aria-label="ダッシュボード パネルをOFFにする。再びONにするにはメイン🔔を開いてください">OFF</button></div><div class="footer"><details id="mumei-dash-history"><summary>履歴</summary><div class="status"></div><textarea readonly aria-label="読込履歴"></textarea><button type="button" id="mumei-dash-copy">履歴をコピー</button></details><a id="mumei-dash-settings" class="settings-note" href="https://mumei-s.github.io/note-insight/notification-connection.html?from=note#dashboard-panel-settings">ON/OFFはメイン🔔から</a></div>`;
     document.body.append(panel);status=panel.querySelector('.status');needsPair=!localStorage.getItem(TOKEN_KEY)||!localStorage.getItem(NOTE_KEY);
     if(lastPresentation){status.textContent=lastPresentation.message;status.dataset.kind=lastPresentation.kind;renderCompactStatus(lastPresentation.message,lastPresentation.kind)}else setStatus(needsPair?'未連携｜保存先を設定':`ダッシュボード v${VERSION}`,'',needsPair?'connect':'read');
+    const limit=panel.querySelector('#mumei-dash-limit');limit.value=selectedArticleLimit();
+    limit.onchange=()=>{if(busy){limit.value=runArticleLimit;return}const selected=normalizeArticleLimit(limit.value);try{localStorage.setItem(articleLimitStorageKey(),selected)}catch{limit.value=selectedArticleLimit();return}stickyStatus=null;autoBlockedScope=null;resumeLabel='';setStatus('記事取得：'+articleLimitLabel(selected)+'｜読み込みで開始','','',true)};
     panel.querySelector('#mumei-dash-run').onclick=()=>busy?stopReading():needsPair?void connectAndRead():void syncNow();
     const insight=panel.querySelector('#mumei-dash-insight');
     insight.onclick=async()=>{insight.disabled=true;try{if(busy){stopReading();queuePartial(lastCollection);if(saveKey)await saveQueue.settled(saveKey);await saveQueue.settled(CHECKPOINT_KEY)}location.assign('https://mumei-s.github.io/note-insight/?insightMode=normal&insightFocus=analysis#dashboard')}catch(e){setStatus(String(e?.message||'取得済みデータの退避を確認できませんでした'),'warn','',true);insight.disabled=false}};

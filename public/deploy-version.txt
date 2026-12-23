@@ -1,4 +1,5 @@
-INSIGHT 2026.12.23.1 / notification 3.6.96 / dashboard 1.8.0 / DM 1.4.23
+INSIGHT 2026.12.23.1 / notification 3.6.96 / dashboard 1.8.1 / DM 1.4.23
+Select dashboard article retrieval count (20 default, 50, 100, or all); retain official totals and saved history.
 Expose notification categories directly in the owner inbox. Do not double-request history on open.
 Recover unresolved destinations once after owner sign-in. Reuse the page's indexed status read on slow connections.
 Keep interrupted checks eligible and preserve observation times of protected membership rows.
