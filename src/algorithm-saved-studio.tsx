@@ -5,7 +5,7 @@ import {readSavedInsightView,writeSavedInsightView} from "./insight-saved-view";
 import {INSIGHT_TOKEN_KEY} from "./insight-account-store";
 import "./algorithm-lab.css";
 export type StudioTagEvidence={kind:string;term:string;category:string;at:string;source:string;position?:number};
-type Context={account:string;linked:boolean;at:string;entries:StudioTagEvidence[];status:Record<string,string>;articles:StudioLibrary["articles"];personal:any;knowledge?:unknown[]};
+type Context={account:string;linked:boolean;at:string;entries:StudioTagEvidence[];status:Record<string,string>;articles:StudioLibrary["articles"];personal:any;knowledge?:unknown[];participantResearch?:any};
 const KEY="article-studio-context-v2";
 const sessionChecked=new Map<string,Context>();
 const kinds:Record<string,string>={trend:"公式急上昇",category:"カテゴリ注目",contest:"公式お題・コンテスト",popular:"人気順",new:"新着",saved:"保存面（順序未確認）",home:"本人ホーム"};
@@ -52,7 +52,7 @@ function OwnerSavedArticleStudio({account,token,initialArticle=""}:StudioProps){
   const fold=(x:string)=>x.normalize("NFKC").toLowerCase();
   const pub=fold(material.replace(/https?:\/\/\S+|(?:^|\s)[#@][^\s]+/gu," "));
   const related=evidence.filter(e=>pub.includes(fold(e.term))).slice(0,60);
-  return {keyword,prompt:prompt+"\n\n【編集用・保存観測】本文に転載しない。2026年12月23日の研究仮説：暫定点は (スキ+1)×2^(-max(0,公開後日数-7)/15)。有料側の高評価による補正は×(1+0.15×高評価数)を検証中。無料と有料の面、時刻、欠測を分け、公式の順位式・因果と断定しない。一般の公開指標と本人の診断は混同しない。"+JSON.stringify({related,personal,commonStatus:context?.status||{},tagLimit})+"\n本人ログインホームは他者への露出ではない。公開記事で取り込んだ原稿は匿名公開範囲のみ。未取得の有料部分は補作せず、区分・価格・境界を変更しない。インプレッション、PV、スキ、回遊、購入、高評価を別指標として扱い、紹介作者の反応一致を直接流入と断定しない。取得できないものは未取得。",origin:"保存済み観測",report:null,archive:null,archiveAvailable:false,related:[],sourceScope:context?.linked?"本人保存・公開データ":"公開データのみ",original, boundary,tagEvidence:evidence,tagLimit,personal,observedAt:context?.at||null};
+  return {keyword,prompt:prompt+"\n\n【編集用・保存観測】本文に転載しない。参加者比較は匿名の標本・中央値で、公開区分不明、日付の異なる保存値を含むため順位や因果の確定に使用しない。2026年12月23日の研究仮説：暫定点は (スキ+1)×2^(-max(0,公開後日数-7)/15)。有料側の高評価による補正は×(1+0.15×高評価数)を検証中。無料と有料の面、時刻、欠測を分け、公式の順位式・因果と断定しない。一般の公開指標と本人の診断は混同しない。"+JSON.stringify({related,personal,commonStatus:context?.status||{},participantResearch:context?.participantResearch||null,tagLimit})+"\n本人ログインホームは他者への露出ではない。公開記事で取り込んだ原稿は匿名公開範囲のみ。未取得の有料部分は補作せず、区分・価格・境界を変更しない。インプレッション、PV、スキ、回遊、購入、高評価を別指標として扱い、紹介作者の反応一致を直接流入と断定しない。取得できないものは未取得。",origin:"保存済み観測",report:null,archive:null,archiveAvailable:false,related:[],sourceScope:context?.linked?"本人保存・公開データ":"公開データのみ",original, boundary,tagEvidence:evidence,tagLimit,personal,observedAt:context?.at||null};
  };
  const p=context?.personal?.articleId===article?context.personal:null;
  const records=(p?.metrics||[]).slice().sort((a:any,b:any)=>Date.parse(b.at)-Date.parse(a.at));
@@ -63,6 +63,7 @@ function OwnerSavedArticleStudio({account,token,initialArticle=""}:StudioProps){
  <label>編集画面のタグ上限（最大30）<input type="number" min={1} max={30} value={tagLimit} onChange={e=>setLimit(Math.max(1,Math.min(30,Number(e.target.value)||30)))}/></label>
  <details><summary>取得状況・カテゴリ横断</summary>{["trend","category","contest","popular","new","saved"].map(k=>{const list=(context?.entries||[]).filter(x=>x.kind===k);return <div className="alab-record" key={k}><b>{kinds[k]}</b><small>{list.length?list.map(x=>x.term+"（"+time(x.at)+(Date.now()-Date.parse(x.at)>86400000?"・古い保存分":"")+"）").join(" ／ "):"未取得・未確認"}</small></div>})}
  <small>{(()=>{const m=new Map<string,Set<string>>();for(const x of context?.entries||[])if(x.kind==="category"&&x.category){const a=m.get(x.term)||new Set();a.add(x.category);m.set(x.term,a)}return [...m].filter(([,v])=>v.size>1).map(([k,v])=>k+"（"+[...v].join("・")+"）").join(" ／ ")||"複数カテゴリの一致は未確認"})()}</small></details>
+ <details><summary>参加者の匿名研究データ</summary><ParticipantEvidence data={context?.participantResearch}/></details>
  <details><summary>本人記事・紹介後の反応診断</summary><label>対象記事<select value={article} onChange={e=>setArticle(e.target.value)}><option value="">選択</option>{library.articles.map(a=><option key={a.id} value={a.id}>{a.title}</option>)}</select></label><button disabled={!article||loading} onClick={()=>void refresh(false,article)}>選択記事の保存履歴を照合</button><button disabled={!article||loading} onClick={()=>void refresh(false,article,true)}>選択記事の公開本文だけ取得</button>{p?.publicBodyAt&&<small>公開範囲の本文 {time(p.publicBodyAt)} 保存済み。有料本文は取得しません。</small>}{p?.publicBodyError&&<small>公開本文を取得できません。下書きモードに原文を貼ってください。</small>}
  {p?<>{records.map((m:any,i:number)=><div className="alab-record" key={i}><b>{m.start}〜{m.end} ／ {time(m.at)}</b><small>インプレッション {value(m.impressions)} ／ PV {value(m.pv)} ／ スキ {value(m.likes)} ／ 売上金額 {value(m.salesYen)} ／ 共有 {value(m.shares)}</small>{m.traffic?.length>0&&<small>記事別流入元：{m.traffic.map((x:any)=>x.source+" "+value(x.pv)).join(" ／ ")}（直接の回遊とは別）</small>}</div>)}{delta&&<div className="alab-record"><b>前回からの観測値の差</b><small>{time(delta[1].at)} → {time(delta[0].at)} ／ 表示 {diff("impressions")} ／ PV {diff("pv")} ／ スキ {diff("likes")} ／ 売上金額 {diff("salesYen")}</small><small>{delta[0].start===delta[1].start&&delta[0].end===delta[1].end?"同期間の保存値を比較":"集計期間が異なるため、期間内の純増・因果とは区別"}</small></div>}<small>回遊は直接経路の保存がないため未確認。共有数とは別です。</small>
  {p.positions.map((r:any,i:number)=><div key={i}>{kinds[r.kind]} {r.term}：{r.position}/{r.depth}（{time(r.at)}、{r.scope}）</div>)}
@@ -70,4 +71,13 @@ function OwnerSavedArticleStudio({account,token,initialArticle=""}:StudioProps){
  {p.reactions&&<div className="alab-record"><b>保存された反応履歴</b><small>スキした人数 {value(p.reactions.savedLikeActors)} ／ 時刻不明 {value(p.reactions.unknownTime)} ／ 貼付前 {value(p.reactions.before)}・後 {value(p.reactions.after)} ／ 紹介作者一致 前 {value(p.reactions.matchedBefore)}・後 {value(p.reactions.matchedAfter)}</small><small>購入通知 {value(p.reactions.notificationTypes?.purchase)} ／ 高評価通知 {value(p.reactions.notificationTypes?.rating)}。その他の通知種別（最大90日以内の保存分）{Object.entries(p.reactions.notificationTypes||{}).map(([k,v])=>k+" "+v).join(" ／ ")||"未取得"}。購入・高評価の公式件数とは別です。</small></div>}</>:<small>対象記事を選んで照合してください。未連携・未取得は0件とみなしません。</small>}
  <small>note連携端末の「INSIGHT 観測を保存」から、本人ホーム・掲載順・公開記事本文の紹介リンクを保存できます。観測は本人画面に限り、紹介との一致は直接流入ではありません。</small></details>
  </section><AlgorithmArticleStudio account={account} savedContext library={library} initialArticle={initialArticle} prepare={prepare} sessionToken={token} promptFirst={new URL(location.href).searchParams.get("studioTask")==="prompt"}/></>;
+}
+
+export function ParticipantEvidence({data}:{data:any}){
+ if(!data||data.status!=="ok")return <p>比較標本は未取得です。</p>;
+ return <div className="alab-record"><b>本人とは別の参加者集計（匿名）</b><small>{time(data.at)} ／ 対象 {data.activeParticipants}人 ／ 記事公開情報 {data.catalogParticipants}人・{data.catalogArticleSample}件（各最大20件）</small>
+ {(data.articleAges||[]).map((r:any)=><small key={r.age}>{r.age}：{r.creators}人・{r.articles}記事 ／ 参加者単位のスキ中央値 {value(r.likes)}・コメント中央値 {value(r.comments)}</small>)}
+ <small>本人ダッシュボード保存値の比較対象 {data.dashboardParticipants}人、通知標本 {data.notificationParticipants}人。3人未満の集計は非表示。{data.note}</small>
+ {(data.dashboard||[]).map((r:any,i:number)=><small key={i}>{Object.entries(r).map(([k,v])=>k+" "+value(v)).join(" ／ ")}</small>)}
+ {(data.notificationKinds||[]).map((r:any,i:number)=><small key={i}>{Object.entries(r).map(([k,v])=>k+" "+value(v)).join(" ／ ")}</small>)}</div>;
 }

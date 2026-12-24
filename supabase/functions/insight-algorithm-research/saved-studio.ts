@@ -137,5 +137,6 @@ export async function savedStudio(db:any,identity:{account:string;member:string}
   }
  }
  const entries=[...(common?.payload?.entries||[]),...(base[4].error?[]:base[4].data||[]).flatMap((x:any)=>tag(x.keyword)?[{kind:"saved",term:tag(x.keyword),category:"",at:x.observed_at,source:"保存済み掲載面（並び順未確認）"}]:[])];
- return {ok:true,account,linked,knowledge,at:new Date().toISOString(),entries,status:common?.payload?.status||{},articles:catalog.map((x:any)=>({id:x.article_key,title:x.title})),personal};
+ const participant=account==="ss_yr"?await db.rpc("insight_studio_participant_research",{p_keyword:clean(b.topic,35),p_refresh:b.refresh===true}):{data:null,error:null};
+ return {ok:true,account,linked,knowledge,participantResearch:participant.error?null:participant.data,at:new Date().toISOString(),entries,status:common?.payload?.status||{},articles:catalog.map((x:any)=>({id:x.article_key,title:x.title})),personal};
 }

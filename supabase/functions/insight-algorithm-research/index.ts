@@ -584,6 +584,7 @@ Deno.serve(async req=>{
   const b=await req.json().catch(()=>({}));
   if(identity.account!=="ss_yr")return out({ok:false,error:"OWNER_ONLY"},403);
   if(b.action==="studio-context")return out(await savedStudio(db,identity,b,publicBody));
+  if(b.action==="participant-research"){const r=await db.rpc("insight_studio_participant_research",{p_keyword:text(b.topic).slice(0,35),p_refresh:b.refresh===true});return r.error?out({ok:false,error:"PARTICIPANT_RESEARCH_UNAVAILABLE"},502):out({ok:true,participantResearch:r.data});}
   if(b.action==="papers")return out({ok:true,papers:await papersCache("public",scanPapers)});
   if(b.action==="panorama")return out({ok:true,wide:await panorama()});
   if(b.action==="dashboard-evidence")return out({ok:true,dashboard:await dashboardEvidence([],true)});

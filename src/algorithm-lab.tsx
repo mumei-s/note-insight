@@ -14,6 +14,7 @@ import { LAB_STORAGE } from "./algorithm-lab-model";
 import {Panorama, recentWide,keepWide,type Wide} from "./algorithm-lab-panorama";
 import {readSavedInsightView,writeSavedInsightView,removeSavedInsightView} from "./insight-saved-view";
 import {Reports,Method,type Research} from "./algorithm-lab-impact";
+import {ParticipantEvidence} from "./algorithm-saved-studio";
 import "./algorithm-lab.css";
 
 const ENDPOINT="https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-algorithm-research";
@@ -33,6 +34,7 @@ function cacheRuns(v:Run[]){try{const s=JSON.stringify(v.slice(0,8));if(s.length
 const STATUS:Record<string,string>={"read-only":"最新の観測を取得しました（サーバーへの追加保存なし）",collected:"最新の研究データを保存しました",cached:"同じ6時間枠の保存済み研究を表示",failed:"公開ページを取得できませんでした。前回データを維持しています", "retry-later":"観測間隔制限中。保存済みデータを表示",history:"保存済み研究データ"};
 type LabProps={token:string;studio?:boolean;initialArticle?:string;openStudio:(id?:string)=>void};
 export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:LabProps){
+ const [participant,setParticipant]=useState<any>(null),[participantBusy,setParticipantBusy]=useState(false),[participantError,setParticipantError]=useState("");
  const [studies,setStudies]=useState<Research>({});
  const [authorized,setAuthorized]=useState(false),[runs,setRuns]=useState<Run[]>([]),[selected,setSelected]=useState("");
  const [busy,setBusy]=useState(false),[message,setMessage]=useState("本人認証確認中");
@@ -213,6 +215,7 @@ export function AlgorithmLab({token,studio=false,initialArticle="",openStudio}:L
   <div className="alab-tabs">{([["research","比較グラフ"],["diagnosis","自記事の診断"]] as const).map(([id,label])=><button key={id} aria-pressed={tab===id} onClick={()=>setTab(id)}>{label}</button>)}<button onClick={()=>openStudio()}>記事メーカーを開く</button></div>
   <button disabled={busy} onClick={()=>void updateWide()}>{busy?"確認中…":"横断データを更新"}</button>
   <p role="status" aria-live="polite">{message}</p>
+  <details className="alab-drawer"><summary>参加者の匿名研究データ</summary><button disabled={participantBusy} onClick={async()=>{if(!current(token))return;setParticipantBusy(true);setParticipantError("");try{const p=await api({action:"participant-research",refresh:true},new AbortController().signal);if(active.current&&current(token))setParticipant(p.participantResearch)}catch{if(active.current)setParticipantError("取得できませんでした。")}finally{if(active.current)setParticipantBusy(false)}}}>{participantBusy?"集計中…":"保存データで比較"}</button>{participantError&&<p>{participantError}</p>}<ParticipantEvidence data={participant}/></details>
   <details className="alab-drawer" onToggle={e=>setShowKnowledge(e.currentTarget.open)}><summary>最新の仮説・結論・実行方針</summary><div className="alab-section"><small>本人専用研究資料。個別の観測値は記事本文に転用しません。公式の順位式ではありません。</small>{knowledgeState&&<p role="status">{knowledgeState}</p>}<PopularStudy entries={researchNotes}/>{researchNotes.filter(e=>e.id!==METHOD_ID&&e.id!==DATA_ID).map(e=><article className="alab-record" key={e.id}><b>{e.title}</b><small>{e.date} ／ {e.level}</small><p className="alab-pre">{e.body}</p></article>)}<button onClick={()=>openStudio()}>この研究を使って記事メーカーを開く</button></div></details>
   <Method/><Reports data={studies}/>
   {tab==="diagnosis"&&<button disabled={busy} onClick={()=>void refreshResearch()}>自記事と比較グラフを再取得</button>}
