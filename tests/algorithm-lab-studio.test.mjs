@@ -18,11 +18,11 @@ test("growth uses only matched IDs and actual timestamps including decreases",()
  const a={at:oldAt,own:[],benchmark:old,surfaces:[]},b={at,own:[],benchmark:latest,surfaces:[]};
  assert.deepEqual(pairedGrowth(a,b,"top","likes"),{n:3,value:-5});assert.deepEqual(pairedGrowth(a,{...b,benchmark:latest.slice(0,2)},"top","likes"),{n:2,value:null});
 });
-test("studio server uses owner-only catalog and fresh external peers, not just own archive",async()=>{
+test("legacy research studio retains owner-only catalog and external peers",async()=>{
  const read=p=>readFile(new URL("../"+p,import.meta.url),"utf8");
  assert.equal(await read("src/algorithm-lab-studio.ts"),await read("supabase/functions/insight-algorithm-research/studio.ts"));
  const server=await read("supabase/functions/insight-algorithm-research/index.ts"),ui=await read("src/algorithm-lab.tsx");
- assert.ok(server.includes('!u.startsWith(ROOT+"/ss_yr/")'));assert.ok(server.includes('keyword?await listing(keyword):null'));assert.ok(server.includes('if(!await owner(req))'));assert.doesNotMatch(server,/api\.openai\.com/);assert.ok(server.includes('PUBLIC_BODY_UNAVAILABLE'));assert.ok(ui.includes('AlgorithmLabChart runs={runs}'));assert.ok(ui.includes('action:"studio-library"'));
+ assert.ok(server.includes('!u.startsWith(ROOT+"/ss_yr/")'));assert.ok(server.includes('keyword?await listing(keyword):null'));assert.ok(server.includes('if(identity.account!=="ss_yr")'));assert.doesNotMatch(server,/api\.openai\.com/);assert.ok(server.includes('PUBLIC_BODY_UNAVAILABLE'));assert.ok(ui.includes('AlgorithmLabChart runs={runs}'));assert.ok(ui.includes('action:"studio-library"'));
 });
 
 test("campaign dates and cross-tag counts are not treated as actual referrals",()=>{
@@ -58,10 +58,10 @@ test("age comparison excludes unfinished periods and documents card-history unce
  assert.ok(ctx.cardHistoryNote.includes("変更日・過去の枚数は未確認"));assert.ok(ctx.limits.includes("クリックした証拠ではない"));assert.equal(ctx.readerOverlap[0].shared,12);
 });
 
-test("studio has an owner-only entry, portable backups, and an inlined private source",async()=>{
+test("owner-only research and portable backup stay gated after member context action",async()=>{
  const read=p=>readFile(new URL("../"+p,import.meta.url),"utf8");
  const server=await read("supabase/functions/insight-algorithm-research/index.ts"),kb=await read("src/algorithm-lab-knowledge.tsx");
- assert.ok(server.indexOf("if(!await owner(req))")<server.indexOf('if(b.action==="studio-library")'));
+ assert.ok(server.indexOf('if(identity.account!=="ss_yr")')<server.indexOf('if(b.action==="studio-library")'));
  assert.ok(server.includes('select("knowledge_seed")'));
  assert.match(kb,/new CompressionStream/);assert.match(kb,/new DecompressionStream/);
  assert.doesNotMatch(server,/api\.openai\.com/);
@@ -137,7 +137,7 @@ test("research-first generation requires evidence beyond the owner, and syncs ne
  const read=p=>readFile(new URL("../"+p,import.meta.url),"utf8");
  const ui=await read("src/algorithm-lab.tsx"),studio=await read("src/algorithm-article-studio.tsx"),local=await read("public/algorithm-research-local.mjs");
  assert.ok(ui.includes("ensureExternalResearch(signal)"));assert.ok(ui.includes("!external&&!realPeer(p.report)&&!realPeer(p.archive)"));
- assert.ok(studio.includes("const latest=readEntries(sourceSeed)"));
+ assert.ok(studio.includes('const latest=(savedContext&&account!=="ss_yr"?sourceSeed:readEntries(sourceSeed))'));
  assert.ok(local.includes("export async function syncSavedResearch"));
  assert.doesNotMatch(local,/action:"(?:collect|auto)"/);
  assert.match(attachKnowledge("本人原稿",[]).text,/他者の実測・公式情報・ジャンル横断研究を先に評価/);
@@ -281,3 +281,4 @@ test("official 365-day series stay independent of recent and all-time snapshots"
  assert.equal(yearHistory({...source,period_start:"2026-12-09"}),null);
  assert.equal(yearHistory({...source,period_type:"all"}),null);
 });
+

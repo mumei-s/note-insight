@@ -75,6 +75,8 @@ jobs:
         run: node --test tests/algorithm-article-studio-ui.test.mjs
       - name: Verify owner archive isolation, editor and push fallback
         run: node --experimental-vm-modules --test tests/owner-history-read.test.mjs tests/owner-workspace.test.mjs tests/insight-update-return-context.test.mjs tests/algorithm-owner-studio.test.mjs tests/owner-note-wake.test.mjs tests/owner-note-device.test.mjs
+      - name: Check saved article maker account isolation and delta observations
+        run: node --test tests/algorithm-saved-studio.test.mjs
       - run: npm run build
       - name: Check whole-app audit regressions and account-safe persistence
         run: node --experimental-vm-modules --test tests/notification-reclassify-account-lifecycle.test.mjs tests/notification-checkpoint-scope.test.mjs tests/notification-network-account-budget-v3621.test.mjs tests/dm-reader-background-budget.test.mjs tests/dm-history-v144.test.mjs tests/dashboard-queue-timeout.test.mjs tests/favorites-saved-display.test.mjs tests/outgoing-comment-history-panel.test.mjs
@@ -147,3 +149,4 @@ jobs:
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@v4
+

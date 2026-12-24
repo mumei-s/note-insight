@@ -78,6 +78,7 @@ export function tagPlan(r:Prepared,value:string){
  const add=(term:string,reason:string,weight:number)=>{
   term=term.normalize("NFKC").trim().replace(/^#/,"");
   if(!/^[\p{L}\p{N}ー_]{2,35}$/u.test(term)||!contains(source,term)||term==="テーマ未特定")return;
+  if(/^[a-z0-9_]+$/i.test(term)&&!new RegExp("(^|[^a-z0-9_])"+fold(term)+"(?=$|[^a-z0-9_])","i").test(fold(source)))return;
   const key=fold(term),old=out.get(key);
   if(old){if(!old.reason.includes(reason))old.reason+="・"+reason;old.weight=Math.max(old.weight,weight);return;}
   out.set(key,{term,reason,weight});
@@ -94,9 +95,10 @@ export function tagPlan(r:Prepared,value:string){
  if(!p?.position&&!past?.position&&report&&report.tagSample>=3)for(const x of report.commonTags||[])if(x.n>=3)add(x.tag,(r.origin?.includes("保存")?"保存分":"一般の上位側")+" "+x.n+"/"+report.tagSample+"件",4);
  for(const x of e?.candidates||[])if(x.ok&&x.depth>0)add(x.keyword,"無料範囲と関連し、公開面の取得あり",5);
  for(const k of relevantTerms(source))add(k,"無料部分の語",1);
+ for(const x of r.tagEvidence||[]){const age=Date.now()-Date.parse(x.at);const labels:Record<string,string>={trend:"公式急上昇",category:"カテゴリ注目",contest:"公式お題",popular:"人気順",new:"新着",saved:"保存掲載面"};if(x.kind==="contest"&&!/参加|応募|企画|お題|コンテスト/.test(source))continue;if(age>=0&&labels[x.kind])add(x.term,labels[x.kind]+(x.category?"・"+x.category:"")+"（"+stamp(x.at)+"、"+(age>86400000?"古い保存分":"取得時点")+"）",age>86400000?1:4);}
  const picks=[...out.values()].sort((a,b)=>b.weight-a.weight||b.term.length-a.term.length);
  // Avoid suggesting a shorter generic tag purely because it is part of a longer phrase.
- return picks.filter((x,i)=>!picks.slice(0,i).some(y=>contains(y.term,x.term)&&!contains(fold(source).replaceAll(fold(y.term),""),x.term))).slice(0,6);
+ return picks.filter((x,i)=>!picks.slice(0,i).some(y=>contains(y.term,x.term)&&!contains(fold(source).replaceAll(fold(y.term),""),x.term))).slice(0,Math.max(1,Math.min(30,r.tagLimit??30)));
 }
 
 export function peerLines(r:Prepared){
@@ -274,7 +276,7 @@ export function editBrief(r:Prepared,p:Plan,research?:Research){
   "観測の解釈：表示上位とPV上位は一致しない例がある。長く掲載された記事もあり、一律28日終了を前提にしない。本人のデータは本人の診断に限る。外部の上位標本はジャンル差を比較する参考で、成功率・閲覧率・フォロワー外到達率には使わない。有料の高評価は欠測と0、無料の対象外を分け、通知数で補完しない。暫定式は同じ面の順序比較に限り、12月7日の変更、ログアウト面への移送、高評価の固定倍率・有料化の効果は未確認。",
   "診断順：候補入り→面内順位→配信（表示）→PV→読後反応・回遊／有料の購入・購入後評価。継続と再浮上は別に確認。表示不足なら主題と掲載先、表示の割にPVが弱ければタイトルか見出し画像の片方、PVはあるが同期間・同テーマで反応が弱ければ導入か本文の一箇所を検討。購入は実測がある場合だけ診断し、無料範囲と有料部分の追加価値を分ける。根拠が足りなければ仮説または保留とし、一度に複数を試さない。",
   p.mode==="new"?(isNarrativeTopic(r.keyword)?"新規：同テーマの他者から掲載先と読者の関心を探す。実体験・作品の語りと出来事の流れを優先し、未提供の体験は作らない。":"新規：同テーマ・同公開区分の他者から、読者が知りたいことと未回答の問いを探す。本文で実際に答えられる問いを一つ選び、冒頭で答えの一部、本文で具体例・条件・限界を出す。本人の未提供の体験や実績は作らない。"):"添削：本人の主旨・事実・固定タイトル・URL・KaTeX・公開区分と境界を維持。必要な箇所だけを直し、未取得の有料本文を補作しない。本人の顔文字・絵文字・語り・オチを残し、改稿の必要性が未確認なら原文を全文採用する。",
-  "タグ・掲載先：主題を表すタグを先頭にし、無料範囲で実質的に扱う隣接語だけ追加。実際に参加した企画は公式の対象・締切・指定タグまで確認。公式急上昇・関連面の観測は日付と条件を示し、今後1〜2週間の季節／企画候補は日時や関連する新着を根拠に別枠の仮説とする。語が一致するだけの流行語・同義語の水増しは除外。設定タグは重複なしで1行、通常28個以下、最大30個。",
+  "タグ・掲載先：主題を表すタグを先頭にし、無料範囲で実質的に扱う隣接語だけ追加。実際に参加した企画は公式の対象・締切・指定タグまで確認。公式急上昇・関連面の観測は日付と条件を示し、今後1〜2週間の季節／企画候補は日時や関連する新着を根拠に別枠の仮説とする。語が一致するだけの流行語・同義語の水増しは除外。設定タグは重複なしで1行、実際の編集画面の上限以下、最大30個。",
   "アカウントの日別 "+scope(r.periods?.daily??null,"日")+" ／ 365日 "+scope(r.periods?.annual??null,"区間")+"。月別から日別や記事別の増分を作らない。",
   "【今回の優先順位】同じ掲載面で本人の記事より先に出た他者の共通点を最初に検討。本人の実績は差の点検だけに使う。掲載順の比較から実際の他者インプレッション、因果、売上を推定しない。サンプル不足なら一般例と区別する。",
   ...peerLines(r),"以下は比較用の候補。複数の変更を同時に採用せず、保留なら原稿を維持する。",...p.next,p.goal,

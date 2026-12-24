@@ -1,3 +1,4 @@
+import {savedStudio} from "./saved-studio.ts";
 import {paidOrder,sameAccess,targetListing,chartBuckets,periodInfo,yearHistory,summarizePapers,compareImpact,higherOnPage,titleShape,type Papers,type PageSample,type Shape} from "./papers.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.112.4";
 import { load } from "npm:cheerio@1.0.0/slim";
@@ -14,15 +15,16 @@ const text=(v:unknown)=>typeof v==="string"?v.trim():"";
 const date=(v:unknown)=>typeof v==="string"&&Number.isFinite(Date.parse(v))?new Date(v).toISOString():null;
 const canonical=(v:unknown)=>{const m=text(v).split(/[?#]/)[0].match(articlePattern);return m?ROOT+"/"+m[1].toLowerCase()+"/n/"+m[2].toLowerCase():"";};
 const sha=async(v:string)=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(v)))].map(x=>x.toString(16).padStart(2,"0")).join("");
-async function owner(req:Request){
+async function studioIdentity(req:Request){
  const raw=req.headers.get("x-insight-token")||"";
- if(!raw||raw.length>1024)return false;
+ if(!raw||raw.length>1024)return null;
  const {data:s,error:e}=await db.from("insight_member_sessions").select("application_id,expires_at,revoked_at").eq("token_hash",await sha(raw)).maybeSingle();
  if(e)throw e;
- if(!s||s.revoked_at||!(Date.parse(s.expires_at)>Date.now()))return false;
+ if(!s||s.revoked_at||!(Date.parse(s.expires_at)>Date.now()))return null;
  const {data:a,error:f}=await db.from("insight_access_applications").select("note_id,status").eq("id",s.application_id).maybeSingle();
  if(f)throw f;
- return a?.status==="active"&&String(a.note_id).toLowerCase()==="ss_yr";
+ const account=String(a?.note_id||"").toLowerCase();
+ return a?.status==="active"&&/^[a-z0-9_-]+$/.test(account)?{account,member:account==="ss_yr"?"owner":String(s.application_id)}:null;
 }
 const aiAvailable=()=>false;
 async function parallel<T,R>(items:T[],width:number,fn:(x:T)=>Promise<R>){const result:R[]=[];for(let i=0;i<items.length;i+=width)result.push(...await Promise.all(items.slice(i,i+width).map(x=>fn(x))));return result;}
@@ -577,8 +579,11 @@ Deno.serve(async req=>{
  if(req.method==="OPTIONS")return new Response(null,{status:204,headers});
  if(req.method!=="POST")return out({ok:false,error:"METHOD_NOT_ALLOWED"},405);
  try{
-  if(!await owner(req))return out({ok:false,error:"OWNER_ONLY"},403);
+  const identity=await studioIdentity(req);
+  if(!identity)return out({ok:false,error:"AUTH_REQUIRED"},403);
   const b=await req.json().catch(()=>({}));
+  if(b.action==="studio-context")return out(await savedStudio(db,identity,b,publicBody));
+  if(identity.account!=="ss_yr")return out({ok:false,error:"OWNER_ONLY"},403);
   if(b.action==="papers")return out({ok:true,papers:await papersCache("public",scanPapers)});
   if(b.action==="panorama")return out({ok:true,wide:await panorama()});
   if(b.action==="dashboard-evidence")return out({ok:true,dashboard:await dashboardEvidence([],true)});

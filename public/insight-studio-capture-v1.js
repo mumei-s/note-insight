@@ -1,0 +1,59 @@
+/* Explicit local observations for the existing INSIGHT article maker. No polling. */
+(function(){
+ "use strict";
+ const key=account=>"insight-studio-local-v1:"+account;
+ const read=async k=>{try{return typeof GM!=="undefined"&&GM.getValue?await GM.getValue(k,[]):typeof GM_getValue==="function"?GM_getValue(k,[]):[]}catch{return[]}};
+ const write=async(k,v)=>{if(typeof GM!=="undefined"&&GM.setValue)return GM.setValue(k,v);if(typeof GM_setValue==="function")return GM_setValue(k,v);throw Error("保存機能がありません")};
+ const article=/^https:\/\/note\.com\/([a-z0-9_-]+)\/n\/(n[0-9a-f]{12})(?:[/?#]|$)/i;
+ const canonical=h=>{try{const m=new URL(h,location.origin).href.match(article);return m?"https://note.com/"+m[1].toLowerCase()+"/n/"+m[2].toLowerCase():""}catch{return""}};
+ const links=(root,limit)=>Array.from(new Set(Array.from(root.querySelectorAll("a[href],iframe[src],[data-url]")).map(el=>canonical(el.getAttribute("href")||el.getAttribute("src")||el.getAttribute("data-url")||"")).filter(Boolean))).slice(0,limit);
+ if(location.origin==="https://mumei-s.github.io"&&location.pathname.startsWith("/note-insight/")){
+  window.addEventListener("insight-studio-request-observations",async e=>{
+   const x=e.detail||{},account=String(x.account||"").toLowerCase();if(!/^[a-z0-9_-]+$/.test(account)||typeof x.nonce!=="string"||localStorage.getItem("mumei-insight-active-account-v3")!==account||!localStorage.getItem("mumei-insight-access-token"))return;
+   let rows=await read(key(account));if(!Array.isArray(rows))rows=[];
+   window.dispatchEvent(new CustomEvent("insight-studio-observations",{detail:{account,nonce:x.nonce,rows:rows.slice(0,12)}}));
+  });return;
+ }
+ if(location.origin!=="https://note.com")return;
+ async function identity(){
+  const r=await fetch("/api/v2/current_user",{credentials:"include",cache:"no-store",signal:AbortSignal.timeout(8000)});
+  if(!r.ok)return "";const j=await r.json(),u=(j.data??j).user||(j.data??j);
+  const id=String(u?.urlname||u?.url_name||u?.username||"").replace(/^@/,"").toLowerCase();return /^[a-z0-9_-]+$/.test(id)?id:"";
+ }
+ function install(){
+  if(document.getElementById("insight-studio-local-capture"))return;
+  const button=document.createElement("button");button.id="insight-studio-local-capture";button.type="button";button.textContent="INSIGHT 観測を保存";
+  Object.assign(button.style,{position:"fixed",bottom:"66px",right:"8px",fontSize:"12px",padding:"8px 10px",zIndex:"10001",background:"#12474d",color:"#fff",border:"1px solid #a5cecf",borderRadius:"8px",boxShadow:"0 2px 8px #0003"});
+  button.onclick=async()=>{
+   button.disabled=true;
+   try{
+    const account=await identity();if(!account)throw Error("noteのログイン本人を確認できません");
+    const now=new Date().toISOString(),a=location.href.match(article),main=document.querySelector("main");if(!main)throw Error("本文・一覧を開いてください");
+    let row;
+    if(a&&a[1].toLowerCase()===account){
+     const body=main.querySelector(".note-common-styles__textnote-body,[data-name='body'].note-common-styles__textnote-body");if(!body)throw Error("公開記事本文を確認できません");
+     const urls=links(body,250);for(const f of body.querySelectorAll("iframe")){try{const d=f.contentDocument;if(d)for(const u of links(d,250))if(!urls.includes(u)&&urls.length<250)urls.push(u)}catch{}}
+     const chosen=window.prompt("実際に追加した紹介記事のURLだけ残してください（1行1記事）。元から本文にあるリンクは削除してください。",urls.join("\n"));if(chosen===null)return;const selected=[...new Set(chosen.split(/\s+/).map(canonical).filter(u=>urls.includes(u)))];
+     const exact=window.prompt("この記事の紹介リンクを保存します。実際に貼り付けた日時が分かる場合のみ入力（例 2026-12-23T20:00+09:00）。不明なら空欄。");
+     if(exact===null)return;
+     let cutoff=null;if(exact.trim()){const ms=Date.parse(exact);if(!Number.isFinite(ms)||ms>Date.now())throw Error("貼付日時を確認してください");cutoff=new Date(ms).toISOString();}
+     if(!window.confirm("本文内のnote記事リンク "+selected.length+"件。紹介した記事が含まれていることを確認して保存しますか？"))return;
+     row={kind:"paste",at:now,articleUrl:canonical(location.href),links:selected,cutoff,surface:a[2]};
+    }else if(location.pathname==="/"){
+     row={kind:"home",at:now,surface:"home",positions:links(main,20).map(url=>({url}))};
+    }else{
+     const m=location.pathname.match(/^\/(?:tag|hashtag)\/([^/]+)\/?$/);if(!m)throw Error("本人ホーム・タグ一覧・本人の公開記事で使用できます");
+     const active=Array.from(main.querySelectorAll("[aria-selected=true],[aria-current=page],[aria-current=true]")).map(e=>e.textContent.trim()).find(t=>/^(人気|人気順|新着|新着順)$/.test(t));
+     const sort=active&&active.startsWith("人気")?"popular":active&&active.startsWith("新着")?"new":"";
+     if(!sort)throw Error("人気順／新着の選択状態が確認できません");
+     row={kind:sort,at:now,surface:decodeURIComponent(m[1]),positions:links(main,20).map(url=>({url}))};
+    }
+    let past=await read(key(account));if(!Array.isArray(past))past=[];
+    await write(key(account),[row,...past.filter(x=>!(x.kind===row.kind&&x.surface===row.surface))].slice(0,12));
+    button.textContent="保存済み・INSIGHTで更新";
+   }catch(e){window.alert(String(e?.message||e));}finally{button.disabled=false;}
+  };
+  document.body.append(button);
+ }
+ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",install,{once:true});else install();
+})();

@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.24.4",
-  "notificationVersion": "3.6.96",
+  "appVersion": "2026.12.24.5",
+  "notificationVersion": "3.6.97",
   "dashboardVersion": "1.8.1",
   "releasedAt": "2026-12-24",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "起動時と手動更新でスキ・コメントの差分だけ確認。ランキングは開いた時に再集計し、定期巡回を増やしません。",
+  "note": "記事メーカー全利用者対応。保存済みデータと手動観測を統合し、定期巡回を追加しません。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",

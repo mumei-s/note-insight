@@ -3,6 +3,7 @@ import { CreatorAvatar } from "./creator-avatar";
 import { InsightColumns } from "./member-insight-analysis-charts";
 import { InsightDonut } from "./insight-donut";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+const SavedArticleStudio = lazy(() => import("./algorithm-saved-studio").then(m=>({default:m.SavedArticleStudio})));
 const AlgorithmLab = lazy(() => import("./algorithm-lab").then(m => ({default:m.AlgorithmLab})));
 import { useVisibleMotion } from "./insight-visible-motion";
 import { loadNotificationSummary } from "./member-insight-analysis-summary-client";
@@ -101,13 +102,14 @@ export function MemberInsightAnalysisHub({revision=0,noteId="",algorithmToken=""
   const scene = useVisibleMotion<HTMLElement>(), [panel, setPanel] = useState<AnalysisPanel>(requestedPanel);
   const cleanNoteId=String(noteId||"").match(/[A-Za-z0-9_-]+/)?.[0]?.toLowerCase()||"",role=cleanNoteId==="ss_yr"?"owner":"member";
   const canLab = cleanNoteId==="ss_yr" && !!algorithmToken && algorithmToken===localStorage.getItem(INSIGHT_TOKEN_KEY);
-  const selectedPanel = (panel==="algorithm"||panel==="studio")&&!canLab ? "menu" : panel;
+  const canStudio=!!cleanNoteId&&!!algorithmToken&&algorithmToken===localStorage.getItem(INSIGHT_TOKEN_KEY);
+  const selectedPanel = (panel==="algorithm"&&!canLab||panel==="studio"&&!canStudio) ? "menu" : panel;
   const returnUrl = new URL(window.location.href); returnUrl.searchParams.set("insightMode", "analysis"); returnUrl.searchParams.delete("analysisPanel"); returnUrl.searchParams.delete("studioArticle"); returnUrl.hash = "dashboard";
   const setupHref=`./dashboard-setup.html?from=analysis&role=${role}&account=${encodeURIComponent(cleanNoteId)}&return=${encodeURIComponent(returnUrl.href)}&auto=0`;
   const normalHref=`./install-free-analysis-v3.html?account=${encodeURIComponent(cleanNoteId)}&return=${encodeURIComponent(returnUrl.href)}`;
   useEffect(() => { const restore = () => setPanel(requestedPanel()); window.addEventListener("popstate", restore); return () => window.removeEventListener("popstate", restore); }, []);
   function openPanel(next: AnalysisPanel, article="") {
-    if ((next === "algorithm" || next === "studio") && !canLab) return;
+    if (next==="algorithm"&&!canLab||next==="studio"&&!canStudio) return;
     if (next === panel) return;
     const url = new URL(window.location.href); url.searchParams.set("insightMode", "analysis");
     url.searchParams.delete("studioTask");
@@ -118,7 +120,7 @@ export function MemberInsightAnalysisHub({revision=0,noteId="",algorithmToken=""
   }
   useEffect(() => { const menu = () => openPanel("menu"); window.addEventListener("mumei-insight-analysis-menu", menu); return () => window.removeEventListener("mumei-insight-analysis-menu", menu); }, [panel]);
   useEffect(()=>{
-    if(!canLab||(selectedPanel!=="algorithm"&&selectedPanel!=="studio"))return;
+    if((selectedPanel!=="algorithm"&&selectedPanel!=="studio"))return;
     const id=requestAnimationFrame(()=>document.querySelector(".miah-selected")?.scrollIntoView?.({block:"start",behavior:"instant"}));
     return ()=>cancelAnimationFrame(id);
   },[selectedPanel,canLab]);
@@ -127,8 +129,8 @@ export function MemberInsightAnalysisHub({revision=0,noteId="",algorithmToken=""
     { id: "dashboard", title: "ダッシュボード INSIGHTプロ", icon: "▥", copy: "公式値・成長・流入・収益", hint: "連携・更新は右の⚙", settings: "#dashboardTitle" },
     { id: "notifications", title: "本人通知分析", icon: "🔔", copy: "人物・交流・反応の履歴", hint: "連携・更新は右の⚙", settings: "#noticeTitle" },
     { id: "verdict", title: "総合判定", icon: "✦", copy: "伸び・記事評価・通知との照合", hint: "連携・更新は右の⚙", settings: "" },
-    ...(canLab ? [{ id: "algorithm", title: "アルゴリズム研究", icon: "◎", copy: "分野別の傾向と自記事を比較", hint: "ss_yr専用", settings: "" },
-      { id:"studio", title:"記事メーカー", icon:"✎", copy:"記事の作成・添削とプロンプト", hint:"ss_yr専用", settings:"" }] : []),
+    ...(canLab ? [{ id: "algorithm", title: "アルゴリズム研究", icon: "◎", copy: "分野別の傾向と自記事を比較", hint: "ss_yr専用", settings: "" }] : []),
+    ...(canStudio ? [{ id:"studio", title:"記事メーカー", icon:"✎", copy:"記事の作成・添削とプロンプト", hint:"保存データ・タグ選定", settings:"" }] : []),
   ];
   return <section ref={scene.ref} className="miah" data-panel={selectedPanel} data-motion={scene.motion ? "on" : "off"} aria-label="分析メニュー">
     <header className="miah-menu-heading"><span>分析を選ぶ</span></header>
@@ -139,7 +141,7 @@ export function MemberInsightAnalysisHub({revision=0,noteId="",algorithmToken=""
     {selectedPanel==="menu"&&<TrafficDetails/>}
     {selectedPanel !== "menu" && <section key={`${cleanNoteId}:${selectedPanel}`} className={`miah-selected miah-kind-${selectedPanel}`} aria-label={choices.find(choice=>choice.id===selectedPanel)?.title}>
       <button className="miah-menu-back" onClick={() => openPanel("menu")}>← 分析一覧</button>
-      {(selectedPanel === "algorithm" || selectedPanel === "studio") ? <Suspense fallback={<p>研究室を読み込んでいます…</p>}><AlgorithmLab key={algorithmToken} token={algorithmToken} studio={selectedPanel==="studio"} initialArticle={new URL(window.location.href).searchParams.get("studioArticle")||""} openStudio={id=>openPanel("studio",id)}/></Suspense> : selectedPanel === "notifications" ? <NotificationDeepAnalysis revision={revision}/> : <MemberInsightAnalyticsProV3 revision={revision} view={selectedPanel === "verdict" ? "verdict" : "dashboard"}/>}
+      {(selectedPanel === "algorithm" || selectedPanel === "studio") ? <Suspense fallback={<p>研究室を読み込んでいます…</p>}>{selectedPanel==="studio"?<SavedArticleStudio key={cleanNoteId+algorithmToken} account={cleanNoteId} token={algorithmToken} initialArticle={new URL(window.location.href).searchParams.get("studioArticle")||""}/>:<AlgorithmLab key={algorithmToken} token={algorithmToken} openStudio={id=>openPanel("studio",id)}/>}</Suspense> : selectedPanel === "notifications" ? <NotificationDeepAnalysis revision={revision}/> : <MemberInsightAnalyticsProV3 revision={revision} view={selectedPanel === "verdict" ? "verdict" : "dashboard"}/>}
     </section>}
   </section>;
 }

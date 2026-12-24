@@ -120,12 +120,12 @@ export function proof(text:string,topic:string,r:Prepared){
 }
 const shelf="owner-draft-pad-v1";
 export type SavedDraft={at:number;topic:string;text:string;access?:Access};
-export function draftCopies(token:string){
+export function draftCopies(token:string,account="ss_yr"){
  if(!token||localStorage.getItem(INSIGHT_TOKEN_KEY)!==token)return [];
- const list=readSavedInsightView<SavedDraft[]>(shelf,{account:"ss_yr",token})?.value;
+ const list=readSavedInsightView<SavedDraft[]>(shelf,{account,token})?.value;
  return Array.isArray(list)?list.filter(x=>Number.isFinite(x?.at)&&typeof x.text==="string"&&typeof x.topic==="string").slice(0,8):[];
 }
-export function DraftPad({original,result,token="",onSave,plan,onEdit,access="unknown"}:{access?:Access;plan?:Plan;onEdit?:(text:string)=>void;original:string;result:Prepared;token?:string;onSave?:(v:SavedDraft[])=>void}){
+export function DraftPad({original,result,token="",account="ss_yr",onSave,plan,onEdit,access="unknown"}:{access?:Access;plan?:Plan;onEdit?:(text:string)=>void;original:string;result:Prepared;token?:string;account?:string;onSave?:(v:SavedDraft[])=>void}){
  const [text,setText]=useState(original),[previous,setPrevious]=useState(""),[status,setStatus]=useState("");
  const limited=plan?.mode==="draft"&&access==="unknown"||access==="paid"&&plan?.mode!=="published"&&publicDraft(text)===text;
  const check=limited?{notes:["境界が確認できないので本文を無料部分として点検しません。"],edit:text,visible:0}:proof(text,result.keyword,result);
@@ -133,10 +133,10 @@ export function DraftPad({original,result,token="",onSave,plan,onEdit,access="un
  function apply(value:string){setPrevious(text);change(value);}
  const moved=plan?moveLead(text,plan):text;
  const alternatives=plan&&!(plan.mode==="draft"&&text!==original&&text.endsWith(original))?plan.titles.filter(x=>text!==editTitle(text,x,plan)):[];
- const scope={account:"ss_yr",token};
+ const scope={account,token};
  function save(){
   if(!token||localStorage.getItem(INSIGHT_TOKEN_KEY)!==token)return;
-  const item={at:Date.now(),topic:result.keyword,text,access},list=[item,...draftCopies(token)].slice(0,8);
+  const item={at:Date.now(),topic:result.keyword,text,access},list=[item,...draftCopies(token,account)].slice(0,8);
   writeSavedInsightView(shelf,scope,list);
   if(readSavedInsightView<SavedDraft[]>(shelf,scope)?.value?.[0]?.at===item.at){onSave?.(list);setStatus("この端末に原稿を保存しました");}
   else setStatus("保存できませんでした。原稿をコピーしてください。");
