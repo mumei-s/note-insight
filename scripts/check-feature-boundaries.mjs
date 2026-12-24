@@ -38,6 +38,7 @@ const foregroundDeltaFiles = new Set([
   'supabase/migrations/20261224103000_like_delta_checks.sql'
 ]);
 const rules = [
+  ["unified-analysis", p => files.includes("src/member-insight-analytics-pro-v3.tsx") && (["src/member-insight-analysis-hub.tsx","src/member-insight-analytics-pro-v3.tsx","src/member-insight-analysis-summary-client.ts"].includes(p) || p.startsWith("supabase/functions/insight-notification-analysis-summary/"))],
   ['foreground-delta-refresh', (p) => files.includes('src/insight-foreground-delta.ts') && foregroundDeltaFiles.has(p)],
   ['history-return-delta', (p) => files.includes('src/insight-page-delta.ts') && historyDelta.has(p)],
   ['owner-save-propagation', (p) => files.includes('src/insight-confirmed-save.ts') && ownerSaveViews.has(p)],

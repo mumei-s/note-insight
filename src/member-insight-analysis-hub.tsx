@@ -93,6 +93,19 @@ function NotificationAnalysisView({revision=0}:{revision?:number}){
     <div className="miah-insights"><span><b>{n(data.peakHour)}時台</b>に通知が最も集中</span><span><b>{data.weekName||"—"}曜日</b>が最多</span><span><b>{Number(data.topActorShare||0).toFixed(1)}%</b>最多反応者への集中率</span><span><b>{Number(data.coverage||0).toFixed(1)}%</b>保存件数に対する分析取得率</span></div><p>本人通知では<strong>「誰が・何に・いつ反応したか」</strong>を分析します。相対日時は概算、日時未取得分は保存日時で集計します。直近7日の比較は対象期間にかかわらず前7日と比較します。分類済み率は分類の正答率ではありません。Dashboard同期が無くても利用できます。</p></section>;
 }
 
+function UnifiedNotificationDetails({data,loading,error,onRefresh,setupHref}:{data:any;loading:boolean;error:string;onRefresh:()=>void;setupHref:string}){
+ const types=Array.isArray(data?.topTypes)?data.topTypes:[],actors=Array.isArray(data?.topActors)?data.topActors:[];
+ const count=(key:string)=>data?.[key]==null?"未取得":n(data[key]);
+ const kind=(key:string)=>{const row=types.find((x:any)=>x[0]===key);return data?.kindCounts?n(data.kindCounts[key]||0):row?n(row[1]):"未確認"};
+ return <section className="miah-notification" aria-label="本人通知・反応の詳細"><header><div><h3>本人通知・反応の詳細</h3><small>{data?("直近"+(data.period??"未確認")+"日・保存通知 "+count("sample")+"件 ／ 集計 "+(data.computedAt?new Date(data.computedAt).toLocaleString("ja-JP",{timeZone:"Asia/Tokyo"}):"日時未取得")):"保存通知の集計は未取得"}</small></div><a href={setupHref}>⚙ 通知設定</a><button disabled={loading} onClick={onRefresh}>再集計</button></header>
+ {data?.__savedAt&&<small>前回の保存済み分析：{new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"}).format(new Date(data.__savedAt))} 時点</small>}{loading&&<p role="status">最新の通知を確認中…</p>}{error&&<p role="alert">{error}</p>}
+ {!data?<p>ダッシュボード未連携でも、本人通知の保存分があれば集計できます。</p>:<>
+ {Number(data.sample)===0&&<p>選択期間の本人通知はありません（保存記録上）。</p>}<div className="miah-kpis">{[["反応者",count("people")],["複数回反応",count("repeatPeople")],["スキ通知",kind("like")],["コメント・返信",count("comments")],["フォロー通知",kind("follow")],["自記事マガジン追加",count("ownArticleAdds")],["購入通知",kind("purchase")],["高評価通知",kind("rating")],["チップ通知",kind("tip")],["メンバー参加通知",count("membershipJoins")]].map(([label,value])=><article key={label}><small>{label}</small><b>{value}</b></article>)}</div>
+ <details open><summary>通知の分類と反応者</summary><InsightDonut label="保存通知の分類" items={[...types.map(([k,v]:[string,number])=>({label:TYPE_LABEL[k]||k,value:Number(v)})),...(Number(data.sample)>types.reduce((n:number,x:any)=>n+Number(x[1]),0)?[{label:"その他の内訳",value:Number(data.sample)-types.reduce((n:number,x:any)=>n+Number(x[1]),0)}]:[])]}/>
+ <div className="miah-grid"><article><h4>通知種別</h4><Bars items={types.map(([k,v]:[string,number])=>({k:TYPE_LABEL[k]||k,v}))}/></article><article><h4>反応の多い人</h4>{actors.slice(0,10).map((a:any,i:number)=><div className="miah-actor-row" key={(a.url||a.name)+i}><OwnerNoteActions creator={[a.url,a.noteId]} creatorName={a.name} className="miah-actor-trigger"><CreatorAvatar person={a} name={a.name} className="miah-actor-avatar"/></OwnerNoteActions><a href={a.url||undefined} target="_blank" rel="noreferrer"><span>{a.name}</span><em>{n(a.count)}件</em></a></div>)}</article><article><h4>直近14日の通知</h4><InsightColumns label="通知推移" items={(data.last14||[]).map((x:any)=>({label:x.label,value:x.v}))}/></article><article><h4>時間帯別（JST）</h4><Bars items={data.timeBands||[]}/></article><article><h4>曜日別（JST）</h4><InsightColumns label="曜日別の通知" items={(data.week||[]).map((x:any)=>({label:x.k,value:x.v}))}/></article></div></details>
+ <p>本人通知の保存記録だけを集計。購入通知・高評価通知は公式購入数や高評価数ではありません。本人通知は直近7日または28日（日本時間の日付単位）。365日・全期間のダッシュボードとは範囲が異なります。集計は保存期間ごとの重複除外で、異なる保存期間の重複が残る可能性があります。</p></>}
+ </section>;
+}
 type AnalysisPanel = "menu" | "dashboard" | "notifications" | "verdict" | "algorithm" | "studio";
 function requestedPanel(): AnalysisPanel {
   const value = new URL(window.location.href).searchParams.get("analysisPanel");
@@ -103,7 +116,7 @@ export function MemberInsightAnalysisHub({revision=0,noteId="",algorithmToken=""
   const cleanNoteId=String(noteId||"").match(/[A-Za-z0-9_-]+/)?.[0]?.toLowerCase()||"",role=cleanNoteId==="ss_yr"?"owner":"member";
   const canLab = cleanNoteId==="ss_yr" && !!algorithmToken && algorithmToken===localStorage.getItem(INSIGHT_TOKEN_KEY);
   const canStudio=canLab;
-  const selectedPanel = (panel==="algorithm"&&!canLab||panel==="studio"&&!canStudio) ? "menu" : panel;
+  const selectedPanel = (panel==="algorithm"&&!canLab||panel==="studio"&&!canStudio) ? "menu" : panel==="notifications"||panel==="verdict"?"dashboard":panel;
   const returnUrl = new URL(window.location.href); returnUrl.searchParams.set("insightMode", "analysis"); returnUrl.searchParams.delete("analysisPanel"); returnUrl.searchParams.delete("studioArticle"); returnUrl.hash = "dashboard";
   const setupHref=`./dashboard-setup.html?from=analysis&role=${role}&account=${encodeURIComponent(cleanNoteId)}&return=${encodeURIComponent(returnUrl.href)}&auto=0`;
   const normalHref=`./install-free-analysis-v3.html?account=${encodeURIComponent(cleanNoteId)}&return=${encodeURIComponent(returnUrl.href)}`;
@@ -126,9 +139,7 @@ export function MemberInsightAnalysisHub({revision=0,noteId="",algorithmToken=""
   },[selectedPanel,canLab]);
   const choices = [
     { id: "normal", title: "通常分析", icon: "◈", copy: "公開記事・スキ・コメント", hint: "本人通知なしで利用", settings: "" },
-    { id: "dashboard", title: "ダッシュボード INSIGHTプロ", icon: "▥", copy: "公式値・成長・流入・収益", hint: "連携・更新は右の⚙", settings: "#dashboardTitle" },
-    { id: "notifications", title: "本人通知分析", icon: "🔔", copy: "人物・交流・反応の履歴", hint: "連携・更新は右の⚙", settings: "#noticeTitle" },
-    { id: "verdict", title: "総合判定", icon: "✦", copy: "伸び・記事評価・通知との照合", hint: "連携・更新は右の⚙", settings: "" },
+    { id: "dashboard", title: "INSIGHT 分析", icon: "▥", copy: "公式ダッシュボード・本人通知・総合判定", hint: "保存データをまとめて確認", settings: "#dashboardTitle" },
     ...(canLab ? [{ id: "algorithm", title: "アルゴリズム研究", icon: "◎", copy: "分野別の傾向と自記事を比較", hint: "ss_yr専用", settings: "" }] : []),
     ...(canStudio ? [{ id:"studio", title:"記事メーカー", icon:"✎", copy:"記事の作成・添削とプロンプト", hint:"本人専用・保存データ", settings:"" }] : []),
   ];
@@ -141,7 +152,7 @@ export function MemberInsightAnalysisHub({revision=0,noteId="",algorithmToken=""
     {selectedPanel==="menu"&&<TrafficDetails/>}
     {selectedPanel !== "menu" && <section key={`${cleanNoteId}:${selectedPanel}`} className={`miah-selected miah-kind-${selectedPanel}`} aria-label={choices.find(choice=>choice.id===selectedPanel)?.title}>
       <button className="miah-menu-back" onClick={() => openPanel("menu")}>← 分析一覧</button>
-      {(selectedPanel === "algorithm" || selectedPanel === "studio") ? <Suspense fallback={<p>研究室を読み込んでいます…</p>}>{selectedPanel==="studio"?<SavedArticleStudio key={cleanNoteId+algorithmToken} account={cleanNoteId} token={algorithmToken} initialArticle={new URL(window.location.href).searchParams.get("studioArticle")||""}/>:<AlgorithmLab key={algorithmToken} token={algorithmToken} openStudio={id=>openPanel("studio",id)}/>}</Suspense> : selectedPanel === "notifications" ? <NotificationDeepAnalysis revision={revision}/> : <MemberInsightAnalyticsProV3 revision={revision} view={selectedPanel === "verdict" ? "verdict" : "dashboard"}/>}
+      {(selectedPanel === "algorithm" || selectedPanel === "studio") ? <Suspense fallback={<p>研究室を読み込んでいます…</p>}>{selectedPanel==="studio"?<SavedArticleStudio key={cleanNoteId+algorithmToken} account={cleanNoteId} token={algorithmToken} initialArticle={new URL(window.location.href).searchParams.get("studioArticle")||""}/>:<AlgorithmLab key={algorithmToken} token={algorithmToken} openStudio={id=>openPanel("studio",id)}/>}</Suspense> : <MemberInsightAnalyticsProV3 revision={revision} view="unified" renderNotification={(data,loading,error,onRefresh)=><UnifiedNotificationDetails data={data} loading={loading} error={error} onRefresh={onRefresh} setupHref={setupHref+"#noticeTitle"}/>}/>}
     </section>}
   </section>;
 }

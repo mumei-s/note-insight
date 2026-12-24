@@ -1,8 +1,4 @@
-INSIGHT 2026.12.24.4 / notification 3.6.96 / dashboard 1.8.1 / DM 1.4.23
-Start-time and manual delta checks instead of focus/resume crawling. Recalculate rankings on opening.
-Resolve archived follower-window candidates against dated relationship evidence; retain count-only events and avoid falsely attributing historical drops.
-Collect comments when the visible view opens or returns; remove the scheduled owner comment crawl. Retain manual refresh and stored history.
-Select dashboard article retrieval count (20 default, 50, 100, or all); retain official totals and saved history.
+INSIGHT 2026.12.24.7 / notification 3.6.98 / dashboard 1.8.1 / DM 1.4.23
 Expose notification categories directly in the owner inbox. Do not double-request history on open.
 Recover unresolved destinations once after owner sign-in. Reuse the page's indexed status read on slow connections.
 Keep interrupted checks eligible and preserve observation times of protected membership rows.

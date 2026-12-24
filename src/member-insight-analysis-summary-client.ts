@@ -37,12 +37,12 @@ export function loadNotificationSummary(period=0,force=false,signal?:AbortSignal
   const entry={} as Pending;
   const request=(async()=>{
     try{
-      const r=await fetchInsightResource(ENDPOINT,{method:'POST',headers:{'Content-Type':'application/json','X-Insight-Token':token},body:JSON.stringify({period}),cache:'no-store',signal:controller.signal});
+      const r=await fetchInsightResource(ENDPOINT,{method:'POST',headers:{'Content-Type':'application/json','X-Insight-Token':token},body:JSON.stringify({period,force}),cache:'no-store',signal:controller.signal},60000);
       const p=await r.json().catch(()=>({}));
       if(!r.ok||p?.ok===false)throw new Error(r.status===401||r.status===403?`HTTP_${r.status}`:p?.error||'本人通知分析を取得できませんでした');
       if(!current())throw new Error('アカウントが切り替わりました');
       cache.set(period,{at:Date.now(),data:p});return p;
-    }catch(e){if(entry.authError)throw new Error(entry.authError);if(!current())throw new Error('アカウントが切り替わりました');if(/INSIGHT_SESSION_INVALID|INSIGHT_LOGIN_REQUIRED|INSIGHT_MEMBER_INACTIVE|HTTP_401|HTTP_403/i.test(String((e as Error)?.message||e))){cache.clear();ownerGeneration++;for(const active of pending.values())if(active!==entry){active.authError=String((e as Error)?.message||e);active.controller.abort()}pending.clear()}if(e instanceof Error&&e.name==='TimeoutError')throw new Error('読込が30秒以内に完了しませんでした。再読込してください。');throw e}
+    }catch(e){if(entry.authError)throw new Error(entry.authError);if(!current())throw new Error('アカウントが切り替わりました');if(/INSIGHT_SESSION_INVALID|INSIGHT_LOGIN_REQUIRED|INSIGHT_MEMBER_INACTIVE|HTTP_401|HTTP_403/i.test(String((e as Error)?.message||e))){cache.clear();ownerGeneration++;for(const active of pending.values())if(active!==entry){active.authError=String((e as Error)?.message||e);active.controller.abort()}pending.clear()}if(e instanceof Error&&e.name==='TimeoutError')throw new Error('読込が60秒以内に完了しませんでした。再読込してください。');throw e}
     finally{if(pending.get(period)===entry)pending.delete(period)}
   })();
   Object.assign(entry,{request,controller,revision:force?revision:undefined});pending.set(period,entry);

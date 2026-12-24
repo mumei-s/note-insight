@@ -85,22 +85,14 @@ test('通知分析の共有通信は離脱した受信者だけを中断し、�
   waiting[1].resolve(Response.json({ok:true,total:2}));await switched;assert.equal((await latest).total,2);
 });
 
-test('本人通知分析はrevisionを強制確認し、モバイル復帰時の重複読込を抑える',async t=>{
-  const calls=[],waiting=[];
-  const h=await sceneFixture(t,{dependencies:{
-    './insight-account-store':account,'./member-insight-analytics-pro-v3':{MemberInsightAnalyticsProV3:()=>null},
-    './insight-view-lifecycle':{isFreshInsightView:()=>false},
-    './member-insight-analysis-summary-client':{loadNotificationSummary:(period,force,signal)=>new Promise(resolve=>{calls.push({period,force,signal});waiting.push(resolve)})},
-  }});
-  h.w.history.replaceState({},'','/note-insight/?analysisPanel=notifications');h.w.localStorage.setItem('fixture-token','fixture');Object.defineProperty(h.w.document,'visibilityState',{value:'visible',configurable:true});
-  const {MemberInsightAnalysisHub:C}=h.load('src/member-insight-analysis-hub.tsx');await h.render(C,{noteId:'tester',revision:0});assert.equal(calls.length,1);
-  await React.act(async()=>{waiting[0]({sample:0});await pause()});await h.render(C,{noteId:'tester',revision:1});assert.equal(calls[1].force,true);
-  await React.act(async()=>{waiting[1]({sample:0});await pause();h.w.document.dispatchEvent(new h.w.Event('visibilitychange'));for(const name of ['pageshow','focus','online'])h.w.dispatchEvent(new h.w.Event(name));await pause()});
-  assert.equal(calls.length,3);assert.equal(calls[2].force,false);assert.ok(h.w.document.querySelector('.miah-menu'));
-  await React.act(async()=>h.root.unmount());assert.equal(calls[2].signal.aborted,true);
-  await React.act(async()=>{waiting[2]({sample:99999});await pause()});assert.equal(h.w.document.querySelector('.miah-notification'),null);
+test('統合分析は起動時に一回だけ通知を読み、画面復帰や履歴更新で巡回しない',async t=>{
+ const calls=[];
+ const h=await sceneFixture(t,{dependencies:{...dependencies,'./member-insight-analysis-summary-client':{loadNotificationSummary:async(period,force)=>{calls.push({period,force});return {sample:0,period,dailyCounts:[]}}}},fetch:async()=>Response.json(payload(1))});
+ h.w.localStorage.setItem('fixture-token','fixture');const C=h.load('src/member-insight-analytics-pro-v3.tsx').MemberInsightAnalyticsProV3;
+ await h.render(C,{view:'unified',revision:0});assert.equal(calls.length,1);
+ await h.render(C,{view:'unified',revision:1});await React.act(async()=>{for(const e of ['focus','pageshow','online'])h.w.dispatchEvent(new h.w.Event(e));await pause()});assert.equal(calls.length,1);
+ await h.click(h.w.document.querySelector('.mipro-head-actions button:last-child'));assert.equal(calls.length,2);assert.equal(calls[1].force,true);
 });
-
 for(const view of ['dashboard','verdict']){
  test(`${view}: delayed hydration restores once without additional requests and cannot overwrite network success`,async t=>{
   let finish;let calls=0;
@@ -134,10 +126,10 @@ test('legacy account-only analysis cache is not trusted on transient failure',as
 });
 
 async function notificationScene(t,load){
- const h=await sceneFixture(t,{dependencies:{'./insight-account-store':account,'./member-insight-analytics-pro-v3':{MemberInsightAnalyticsProV3:()=>null},'./member-insight-analysis-summary-client':{loadNotificationSummary:load}}});
+ const h=await sceneFixture(t,{dependencies:{...dependencies,'./member-insight-analysis-summary-client':{loadNotificationSummary:load}},fetch:async()=>Response.json(payload(1))});
  h.w.history.replaceState({},'','/note-insight/?analysisPanel=notifications');h.w.localStorage.setItem('fixture-token','fixture');
  h.Component=h.load('src/member-insight-analysis-hub.tsx').MemberInsightAnalysisHub;
- h.save=(sample,period=0)=>h.load('src/insight-saved-view.ts').writeSavedInsightView('notification-analysis:'+period,{account:'tester',token:'fixture'},{sample,people:sample},Date.now()-10000);
+ h.save=(sample,period=28)=>h.load('src/insight-saved-view.ts').writeSavedInsightView('unified-notification-analysis:'+period,{account:'tester',token:'fixture'},{sample,total:sample,people:sample,period,computedAt:new Date().toISOString()},Date.now()-10000);
  return h;
 }
 test('notification analysis shows previous snapshot before request and keeps it on transient failure',async t=>{
@@ -152,7 +144,7 @@ test('notification delayed hydration restores without extra call; network respon
 });
 test('notification auth denial clears all periods and blocks late hydration',async t=>{
  const h=await notificationScene(t,async()=>{throw new Error('HTTP_401')});h.save(987654);h.save(987654,7);await h.render(h.Component,{});
- assert.doesNotMatch(h.w.document.querySelector('.miah-notification').textContent,/987,654/);assert.equal(h.load('src/insight-saved-view.ts').readSavedInsightView('notification-analysis:7',{account:'tester',token:'fixture'}),null);
+ assert.doesNotMatch(h.w.document.querySelector('.miah-notification').textContent,/987,654/);assert.equal(h.load('src/insight-saved-view.ts').readSavedInsightView('unified-notification-analysis:7',{account:'tester',token:'fixture'}),null);
  await React.act(async()=>{h.save(987654);h.w.dispatchEvent(new h.w.Event('mumei-insight-storage-hydrated'));await pause()});assert.doesNotMatch(h.w.document.querySelector('.miah-notification').textContent,/987,654/);
 });
 for(const nextToken of ['', 'another-token'])test(`notification ${nextToken||'logout'} clears old snapshot and ignores old response`,async t=>{
@@ -162,7 +154,7 @@ for(const nextToken of ['', 'another-token'])test(`notification ${nextToken||'lo
 });
 test('notification period restore stays separate and aborts old request',async t=>{
  const pending=[];const h=await notificationScene(t,(period,force,signal)=>new Promise(r=>pending.push({period,signal,r})));h.save(987654);h.save(123456,7);await h.render(h.Component,{});
- await React.act(async()=>{const select=h.w.document.querySelector('.miah-period select');select.value='7';select.dispatchEvent(new h.w.Event('change',{bubbles:true}));await pause()});
+ await React.act(async()=>{const button=h.w.document.querySelector('.mipro-period-picker button');button.click();await pause()});
  assert.equal(pending[0].signal.aborted,true);assert.equal(pending[1].period,7);assert.match(h.w.document.querySelector('.miah-notification').textContent,/123,456/);assert.doesNotMatch(h.w.document.querySelector('.miah-notification').textContent,/987,654/);
 });
 test('summary client preserves authorization failure HTTP status',async t=>{
@@ -189,10 +181,10 @@ test('dashboard period change cannot restore old-period hydration before effect 
 });
 test('notification period change cannot restore old-period hydration before effect cleanup',async t=>{
  const h=await notificationScene(t,()=>new Promise(()=>{}));h.save(987654);await h.render(h.Component,{});
- await React.act(async()=>{const select=h.w.document.querySelector('.miah-period select');select.value='7';select.dispatchEvent(new h.w.Event('change',{bubbles:true}));h.w.dispatchEvent(new h.w.Event('mumei-insight-storage-hydrated'));await pause()});assert.doesNotMatch(h.w.document.querySelector('.miah-notification').textContent,/987,654/);
+ await React.act(async()=>{const button=h.w.document.querySelector('.mipro-period-picker button');button.click();h.w.dispatchEvent(new h.w.Event('mumei-insight-storage-hydrated'));await pause()});assert.doesNotMatch(h.w.document.querySelector('.miah-notification').textContent,/987,654/);
 });
 for(const sample of [0,987654])test(`notification saved ${sample} keeps original timestamp and pending/offline provenance`,async t=>{
- let reject;const h=await notificationScene(t,()=>new Promise((_,r)=>reject=r));const at=Date.now()-86400000,stamp=new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).format(new Date(at));h.load('src/insight-saved-view.ts').writeSavedInsightView('notification-analysis:0',{account:'tester',token:'fixture'},{sample,people:sample},at);await h.render(h.Component,{});
+ let reject;const h=await notificationScene(t,()=>new Promise((_,r)=>reject=r));const at=Date.now()-86400000,stamp=new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).format(new Date(at));h.load('src/insight-saved-view.ts').writeSavedInsightView('unified-notification-analysis:28',{account:'tester',token:'fixture'},{sample,people:sample,period:28,computedAt:new Date(at).toISOString()},at);await h.render(h.Component,{});
  const text=()=>h.w.document.querySelector('.miah-notification').textContent;assert.ok(text().includes('前回の保存済み分析：'+stamp+' 時点'));assert.match(text(),/最新の通知を確認中/);
  await React.act(async()=>{reject(new Error('offline'));await pause()});assert.ok(text().includes('前回の保存済み分析：'+stamp+' 時点'));assert.match(text(),/offline/);assert.doesNotMatch(text(),/最新の通知を確認中/);
 });

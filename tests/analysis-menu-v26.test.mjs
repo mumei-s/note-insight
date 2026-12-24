@@ -5,41 +5,23 @@ import { JSDOM } from 'jsdom';
 import * as React from 'react';
 import { sceneFixture, pause } from './react-scene-fixture.mjs';
 
-test('分析は4つの入口で開始し、選んだ分析だけを読み込み、通常分析はツールなしページへ直結する', async t => {
-  let summaries = 0;
-  const h = await sceneFixture(t, { dependencies: {
-    './member-insight-analytics-pro-v3': { MemberInsightAnalyticsProV3: ({ view }) => React.createElement('div', { 'data-pro-view': view }, view) },
-    './member-insight-analysis-summary-client': { loadNotificationSummary: async () => { summaries++; return { sample: 0 }; } },
-  } });
-  const { MemberInsightAnalysisHub } = h.load('src/member-insight-analysis-hub.tsx');
-  await h.render(MemberInsightAnalysisHub, { noteId: 'tester' });
-  assert.equal(h.w.document.querySelectorAll('.miah-menu-card').length, 4);
-  assert.deepEqual([...h.w.document.querySelectorAll('.miah-menu-main strong')].map(x => x.textContent), ['通常分析', 'ダッシュボード INSIGHTプロ', '本人通知分析', '総合判定']);
-  assert.equal(h.w.document.querySelector('.miah-selected'), null);
-  assert.equal(h.w.document.querySelector('.miah-tools'), null);
-  assert.equal(summaries, 0);
-  const normal = new URL(h.w.document.querySelector('.miah-kind-normal .miah-menu-main').href);
-  assert.equal(normal.pathname, '/note-insight/install-free-analysis-v3.html'); assert.equal(normal.searchParams.get('account'), 'tester');
-  const back = new URL(normal.searchParams.get('return')); assert.equal(back.searchParams.get('insightMode'), 'analysis'); assert.equal(back.hash, '#dashboard');
-  await h.click(h.w.document.querySelector('.miah-kind-notifications .miah-menu-main'));
-  assert.equal(summaries, 1); assert.ok(h.w.document.querySelector('.miah-notification')); assert.equal(h.w.document.querySelector('[data-pro-view]'), null);
-  await h.click(h.w.document.querySelector('.miah-kind-dashboard .miah-menu-main'));
-  assert.equal(h.w.document.querySelector('[data-pro-view]').dataset.proView, 'dashboard'); assert.equal(h.w.document.querySelector('.miah-notification'), null);
-  assert.equal(h.w.document.querySelector('.miah-menu-card.dashboard'), null, 'ページ用dashboardクラスの余白を引き継がない');
-  for (const gear of h.w.document.querySelectorAll('.miah-menu-settings')) assert.equal(gear.parentElement.querySelector('.miah-menu-main').contains(gear), false, '分析と設定は独立した押下領域');
-  assert.equal(new URL(h.w.document.querySelector('.miah-kind-normal .miah-menu-main').href).searchParams.get('account'), 'tester', '別パネルを開いた後も通常分析へ進める');
-  await h.click(h.w.document.querySelector('.miah-kind-verdict .miah-menu-main'));
-  assert.equal(h.w.document.querySelector('[data-pro-view]').dataset.proView, 'verdict'); assert.equal(new URL(h.w.location.href).searchParams.get('analysisPanel'), 'verdict');
-  await React.act(async () => h.w.dispatchEvent(new h.w.Event('mumei-insight-analysis-menu')));
-  assert.equal(h.w.document.querySelector('.miah-selected'), null); assert.equal(new URL(h.w.location.href).searchParams.has('analysisPanel'), false);
-  await React.act(async () => { h.w.history.back(); await new Promise(resolve => h.w.setTimeout(resolve, 20)); });
-  assert.equal(h.w.document.querySelector('[data-pro-view]').dataset.proView, 'verdict');
-  await React.act(async () => { h.w.history.back(); await new Promise(resolve => h.w.setTimeout(resolve, 20)); });
-  assert.equal(h.w.document.querySelector('[data-pro-view]').dataset.proView, 'dashboard');
-  await h.click(h.w.document.querySelector('.miah-menu-back')); assert.equal(h.w.document.querySelector('.miah-selected'), null);
-  assert.equal(summaries, 1);
+test('一般利用者は通常分析と統合分析の2入口のみ。旧分析も統合画面へ移行する', async t => {
+ const h=await sceneFixture(t,{dependencies:{'./member-insight-analytics-pro-v3':{MemberInsightAnalyticsProV3:({view})=>React.createElement('div',{'data-pro-view':view})}}});
+ const {MemberInsightAnalysisHub:C}=h.load('src/member-insight-analysis-hub.tsx');
+ await h.render(C,{noteId:'tester'});
+ assert.deepEqual([...h.w.document.querySelectorAll('.miah-menu-main strong')].map(x=>x.textContent),['通常分析','INSIGHT 分析']);
+ assert.equal(h.w.document.querySelector('.miah-selected'),null);
+ const normal=new URL(h.w.document.querySelector('.miah-kind-normal .miah-menu-main').href);
+ assert.equal(normal.searchParams.get('account'),'tester');
+ await h.click(h.w.document.querySelector('.miah-kind-dashboard .miah-menu-main'));
+ assert.equal(h.w.document.querySelector('[data-pro-view]').dataset.proView,'unified');
+ await h.click(h.w.document.querySelector('.miah-menu-back'));
+ assert.equal(h.w.document.querySelector('.miah-selected'),null);
+ for(const old of ['notifications','verdict']){
+  await React.act(async()=>{h.w.history.pushState({},'', '?analysisPanel='+old);h.w.dispatchEvent(new h.w.PopStateEvent('popstate'));await pause()});
+  assert.equal(h.w.document.querySelector('[data-pro-view]').dataset.proView,'unified');
+ }
 });
-
 test('直接URLの本人通知分析と設定リンクが対象アカウント・分析一覧への戻り先を維持する', async t => {
   const h = await sceneFixture(t, { dependencies: {
     './member-insight-analytics-pro-v3': { MemberInsightAnalyticsProV3: () => null },
@@ -48,7 +30,7 @@ test('直接URLの本人通知分析と設定リンクが対象アカウント�
   h.w.history.replaceState({}, '', '/note-insight/?insightMode=analysis&analysisPanel=notifications#dashboard');
   const { MemberInsightAnalysisHub } = h.load('src/member-insight-analysis-hub.tsx');
   await h.render(MemberInsightAnalysisHub, { noteId: 'ss_yr' });
-  assert.ok(h.w.document.querySelector('.miah-selected.miah-kind-notifications'));
+  assert.ok(h.w.document.querySelector('.miah-selected.miah-kind-dashboard'));
   for (const gear of h.w.document.querySelectorAll('.miah-menu-settings')) {
     const url = new URL(gear.href); assert.equal(url.pathname, '/note-insight/dashboard-setup.html');
     assert.equal(url.searchParams.get('account'), 'ss_yr'); assert.equal(url.searchParams.get('role'), 'owner'); assert.equal(url.searchParams.get('auto'), '0');
@@ -89,4 +71,15 @@ test('通常分析の戻り先を分析一覧へ統一し、演出は背景・�
   Object.defineProperty(w.document, 'visibilityState', { configurable: true, value: 'hidden' }); w.document.dispatchEvent(new w.Event('visibilitychange')); assert.equal(chart.dataset.motion, 'off');
   Object.defineProperty(w.document, 'visibilityState', { configurable: true, value: 'visible' }); w.document.dispatchEvent(new w.Event('visibilitychange')); assert.equal(chart.dataset.motion, 'on');
   const late = w.document.createElement('figure'); late.className = 'public-donut'; w.document.querySelector('#content').append(late); await pause(); assert.equal(late.dataset.motion, 'on');
+});
+
+test('保存通知の区間集計は本人の選択期間に限定、種別・反応者・日別を統合する',async t=>{
+ const h=await sceneFixture(t);
+ const {combine}=h.load('supabase/functions/insight-notification-analysis-summary/aggregate.ts');
+ const result=combine([
+  {k:[['2026-12-20','like',2,2],['2026-12-10','like',10,10]],a:[['2026-12-20','a',2,1,'A','https://note.com/a'],['2026-12-10','hidden',10,1,'Hidden','']],h:[['2026-12-20',9,2]]},
+  {k:[['2026-12-24','purchase',1,1],['2026-12-24','tip',1,0]],a:[['2026-12-24','a',1,2,'A','https://note.com/a'],['2026-12-24','b',1,2,'B','']],h:[['2026-12-24',10,2]]}
+ ],7,Date.parse('2026-12-24T12:00:00Z'));
+ assert.equal(result.total,4);assert.equal(result.people,2);assert.equal(result.repeatPeople,1);assert.equal(result.kindCounts.purchase,1);assert.equal(result.kindCounts.tip,1);assert.equal(result.exactTimeCount,3);assert.equal(result.topActors[0].count,3);assert.doesNotMatch(JSON.stringify(result),/Hidden/);
+ const empty=combine([],28,Date.now());assert.equal(empty.total,0);assert.equal(empty.peakHour,null);
 });

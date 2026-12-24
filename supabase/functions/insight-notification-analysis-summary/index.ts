@@ -14,16 +14,36 @@ async function auth(req:Request){
   if(!a||a.status!=="active")throw new Error("INSIGHT_MEMBER_INACTIVE");
   const noteId=String(a.note_id||"").toLowerCase();return{id:String(a.id),scope:noteId==="ss_yr"?"owner":String(a.id),noteId};
 }
+
+import { combine, calendarDay, dateString } from "./aggregate.ts";
+const DAY=86400000,SPAN=4*DAY;
+const chunks=new Map<string,{at:number;value:any}>();
+const inflight=new Map<string,Promise<any>>();
+async function part(m:Awaited<ReturnType<typeof auth>>,start:number,end:number,today:number,force:boolean){
+ const key=JSON.stringify([m.id,m.scope,m.noteId,start,end]),now=Date.now(),completed=end<=today;
+ const saved=chunks.get(key);
+ if(saved&&now-saved.at<(completed?900000:30000)&&(!force||completed))return saved.value;
+ const pending=inflight.get(key);if(pending)return pending;
+ const job=(async()=>{
+   const {data,error}=await db.rpc("insight_notification_analysis_part",{p_member_ids:m.scope===m.id?[m.id]:[m.scope,m.id],p_note_id:m.noteId,p_start:new Date(start).toISOString(),p_end:new Date(end).toISOString()});
+   if(error)throw new Error("保存通知の集計を取得できませんでした。");
+   chunks.set(key,{at:Date.now(),value:data});while(chunks.size>64)chunks.delete(chunks.keys().next().value!);
+   return data;
+ })();inflight.set(key,job);try{return await job}finally{inflight.delete(key)}
+}
 Deno.serve(async req=>{
-  if(req.method==="OPTIONS")return new Response("ok",{headers:H});
-  try{
-    if(req.method!=="POST")return out({ok:false,error:"METHOD_NOT_ALLOWED"},405);
-    const m=await auth(req),b=await req.json().catch(()=>({}));
-    const period=[7,30,90].includes(Number(b.period))?Number(b.period):0;
-    const {data,error}=await db.rpc("insight_notification_analysis_summary",{
-      p_member_ids:m.scope===m.id?[m.id]:[m.scope,m.id],p_note_id:m.noteId,p_period:period,
-    });
-    if(error)throw new Error("本人通知の集計を取得できませんでした。再読込してください。");
-    return out({ok:true,noteId:m.noteId,...data});
-  }catch(e){const msg=e instanceof Error?e.message:String(e);return out({ok:false,error:msg},/LOGIN|SESSION|INACTIVE/.test(msg)?401:500)}
+ if(req.method==="OPTIONS")return new Response("ok",{headers:H});
+ try{
+   if(req.method!=="POST")return out({ok:false,error:"METHOD_NOT_ALLOWED"},405);
+   const m=await auth(req),b=await req.json().catch(()=>({}));
+   const asked=Number(b.period),period=asked===7?7:asked===30?30:28;
+   const now=Date.now(),today=calendarDay(now),end=today+DAY,begin=end-Math.max(14,period)*DAY;
+   // Fixed four-day chunks share caches across week and month requests.
+   const anchor=calendarDay(0),first=anchor+Math.floor((begin-anchor)/SPAN)*SPAN;
+   const results=[];
+   for(let start=first;start<end;start+=SPAN){
+     results.push(await part(m,start,start+SPAN,today,b.force===true));
+   }
+   return out({ok:true,noteId:m.noteId,...combine(results,period,now),requestedPeriod:asked,rangeStart:dateString(end-period*DAY),rangeEnd:dateString(today)});
+ }catch(e){const msg=e instanceof Error?e.message:String(e);return out({ok:false,error:msg},/LOGIN|SESSION|INACTIVE/.test(msg)?401:500)}
 });

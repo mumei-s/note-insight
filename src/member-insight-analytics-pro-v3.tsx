@@ -41,18 +41,21 @@ function jtime(v:any){const d=new Date(String(v||""));if(Number.isNaN(d.getTime(
 function jstDay(v:any){const d=new Date(String(v||""));if(Number.isNaN(d.getTime()))return"";return new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit",day:"2-digit"}).format(d)}
 function pearson(xs:number[],ys:number[]){if(xs.length!==ys.length||xs.length<7)return null;const ax=avg(xs),ay=avg(ys),dx=xs.map(x=>x-ax),dy=ys.map(y=>y-ay),den=Math.sqrt(sum(dx.map(x=>x*x))*sum(dy.map(y=>y*y)));if(!den)return null;return sum(dx.map((x,i)=>x*dy[i]))/den}
 async function api(endpoint:string,body:Record<string,unknown>,signal?:AbortSignal){const token=localStorage.getItem(INSIGHT_TOKEN_KEY)||"";if(!token)throw new Error("INSIGHT_LOGIN_REQUIRED");const r=await fetchInsightResource(endpoint,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify(body),cache:"no-store",signal}),p=await r.json().catch(()=>({}));if(!r.ok||p?.ok===false)throw new Error(r.status===401||r.status===403?`HTTP_${r.status}`:p?.error||"分析データを取得できませんでした");return p}
-async function notificationSample(onPartial:(data:any)=>void,force=false,signal?:AbortSignal,revision?:number){
- const summary=await loadNotificationSummary(0,force,signal,revision);
- const result={rows:[],dailyCounts:summary.dailyCounts||[],total:summary.total,truncated:false};
+async function notificationSample(onPartial:(data:any)=>void,force=false,signal?:AbortSignal,revision?:number,period=28){
+ const summary=await loadNotificationSummary(period,force,signal,revision);
+ const result={rows:[],dailyCounts:summary.dailyCounts||[],total:summary.total??summary.sample,truncated:false,summary};
  onPartial(result);return result;
 }
+const noticePeriod=(period:Period)=>period==="week"?7:28;
+const noticeKind=(period:Period)=>"unified-notification-analysis:"+noticePeriod(period);
+const noticeCopy=(period:Period)=>{const copy=readSavedInsightView<any>(noticeKind(period),cacheScope());return copy?{...copy.value,__savedAt:copy.savedAt}:null};
 function cacheKey(period:Period="month"){return savedInsightViewKey(cacheKind(period),cacheScope())}
 function readCache(period:Period="month"){
  const copy=readSavedInsightView<any>(cacheKind(period),cacheScope());if(!copy||!copy.value||Date.now()-copy.savedAt>CACHE_MAX_AGE)return null;
  const data=copy.value;if(data.selectedPeriod!==period)return null;
  return {data,cachedAt:copy.savedAt};
 }
-function cachePayload(data:any){const notices=data?.notifications||{};return{...data,notifications:{...notices,rows:(notices.rows||[]).slice(0,1000).map((r:Row)=>({occurred_at:r.occurred_at||null,captured_at:r.captured_at||null}))}}}
+function cachePayload(data:any){const notices=data?.notifications||{};return{...data,notifications:{...notices,summary:undefined,rows:(notices.rows||[]).slice(0,1000).map((r:Row)=>({occurred_at:r.occurred_at||null,captured_at:r.captured_at||null}))}}}
 function writeCache(data:any,period:Period="month",cachedAt=Date.now()){writeSavedInsightView(cacheKind(period),cacheScope(),cachePayload({...data,selectedPeriod:period}),cachedAt)}
 
 function dashboardHref(noteId:string,period:ReadPeriod="bundle",returnPeriod:Period="month",read=true){const role=String(noteId||"").toLowerCase()==="ss_yr"?"owner":"member",u=new URL(`${import.meta.env.BASE_URL}dashboard-setup.html`,window.location.origin);u.searchParams.set("role",role);u.searchParams.set("auto",read?"1":"0");if(noteId)u.searchParams.set("account",noteId.toLowerCase());u.searchParams.set("period",period);u.searchParams.set("v",CURRENT_DASHBOARD_VERSION);const back=new URL(window.location.href);back.searchParams.set("insightPeriod",returnPeriod);for(const key of ["dashboardSync","dashboardVersion","dashboardAt"])back.searchParams.delete(key);u.searchParams.set("return",back.href);return u.href}
@@ -101,24 +104,25 @@ function Bars({items,title,unit}:{items:{label:string;value:number|null;sub?:str
 function Fold({title,sub,children,defaultOpen=false}:{title:string;sub:string;children:ReactNode;defaultOpen?:boolean}){return <details className="mipro-fold" open={defaultOpen}><summary><span><b>{title}</b><small>{sub}</small></span><em>開く</em></summary><div className="mipro-fold-body">{children}</div></details>}
 function Kpis({items}:{items:{label:string;value:string;sub:string}[]}){return <div className="mipro-kpis">{items.map(x=><article key={x.label}><small>{x.label}</small><b>{x.value}</b><span>{x.sub}</span></article>)}</div>}
 
-type AnalysisProps={revision?:number;onBack?:()=>void;view?:"dashboard"|"verdict"};
+type AnalysisProps={revision?:number;onBack?:()=>void;view?:"dashboard"|"verdict"|"unified";renderNotification?:(data:any,loading:boolean,error:string,onRefresh:()=>void)=>ReactNode};
 export function MemberInsightAnalyticsProV3(props:AnalysisProps){
  const [,setScope]=useState(()=>cacheKey());
  useEffect(()=>{const check=()=>setScope(cacheKey());const events=["storage","mumei-insight-accounts","focus","pageshow","online"];for(const event of events)window.addEventListener(event,check);return()=>{for(const event of events)window.removeEventListener(event,check)}},[]);
  return <AnalysisView key={cacheKey()} {...props}/>;
 }
-function AnalysisView({revision=0,onBack,view="dashboard"}:AnalysisProps){
+function AnalysisView({revision=0,onBack,view="dashboard",renderNotification}:AnalysisProps){
   const[period,setPeriod]=useState<Period>(preferredPeriod);
   const initial=useMemo(()=>readCache(period),[]);
   const freshInitial=initial;
   const[data,setData]=useState<any>(freshInitial?.data||null),[loading,setLoading]=useState(!freshInitial?.data),[refreshing,setRefreshing]=useState(false),[cachedAt,setCachedAt]=useState<number>(Number(freshInitial?.cachedAt||0)),[error,setError]=useState("");const root=useRef<HTMLElement>(null);
   const requestSeq=useRef(0),refreshController=useRef<AbortController|null>(null),refreshState=useRef({busy:false,at:Number(freshInitial?.cachedAt||0)}),dataRef=useRef(data),[noticesLoading,setNoticesLoading]=useState(false);
+  const [noticeView,setNoticeView]=useState<any>(view==="unified"?noticeCopy(period):freshInitial?.data?.notifications?.summary||null),[noticeError,setNoticeError]=useState("");
   const mountedScope=useRef(cacheKey()),accessDenied=useRef(false),displayOwner=useRef(cacheKey(period));
   dataRef.current=data;
   function denyAccess(message:string){
     accessDenied.current=true;requestSeq.current++;refreshController.current?.abort();refreshController.current=null;refreshState.current={busy:false,at:0};
-    for(const p of Object.keys(PERIODS))removeSavedInsightView(cacheKind(p),cacheScope());
-    dataRef.current=null;setData(null);setCachedAt(0);setLoading(false);setRefreshing(false);setNoticesLoading(false);setError(message);
+    for(const p of Object.keys(PERIODS))removeSavedInsightView(cacheKind(p),cacheScope());for(const p of ["week","month"] as Period[])removeSavedInsightView(noticeKind(p),cacheScope());
+    dataRef.current=null;setData(null);setCachedAt(0);setLoading(false);setRefreshing(false);setNoticesLoading(false);setNoticeView(null);setNoticeError(message);setError(message);
   }
   async function refresh(background=Boolean(dataRef.current),passive=false,forceNotices=false){
     if(mountedScope.current!==cacheKey())return;
@@ -128,11 +132,11 @@ function AnalysisView({revision=0,onBack,view="dashboard"}:AnalysisProps){
     refreshState.current.busy=true;
     const seq=++requestSeq.current,owner=cacheKey(period),token=localStorage.getItem(INSIGHT_TOKEN_KEY);
     const current=()=>!controller.signal.aborted&&seq===requestSeq.current&&owner===cacheKey(period)&&token===localStorage.getItem(INSIGHT_TOKEN_KEY);
-    setRefreshing(true);if(!background)setLoading(true);setNoticesLoading(view==="verdict");setError("");
-    let dashboard:any=null,checkedAt=0,followerCount:any=dataRef.current?.followerCount||null,notifications=dataRef.current?.notifications||{rows:[],total:0,truncated:false};
+    setRefreshing(true);if(!background)setLoading(true);setNoticesLoading(view!=="dashboard");setNoticeError("");setError("");
+    const previousNotice=view==="unified"?noticeCopy(period):null;let dashboard:any=null,checkedAt=0,followerCount:any=dataRef.current?.followerCount||null,notifications=previousNotice?{rows:[],total:previousNotice.total,dailyCounts:previousNotice.dailyCounts||[],summary:previousNotice}:view==="unified"?{rows:[],total:null,truncated:false}:dataRef.current?.notifications||{rows:[],total:0,truncated:false};
     const publish=()=>{if(!dashboard||!current())return;accessDenied.current=false;const next={...dashboard,notifications,followerCount};dataRef.current=next;setData(next);setCachedAt(checkedAt);writeCache(next,period,checkedAt)};
     const followerTask=api(DASH,{action:"follower-count"},controller.signal).then(result=>{if(current()){followerCount=result.followerCount||null;publish()}}).catch(e=>{if(current()&&memberReadAuthFailure(String(e?.message||e))){denyAccess(String(e?.message||e));return}if(current()&&followerCount){followerCount={...followerCount,stale:true};publish()}});
-    const noticeTask=view==="verdict"?notificationSample(next=>{if(current()){notifications=next;publish()}},forceNotices,controller.signal,revision).catch(e=>{if(current()&&memberReadAuthFailure(String(e?.message||e))){denyAccess(String(e?.message||e));return}if(current())setError("通知との照合を更新できませんでした。ダッシュボードは表示できます。")}).finally(()=>{if(current())setNoticesLoading(false)}):Promise.resolve();
+    const noticeTask=view!=="dashboard"?notificationSample(next=>{if(current()){notifications=next;setNoticeView(next.summary);if(view==="unified")writeSavedInsightView(noticeKind(period),cacheScope(),next.summary);publish()}},forceNotices,controller.signal,revision,period==="week"?7:28).catch(e=>{if(current()&&memberReadAuthFailure(String(e?.message||e))){denyAccess(String(e?.message||e));return}if(current())setNoticeError("通知の保存集計を更新できませんでした。保存値がある場合はそのまま表示します。"+" "+String(e?.message||e||""))}).finally(()=>{if(current())setNoticesLoading(false)}):Promise.resolve();
     try{
       try{dashboard=await api(DASH,{action:"analysis",days:365,dashboardOnly:true,period},controller.signal);checkedAt=Date.now();if(current())refreshState.current.at=checkedAt;publish()}
       catch(e){if(current()){if(memberReadAuthFailure(String((e as Error)?.message||e))){denyAccess(String((e as Error)?.message||e));return}const saved=accessDenied.current?null:readCache(period);if(!dataRef.current&&saved?.data){dataRef.current=saved.data;setData(saved.data);setCachedAt(Number(saved.cachedAt))}setError(e instanceof Error?e.message:"分析データを取得できませんでした")}}
@@ -140,14 +144,14 @@ function AnalysisView({revision=0,onBack,view="dashboard"}:AnalysisProps){
       await Promise.all([noticeTask,followerTask]);
     }finally{if(current()){setRefreshing(false);refreshState.current.busy=false;refreshController.current=null}}
   }
-  useEffect(()=>{void refresh(Boolean(dataRef.current),false,revision>0);return()=>{requestSeq.current++;refreshController.current?.abort();refreshController.current=null;refreshState.current.busy=false}},[revision,period,view]);
+  useEffect(()=>{if(view==="unified")setNoticeView(noticeCopy(period));void refresh(Boolean(dataRef.current),false,view!=="unified"&&revision>0);return()=>{requestSeq.current++;refreshController.current?.abort();refreshController.current=null;refreshState.current.busy=false}},[view==="unified"?0:revision,period,view]);
   useEffect(()=>{
     displayOwner.current=cacheKey(period);
-    const restore=()=>{if(accessDenied.current||dataRef.current||displayOwner.current!==cacheKey(period))return;const saved=readCache(period);if(!saved)return;dataRef.current=saved.data;setData(saved.data);setCachedAt(saved.cachedAt);setLoading(false)};
+    const restore=()=>{if(accessDenied.current||displayOwner.current!==cacheKey(period))return;if(view==="unified")setNoticeView((old:any)=>old||noticeCopy(period));if(dataRef.current)return;const saved=readCache(period);if(!saved)return;dataRef.current=saved.data;setData(saved.data);setCachedAt(saved.cachedAt);setLoading(false)};
     window.addEventListener("mumei-insight-storage-hydrated",restore);restore();
     return()=>window.removeEventListener("mumei-insight-storage-hydrated",restore);
   },[period]);
-  useEffect(()=>{const resume=(event:Event)=>{if(document.visibilityState==='visible'&&!refreshState.current.busy)void refresh(Boolean(dataRef.current),event.type!=='online',event.type==='online')};for(const name of ['focus','pageshow','online'])window.addEventListener(name,resume);document.addEventListener('visibilitychange',resume);return()=>{for(const name of ['focus','pageshow','online'])window.removeEventListener(name,resume);document.removeEventListener('visibilitychange',resume)}},[period,view]);
+  useEffect(()=>{if(view==="unified")return;const resume=(event:Event)=>{if(document.visibilityState==='visible'&&!refreshState.current.busy)void refresh(Boolean(dataRef.current),event.type!=='online',event.type==='online')};for(const name of ['focus','pageshow','online'])window.addEventListener(name,resume);document.addEventListener('visibilitychange',resume);return()=>{for(const name of ['focus','pageshow','online'])window.removeEventListener(name,resume);document.removeEventListener('visibilitychange',resume)}},[period,view]);
   const articles=useMemo(()=>normalizeArticles((data?.topArticles||[]).filter((r:Row)=>!r.contentType||r.contentType==='article')),[data?.topArticles]);
 
 
@@ -163,19 +167,19 @@ function AnalysisView({revision=0,onBack,view="dashboard"}:AnalysisProps){
   const pvChange=pvDays7.length===7&&previousPvDays.length===7&&pvPrev>0?pct(deltaPct(pv7,pvPrev),0):"比較待ち";
   const salesChange=salesDays7.length===7&&previousSalesDays.length===7&&salesPrev>0?pct(deltaPct(sales7,salesPrev),0):"比較待ち";
   const groups:Record<string,number>=data?.traffic?.groups||{},shares=Object.entries(groups).map(([k,v])=>({k,value:num(v)})).filter(x=>x.value>0),hhi=trafficTotal?sum(shares.map(x=>Math.pow(x.value/trafficTotal,2))):1,diversity=shares.length>1?Math.max(0,Math.min(100,(1-hhi)/(1-1/shares.length)*100)):0,groupLabel:Record<string,string>={note:"note内",notification:"通知",search:"検索",social:"SNS",direct:"直接/不明",external:"外部"};
-  const notifByDay=new Map<string,number>((data?.notifications?.dailyCounts||[]).map((r:Row)=>[String(r.date),num(r.count)]));for(const r of notifications){const d=jstDay(r.occurred_at||r.captured_at);if(d)notifByDay.set(d,(notifByDay.get(d)||0)+1)}const pairs=finishedMetrics.filter(r=>r.pageViews!=null).map(r=>({date:r.date,pv:r.pageViews,notif:notifByDay.get(r.date)||0})).filter(r=>notifByDay.has(r.date)),corr=pearson(pairs.map(x=>x.notif),pairs.map(x=>x.pv)),notifMedian=median(pairs.map(x=>x.notif)),highNotif=pairs.filter(x=>x.notif>notifMedian),lowNotif=pairs.filter(x=>x.notif<=notifMedian),highPv=avg(highNotif.map(x=>x.pv)),lowPv=avg(lowNotif.map(x=>x.pv));
+  const notifByDay=new Map<string,number>(((view==="unified"?noticeView?.dailyCounts:data?.notifications?.dailyCounts)||[]).map((r:Row)=>[String(r.date),num(r.count)]));for(const r of notifications){const d=jstDay(r.occurred_at||r.captured_at);if(d)notifByDay.set(d,(notifByDay.get(d)||0)+1)}const pairs=finishedMetrics.filter(r=>r.pageViews!=null&&(!latest.periodStart||r.date>=latest.periodStart)&&(!latest.periodEnd||r.date<=latest.periodEnd)).map(r=>({date:r.date,pv:r.pageViews,notif:notifByDay.get(r.date)||0})).filter(r=>notifByDay.has(r.date)),corr=pearson(pairs.map(x=>x.notif),pairs.map(x=>x.pv)),notifMedian=median(pairs.map(x=>x.notif)),highNotif=pairs.filter(x=>x.notif>notifMedian),lowNotif=pairs.filter(x=>x.notif<=notifMedian),highPv=avg(highNotif.map(x=>x.pv)),lowPv=avg(lowNotif.map(x=>x.pv));
   const hasOfficial=(key:string,value:any)=>latest.availableTotals?.[key]!==false&&metricValue(value)!==null;
   const qualityChecks=[hasOfficial('pageViews',latest.pageViews??latest.views),articles.length>0,metrics.filter(r=>r.pageViews!=null).length>=7,trafficRows.length>0,Boolean(latestFollower),num(data?.notifications?.total)>0],quality=qualityChecks.filter(Boolean).length;
   const ranked=[...articles].sort((a,b)=>b.score-a.score);
   const syncHref=dashboardHref(noteId,"bundle",period),dailySyncHref=syncHref,yearHref=dashboardHref(noteId,"year","year"),allHref=dashboardHref(noteId,"all","all"),settingsHref=dashboardHref(noteId,period,period,false),periodReadHref=period==="year"?yearHref:period==="all"?allHref:syncHref;
-  function changePeriod(next:Period){if(next===period)return;displayOwner.current=cacheKey(next);requestSeq.current++;refreshController.current?.abort();const saved=accessDenied.current?null:readCache(next),fresh=saved;dataRef.current=fresh?.data||null;setData(dataRef.current);setCachedAt(fresh?.cachedAt||0);setLoading(!fresh?.data);refreshState.current.at=Number(fresh?.cachedAt||0);setError("");setPeriod(next);try{localStorage.setItem("mumei-analysis-period:"+noteId,next);const u=new URL(location.href);u.searchParams.set("insightPeriod",next);history.replaceState(history.state,"",u)}catch{}}
+  function changePeriod(next:Period){if(next===period)return;displayOwner.current=cacheKey(next);requestSeq.current++;refreshController.current?.abort();const saved=accessDenied.current?null:readCache(next),fresh=saved;dataRef.current=fresh?.data||null;setData(dataRef.current);setCachedAt(fresh?.cachedAt||0);setLoading(!fresh?.data);refreshState.current.at=Number(fresh?.cachedAt||0);setError("");setNoticeView(view==="unified"?noticeCopy(next):fresh?.data?.notifications?.summary||null);setNoticeError("");setPeriod(next);try{localStorage.setItem("mumei-analysis-period:"+noteId,next);const u=new URL(location.href);u.searchParams.set("insightPeriod",next);history.replaceState(history.state,"",u)}catch{}}
   const official=(key:string,value:any,currency=false)=>!hasOfficial(key,value)?"未取得":currency?money(value):n(value);
   const savedPeriod=latest.periodType==="all"?"全期間（note公式の集計）":latest.periodStart&&latest.periodEnd?`${latest.periodStart}〜${latest.periodEnd}`:'対象期間は未取得';
   const missingSources=[!articles.length?'記事別データ':null,!trafficRows.length?'流入元':null,!latestFollower?'現在のフォロワー数':null].filter(Boolean);
   const openAll=(open:boolean)=>root.current?.querySelectorAll<HTMLDetailsElement>("details.mipro-fold").forEach(x=>x.open=open);
   const cacheAge=cachedAt?Date.now()-cachedAt:0,cacheStale=Boolean(cachedAt&&cacheAge>6*60*60*1000);
   return <section className={`mipro mipro-view-${view}`} ref={root}>
-    <header className="mipro-head"><div><small>YOUR NOTE / INSIGHT</small><h2>{view==="verdict"?"総合判定":<>数字を、<br/>次のアイデアに。</>}</h2><p><strong>@{noteId||"—"}</strong> の保存済みデータから分析を表示します。取得は直近7日・28日を一括更新します。365日・全期間は必要時だけ別取得。期間切替ではnoteを読み直しません。</p>{cachedAt?<span className={`mipro-cache-state ${cacheStale?"stale":""}`}>{refreshing?"↻ サーバーの保存済みデータを確認中":`公式データ保存 ${jtime(latest.capturedAt)}`}</span>:null}</div><div className="mipro-head-actions">{onBack?<button onClick={onBack}>←戻る</button>:null}<a href={settingsHref}>⚙ 設定</a><a href={syncHref}>取得</a><button disabled={refreshing} onClick={()=>void refresh(true,false,true)}>{refreshing?"確認中…":"保存データを再表示"}</button></div></header>
+    <header className="mipro-head"><div><small>YOUR NOTE / INSIGHT</small><h2>{view==="unified"?"INSIGHT 分析":view==="verdict"?"総合判定":<>数字を、<br/>次のアイデアに。</>}</h2><p><strong>@{noteId||"—"}</strong> の保存済みデータから分析を表示します。取得は直近7日・28日を一括更新します。365日・全期間は必要時だけ別取得。期間切替ではnoteを読み直しません。</p>{cachedAt?<span className={`mipro-cache-state ${cacheStale?"stale":""}`}>{refreshing?"↻ サーバーの保存済みデータを確認中":`公式データ保存 ${jtime(latest.capturedAt)}`}</span>:null}</div><div className="mipro-head-actions">{onBack?<button onClick={onBack}>←戻る</button>:null}<a href={settingsHref}>⚙ 設定</a><a href={syncHref}>取得</a><button disabled={refreshing} onClick={()=>void refresh(true,false,true)}>{refreshing?"確認中…":"保存データを再表示"}</button></div></header>
     <div className="mipro-period-picker" role="group" aria-label="分析全体の期間"><div><span>分析する期間</span><small>集計・記事・グラフを一緒に切替</small></div><div>{(Object.keys(PERIODS) as Period[]).map(p=><button key={p} aria-pressed={period===p} onClick={()=>changePeriod(p)}>{PERIODS[p]}{data?.availablePeriods&&!data.availablePeriods.includes(p)?<small>未取得</small>:null}</button>)}</div></div>
     {loading?<p className="mipro-note" role="status">{PERIODS[period]}の保存済みデータを確認中…</p>:!data?.latestDashboard?<div className="mipro-empty-period"><small>{PERIODS[period]}</small><h3>この期間は、まだ取り込まれていません。</h3><p>{error||"期間を混ぜず、この期間の公式集計・記事別数値・推移を取得します。"}</p><a href={periodReadHref}>{period==="year"?"365日を初回取得":period==="all"?"全期間を取得":"7日・28日を取得"}</a></div>:null}
     {data?.latestDashboard?<>
@@ -186,7 +190,7 @@ function AnalysisView({revision=0,onBack,view="dashboard"}:AnalysisProps){
     <div className="mipro-release"><span>本体 {CURRENT_INSIGHT_APP_VERSION}</span><span>Dashboard {CURRENT_DASHBOARD_VERSION}</span><span>本人通知 {CURRENT_NOTIFICATION_VERSION}</span><span>照合 @{noteId||"—"}</span></div>
     <div className="mipro-fold-controls"><button onClick={()=>openAll(true)}>分析をすべて開く</button><button onClick={()=>openAll(false)}>すべて収納</button></div>
 
-    {view==="dashboard"?<>
+    {view!=="verdict"&&<>
     <Fold defaultOpen title="① 公式Dashboard 保存時点の値" sub={`${savedPeriod} ／ 保存 ${jtime(latest.capturedAt)}`}>
       <p className="mipro-note">対象：{savedPeriod}。以下は保存時点の公式集計です。noteで現在表示される値との差は、保存後の増加や選択期間の違いを含みます。</p>
       <Kpis items={[{label:"ページビュー(PV)",value:official("pageViews",latest.pageViews??latest.views),sub:"note公式Dashboard"},{label:"インプレッション(Imp)",value:official("impressions",latest.impressions),sub:"note内表示回数"},{label:"スキ",value:official("likes",latest.likes),sub:"公式集計"},{label:"コメント",value:official("comments",latest.comments),sub:"公式集計"},{label:"売上",value:official("salesYen",latest.salesYen,true),sub:"公式集計"},{label:"フォロワー",value:latestFollower?`${n(latestFollower.count)}人`:"未取得",sub:latestFollower?`${latestFollower.stale?"更新待ち・保存値":"公開プロフィール"} ${jtime(latestFollower.at)}`:"公開プロフィールを確認中／未取得"}]}/>
@@ -243,16 +247,17 @@ function AnalysisView({revision=0,onBack,view="dashboard"}:AnalysisProps){
       <ArticleRanking articles={ranked}/>
       <p className="mipro-note">INSIGHT指数はPV 35%・反応効率25%・1,000回閲覧あたりの売上20%・売上10%・比較可能なPV化10%を<strong>本人内順位</strong>で合成。1本の極端な記事に全体評価を引っ張られにくくしています。</p>
     </Fold>
-    </>:<>
-      <Kpis items={[{label:"取得済みの分析材料",value:`${quality}/6`,sub:"未取得項目を0や不調と判定しません"},{label:"記事比較",value:`${articles.length}記事`,sub:"本人内順位で評価"},{label:"照合対象の通知",value:`${n(data?.notifications?.total)}件`,sub:"保存済み本人通知"},{label:"日付の重なり",value:`${pairs.length}日`,sub:"公式PVと通知件数を日単位で照合"}]}/>
-      <Fold defaultOpen title="伸びの総合判定" sub="突出した1日と、日々の底上げを区別"><GrowthAnalysis rows={metrics} today={jstDay(new Date())}/></Fold>
+    </>}{view!=="dashboard"&&<>
+      {view==="verdict"&&<Kpis items={[{label:"取得済みの分析材料",value:`${quality}/6`,sub:"未取得項目を0や不調と判定しません"},{label:"記事比較",value:`${articles.length}記事`,sub:"本人内順位で評価"},{label:"照合対象の通知",value:`${n(data?.notifications?.total)}件`,sub:"保存済み本人通知"},{label:"日付の重なり",value:`${pairs.length}日`,sub:"公式PVと通知件数を日単位で照合"}]}/>}
+      {view==="verdict"&&<Fold defaultOpen title="伸びの総合判定" sub="突出した1日と、日々の底上げを区別"><GrowthAnalysis rows={metrics} today={jstDay(new Date())}/></Fold>}
       <Fold defaultOpen title="本人通知 × PV クロス分析" sub={corr==null?"重なる日別データ7日以上で算出":`同日相関 ${corr.toFixed(2)}`}>
         <Kpis items={[{label:"通知↔PV 同日相関",value:corr==null?"算出待ち":corr.toFixed(2),sub:"相関であり因果ではありません"},{label:"通知多い日/少ない日",value:highNotif.length&&lowNotif.length?`${n(highPv)} / ${n(lowPv)} PV`:"—",sub:"それぞれの平均PV/日"}]}/>
         {pairs.length?<InsightScatter items={pairs}/>:null}
         <p className="mipro-note">本人通知と公式PVを日付で照合します。{corr==null?"重なる日付が7日未満、または値に変化がないため相関を算出できません。":"保存履歴上の関連を示し、通知がPVを増やしたとは判定しません。"}</p>
       </Fold>
-      <Fold defaultOpen title="記事総合ランキング" sub="PV・反応効率・収益を本人内順位で評価"><ArticleRanking articles={ranked}/></Fold>
+      {view==="verdict"&&<Fold defaultOpen title="記事総合ランキング" sub="PV・反応効率・収益を本人内順位で評価"><ArticleRanking articles={ranked}/></Fold>}
     </>}
     </>:null}
+    {view==="unified"&&renderNotification?.(noticeView,noticesLoading,noticeError,()=>void refresh(true,false,true))}
   </section>
 }
