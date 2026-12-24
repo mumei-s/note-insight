@@ -14,7 +14,9 @@ const value=(v:unknown)=>v==null?"未取得":String(v);
 function observations(account:string):Promise<unknown[]>{
  return new Promise(resolve=>{const nonce=Math.random().toString(36).slice(2),event="insight-studio-observations";const done=(v:unknown[])=>{clearTimeout(timer);window.removeEventListener(event,handler);resolve(v)};const handler=(e:Event)=>{const x=(e as CustomEvent).detail;if(x?.nonce===nonce&&x.account===account)done(Array.isArray(x.rows)?x.rows:[])};const timer=window.setTimeout(()=>done([]),250);window.addEventListener(event,handler);window.dispatchEvent(new CustomEvent("insight-studio-request-observations",{detail:{account,nonce}}));});
 }
-export function SavedArticleStudio({account,token,initialArticle=""}:{account:string;token:string;initialArticle?:string}){
+type StudioProps={account:string;token:string;initialArticle?:string};
+export function SavedArticleStudio(props:StudioProps){return props.account==="ss_yr"?<OwnerSavedArticleStudio {...props}/>:null;}
+function OwnerSavedArticleStudio({account,token,initialArticle=""}:StudioProps){
  const scope={account,token};
  const [context,setContext]=useState<Context|null>(()=>readSavedInsightView<Context>(KEY,scope)?.value||null);
  const [article,setArticle]=useState(initialArticle),[topic,setTopic]=useState(""),[tagLimit,setLimit]=useState(30),[status,setStatus]=useState("保存データを確認中"),[loading,setLoading]=useState(false);

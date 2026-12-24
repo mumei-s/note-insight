@@ -102,7 +102,7 @@ export function MemberInsightAnalysisHub({revision=0,noteId="",algorithmToken=""
   const scene = useVisibleMotion<HTMLElement>(), [panel, setPanel] = useState<AnalysisPanel>(requestedPanel);
   const cleanNoteId=String(noteId||"").match(/[A-Za-z0-9_-]+/)?.[0]?.toLowerCase()||"",role=cleanNoteId==="ss_yr"?"owner":"member";
   const canLab = cleanNoteId==="ss_yr" && !!algorithmToken && algorithmToken===localStorage.getItem(INSIGHT_TOKEN_KEY);
-  const canStudio=!!cleanNoteId&&!!algorithmToken&&algorithmToken===localStorage.getItem(INSIGHT_TOKEN_KEY);
+  const canStudio=canLab;
   const selectedPanel = (panel==="algorithm"&&!canLab||panel==="studio"&&!canStudio) ? "menu" : panel;
   const returnUrl = new URL(window.location.href); returnUrl.searchParams.set("insightMode", "analysis"); returnUrl.searchParams.delete("analysisPanel"); returnUrl.searchParams.delete("studioArticle"); returnUrl.hash = "dashboard";
   const setupHref=`./dashboard-setup.html?from=analysis&role=${role}&account=${encodeURIComponent(cleanNoteId)}&return=${encodeURIComponent(returnUrl.href)}&auto=0`;
@@ -130,7 +130,7 @@ export function MemberInsightAnalysisHub({revision=0,noteId="",algorithmToken=""
     { id: "notifications", title: "本人通知分析", icon: "🔔", copy: "人物・交流・反応の履歴", hint: "連携・更新は右の⚙", settings: "#noticeTitle" },
     { id: "verdict", title: "総合判定", icon: "✦", copy: "伸び・記事評価・通知との照合", hint: "連携・更新は右の⚙", settings: "" },
     ...(canLab ? [{ id: "algorithm", title: "アルゴリズム研究", icon: "◎", copy: "分野別の傾向と自記事を比較", hint: "ss_yr専用", settings: "" }] : []),
-    ...(canStudio ? [{ id:"studio", title:"記事メーカー", icon:"✎", copy:"記事の作成・添削とプロンプト", hint:"保存データ・タグ選定", settings:"" }] : []),
+    ...(canStudio ? [{ id:"studio", title:"記事メーカー", icon:"✎", copy:"記事の作成・添削とプロンプト", hint:"本人専用・保存データ", settings:"" }] : []),
   ];
   return <section ref={scene.ref} className="miah" data-panel={selectedPanel} data-motion={scene.motion ? "on" : "off"} aria-label="分析メニュー">
     <header className="miah-menu-heading"><span>分析を選ぶ</span></header>

@@ -2,6 +2,7 @@
 (function(){
  "use strict";
  const key=account=>"insight-studio-local-v1:"+account;
+ const ENABLE="insight-studio-owner-enabled-v1";
  const read=async k=>{try{return typeof GM!=="undefined"&&GM.getValue?await GM.getValue(k,[]):typeof GM_getValue==="function"?GM_getValue(k,[]):[]}catch{return[]}};
  const write=async(k,v)=>{if(typeof GM!=="undefined"&&GM.setValue)return GM.setValue(k,v);if(typeof GM_setValue==="function")return GM_setValue(k,v);throw Error("保存機能がありません")};
  const article=/^https:\/\/note\.com\/([a-z0-9_-]+)\/n\/(n[0-9a-f]{12})(?:[/?#]|$)/i;
@@ -9,8 +10,8 @@
  const links=(root,limit)=>Array.from(new Set(Array.from(root.querySelectorAll("a[href],iframe[src],[data-url]")).map(el=>canonical(el.getAttribute("href")||el.getAttribute("src")||el.getAttribute("data-url")||"")).filter(Boolean))).slice(0,limit);
  if(location.origin==="https://mumei-s.github.io"&&location.pathname.startsWith("/note-insight/")){
   window.addEventListener("insight-studio-request-observations",async e=>{
-   const x=e.detail||{},account=String(x.account||"").toLowerCase();if(!/^[a-z0-9_-]+$/.test(account)||typeof x.nonce!=="string"||localStorage.getItem("mumei-insight-active-account-v3")!==account||!localStorage.getItem("mumei-insight-access-token"))return;
-   let rows=await read(key(account));if(!Array.isArray(rows))rows=[];
+   const x=e.detail||{},account=String(x.account||"").toLowerCase();if(account!=="ss_yr"||typeof x.nonce!=="string"||localStorage.getItem("mumei-insight-active-account-v3")!==account||!localStorage.getItem("mumei-insight-access-token"))return;
+   await write(ENABLE,true);let rows=await read(key(account));if(!Array.isArray(rows))rows=[];
    window.dispatchEvent(new CustomEvent("insight-studio-observations",{detail:{account,nonce:x.nonce,rows:rows.slice(0,12)}}));
   });return;
  }
@@ -27,7 +28,7 @@
   button.onclick=async()=>{
    button.disabled=true;
    try{
-    const account=await identity();if(!account)throw Error("noteのログイン本人を確認できません");
+    const account=await identity();if(account!=="ss_yr"){button.remove();throw Error("無名S note 本人専用です");}
     const now=new Date().toISOString(),a=location.href.match(article),main=document.querySelector("main");if(!main)throw Error("本文・一覧を開いてください");
     let row;
     if(a&&a[1].toLowerCase()===account){
@@ -55,5 +56,6 @@
   };
   document.body.append(button);
  }
- if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",install,{once:true});else install();
+ async function ownerInstall(){if(await read(ENABLE)!==true)return;install()}
+ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",ownerInstall,{once:true});else void ownerInstall();
 })();

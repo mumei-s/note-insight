@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.24.5",
-  "notificationVersion": "3.6.97",
+  "appVersion": "2026.12.24.6",
+  "notificationVersion": "3.6.98",
   "dashboardVersion": "1.8.1",
   "releasedAt": "2026-12-24",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "記事メーカー全利用者対応。保存済みデータと手動観測を統合し、定期巡回を追加しません。",
+  "note": "本人専用記事メーカー。保存済みデータと手動観測を統合し、定期巡回を追加しません。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",

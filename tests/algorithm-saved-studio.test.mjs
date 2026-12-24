@@ -52,9 +52,10 @@ test("saved maker uses a verified session, no per-draft request or timer poll",(
  const ui=get("src/algorithm-saved-studio.tsx"),server=get("supabase/functions/insight-algorithm-research/index.ts"),capture=get("public/insight-studio-capture-v1.js");
  assert.match(server,/if\(b.action==="studio-context"\)return out\(await savedStudio\(db,identity,b,publicBody\)\)/);
  assert.match(server,/if\(identity.account!=="ss_yr"\)/);
+ assert.ok(server.indexOf('if(identity.account!=="ss_yr")')<server.indexOf('if(b.action==="studio-context")'));
  assert.doesNotMatch(ui.slice(ui.indexOf("const prepare="),ui.indexOf("const p=context")),/fetch\(/);
  assert.doesNotMatch(ui+capture,/setInterval\(/);
- assert.match(capture,/mumei-insight-active-account-v3/);
+ assert.match(capture,/mumei-insight-active-account-v3/);assert.match(capture,/account!=="ss_yr"/);assert.match(get("src/member-insight-analysis-hub.tsx"),/const canStudio=canLab/);
 });
 test("unlinked member receives public-only results and no private selected-article history",async()=>{
  const scopeCalls=[];
