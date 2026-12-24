@@ -32,7 +32,7 @@ const COMMENT_ARTICLES=new Map<string,{rows:Row[];at:number;revision:number;inva
 type ArticleFailure={articleKey:string;title:string;url:string;stage:"note"|"save";code:string;retryable:boolean};
 const COMMENT_COLLECTION=new Map<string,{at:number;revision:number;message:string;failures?:ArticleFailure[];retryAt?:number}>();
 // One visible-view request at most per minute; no background polling.
-const COMMENT_AUTO_ATTEMPT=new Map<string,number>();
+const COMMENT_AUTO_ATTEMPT=new Map<string,{at:number;revision:number}>();
 const COMMENT_AUX=new Map<string,{detail:Record<string,Row[]>;hearts:Record<string,Heart>}>();
 let lastVerifiedScope="";
 function savedComments(scope:{account:string;token:string}){
@@ -334,17 +334,18 @@ export function MemberInsightCommentsFinal({revision=0,noteId:memberNoteId=""}:{
   if(saved&&saved.revision===revision&&canRetainInsightView(saved.at)){
    setCollectionMessage(saved.message);setCollectionFailures(saved.failures||[]);setCollectionRetryAt(saved.retryAt||0);
   }
-  const collectOnDemand=()=>{
+  const collectOnDemand=(returned=false)=>{
    if(disposed||document.visibilityState!=="visible"||collectionController.current)return;
    if(token!==(localStorage.getItem(INSIGHT_TOKEN_KEY)||""))return;
    const previous=COMMENT_COLLECTION.get(viewScope),attempt=COMMENT_AUTO_ATTEMPT.get(viewScope);
-   if((previous?.revision===revision&&isFreshInsightView(previous.at,60000))||isFreshInsightView(attempt,60000))return;
-   remember(COMMENT_AUTO_ATTEMPT,viewScope,Date.now());
+   if(previous?.revision===revision&&(returned?isFreshInsightView(previous.at,60000):canRetainInsightView(previous.at)))return;
+   if(attempt?.revision===revision&&isFreshInsightView(attempt.at,60000))return;
+   remember(COMMENT_AUTO_ATTEMPT,viewScope,{at:Date.now(),revision});
    void collectComments();
   };
   // Deferring the first check avoids the StrictMode mount/cleanup duplicate.
-  queueMicrotask(collectOnDemand);
-  const stop=watchInsightReturn(collectOnDemand);
+  void Promise.resolve().then(()=>collectOnDemand());
+  const stop=watchInsightReturn(()=>collectOnDemand(true));
   return()=>{stop();cleanup()};
  },[persistKey,token,viewScope,revision,controlsReady]);
  useEffect(()=>{if(!collectionRetryAt)return;let timer=0;const tick=()=>{setCollectionNow(Date.now());if(Date.now()<collectionRetryAt)timer=window.setTimeout(tick,1000)};tick();return()=>window.clearTimeout(timer)},[collectionRetryAt]);

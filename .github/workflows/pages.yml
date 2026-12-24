@@ -111,7 +111,7 @@ jobs:
       - name: Check startup traffic, session reuse and account logout
         run: node --experimental-vm-modules --test tests/account-logout-ownership.test.mjs tests/app-session-refresh.test.mjs tests/session-request-single-flight.test.mjs tests/entry-session-request-budget.test.mjs tests/app-startup-session-gate.test.mjs tests/app-route-loading-budget.test.mjs tests/screen-loader-recovery.test.mjs tests/insight-scene-loading-budget.test.mjs tests/unified-startup-requests.test.mjs tests/notification-startup-request-budget.test.mjs tests/notification-selected-page-budget.test.mjs tests/notification-category-recovery.test.mjs tests/insight-shell-request-budget.test.mjs tests/insight-shell-refresh-signals.test.mjs
       - name: Check comment collection, independent public sync, and direct-room DM saving
-        run: node --experimental-vm-modules --test tests/comment-refresh-recovery.test.mjs tests/public-sync-isolation.test.mjs tests/dm-direct-room-ingest.test.mjs
+        run: node --experimental-vm-modules --test tests/comment-refresh-recovery.test.mjs tests/comment-on-demand.test.mjs tests/notification-watch-io.test.mjs tests/public-sync-isolation.test.mjs tests/dm-direct-room-ingest.test.mjs
       - name: Check DM save recovery, fresh history, and reader startup
         run: node --experimental-vm-modules --test tests/read-auth-transient-errors.test.mjs tests/dm-summary-saved-time.test.mjs tests/dm-feed-egress.test.mjs tests/dm-ui-freshness-recovery.test.mjs tests/dm-network-lifecycle.test.mjs tests/dm-network-recovery.test.mjs tests/dm-room-capacity.test.mjs tests/dm-reader-identity-lifecycle.test.mjs
       - name: Check read RPC results and permissions
