@@ -240,38 +240,19 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
     if(relationRunning.current||(!force&&(now-lastRelationRun.current<RELATION_MS||now-lastRelationAttempt.current<120_000)))return false;
     relationRunning.current=true;lastRelationAttempt.current=now;
     try{
-      const directions=["followers","followings"] as const;
-      let due:(typeof directions)[number][]=[...directions];
-      if(!force){
-        // The 6-hour server collector may already have refreshed these lists.
-        // Read its tiny checkpoint first, never download 2,000 profiles merely
-        // because the INSIGHT screen opened again.
-        const checkpoint=await post(RELATIONS,"dashboard",{},15_000);
-        const latest=new Map<string,number>();
-        for(const run of Array.isArray(checkpoint.runs)?checkpoint.runs:[]){
-          const direction=String(run.direction||"");
-          if(!latest.has(direction))latest.set(direction,Date.parse(String(run.created_at||"")));
-        }
-        due=directions.filter(direction=>{
-          const verified=latest.get(direction);
-          return !Number.isFinite(verified)||verified!>now||now-verified!>=RELATION_MS;
-        });
-        if(!due.length){
-          lastRelationRun.current=now;
-          try{localStorage.setItem(relationSyncKey,String(now))}catch{}
-          return false;
-        }
-      }
-      const results=await Promise.allSettled(due.map(direction=>post(RELATIONS,"sync",{direction},120_000)));
-      const updated=results.some(result=>result.status==="fulfilled");
-      const complete=results.every(result=>result.status==="fulfilled");
+      // The server checks saved run timestamps and one official count response.
+      // It reads full identity pages only if the corresponding total changed
+      // or there is no reliable saved snapshot. Explicit refresh stays exact.
+      const result=await post(RELATIONS,"checkpoint",{},120_000);
+      const updated=result.updated===true;
+      const complete=result.complete===true;
       // Only the social scene needs to redraw the saved relationship pages.
       // Other visited INSIGHT scenes keep their current positions and cache.
       if(updated&&navigation.current.mode==="social")setRevision(v=>v+1);
       if(complete){
         lastRelationRun.current=Date.now();
         try{localStorage.setItem(relationSyncKey,String(lastRelationRun.current))}catch{}
-        lastSavedCheck.current=Date.now();
+        if(updated)lastSavedCheck.current=Date.now();
       }
       return complete;
     }catch{return false}finally{relationRunning.current=false}

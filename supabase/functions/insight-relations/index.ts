@@ -9,7 +9,7 @@ async function cronAuthorized(req:Request){const supplied=req.headers.get("X-Cro
 const obj=(v:any)=>v&&typeof v==="object"&&!Array.isArray(v)?v:{},arr=(v:any)=>Array.isArray(v)?v:[],txt=(v:any,d="")=>typeof v==="string"?v:d,num=(v:any,d=0)=>Number.isFinite(Number(v))?Number(v):d;
 async function noteJson(path:string){let last:unknown=null;for(let a=1;a<=3;a++){const c=new AbortController(),timer=setTimeout(()=>c.abort(),15000);try{const r=await fetch(NOTE+path,{headers:{Accept:"application/json","User-Agent":"Mumei-S-note-INSIGHT/6.1 (+relation-delta-fix)"},cache:"no-store",signal:c.signal});if(!r.ok)throw new Error(`NOTE_${r.status}`);return obj(await r.json())}catch(e){last=e;if(a<3)await sleep(150*a)}finally{clearTimeout(timer)}}throw last instanceof Error?last:new Error("NOTE_READ_FAILED")}
 type Direction="followers"|"followings";type Person={key:string;name:string;url:string|null;image:string|null;rank:number};type Identity={scope:string;noteId:string;displayName:string};
-async function creator(noteId:string){const p=await noteJson(`/api/v2/creators/${encodeURIComponent(noteId)}`),d=obj(p.data),key=txt(d.key);if(!key)throw new Error("CREATOR_KEY_NOT_FOUND");return{key,noteId:txt(d.urlname,noteId),name:txt(d.nickname,noteId),followers:num(d.followerCount??d.follower_count),followings:num(d.followingCount??d.following_count)}}
+async function creator(noteId:string){const p=await noteJson(`/api/v2/creators/${encodeURIComponent(noteId)}`),d=obj(p.data),key=txt(d.key);if(!key)throw new Error("CREATOR_KEY_NOT_FOUND");const followers=d.followerCount??d.follower_count,followings=d.followingCount??d.following_count;if(followers==null||followings==null||followers===""||followings===""||!Number.isInteger(Number(followers))||!Number.isInteger(Number(followings))||Number(followers)<0||Number(followings)<0)throw new Error("CREATOR_RELATION_COUNTS_UNVERIFIED");return{key,noteId:txt(d.urlname,noteId),name:txt(d.nickname,noteId),followers:Number(followers),followings:Number(followings)}}
 function relationUser(x:any){const r=obj(x);return obj(r.user??r.follower??r.following??r.followee??r.creator??r)}
 function person(x:any,rank:number):Person|null{const r=obj(x),u=relationUser(r),un=txt(u.urlname??r.urlname),key=txt(u.key??r.key)||(u.id!=null?String(u.id):r.id!=null?String(r.id):un);if(!key)return null;return{key,name:txt(u.nickname??u.name??r.nickname??r.name,"noteユーザー"),url:un?`${NOTE}/${un}`:null,image:txt(u.user_profile_image_url??u.profile_image_url??u.profileImageUrl??r.user_profile_image_url??r.profile_image_url??r.profileImageUrl)||null,rank}}
 async function v3Page(key:string,d:Direction,page:number){const p=await noteJson(`/api/v3/users/${encodeURIComponent(key)}/${d}?page=${page}&per=20`),x=obj(p.data),raw=arr(x.follows??x.followers??x.followings??x.users??x.contents),people=raw.map((r:any,i:number)=>person(r,(page-1)*20+i+1)).filter(Boolean) as Person[],next=x.next_page??x.nextPage??p.next_page??p.nextPage,lastFlag=x.is_last_page??x.isLastPage??p.is_last_page??p.isLastPage;return{people,rawCount:raw.length,last:lastFlag===true||raw.length===0||next===null||next===false||next===""}}
@@ -60,5 +60,32 @@ async function syncDirection(scope:string,c:any,d:Direction){const now=new Date(
 async function syncIdentity(x:Identity,direction?:Direction){const c=await creator(x.noteId);if(direction){const result=await syncDirection(x.scope,c,direction);return{ok:true,member:{noteId:x.noteId,displayName:x.displayName},creator:c,[direction]:result}}const followers=await syncDirection(x.scope,c,"followers"),followings=await syncDirection(x.scope,c,"followings");return{ok:true,member:{noteId:x.noteId,displayName:x.displayName},creator:c,followers,followings}}
 async function sync(req:Request,direction?:Direction){const m=await auth(req);return await syncIdentity({scope:m.scope,noteId:m.noteId,displayName:m.displayName},direction)}
 async function cron(req:Request){if(await backgroundGate(db,req))return{ok:true,paused:true,reason:"maintenance"};const identities=new Map<string,Identity>(),{data:apps}=await db.from("insight_access_applications").select("id,note_id,display_name,status,verified_at").eq("status","active").not("verified_at","is",null).limit(100);identities.set("owner",{scope:"owner",noteId:"ss_yr",displayName:"無名S note"});for(const a of apps||[]){const noteId=String(a.note_id||"").toLowerCase(),scope=noteId==="ss_yr"?"owner":String(a.id);identities.set(scope,{scope,noteId,displayName:String(a.display_name||noteId)})}const results:any[]=[];for(const x of identities.values()){try{results.push(await syncIdentity(x))}catch(e){if(quotaError(e))throw e;results.push({ok:false,member:{noteId:x.noteId},error:errText(e)})}await sleep(120)}return{ok:true,scanned:results.length,results}}
+const RELATION_CHECKPOINT_MS=30*60_000;
+function reliableRelationRun(run:any){
+ return !!run&&Number.isFinite(Number(run.expected_count))&&(run.complete===true||
+  String(run.error||"").startsWith("NOTE_IDENTITY_LIST_CAPPED_AT_1000:")&&Number(run.received_count)>=1000);
+}
+async function checkpoint(req:Request){
+ const m=await auth(req),directions=["followers","followings"] as const,now=Date.now();
+ const runs=await Promise.all(directions.map(d=>latestRun(m.scope,d)));
+ const due=directions.filter((d,i)=>{
+  const at=Date.parse(String(runs[i]?.created_at||""));
+  return !reliableRelationRun(runs[i])||!Number.isFinite(at)||at>now||now-at>=RELATION_CHECKPOINT_MS;
+ });
+ if(!due.length)return {ok:true,complete:true,updated:false,reason:"recent_saved_lists",checked:[],skipped:[...directions]};
+ // One lightweight official count check per foreground checkpoint, never a
+ // full list scan solely because the last saved list is old. Manual sync
+ // intentionally remains unconditional to detect equal-total replacements.
+ const c=await creator(m.noteId);
+ const needed=due.filter(d=>{
+  const previous=runs[directions.indexOf(d)];
+  const official=d==="followers"?c.followers:c.followings;
+  return !reliableRelationRun(previous)||Number(previous.expected_count)!==official;
+ });
+ if(!needed.length)return {ok:true,complete:true,updated:false,reason:"official_counts_unchanged",checked:due,skipped:[...directions],counts:{followers:c.followers,followings:c.followings}};
+ const results=await Promise.allSettled(needed.map(d=>syncDirection(m.scope,c,d)));
+ const finished=results.map((r,i)=>({direction:needed[i],ok:r.status==="fulfilled"&&(r.value.complete===true||String(r.value.error||"").startsWith("NOTE_IDENTITY_LIST_CAPPED_AT_1000:")),result:r.status==="fulfilled"?r.value:null,error:r.status==="rejected"?errText(r.reason):null}));
+ return {ok:true,complete:finished.every(r=>r.ok),updated:finished.some(r=>r.ok),checked:due,skipped:directions.filter(d=>!needed.includes(d)),results:finished,counts:{followers:c.followers,followings:c.followings}};
+}
 async function dashboard(req:Request){const m=await auth(req),{data:runs,error}=await db.from("insight_relation_sync_runs").select("id,direction,expected_count,received_count,complete,baseline,added_count,removed_count,error,created_at").eq("member_id",m.scope).order("created_at",{ascending:false}).limit(60);if(error)throw error;return{ok:true,runs:runs||[]}}
-Deno.serve(async req=>{if(req.method==="OPTIONS")return new Response("ok",{headers:H});try{if(req.method!=="POST")return out({ok:false,error:"METHOD_NOT_ALLOWED"},405);const b=await req.json().catch(()=>({})),action=txt(b.action,"dashboard"),direction=b.direction==="followers"||b.direction==="followings"?b.direction as Direction:undefined;if(action==="cron")return out(await cron(req));if(action==="sync")return out(await sync(req,direction));return out(await dashboard(req))}catch(e){const msg=errText(e);console.error(msg);return out({ok:false,error:msg},quotaError(e)?402:/LOGIN|SESSION|INACTIVE|CRON_SECRET/.test(msg)?401:500)}});
+Deno.serve(async req=>{if(req.method==="OPTIONS")return new Response("ok",{headers:H});try{if(req.method!=="POST")return out({ok:false,error:"METHOD_NOT_ALLOWED"},405);const b=await req.json().catch(()=>({})),action=txt(b.action,"dashboard"),direction=b.direction==="followers"||b.direction==="followings"?b.direction as Direction:undefined;if(action==="cron")return out(await cron(req));if(action==="sync")return out(await sync(req,direction));if(action==="checkpoint")return out(await checkpoint(req));return out(await dashboard(req))}catch(e){const msg=errText(e);console.error(msg);return out({ok:false,error:msg},quotaError(e)?402:/LOGIN|SESSION|INACTIVE|CRON_SECRET/.test(msg)?401:500)}});

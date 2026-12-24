@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.24.2",
+  "appVersion": "2026.12.24.3",
   "notificationVersion": "3.6.96",
   "dashboardVersion": "1.8.1",
   "releasedAt": "2026-12-24",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "フォロワーの前後の保存名簿と関係確認履歴を照合し、確認済みの減の重複と未確認候補を整理します。定期巡回は復活させません。",
+  "note": "人数が変化した方向だけを起動・復帰時に照合し、フォロワーの保存名簿と関係確認履歴を突き合わせます。定期巡回は停止したままです。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",
