@@ -177,7 +177,7 @@ Deno.serve(async req=>{
    const profile=await memberProfile(req);
    if(profile.note_urlname!=="ss_yr")return out({ok:true,configured:false});
    const state=await autoStatus();
-   return out({ok:true,configured:Boolean(state?.last_success_at),lastFetchedAt:[state?.last_success_at,state?.last_manual_success_at].filter(Boolean).sort().at(-1)||null,lastAttemptAt:state?.last_attempt_at||null,partial:state?.last_state==="partial",delayed:Boolean(state?.last_success_at)&&Date.now()-Date.parse(state.last_success_at)>15*60000});
+   return out({ok:true,configured:Boolean(state?.last_success_at),lastFetchedAt:[state?.last_success_at,state?.last_manual_success_at].filter(Boolean).sort().at(-1)||null,lastAttemptAt:state?.last_attempt_at||null,partial:state?.last_state==="partial",delayed:Boolean(state?.last_success_at)&&Date.now()-Date.parse(state?.last_success_at||"")>15*60000});
   }
   if(body.action==="auto-plan"||body.action==="auto-save"){
    await authorizeCommentWorkflow(req.headers.get("X-Insight-Workflow")||"");
@@ -199,7 +199,7 @@ Deno.serve(async req=>{
    if(await rpcValue(db,"insight_background_maintenance"))return out({ok:true,paused:true,reason:"maintenance"});
    const selected=articleSelection(body);
    const result=await refreshProfile(profile,Date.now()+25000,selected,true);
-   if(profile.note_urlname==="ss_yr"&&result.ok&&!result.skipped&&!result.partial&&(result.articles||0)>0){
+   if(profile.note_urlname==="ss_yr"&&result.ok&&!result.skipped&&"partial" in result&&!result.partial&&"articles" in result&&(result.articles||0)>0){
     const fetchedAt=new Date().toISOString();
     try{
      const {error}=await db.from("insight_comment_auto_status").upsert({scope:"owner",last_manual_success_at:fetchedAt},{onConflict:"scope"});
