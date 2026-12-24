@@ -29,12 +29,16 @@ test("unknown and insufficient samples do not produce fabricated tag recommendat
  assert.equal(d.topCount,0);assert.equal(d.candidates.length,0);
  assert.ok(d.actions.some(a=>a.title.includes("タグ情報")));
 });
-test("client and server share identical diagnosis and server enforces owner authorization",async()=>{
+test("client and server share identical diagnosis and research stays owner authorized",async()=>{
  const read=p=>readFile(new URL("../"+p,import.meta.url),"utf8");
  assert.equal((await read("src/algorithm-lab-diagnosis.ts")).replace("./algorithm-lab-campaign","./campaign.ts"),await read("supabase/functions/insight-algorithm-research/diagnosis.ts"));
  const server=await read("supabase/functions/insight-algorithm-research/index.ts");
- assert.ok(server.includes('String(a.note_id).toLowerCase()==="ss_yr"'));
- assert.ok(server.includes("if(!await owner(req))"));
+ assert.ok(server.includes('a?.status==="active"'));
+ assert.ok(server.includes('s.revoked_at'));
+ assert.ok(server.includes('Date.parse(s.expires_at)>Date.now()'));
+ assert.ok(server.includes('if(identity.account!=="ss_yr")'));
+ assert.ok(server.indexOf('if(identity.account!=="ss_yr")')<server.indexOf('if(b.action==="research")'));
  assert.doesNotMatch(server,/api\.openai\.com/);
  assert.doesNotMatch(server,/\.from\("insight_algorithm_lab_runs"\)\.(insert|update|upsert|delete)\(/);
 });
+

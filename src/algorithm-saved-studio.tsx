@@ -45,7 +45,7 @@ export function SavedArticleStudio({account,token,initialArticle=""}:{account:st
   const evidence=context?.entries||[];
   const personal=context?.personal?.articleId&&(context.personal.articleId===(input.articleId||input.compareId))?context.personal:null;
   const boundary={intent:access==="free"?"free" as const:access==="paid"?"paid" as const:"unknown" as const,marked:publicDraft(raw)!==raw};
-  const prompt=studioPrompt(mode,keyword,null,mode==="draft"?raw:original,null,[],String(input.memo||"")).replaceAll("無名S noteの記事編集者","本人の記事編集者").replaceAll("無名Sの自然な口調","本人の自然な口調").replace(/現在のnote公式急上昇・カテゴリトピック・開催中のお題\/企画を日付付きで確認する。/,"保存された共通・本人データを使用し、取得日時と未確認を区別する。").replace("タグは原則28個以下（予備2枠、本人指定の上限を優先）","タグは最大"+tagLimit+"個");
+  const prompt=studioPrompt(mode,keyword,null,mode==="draft"?raw:original,null,[],String(input.memo||"")).replaceAll("無名S noteの記事編集者","本人の記事編集者").replaceAll("無名Sの自然な口調","本人の自然な口調").replace(/現在のnote公式急上昇・カテゴリトピック・開催中のお題\/企画を日付付きで確認する。/,"保存された共通・本人データを使用し、取得日時と未確認を区別する。").replace("タグは原則28個以下（予備2枠、本人指定の上限を優先）","タグは最大"+tagLimit+"個").replace("タグは原則28個以下、最大30個","タグは最大"+tagLimit+"個");
   // Source observations are attached only to the editing instructions, not the final article.
   const fold=(x:string)=>x.normalize("NFKC").toLowerCase();
   const pub=fold(material.replace(/https?:\/\/\S+|(?:^|\s)[#@][^\s]+/gu," "));
