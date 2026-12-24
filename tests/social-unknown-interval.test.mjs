@@ -1,0 +1,22 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import vm from "node:vm";
+import ts from "typescript";
+import {readFileSync} from "node:fs";
+const source=readFileSync("supabase/functions/insight-social-events/index.ts","utf8");
+const content=source.slice(source.indexOf("function investigationCandidates("),source.indexOf("async function investigateUnknown("));
+const context=vm.createContext({Date,Map,Number,String});
+vm.runInContext(ts.transpileModule(content+"\nthis.fallback=investigationCandidates;this.sameRun=sameRunWindowCandidates;",{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText,context);
+const event={direction:"followers",detected_at:"2026-12-20T00:00:00Z"};
+const person=(person_key,options={})=>({person_key,first_seen_at:"2026-12-01T00:00:00Z",last_seen_at:"2026-12-19T00:00:00Z",active:false,...options});
+const check=(person_key,is_follower,follower_verified_at)=>({person_key,is_follower,follower_verified_at});
+test("前後の保存名簿と確認日時を挟む候補だけを残し、同期間でも人物と確定しない",()=>{
+ const people=[person("verified-near"),person("verified-far"),person("prior-negative"),person("later-positive"),person("later-saved",{last_seen_at:"2026-12-21T00:00:00Z"}),person("later-first",{first_seen_at:"2026-12-21T00:00:00Z"}),person("old-positive"),person("unknown"),person("active",{active:true})];
+ const verified=[check("verified-near",false,"2026-12-21T00:00:00Z"),check("verified-far",false,"2026-12-24T00:00:00Z"),check("prior-negative",false,"2026-12-19T12:00:00Z"),check("later-positive",true,"2026-12-21T00:00:00Z"),check("later-saved",false,"2026-12-24T00:00:00Z"),check("old-positive",true,"2026-12-19T12:00:00Z")];
+ const found=context.fallback(people,verified,event);
+ assert.deepEqual(Array.from(found,r=>r.person_key),["verified-near","verified-far","old-positive","unknown"]);
+ assert.ok(found.every(r=>r.identity_exact===false&&r.assigned_to_event===false));
+ assert.equal(found[2].current_relation,"unverified");
+ const same=context.sameRun(people,verified,event,people.map(r=>({person_key:r.person_key})));
+ assert.ok(!same.some(r=>["prior-negative","later-positive","later-saved"].includes(r.person_key)));
+});
