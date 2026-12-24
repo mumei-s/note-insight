@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.23.1",
+  "appVersion": "2026.12.24.1",
   "notificationVersion": "3.6.96",
   "dashboardVersion": "1.8.1",
-  "releasedAt": "2026-12-23",
+  "releasedAt": "2026-12-24",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ダッシュボードの記事取得件数を20件・50件・100件・全件から選択できます（初期値20件）。全体集計は従来どおりです。",
+  "note": "コメントは表示・復帰時に必要分だけ取得します。定期巡回を停止し、保存済み履歴と手動更新は維持します。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",

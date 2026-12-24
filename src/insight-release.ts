@@ -6,7 +6,7 @@ import "./insight-top-install-v16";
 import "./insight-notification-update-route-v1";
 import "./insight-update-guide-v18";
 
-export const CURRENT_INSIGHT_APP_VERSION = "2026.12.23.1";
+export const CURRENT_INSIGHT_APP_VERSION = "2026.12.24.1";
 export const CURRENT_NOTIFICATION_VERSION = "3.6.96";
 export const CURRENT_DASHBOARD_VERSION = "1.8.1";
 export const CURRENT_DM_VERSION = "1.4.23";
