@@ -14,7 +14,7 @@ async function fixture(t,{respond,accountId="tester"}={}){
  h=await sceneFixture(t,{globals:{Date:Clock,requestAnimationFrame:()=>{}},dependencies:{
   './insight-account-store':{INSIGHT_TOKEN_KEY:'token',currentStoredInsightAccount:()=>({noteId:account(),displayName:account(),memberToken:h.w.localStorage.getItem('token'),status:'active'}),setAccessIntent:()=>{}},
   './creator-avatar':{CreatorAvatar:()=>null,creatorImage:()=>null},'./member-insight-dm':{MemberInsightDm:()=>null},'./member-insight-magazines':{MemberInsightMagazines:()=>null},
- },fetch:async(url,init)=>{const body=JSON.parse(init.body||'{}'),call={url:String(url),...body,token:init.headers['X-Insight-Token'],signal:init.signal};calls.push(call);const answer=respond?.(call,calls);if(answer)return answer;if(call.url.includes('/rest/'))return Response.json({ok:false},{status:503});if(body.action==='summary')return Response.json(summary(account()));if(body.action==='sync'||body.action==='like_completion'||body.action==='favorite_toggle')return Response.json({ok:true});return Response.json({rows:[row(account()+'最新スキ')],total:250})}});
+ },fetch:async(url,init)=>{const body=JSON.parse(init.body||'{}'),call={url:String(url),...body,token:init.headers['X-Insight-Token'],signal:init.signal};calls.push(call);const answer=respond?.(call,calls);if(answer)return answer;if(call.url.includes('/rest/'))return Response.json({ok:false},{status:503});if(body.action==='like_delta'||body.action==='refresh')return Response.json({ok:true,complete:true,articles:0,newLikes:0,changedComments:0});if(body.action==='summary')return Response.json(summary(account()));if(body.action==='sync'||body.action==='like_completion'||body.action==='favorite_toggle')return Response.json({ok:true});return Response.json({rows:[row(account()+'最新スキ')],total:250})}});
  h.w.localStorage.setItem('token','a');
  const cache=h.load('src/insight-saved-view.ts'),C=h.load('src/member-insight-unified-v4.tsx').MemberInsightUnifiedV4;
  return{...h,calls,cache,show:props=>h.render(C,{revision:0,active:true,...props}),text:()=>h.w.document.body.textContent,
@@ -33,7 +33,7 @@ test('最新1ページ目と一致する保存表示だけを先に表示し、�
  assert.equal(h.w.document.querySelector('select').value,'newest');assert.equal(h.w.document.querySelector('input[placeholder="名前・ID・記事"]').value,'');
  assert.match(h.w.document.querySelector('[data-insight-saved-view="likes"]').textContent,/前回表示分.*最新を確認中/);assert.match(h.w.document.querySelector('[data-insight-saved-view="summary"]').textContent,/前回表示分.*最新を確認中/);
  for(const kind of ['likes','summary']){const label=h.w.document.querySelector(`[data-insight-saved-view="${kind}"]`).textContent;assert.match(label,/2026\/10\/1/);assert.match(label,/12:34/);assert.ok(!label.includes(String(savedAt)));}
- assert.deepEqual(h.calls.map(c=>c.action).sort(),['likes','summary']);const call=h.calls.find(c=>c.action==='likes');assert.equal(call.page,1);assert.equal(call.pageSize,100);assert.equal(call.query,'');assert.equal(call.status,'all');
+ assert.deepEqual(h.calls.map(c=>c.action).sort(),['like_delta','likes','summary']);const call=h.calls.find(c=>c.action==='likes');assert.equal(call.page,1);assert.equal(call.pageSize,100);assert.equal(call.query,'');assert.equal(call.status,'all');
  await settle(()=>{latest.resolve(Response.json({rows:[{...row('同件数でも最新本文を採用'),confirmed:true}],total:250}));sum.resolve(Response.json(summary()))});
  assert.match(h.text(),/同件数でも最新本文を採用/);assert.doesNotMatch(h.text(),/前回表示のスキ/);assert.equal(h.w.document.querySelector('[data-insight-saved-view="likes"]'),null);assert.equal(h.w.document.querySelector('[data-insight-saved-view="summary"]'),null);
 });
@@ -161,7 +161,7 @@ test('別条件で確定した対応済み・お気に入りを最新ページ�
  assert.equal(read().value.rows[0].favorite,true);assert.equal(read().value.rows[0].confirmed,true);assert.equal(read().savedAt,at);
 });
 
-test('owner latest likes refresh once for a confirmed, new bell save',async t=>{
+test('owner bell save marks new data without reading until manual refresh',async t=>{
  let latest=false;
  const h=await fixture(t,{accountId:'ss_yr',respond:c=>c.action==='likes'?Response.json({rows:[row(latest?'保存後の新着':'保存前の履歴')],total:250}):undefined});
  await h.show();
@@ -171,8 +171,8 @@ test('owner latest likes refresh once for a confirmed, new bell save',async t=>{
  assert.equal(h.count('likes'),before);
  latest=true;
  await React.act(async()=>{signal('ss_yr',stamp);signal('ss_yr',stamp+1);signal('ss_yr',stamp+1);await new Promise(r=>setTimeout(r,330));await pause()});
- assert.equal(h.count('likes'),before+1);
- assert.match(h.text(),/保存後の新着/);
+ assert.equal(h.count('likes'),before);
+ assert.match(h.text(),/新着あり/);await h.click([...h.w.document.querySelectorAll('button')].find(b=>b.textContent.includes('最新を確認')));assert.equal(h.count('likes'),before+1);assert.match(h.text(),/保存後の新着/);
  assert.equal(h.calls.filter(c=>c.action==='likes').at(-1).page,1);
  await h.click(h.w.document.querySelector('.miu-pager button:last-child'));
  const paged=h.count('likes');

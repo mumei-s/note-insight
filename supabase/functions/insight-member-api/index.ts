@@ -1,5 +1,6 @@
 import {db,headers,reply,member} from "./auth.ts";
 import {creator,articles,likes,comments,followers,type Article} from "./note.ts";
+import {likeDelta} from "./like-delta.ts";
 
 const validDate=(x:any)=>typeof x==="string"&&!Number.isNaN(Date.parse(x))?new Date(x).toISOString():null;
 const scope=(m:any)=>String(m.noteId||"").toLowerCase()==="ss_yr"?"owner":String(m.id);
@@ -198,6 +199,7 @@ Deno.serve(async req=>{
     if(req.method!=="POST")return reply(req,{ok:false,error:"METHOD_NOT_ALLOWED"},405);
     const body=await req.json().catch(()=>({})),action=typeof body?.action==="string"?body.action:"dashboard";
     if(action==="sync")return reply(req,await sync(req));
+    if(action==="like_delta"){const m=await member(req);return reply(req,await likeDelta(m,scope(m)));}
     if(action==="dashboard")return reply(req,await dashboard(req));
     if(action==="mark-read"){
       const m=await member(req),ids=Array.isArray(body?.ids)?body.ids.filter((x:any)=>Number.isInteger(x)).slice(0,1000):[];

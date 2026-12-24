@@ -22,7 +22,7 @@ async function documentFixture(t,{tab='likes',stored=[],token='session-a',accoun
   const body=JSON.parse(init.body||'{}'),call={...body,url:String(url),token:init.headers['X-Insight-Token'],signal:init.signal};calls.push(call);
   const answer=respond?.(call);if(answer)return answer;
   if(call.url.includes('/rest/'))return Response.json({ok:false,error:'fallback unavailable'},{status:503});
-  if(body.action==='summary')return Response.json(summary(account));
+  if(body.action==='like_delta'||body.action==='refresh')return Response.json({ok:true,complete:true,articles:0,newLikes:0,changedComments:0});if(body.action==='summary')return Response.json(summary(account));
   return Response.json({ok:true,rows:pageRows(body.action,Number(body.page)||1,label,total),total});
  }});
  for(const[key,value]of stored)h.w.localStorage.setItem(key,value);
@@ -62,7 +62,7 @@ for(const[tab,action]of cases)test(`${action}: a fresh document ${action==='like
   assert.match(second.panel().textContent,/前回表示分.*最新を確認中/);
   assert.equal(second.panel().querySelector('.miu-load-scene'),null);
  }
- assert.deepEqual(second.calls.map(call=>call.action).sort(),[action,'summary'].sort());
+ assert.deepEqual(second.calls.map(call=>call.action).sort(),[action,'summary',action==='comment_ranking'?'refresh':'like_delta'].sort());
  assert.equal(second.calls.find(call=>call.action===action).page,entryPage);assert.equal(second.calls.find(call=>call.action===action).pageSize,100);
  await settle(()=>{current.resolve(Response.json({ok:true,rows:pageRows(action,entryPage,'再起動後の確認結果'),total:201}));currentSummary.resolve(Response.json(summary('tester')))});
  assert.match(second.panel().textContent,new RegExp(`再起動後の確認結果 ${action} ${(entryPage-1)*100}`));assert.doesNotMatch(second.panel().textContent,/初回の本人/);

@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const src=readFileSync(new URL('../src/member-insight-comments-final.tsx',import.meta.url),'utf8');
 const workflow=readFileSync(new URL('../.github/workflows/insight-public-comment-auto.yml',import.meta.url),'utf8');
-const fn=src.match(/const collectOnDemand=\(returned=false\)=>\{([\s\S]*?)\n  \};/)?.[1];
+const fn=src.match(/const collectOnDemand=\(\)=>\{([\s\S]*?)\n  \};/)?.[1];
 assert.ok(fn,'visible-view collector exists');
 function harness(account='ss_yr'){
  let time=1000000,calls=0,activeToken='session';
@@ -24,13 +24,13 @@ test('hidden view, canceled mount, busy request and stale authorization never in
  h.c.collectionController.current={};h.run();h.c.collectionController.current=null;h.changeToken('other');h.run();assert.equal(h.count(),0);
  h.changeToken('session');h.run();assert.equal(h.count(),1);
 });
-test('recent manual result prevents a redundant background refresh; stale cache refreshes next time the view returns',()=>{
+test('recent manual result prevents a redundant background refresh; same-document return does not collect again',()=>{
  const h=harness();h.c.COMMENT_COLLECTION.set(h.scope,{at:h.now(),revision:1});h.run();assert.equal(h.count(),0);
- h.advance(60001);h.run();assert.equal(h.count(),0,'same-document panel remount keeps the verified view');h.run(true);assert.equal(h.count(),1);
+ h.advance(60001);h.run();assert.equal(h.count(),0,'same-document panel remount keeps the verified view');h.run(true);assert.equal(h.count(),0);
 });
 test('comment workflow keeps manual dispatch only; UI does not poll status on a timer',()=>{
  assert.match(workflow,/workflow_dispatch:/);assert.doesNotMatch(workflow,/\bcron:|\bschedule:/);
- assert.match(src,/Promise\.resolve\(\)\.then\(\(\)=>collectOnDemand\(\)\)/);assert.match(src,/watchInsightReturn\(\(\)=>collectOnDemand\(true\)\)/);
+ assert.match(src,/Promise\.resolve\(\)\.then\(\(\)=>collectOnDemand\(\)\)/);assert.doesNotMatch(src,/watchInsightReturn/);assert.match(src,/delta:true/);
  assert.doesNotMatch(src,/JSON\.stringify\(\{action:"status"\}\)|setAutoSync|10分間隔/);
  assert.match(src,/collectComments\(articleKey\|\|null,true\)/);
 });

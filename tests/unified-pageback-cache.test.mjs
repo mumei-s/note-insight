@@ -11,6 +11,7 @@ async function fixture(t,{tab='likes',respond}={}){
  h=await sceneFixture(t,{globals:{Date:Clock,requestAnimationFrame:()=>{}},dependencies:{'./insight-account-store':{INSIGHT_TOKEN_KEY:'token',currentStoredInsightAccount:()=>({noteId:account(),memberToken:'fixture',status:'active'}),setAccessIntent:()=>{}},'./creator-avatar':{CreatorAvatar:()=>null,creatorImage:()=>null},'./member-insight-dm':{MemberInsightDm:()=>null},'./member-insight-magazines':{MemberInsightMagazines:()=>null}},fetch:async(url,init)=>{
   const c={url:String(url),...JSON.parse(init.body||'{}'),token:init.headers['X-Insight-Token'],signal:init.signal};calls.push(c);const custom=respond?.(c,calls);if(custom)return custom;
   if(c.url.includes('/rest/'))return Response.json({ok:false},{status:503});
+  if(c.action==='like_delta'||c.action==='refresh')return Response.json({ok:true,complete:true,articles:0,newLikes:0,changedComments:0});
   if(c.action==='summary')return Response.json({summaryMode:'navigation',member:{noteId:account(),displayName:account()},summary:{},analysis:{},counts:{},articles:[]});
   if(c.action==='analysis')return Response.json({latestDashboard:null,topArticles:[]});
   if(c.action==='resolve')return Response.json({rows:c.articles.map(a=>({key:a.key,thumbnail:null}))});
@@ -32,7 +33,7 @@ for(const[tab,action]of actions){
   const h=await fixture(t,{tab});await h.show();const page1at=read(h,action).savedAt;h.advance(10);await h.click(next(h));const page2at=read(h,action).savedAt;h.advance(10);await h.click(next(h));h.advance(61001);
   await h.click(back(h));assert.match(h.panel().textContent,/tester page2/);assert.match(h.panel().querySelector('.miu-pager').textContent,/2 \/ 3/);assert.equal(h.panel().querySelector('.miu-load-scene'),null);assert.equal(read(h,action).savedAt,page2at);
   await h.click(back(h));assert.match(h.panel().textContent,/tester page1/);assert.equal(read(h,action).savedAt,page1at);assert.deepEqual(h.pages(action),[1,2,3]);assert.equal(h.count('summary'),1);assert.equal(h.count('analysis'),0);
-  const before=h.calls.length;await h.show({active:false});await h.show();await h.show({key:'reopened'});assert.equal(h.calls.length,before);assert.match(h.panel().querySelector('.miu-pager').textContent,/1 \/ 3/);
+  const before=h.calls.length;await h.show({active:false});await h.show();await h.show({key:'reopened'});assert.equal(h.calls.length,before+(action==='likes'?0:2));assert.match(h.panel().querySelector('.miu-pager').textContent,/1 \/ 3/);
  });
  test(tab+' revision checks exactly the selected page; cached target stays visible while its necessary update is pending',async t=>{
   let held=false;const pending=deferred(),h=await fixture(t,{tab,respond:c=>held&&c.action===action?pending.promise.then(response=>response.clone()):undefined});await h.show();await h.click(next(h));await h.click(next(h));held=true;
@@ -65,7 +66,7 @@ test('summary/articles/dashboard keep verified current-document data on return a
  const h=await fixture(t,{tab:'articles'});await h.show();const old=h.cache.readSavedInsightView('article-archive',{account:'tester',token:'a'}).savedAt;await h.go('likes');h.advance(61001);await h.go('articles');assert.equal(h.count('articles'),1);assert.equal(h.count('analysis'),1);assert.equal(h.count('summary'),1);
  const count=h.calls.length;await h.show({key:'remount'});assert.equal(h.calls.length,count);assert.equal(h.cache.readSavedInsightView('article-archive',{account:'tester',token:'a'}).savedAt,old);
  await h.show({key:'remount',revision:1});assert.equal(h.count('articles'),2);assert.equal(h.count('analysis'),2);assert.equal(h.count('summary'),2);
- await h.click(h.w.document.querySelector('.miu-topactions .sync'));assert.equal(h.count('sync'),1);assert.equal(h.count('articles'),3);assert.equal(h.count('analysis'),3);assert.equal(h.count('summary'),3);const afterUpdate=h.calls.length;await h.show({key:'after-update',revision:1});assert.equal(h.calls.length,afterUpdate,'a scene remount preserves the explicit-update generation');
+ await h.click(h.w.document.querySelector('.miu-topactions .sync'));assert.equal(h.count('sync'),0);assert.equal(h.count('like_delta'),2);assert.equal(h.count('refresh'),1);assert.equal(h.count('articles'),3);assert.equal(h.count('analysis'),3);assert.equal(h.count('summary'),3);const afterUpdate=h.calls.length;await h.show({key:'after-update',revision:1});assert.equal(h.calls.length,afterUpdate,'a scene remount preserves the explicit-update generation');
 });
 test('a new document still displays saved rows and checks the current page instead of reusing verification metadata',async t=>{
  const h=await fixture(t);await h.show();const saved=read(h,'likes'),pending=deferred(),fresh=await fixture(t,{respond:c=>c.action==='likes'?pending.promise.then(response=>response.clone()):undefined});fresh.cache.writeSavedInsightView('likes-latest',{account:'tester',token:'a'},saved.value,saved.savedAt);await fresh.show();assert.equal(fresh.count('likes'),1);assert.match(fresh.panel().textContent,/tester page1/);assert.match(fresh.panel().textContent,/前回表示分/);await settle(()=>pending.resolve(Response.json({rows:[row()],total:250})));

@@ -15,7 +15,7 @@ async function fixture(t,{tab='likes',respond}={}){
   const call={url:String(url),...JSON.parse(init.body||'{}'),token:init.headers['X-Insight-Token'],signal:init.signal};calls.push(call);
   const custom=respond?.(call,calls,account());if(custom)return custom;
   if(call.url.includes('/rest/'))return Response.json({ok:false},{status:503});
-  if(call.action==='summary')return Response.json({ok:true,summaryMode:'navigation',member:{noteId:account(),displayName:account()},summary:{articleCount:1,identifiedLikeCount:10,supporterCount:2},analysis:{uniqueSupporters:2},counts:{comments:3,followers:4,followings:5,notifications:6},articles:[]});
+  if(call.action==='like_delta'||call.action==='refresh')return Response.json({ok:true,complete:true,articles:0,newLikes:0,changedComments:0});if(call.action==='summary')return Response.json({ok:true,summaryMode:'navigation',member:{noteId:account(),displayName:account()},summary:{articleCount:1,identifiedLikeCount:10,supporterCount:2},analysis:{uniqueSupporters:2},counts:{comments:3,followers:4,followings:5,notifications:6},articles:[]});
   if(call.action==='articles')return Response.json({ok:true,rows:[article(account())],total:1});
   if(call.action==='analysis')return Response.json({ok:true,latestDashboard:null,topArticles:[]});
   if(call.action==='resolve')return Response.json({ok:true,rows:call.articles.map(a=>({key:a.key,thumbnail:null}))});
@@ -29,7 +29,7 @@ async function fixture(t,{tab='likes',respond}={}){
   update:()=>h.click(h.w.document.querySelector('.miu-topactions .sync'))};
 }
 test('light summary requests only visible likes, then lazily loads articles once on opening',async t=>{
- const h=await fixture(t);await h.show();assert.deepEqual(h.calls.map(c=>c.action).sort(),['likes','summary']);assert.equal(h.calls.find(c=>c.action==='summary').view,'navigation');
+ const h=await fixture(t);await h.show();assert.deepEqual(h.calls.map(c=>c.action).sort(),['like_delta','likes','summary']);assert.equal(h.calls.find(c=>c.action==='summary').view,'navigation');
  await h.go('articles');assert.equal(h.count('articles'),1);assert.equal(h.count('analysis'),1);assert.match(h.text(),/tester article first/);
  await h.go('likes');await h.go('articles');assert.equal(h.count('articles'),1);
  h.advance(60001);await h.go('likes');await h.go('articles');assert.equal(h.count('articles'),1,'elapsed time alone does not invalidate a verified archive');

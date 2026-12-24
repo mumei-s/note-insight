@@ -30,7 +30,15 @@ const historyDelta = new Set([
   'supabase/functions/insight-comment-events/index.ts',
   'supabase/functions/insight-notification-feed-final/index.ts',
 ]);
+const foregroundDeltaFiles = new Set([
+  'src/insight-foreground-delta.ts','src/member-insight-live-v2.tsx',
+  'src/member-insight-unified-v4.tsx','src/member-insight-comments-final.tsx',
+  'supabase/functions/insight-member-api/index.ts','supabase/functions/insight-member-api/note.ts',
+  'supabase/functions/insight-member-api/like-delta.ts','supabase/functions/insight-comment-refresh/index.ts',
+  'supabase/migrations/20261224103000_like_delta_checks.sql'
+]);
 const rules = [
+  ['foreground-delta-refresh', (p) => files.includes('src/insight-foreground-delta.ts') && foregroundDeltaFiles.has(p)],
   ['history-return-delta', (p) => files.includes('src/insight-page-delta.ts') && historyDelta.has(p)],
   ['owner-save-propagation', (p) => files.includes('src/insight-confirmed-save.ts') && ownerSaveViews.has(p)],
   ['owner-history', (p) => p === 'src/insight-owner-masthead.css' || /^supabase\/functions\/insight-owner-history\//.test(p) || /^src\/owner-workspace\.(tsx|css)$/.test(p) || (files.includes('src/owner-workspace.tsx') && p==='src/member-insight-live-v2.tsx')],

@@ -1,4 +1,4 @@
-import { knownInsightRows, restoreInsightRows, watchInsightReturn } from "./insight-page-delta";
+import { knownInsightRows, restoreInsightRows } from "./insight-page-delta";
 import { OwnerNoteActions } from "./owner-note-actions";
 import { CreatorAvatar, creatorNoteId, creatorImage } from "./creator-avatar";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -300,7 +300,7 @@ export function MemberInsightCommentsFinal({revision=0,noteId:memberNoteId=""}:{
   const announce=(message:string,failures:ArticleFailure[]=[],retryAt=0)=>{setCollectionMessage(message);setCollectionFailures(failures);setCollectionRetryAt(retryAt);remember(COMMENT_COLLECTION,viewScope,{at:Date.now(),revision,message,failures,retryAt})};
   setCollecting(true);setCollectionMessage("noteのコメントを取得中… 保存済み履歴はそのまま表示しています。");
   try{
-   const response=await fetchInsightResource(COMMENT_REFRESH,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":capturedToken},body:JSON.stringify(retryKeys?{action:"refresh",articleKeys:retryKeys.slice(0,6)}:{action:"refresh",articleKey:selectedArticle}),cache:"no-store",signal:controller.signal},40000);
+   const response=await fetchInsightResource(COMMENT_REFRESH,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":capturedToken},body:JSON.stringify(retryKeys?{action:"refresh",articleKeys:retryKeys.slice(0,6)}:{action:"refresh",articleKey:selectedArticle,...(!selectedArticle?{delta:true}:{})}),cache:"no-store",signal:controller.signal},40000);
    const result=await bounded(response.json(),controller.signal,40000);
    if(!active())return;
    if(!response.ok)throw new Error(result?.error||`HTTP_${response.status}`);
@@ -334,19 +334,18 @@ export function MemberInsightCommentsFinal({revision=0,noteId:memberNoteId=""}:{
   if(saved&&saved.revision===revision&&canRetainInsightView(saved.at)){
    setCollectionMessage(saved.message);setCollectionFailures(saved.failures||[]);setCollectionRetryAt(saved.retryAt||0);
   }
-  const collectOnDemand=(returned=false)=>{
+  const collectOnDemand=()=>{
    if(disposed||document.visibilityState!=="visible"||collectionController.current)return;
    if(token!==(localStorage.getItem(INSIGHT_TOKEN_KEY)||""))return;
    const previous=COMMENT_COLLECTION.get(viewScope),attempt=COMMENT_AUTO_ATTEMPT.get(viewScope);
-   if(previous?.revision===revision&&(returned?isFreshInsightView(previous.at,60000):canRetainInsightView(previous.at)))return;
+   if(previous?.revision===revision)return;
    if(attempt?.revision===revision&&isFreshInsightView(attempt.at,60000))return;
    remember(COMMENT_AUTO_ATTEMPT,viewScope,{at:Date.now(),revision});
    void collectComments();
   };
   // Deferring the first check avoids the StrictMode mount/cleanup duplicate.
   void Promise.resolve().then(()=>collectOnDemand());
-  const stop=watchInsightReturn(()=>collectOnDemand(true));
-  return()=>{stop();cleanup()};
+  return cleanup;
  },[persistKey,token,viewScope,revision,controlsReady]);
  useEffect(()=>{if(!collectionRetryAt)return;let timer=0;const tick=()=>{setCollectionNow(Date.now());if(Date.now()<collectionRetryAt)timer=window.setTimeout(tick,1000)};tick();return()=>window.clearTimeout(timer)},[collectionRetryAt]);
  useEffect(()=>{
@@ -380,15 +379,6 @@ export function MemberInsightCommentsFinal({revision=0,noteId:memberNoteId=""}:{
   else void loadAll(false,undefined,exhaustive);
   return cleanup;
  },[status,day,articleKey,query,revision,persistKey,token,controlsReady]);
- // Returning to INSIGHT checks the stored history, not note itself. Keep the
- // selected filter and rendered pages; the server returns only changed rows.
- useEffect(()=>{
-  if(!controlsReady)return;
-  return watchInsightReturn(()=>{
-   if(!globalThis.crypto?.subtle||historyReading.current||pageBusy.current||Date.now()-focusRecheckAt.current<750||localStorage.getItem(INSIGHT_TOKEN_KEY)!==token)return;
-   void loadAll(true,currentFallback(),false);
-  });
- },[controlsReady,cacheKey,token,revision,query]);
  // Overflow copies may become available after the bounded startup attempt.
  // Restore display only: never restart a request or let a late copy beat live data.
  useEffect(()=>{

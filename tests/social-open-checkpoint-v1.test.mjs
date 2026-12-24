@@ -5,7 +5,7 @@ import ts from "typescript";
 import vm from "node:vm";
 const source=readFileSync("src/member-insight-live-v2.tsx","utf8");
 const relation=source.slice(source.indexOf("  async function relationSync(force=false){"),source.indexOf("  async function publicSync(force=false){"));
-const startup=source.slice(source.indexOf("    // Recheck a saved relationship checkpoint"),source.indexOf("    if(!official)void loadOfficial();"));
+const startup=source.slice(source.indexOf("    // A real application start only."),source.indexOf("    if(!official)void loadOfficial();"));
 const edge=readFileSync("supabase/functions/insight-relations/index.ts","utf8");
 const part=edge.slice(edge.indexOf('const RELATION_CHECKPOINT_MS='),edge.indexOf('async function dashboard(req:Request)'));
 function fixture({member="member-a",followers=2599,followings=894,age=60,oldFollowers=2599,oldFollowings=894,invalid=false,fail=""}={}){
@@ -17,9 +17,9 @@ function fixture({member="member-a",followers=2599,followings=894,age=60,oldFoll
  vm.runInContext(ts.transpileModule(part+"\nthis.check=checkpoint;",{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText,context);
  return{calls,check:()=>context.check({})};
 }
-test("INSIGHT起動・復帰は画面を問わず差分確認し、ユーザーの手動更新は全方向のまま",()=>{
- assert.match(startup,/void relationSync\(false\)/);assert.match(startup,/if\(!skipSocialBootstrap\.current\)check\(\)/);
- assert.match(startup,/window\.setTimeout\(/);assert.match(startup,/window\.addEventListener\("pageshow",resume\)/);assert.match(startup,/document\.addEventListener\("visibilitychange",resume\)/);
+test("INSIGHT起動のみ差分確認し、明示的な全方向確認は維持する",()=>{
+ assert.match(startup,/void relationSync\(false\)/);assert.match(startup,/if\(!skipSocialBootstrap\.current\)void relationSync\(false\)/);
+ assert.match(startup,/window\.setTimeout\(/);assert.doesNotMatch(startup,/addEventListener\("(?:pageshow|visibilitychange|focus)"/);
  assert.doesNotMatch(startup,/publicSync\(true\)/);
  assert.match(relation,/post\(RELATIONS,"checkpoint",\{\},120_000\)/);
  assert.match(relation,/post\(RELATIONS,"sync",\{direction:"followers"\}/);

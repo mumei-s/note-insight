@@ -108,21 +108,21 @@ test('60秒以内の復帰eventsは履歴revisionを変えず軽い本人確認1
  await settle(()=>resume(h));assert.equal(h.calls.length,2);assert.deepEqual(h.sceneRevisions,[0]);assert.ok(h.calls.every(call=>call.body.action==='session'));
 });
 
-test('60秒超の復帰は連続eventsでも1回だけ履歴を確認し、次の短い復帰で再取得しない',async t=>{
+test('60秒超の復帰でも履歴を再取得せず、本人確認のみ',async t=>{
  const h=await fixture(t);h.advance(60001);await settle(()=>resume(h));
- assert.deepEqual(h.sceneRevisions,[0,1]);assert.equal(h.calls.length,2);
- h.advance(59999);await settle(()=>resume(h));assert.deepEqual(h.sceneRevisions,[0,1]);assert.equal(h.calls.length,3);
- h.advance(2);await settle(()=>resume(h));assert.deepEqual(h.sceneRevisions,[0,1,2]);assert.equal(h.calls.length,4);
+ assert.deepEqual(h.sceneRevisions,[0]);assert.equal(h.calls.length,2);
+ h.advance(59999);await settle(()=>resume(h));assert.deepEqual(h.sceneRevisions,[0]);assert.equal(h.calls.length,3);
+ h.advance(2);await settle(()=>resume(h));assert.deepEqual(h.sceneRevisions,[0]);assert.equal(h.calls.length,4);
 });
 
-test('15分待機しても履歴は読まず、復帰で一度だけ差分確認する',async t=>{
+test('15分待機・復帰で履歴を再取得しない',async t=>{
  const h=await fixture(t);h.advance(15*60000);
  await settle(()=>{for(const timer of h.intervals)if(!timer.cancelled)timer.fn()});
  assert.deepEqual(h.sceneRevisions,[0],'版確認のタイマーは履歴を再取得しない');assert.equal(h.calls.length,1);
  await settle(()=>{h.w.document.visibilityState='hidden';h.w.document.dispatchEvent(new h.w.Event('visibilitychange'))});
  assert.equal(h.calls.length,1);
- await settle(()=>resume(h));assert.deepEqual(h.sceneRevisions,[0,1]);assert.equal(h.calls.length,2);
- h.advance(1000);await settle(()=>resume(h));assert.deepEqual(h.sceneRevisions,[0,1]);assert.equal(h.calls.length,3);
+ await settle(()=>resume(h));assert.deepEqual(h.sceneRevisions,[0]);assert.equal(h.calls.length,2);
+ h.advance(1000);await settle(()=>resume(h));assert.deepEqual(h.sceneRevisions,[0]);assert.equal(h.calls.length,3);
 });
 
 test('the shell uses the running userscript version even when another tab stores an older or newer one',async t=>{

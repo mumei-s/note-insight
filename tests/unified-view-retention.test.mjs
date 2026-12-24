@@ -19,7 +19,7 @@ async function fixture(t,{tab='likes',respond,realMagazines=false}={}){
   const body=JSON.parse(init.body||'{}'),call={...body,url:String(url),token:init.headers['X-Insight-Token'],signal:init.signal};calls.push(call);
   const custom=respond?.(call,calls);if(custom)return custom;
   if(String(url).includes('/rest/'))return Response.json({ok:false},{status:503});
-  if(body.action==='summary')return Response.json(summary(account()));
+  if(body.action==='like_delta'||body.action==='refresh')return Response.json({ok:true,complete:true,articles:0,newLikes:0,changedComments:0});if(body.action==='summary')return Response.json(summary(account()));
   if(body.action==='analysis')return Response.json({ok:true,latestDashboard:{likes:7,comments:2}});
   if(body.action==='sync')return Response.json({ok:true});
   return Response.json({rows:[row(`${account()}ページ${body.page||1}`,body.page||1)],total:250});
@@ -71,7 +71,7 @@ test('a revision received while hidden checks latest on return and preserves the
 
 test('explicit data update bypasses fresh summary retention without loading unseen analysis',async t=>{
  const h=await fixture(t);await h.show();await h.click(h.w.document.querySelector('.miu-topactions button.sync'));
- assert.equal(h.count('sync'),1);assert.equal(h.count('summary'),2);assert.equal(h.count('analysis'),0);
+ assert.equal(h.count('sync'),0);assert.equal(h.count('summary'),2);assert.equal(h.count('analysis'),0);
  assert.equal(h.count('likes'),2,'explicit update also checks the active saved history');
 });
 
@@ -97,8 +97,8 @@ test('an account switch followed by a failed summary cannot restore the former a
 for(const [tab,action]of[['supporters','supporters'],['commentRanking','comment_ranking']])test(`${tab} keeps its page and expanded details on a fresh return`,async t=>{
  const h=await fixture(t,{tab});await h.show();await h.click(h.w.document.querySelector('.miu-pager button:last-child'));
  await h.click(h.w.document.querySelector(tab==='commentRanking'?'.miu-rank-metrics button':'.miu-rank-list article button:last-child'));const count=h.calls.length;assert.ok(h.w.document.querySelector('.miu-expand'));
- await h.show({active:false});await h.show();assert.equal(h.calls.length,count);assert.equal(h.count(action),2);assert.ok(h.w.document.querySelector('.miu-expand'));assert.match(h.w.document.querySelector('.miu-pager').textContent,/2 \/ 3/);
- await h.show({revision:1});assert.equal(h.count(action),3);
+ await h.show({active:false});await h.show();assert.equal(h.calls.length,count+1);assert.equal(h.count(action),3);assert.ok(h.w.document.querySelector('.miu-expand'));assert.match(h.w.document.querySelector('.miu-pager').textContent,/2 \/ 3/);
+ await h.show({revision:1});assert.equal(h.count(action),4);
 });
 
 test('magazine history requests are retained across returns and elapsed time; revisions renew them',async t=>{

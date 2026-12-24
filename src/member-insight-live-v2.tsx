@@ -1,3 +1,4 @@
+import { foregroundDelta, deltaResultMessage } from "./insight-foreground-delta";
 import { readInsightSession, verifiedInsightSessionIdentity, type InsightSessionIdentity } from "./insight-session-request";
 import { OwnerNoteActionProvider } from "./owner-note-actions";
 import { CreatorAvatar } from "./creator-avatar";
@@ -267,11 +268,14 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
     publicSyncController.current=controller;running.current=true;
     setStatus(force?"公開データを更新中…（保存済みデータは表示中）":"公開データを確認中…（保存済みデータは表示中）");
     try{
-      const p=await post(MEMBER,"sync",{},PUBLIC_SYNC_TIMEOUT,controller.signal);
+      const results=await Promise.allSettled([foregroundDelta("likes",force),foregroundDelta("comments",force)]);
+      if(results.every(result=>result.status==="rejected"))throw new Error("差分を取得できませんでした。");
+      const issues=results.map(result=>result.status==="fulfilled"?deltaResultMessage(result.value):"差分取得失敗").filter(Boolean);
+      const newLikes=results[0].status==="fulfilled"?results[0].value.newLikes||0:0;
       if(run!==publicSyncRun.current)return false;
-      lastRun.current=now;try{localStorage.setItem(autoSyncKey,String(now))}catch{}
-      setStatus(`更新済み ${timeNow()}・記事確認${fmt(p.scannedArticles||0)}件 / 保存${fmt(p.catalog?.stored||p.catalog?.official||0)}件`);
-      lastSavedCheck.current=Date.now();setRevision(v=>v+1);void loadOfficial();void relationSync(force);return true;
+      if(!issues.length){lastRun.current=now;try{localStorage.setItem(autoSyncKey,String(now))}catch{}}
+      setStatus(issues.length?`差分確認：${issues.join("・")}`:`差分更新済み ${timeNow()}・新着スキ${fmt(newLikes)}件`);
+      lastSavedCheck.current=Date.now();setRevision(v=>v+1);void loadOfficial();void relationSync(false);return !issues.length;
     }catch(e){
       if(run!==publicSyncRun.current)return false;
       const message=controller.signal.aborted?"更新を切り替えました":e instanceof Error?e.message:"一時エラー";
@@ -292,7 +296,7 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
     if(manualRefreshRunning.current){setStatus("更新処理は進行中です。保存済みデータはそのまま操作できます。");return}
     manualRefreshRunning.current=true;setDataBusy(true);
     try{
-      lastSavedCheck.current=Date.now();setRevision(v=>v+1);void loadOfficial();
+      lastSavedCheck.current=Date.now();
       const result=await Promise.race([
         publicSync(true).then(ok=>({settled:true,ok})),
         sleep(MANUAL_UI_TIMEOUT).then(()=>({settled:false,ok:false})),
@@ -405,32 +409,18 @@ export function MemberInsightLiveV2({initialSession=null}:{initialSession?:Insig
     return()=>{stopped=true;if(timer)window.clearTimeout(timer);document.documentElement.style.overflowY=previousOverflow}
   },[mode]);
   useEffect(()=>{
-    // Recheck a saved relationship checkpoint when INSIGHT opens or resumes,
-    // independently of which tab the user visited. A due sync runs in the
-    // background; opening a tab never forces a full history reload.
-    const check=()=>{if(autoSyncEnabledRef.current&&document.visibilityState==="visible")void relationSync(false)};
-    // Let the session and first visible saved page finish before starting a
-    // bounded background relationship checkpoint, not an extra first-paint call.
-    let armed=false;
-    const pending=window.setTimeout(()=>{armed=true;if(!skipSocialBootstrap.current)check()},4500);
-    const resume=()=>{if(armed)check()};
-    window.addEventListener("focus",resume);
-    window.addEventListener("pageshow",resume);
-    document.addEventListener("visibilitychange",resume);
-    return()=>{window.clearTimeout(pending);window.removeEventListener("focus",resume);window.removeEventListener("pageshow",resume);document.removeEventListener("visibilitychange",resume)};
+    // A real application start only. Never crawl on focus or tab return.
+    const pending=window.setTimeout(()=>{if(autoSyncEnabledRef.current&&document.visibilityState==="visible"){if(!skipSocialBootstrap.current)void relationSync(false);void foregroundDelta("likes").catch(()=>{});if(navigation.current.mode!=="comments")void foregroundDelta("comments").catch(()=>{});}},4500);
+    return()=>window.clearTimeout(pending);
   },[]);
   useEffect(()=>{
     if(!official)void loadOfficial();const touch=()=>{lastInteraction.current=Date.now()};
     window.addEventListener("pointerdown",touch,{passive:true});window.addEventListener("touchstart",touch,{passive:true});window.addEventListener("wheel",touch,{passive:true});window.addEventListener("scroll",touch,{passive:true});
-    // Each panel verifies immediately on mount; no delayed duplicate startup reload.
-    const visible=()=>{
-      if(document.visibilityState!=="visible"||!autoSyncEnabledRef.current)return;
-      // A plain return must not invalidate every recently verified scene.
-      if(Date.now()-lastSavedCheck.current>=60_000)void refreshSavedData(false);
-      else if(!officialRequest.current.controller)void loadOfficial();
-    };
+    // Authorization only on return; no history revision or content collection.
+    let visibleAt=0,visibleToken="";
+    const visible=()=>{const token=localStorage.getItem(INSIGHT_TOKEN_KEY)||"",now=Date.now();if(document.visibilityState!=="visible"||!autoSyncEnabledRef.current||token===visibleToken&&now-visibleAt<250&&Boolean(officialRequest.current.controller))return;visibleToken=token;visibleAt=now;void loadOfficial()};
     document.addEventListener("visibilitychange",visible);window.addEventListener("pageshow",visible);window.addEventListener("online",visible);
-    return()=>{officialRequest.current.id++;officialRequest.current.controller?.abort();window.removeEventListener("pointerdown",touch);window.removeEventListener("touchstart",touch);window.removeEventListener("wheel",touch);window.removeEventListener("scroll",touch);document.removeEventListener("visibilitychange",visible);window.removeEventListener("pageshow",visible);window.removeEventListener("online",visible);publicSyncRun.current++;publicSyncController.current?.abort();publicSyncController.current=null;running.current=false}
+    return()=>{document.removeEventListener("visibilitychange",visible);window.removeEventListener("pageshow",visible);window.removeEventListener("online",visible);officialRequest.current.id++;officialRequest.current.controller?.abort();window.removeEventListener("pointerdown",touch);window.removeEventListener("touchstart",touch);window.removeEventListener("wheel",touch);window.removeEventListener("scroll",touch);publicSyncRun.current++;publicSyncController.current?.abort();publicSyncController.current=null;running.current=false}
   },[]);
   useEffect(()=>{
     // The version check is independent of history sync. Coalesce browser resume events.

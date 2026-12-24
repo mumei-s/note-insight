@@ -29,7 +29,7 @@ async function fixture(t,{tab='likes',respond,owner=false}={}){
     const body=JSON.parse(init.body||'{}'),call={url:String(url),...body,token:init.headers['X-Insight-Token'],signal:init.signal};calls.push(call);
     const custom=respond?.(call,calls);if(custom)return custom;
     if(String(url).includes('/rest/'))return Response.json({ok:false},{status:503});
-    if(body.action==='summary')return Response.json({ok:true,member:{noteId:account(),displayName:account(),imageUrl:null},summary:{articleCount:1,identifiedLikeCount:25},analysis:{},counts:{comments:2,followers:3,followings:4,notifications:5},articles:[{article_key:'narticle',title:account()+'の記事',url:articleUrl,publish_at:'2026-10-17T00:00:00Z'}]});
+    if(body.action==='like_delta'||body.action==='refresh')return Response.json({ok:true,complete:true,articles:0,newLikes:0,changedComments:0});if(body.action==='summary')return Response.json({ok:true,member:{noteId:account(),displayName:account(),imageUrl:null},summary:{articleCount:1,identifiedLikeCount:25},analysis:{},counts:{comments:2,followers:3,followings:4,notifications:5},articles:[{article_key:'narticle',title:account()+'の記事',url:articleUrl,publish_at:'2026-10-17T00:00:00Z'}]});
     if(body.action==='analysis')return Response.json(snapshot());
     if(body.action==='sync')return Response.json({ok:true});
     if(body.action==='resolve')return Response.json({ok:true,rows:[{key:'narticle',thumbnail:null}]});
@@ -49,7 +49,7 @@ async function fixture(t,{tab='likes',respond,owner=false}={}){
 }
 
 test('スキ初回表示はsummaryと現在100件ページだけ取得し、未表示の全分析を実行しない',async t=>{
-  const h=await fixture(t);await h.show();assert.deepEqual(h.calls.map(c=>c.action).sort(),['likes','summary']);
+  const h=await fixture(t);await h.show();assert.deepEqual(h.calls.map(c=>c.action).sort(),['like_delta','likes','summary']);
   assert.equal(h.calls.find(c=>c.action==='likes').page,1);assert.equal(h.calls.find(c=>c.action==='likes').pageSize,100);
   assert.match(h.text(),/testerのスキ/);assert.equal(h.count('analysis'),0);assert.match(h.w.document.querySelector('.miu-stats').textContent,/保存スキ25/);
 });
@@ -80,7 +80,7 @@ test('記事のrevision確認中も同sessionの公式値を保持し、最新�
 });
 
 test('スキでの明示更新は現在ページを再確認し、公式データは次に記事を開く時に更新する',async t=>{
-  const h=await fixture(t);await h.show();await h.go('articles');await h.go('likes');await h.update();assert.equal(h.count('sync'),1);assert.equal(h.count('summary'),2);assert.equal(h.count('likes'),2);assert.equal(h.count('analysis'),1);
+  const h=await fixture(t);await h.show();await h.go('articles');await h.go('likes');await h.update();assert.equal(h.count('sync'),0);assert.equal(h.count('like_delta'),2);assert.equal(h.count('refresh'),1);assert.equal(h.count('summary'),2);assert.equal(h.count('likes'),2);assert.equal(h.count('analysis'),1);
   await h.go('articles');assert.equal(h.count('analysis'),2);await h.update();assert.equal(h.count('analysis'),3);assert.ok(h.calls.filter(c=>c.action==='analysis').every(c=>c.dashboardOnly===true));
 });
 
@@ -101,6 +101,6 @@ test('owner verified like refreshes a scrolled page and explicit refresh never r
  Object.defineProperty(h.w,'scrollY',{value:1500,configurable:true});
  done=true;await settle(()=>h.w.dispatchEvent(new h.w.CustomEvent('insight-owner-sync',{detail:{action:'like',result:{verified:true,already:false}}})));
  assert.equal(h.count('likes'),2);assert.equal(h.w.document.querySelector('.miu-handled').getAttribute('aria-pressed'),'true');
- const refresh=[...h.w.document.querySelectorAll('button')].find(b=>b.textContent==='最新を確認');await h.click(refresh);
+ const refresh=[...h.w.document.querySelectorAll('button')].find(b=>b.textContent.includes('最新を確認'));await h.click(refresh);
  assert.equal(h.count('likes'),3);assert.match(h.text(),/最終確認/);
 });

@@ -48,7 +48,7 @@ function articleSelection(body:any){
  if(!Array.isArray(selected)||(hasKeys&&!selected.length)||selected.length>6||selected.some((value:any)=>typeof value!=="string"||value.length>64||!/^n[0-9a-f]+$/i.test(value)))throw new Error("COMMENT_ARTICLE_SELECTION_INVALID");
  return [...new Set<string>(selected)];
 }
-async function selectArticles(noteId:string,dataMember:string,hardDeadline:number,selectedKeys:string[]=[],manual=false){
+async function selectArticles(noteId:string,dataMember:string,hardDeadline:number,selectedKeys:string[]=[],manual=false,delta=false){
  const map=new Map<string,Article>(),notifyKeys=new Set<string>(),articleFailures:ArticleFailure[]=[],errors:string[]=[];let missing:Article[]=[];
  if(selectedKeys.length){
   // Resolve only authenticated scope rows. Retry keys never authorize another
@@ -56,6 +56,15 @@ async function selectArticles(noteId:string,dataMember:string,hardDeadline:numbe
   const {data,error}=await db.from("insight_public_articles").select("article_key,title,url,publish_at,comment_count").eq("member_id",dataMember).in("article_key",selectedKeys);if(error)throw error;
   const owned=new Map((data||[]).map((row:any)=>[String(row.article_key),row]));
   for(const key of selectedKeys){const row:any=owned.get(key);if(row)map.set(key,{key,title:String(row.title||"記事"),url:String(row.url||`${NOTE}/${noteId}/n/${key}`),publishAt:row.publish_at||null,commentCount:Number(row.comment_count||0)});else{articleFailures.push({articleKey:key,title:"記事",url:`${NOTE}/${noteId}/n/${key}`,stage:"note",code:"COMMENT_ARTICLE_NOT_FOUND",retryable:false});errors.push("COMMENT_ARTICLE_NOT_FOUND")}}
+ }else if(delta){
+  const [recent,unarchived]=await Promise.all([recentArticles(noteId,hardDeadline),unarchivedNotificationArticles(dataMember)]);
+  const latest=recent.slice(0,20),keys=latest.map(x=>x.key);
+  const {data,error}=await db.from("insight_public_articles").select("article_key,comment_count").eq("member_id",dataMember).in("article_key",keys.length?keys:["n0"]);if(error)throw error;
+  const known=new Map((data||[]).map((row:any)=>[String(row.article_key),Number(row.comment_count||0)]));
+  for(const art of unarchived){map.set(art.key,art);notifyKeys.add(art.key)}
+  const fresh=latest.filter(art=>!known.has(art.key));
+  if(fresh.length){const{error}=await db.from("insight_public_articles").upsert(fresh.map(art=>({member_id:dataMember,article_key:art.key,title:art.title,url:art.url,publish_at:art.publishAt,like_count:0,comment_count:0,last_seen_at:new Date().toISOString()})),{onConflict:"member_id,article_key",ignoreDuplicates:true});if(error)throw error;}
+  for(const art of latest){if(art.commentCount!==(known.get(art.key)||0)){map.set(art.key,art);notifyKeys.add(art.key)}}
  }else{
   const [recent,pending,repair,unarchived]=await Promise.all([recentArticles(noteId,hardDeadline),pendingArticles(dataMember),missingArticles(dataMember,Math.floor(Date.now()/(manual?60000:900000))),unarchivedNotificationArticles(dataMember)]);missing=repair;
   // First comments must be discovered even when the cached catalog still says 0.
@@ -79,12 +88,12 @@ async function saveCollected(art:Article,collected:any[],noteId:string,dataMembe
    }
  return {inserted,changed,unchanged,latest};
 }
-async function refreshProfile(profile:any,hardDeadline:number,selectedKeys:string[]=[],manual=false){
+async function refreshProfile(profile:any,hardDeadline:number,selectedKeys:string[]=[],manual=false,delta=false){
  const started=Date.now(),noteId=String(profile.note_urlname||"").toLowerCase();if(!noteId)return{ok:false,error:"NOTE_ID_REQUIRED"};
  const dataMember=noteId==="ss_yr"?"owner":String(profile.member_id);
  if(!await rpcValue(db,"insight_comment_refresh_claim",{p_member:dataMember}))return{ok:true,skipped:true,reason:"recent",retryAfterSeconds:60};
  const notifyMember=await notificationMember(noteId,dataMember);
- const {map,notifyKeys,articleFailures,errors,missing}=await selectArticles(noteId,dataMember,hardDeadline,selectedKeys,manual);
+ const {map,notifyKeys,articleFailures,errors,missing}=await selectArticles(noteId,dataMember,hardDeadline,selectedKeys,manual,delta);
  let inserted=0,scanned=0,changed=0,unchanged=0,latest:string|null=null,truncated=false,retryAfterMs=0;const pendingArticleKeys:string[]=[],articles=[...map.values()],checkedArticles:Article[]=[];
  for(const [index,art] of articles.entries()){
   if(Date.now()>hardDeadline-3000){truncated=true;pendingArticleKeys.push(...articles.slice(index).map(article=>article.key));break}
@@ -198,7 +207,7 @@ Deno.serve(async req=>{
    const profile=await memberProfile(req);
    if(await rpcValue(db,"insight_background_maintenance"))return out({ok:true,paused:true,reason:"maintenance"});
    const selected=articleSelection(body);
-   const result=await refreshProfile(profile,Date.now()+25000,selected,true);
+   const result=await refreshProfile(profile,Date.now()+25000,selected,true,body.delta===true);
    if(profile.note_urlname==="ss_yr"&&result.ok&&!result.skipped&&"partial" in result&&!result.partial&&"articles" in result&&(result.articles||0)>0){
     const fetchedAt=new Date().toISOString();
     try{

@@ -127,6 +127,27 @@ export async function likes(key:string,known:SavedLike[]=[]){
   return all.result();
 }
 
+
+// Read new likes from the newest pages, stopping at the prior confirmed
+// timestamp only when the returned times are chronological. Bound each request;
+// an unfinished page range has a durable cursor rather than being stamped done.
+export async function recentLikes(key:string,frontier:string|null,startPage=1,deadline=Infinity){
+ const all=likeCollector([]),seen=new Set<string>(),boundary=frontier?Date.parse(frontier):NaN;
+ let nextPage=startPage,complete=false;
+ for(let page=startPage;page<=Math.min(100,startPage+2);page++){
+  if(Date.now()>=deadline&&page>startPage)break;
+  const payload=await get(`/api/v3/notes/${encodeURIComponent(key)}/likes?page=${page}&per_page=100`),data=payload.data,box=o(data);
+  if(payload.error||!Array.isArray(Array.isArray(data)?data:box.likes??box.users??box.contents))throw new Error("NOTE_LIKE_RESPONSE_INVALID");
+  const lp=likePage(payload);
+  const advanced=all.add(lp.rows,seen);nextPage=page+1;
+  const times=lp.rows.map((raw:any)=>Date.parse(s(o(raw).created_at??o(raw).createdAt)));
+  const ordered=times.length>0&&times.every((at,i)=>Number.isFinite(at)&&(i===0||times[i-1]>=at));
+  if(lp.last||lp.rows.length===0||page===1&&lp.total>0&&all.size>=lp.total||ordered&&Number.isFinite(boundary)&&times[times.length-1]<boundary){complete=true;break}
+  if(!advanced){nextPage=page;break;}
+ }
+ return {rows:all.result(),nextPage:Math.min(101,nextPage),complete};
+}
+
 function commentText(v:any):string{
   if(typeof v==="string")return v;
   if(Array.isArray(v))return v.map(commentText).filter(Boolean).join("\n");

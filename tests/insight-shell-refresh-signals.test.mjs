@@ -20,7 +20,7 @@ function fixture(name){
   document:{visibilityState:'visible'},localStorage:{setItem:(key,value)=>storage.set(key,value)},autoSyncKey:'auto:creator',relationSyncKey:'relations:creator',
   running:ref(false),manualRefreshRunning:ref(false),relationRunning:ref(false),lastSavedCheck:ref(now-1000),lastRun:ref(0),lastRelationRun:ref(0),lastInteraction:ref(0),autoSyncEnabledRef:ref(true),publicSyncRun:ref(0),publicSyncController:ref(null),
   setRevision:change=>{revision=change(revision)},setStatus:value=>statuses.push(value),setDataBusy:value=>busy.push(value),fmt:String,timeNow:()=> '12:00',
-  post:async(...args)=>{calls.push(args);return{catalog:{stored:1}}},loadOfficial:async()=>{officialReads++;return true},relationSync:async()=>{relationReads++;return true},
+  foregroundDelta:async(kind,manual)=>{calls.push([kind,manual]);return{ok:true,complete:true}},deltaResultMessage:p=>p.complete===false?"partial":"",post:async(...args)=>{calls.push(args);return{catalog:{stored:1}}},loadOfficial:async()=>{officialReads++;return true},relationSync:async()=>{relationReads++;return true},
  });
  vm.runInContext(ts.transpileModule(declaration.getText(source),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,context);
  return{context,run:(...args)=>context[name](...args),advance:ms=>{now+=ms},now:()=>now,revision:()=>revision,officialReads:()=>officialReads,relationReads:()=>relationReads,storage,statuses,busy,calls};
@@ -28,11 +28,11 @@ function fixture(name){
 
 test('明示publicSyncの保存成功だけがrevisionと復帰確認時刻を更新し、失敗・旧runは更新しない',async()=>{
  const success=fixture('publicSync'),started=success.now();
- success.context.post=async()=>{success.advance(250);return{scannedArticles:1,catalog:{stored:1}}};
+ success.context.foregroundDelta=async kind=>{if(kind==='likes')success.advance(250);return{ok:true,complete:true}};
  assert.equal(await success.run(true),true);assert.equal(success.revision(),1);assert.equal(success.context.lastSavedCheck.current,started+250);assert.equal(success.storage.get('auto:creator'),String(started));assert.equal(success.officialReads(),1);assert.equal(success.relationReads(),1);assert.equal(success.context.running.current,false);
  for(const outcome of ['failed','superseded']){
   const h=fixture('publicSync'),before=h.context.lastSavedCheck.current;
-  h.context.post=async()=>{h.advance(250);if(outcome==='failed')throw new Error('SAVE_FAILED');h.context.publicSyncRun.current++;return{catalog:{stored:1}}};
+  h.context.foregroundDelta=async kind=>{if(kind==='likes')h.advance(250);if(outcome==='failed')throw new Error('SAVE_FAILED');if(kind==='likes')h.context.publicSyncRun.current++;return{ok:true,complete:true}};
   assert.equal(await h.run(true),false);assert.equal(h.revision(),0);assert.equal(h.context.lastSavedCheck.current,before);assert.equal(h.storage.has('auto:creator'),false);assert.equal(h.officialReads(),0);assert.equal(h.relationReads(),0);
  }
 });

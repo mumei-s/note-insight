@@ -193,7 +193,7 @@ test('保存先の行を先に表示し、note取得後は同件数の古い本�
  }});
  await h.start();await settle();
  assert.match(h.body(),/保存先本文79/);assert.doesNotMatch(h.body(),/noteで編集された過去本文|最新状態に更新/);
- assert.deepEqual(refreshRequests,[{body:{action:'refresh',articleKey:null},token:'token-a'}]);
+ assert.deepEqual(refreshRequests,[{body:{action:'refresh',articleKey:null,delta:true},token:'token-a'}]);
  assert.equal([...h.w.document.querySelectorAll('.micf-tools button')].find(button=>button.textContent.includes('noteから')).disabled,true);
  await settle(deliverRefresh);
  assert.match(h.body(),/noteで編集された過去本文/);assert.doesNotMatch(h.body(),/保存先本文79/);
@@ -428,7 +428,7 @@ test('取得失敗の対象記事・note拒否と保存失敗の理由を示し�
  assert.deepEqual([...recovery.querySelectorAll('a')].map(a=>a.href),['https://note.com/account_a/n/n1']);
  assert.match(h.body(),/取得失敗中も保持する本文/);assert.equal(retryButton(h).disabled,false);
  await h.click(retryButton(h));await settle();
- assert.deepEqual(calls,[{action:'refresh',articleKey:null},{action:'refresh',articleKeys:['n1','n2','n3','n4','n5','n6']}]);
+ assert.deepEqual(calls,[{action:'refresh',articleKey:null,delta:true},{action:'refresh',articleKeys:['n1','n2','n3','n4','n5','n6']}]);
  assert.equal(h.w.document.querySelector('.micf-recovery'),null);assert.match(h.body(),/取得失敗中も保持する本文/);assert.equal(h.savedView().value.rows[0].body,'取得失敗中も保持する本文');
 });
 
