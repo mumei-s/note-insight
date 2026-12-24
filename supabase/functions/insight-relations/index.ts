@@ -80,7 +80,7 @@ async function checkpoint(req:Request){
  const needed=due.filter(d=>{
   const previous=runs[directions.indexOf(d)];
   const official=d==="followers"?c.followers:c.followings;
-  return !reliableRelationRun(previous)||Number(previous.expected_count)!==official;
+  return !reliableRelationRun(previous)||Number(previous?.expected_count)!==official;
  });
  if(!needed.length)return {ok:true,complete:true,updated:false,reason:"official_counts_unchanged",checked:due,skipped:[...directions],counts:{followers:c.followers,followings:c.followings}};
  const results=await Promise.allSettled(needed.map(d=>syncDirection(m.scope,c,d)));
