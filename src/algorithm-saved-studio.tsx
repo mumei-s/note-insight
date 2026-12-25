@@ -5,14 +5,14 @@ import {readSavedInsightView,writeSavedInsightView} from "./insight-saved-view";
 import {INSIGHT_TOKEN_KEY} from "./insight-account-store";
 import "./algorithm-lab.css";
 export type StudioTagEvidence={kind:string;term:string;category:string;at:string;source:string;position?:number};
-type Context={account:string;linked:boolean;at:string;entries:StudioTagEvidence[];status:Record<string,string>;articles:StudioLibrary["articles"];personal:any;knowledge?:unknown[];participantResearch?:any};
+type Context={account:string;linked:boolean;at:string;entries:StudioTagEvidence[];status:Record<string,string>;articles:StudioLibrary["articles"];personal:any;knowledge?:unknown[];participantResearch?:any;observationBridge?:boolean;observationReceipt?:{received:number;accepted:number;advanced:number;latestAt:string|null}};
 const KEY="article-studio-context-v2";
 const sessionChecked=new Map<string,Context>();
 const kinds:Record<string,string>={trend:"公式急上昇",category:"カテゴリ注目",contest:"公式お題・コンテスト",popular:"人気順",new:"新着",saved:"保存面（順序未確認）",home:"本人ホーム"};
 const time=(v:string)=>v?new Date(v).toLocaleString("ja-JP",{timeZone:"Asia/Tokyo"}):"未取得";
 const value=(v:unknown)=>v==null?"未取得":String(v);
-function observations(account:string):Promise<unknown[]>{
- return new Promise(resolve=>{const nonce=Math.random().toString(36).slice(2),event="insight-studio-observations";const done=(v:unknown[])=>{clearTimeout(timer);window.removeEventListener(event,handler);resolve(v)};const handler=(e:Event)=>{const x=(e as CustomEvent).detail;if(x?.nonce===nonce&&x.account===account)done(Array.isArray(x.rows)?x.rows:[])};const timer=window.setTimeout(()=>done([]),250);window.addEventListener(event,handler);window.dispatchEvent(new CustomEvent("insight-studio-request-observations",{detail:{account,nonce}}));});
+function observations(account:string):Promise<unknown[]|null>{
+ return new Promise(resolve=>{const nonce=Math.random().toString(36).slice(2),event="insight-studio-observations";const done=(v:unknown[]|null)=>{clearTimeout(timer);window.removeEventListener(event,handler);resolve(v)};const handler=(e:Event)=>{const x=(e as CustomEvent).detail;if(x?.nonce===nonce&&x.account===account)done(Array.isArray(x.rows)?x.rows:[])};const timer=window.setTimeout(()=>done(null),document.documentElement.hasAttribute("data-mumei-notification-live-version")?1500:250);window.addEventListener(event,handler);window.dispatchEvent(new CustomEvent("insight-studio-request-observations",{detail:{account,nonce}}));});
 }
 type StudioProps={account:string;token:string;initialArticle?:string};
 export function SavedArticleStudio(props:StudioProps){return props.account==="ss_yr"?<OwnerSavedArticleStudio {...props}/>:null;}
@@ -26,10 +26,11 @@ function OwnerSavedArticleStudio({account,token,initialArticle=""}:StudioProps){
   const c=new AbortController();flight.current=c;setLoading(true);
   try{
    const rows=await observations(account);if(c.signal.aborted)return;
-   const r=await fetch("https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-algorithm-research",{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify({action:"studio-context",refresh:manual,topic,articleId:selected,readBody,observations:rows,needKnowledge:account==="ss_yr"&&(manual||!context?.knowledge)}),signal:c.signal,cache:"no-store"});
+   const r=await fetch("https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-algorithm-research",{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify({action:"studio-context",refresh:manual,topic,articleId:selected,readBody,observations:rows??[],needKnowledge:account==="ss_yr"&&(manual||!context?.knowledge)}),signal:c.signal,cache:"no-store"});
    if(!r.ok)throw Error("保存データを取得できませんでした");
    const x=await r.json();if(!x.ok||x.account!==account)throw Error("利用者を確認できませんでした");
    if(c.signal.aborted||localStorage.getItem(INSIGHT_TOKEN_KEY)!==token)return;
+   x.observationBridge=rows!==null;
    if(!x.knowledge&&context?.knowledge)x.knowledge=context.knowledge;if(x.personal?.articleId===context?.personal?.articleId&&!x.personal.publicBody&&context?.personal?.publicBody){x.personal.publicBody=context.personal.publicBody;x.personal.publicBodyAt=context.personal.publicBodyAt;}sessionChecked.set(account+":"+token,x);if(sessionChecked.size>4)sessionChecked.delete(sessionChecked.keys().next().value!);setContext(x);writeSavedInsightView(KEY,scope,x);setStatus(x.linked?"本人の保存データと共通データを使用":"未連携・公開データのみ使用");
   }catch(e){if(!c.signal.aborted)setStatus("更新できませんでした。表示中の保存分は最新とみなしません。");}
   finally{if(flight.current===c){flight.current=null;setLoading(false);}}
@@ -60,6 +61,7 @@ function OwnerSavedArticleStudio({account,token,initialArticle=""}:StudioProps){
  const diff=(k:string)=>delta&&typeof delta[0][k]==="number"&&typeof delta[1][k]==="number"?(delta[0][k]-delta[1][k]>=0?"+":"")+String(delta[0][k]-delta[1][k]):"未比較";
  return <><section className="alab" aria-label="記事メーカーの保存データ"><header><h3>記事メーカー・観測データ</h3><small>{status} ／ {context?time(context.at):"未取得"}</small></header>
  <label>共通掲載面を確認するキーワード（任意）<input value={topic} maxLength={35} onChange={e=>setTopic(e.target.value)}/></label><div className="alab-tabs"><button disabled={loading} onClick={()=>void refresh(true)}>保存データ・共通情報を更新</button></div>
+ <small role="status">{context?.observationBridge===true?(context.observationReceipt?`端末観測 ${context.observationReceipt.received}件／有効 ${context.observationReceipt.accepted}件／新規・更新 ${context.observationReceipt.advanced}件${context.observationReceipt.latestAt?" ｜ 最新 "+time(context.observationReceipt.latestAt):""}`:"端末観測受信済み／保存結果未確認"):context?.observationBridge===false?"端末観測の応答なし（サーバーの保存済み分は利用可）":"端末観測：未確認"}</small>
  <label>編集画面のタグ上限（最大30）<input type="number" min={1} max={30} value={tagLimit} onChange={e=>setLimit(Math.max(1,Math.min(30,Number(e.target.value)||30)))}/></label>
  <details><summary>取得状況・カテゴリ横断</summary>{["trend","category","contest","popular","new","saved"].map(k=>{const list=(context?.entries||[]).filter(x=>x.kind===k);return <div className="alab-record" key={k}><b>{kinds[k]}</b><small>{list.length?list.map(x=>x.term+"（"+time(x.at)+(Date.now()-Date.parse(x.at)>86400000?"・古い保存分":"")+"）").join(" ／ "):"未取得・未確認"}</small></div>})}
  <small>{(()=>{const m=new Map<string,Set<string>>();for(const x of context?.entries||[])if(x.kind==="category"&&x.category){const a=m.get(x.term)||new Set();a.add(x.category);m.set(x.term,a)}return [...m].filter(([,v])=>v.size>1).map(([k,v])=>k+"（"+[...v].join("・")+"）").join(" ／ ")||"複数カテゴリの一致は未確認"})()}</small></details>
@@ -69,7 +71,7 @@ function OwnerSavedArticleStudio({account,token,initialArticle=""}:StudioProps){
  {p.positions.map((r:any,i:number)=><div key={i}>{kinds[r.kind]} {r.term}：{r.position}/{r.depth}（{time(r.at)}、{r.scope}）</div>)}
  {p.paste&&<small>実際の本文から確認した紹介作者 {p.paste.authors}人 ／ 記録 {time(p.paste.at)} ／ 貼付時刻 {p.paste.cutoff?time(p.paste.cutoff):"未確認"}</small>}
  {p.reactions&&<div className="alab-record"><b>保存された反応履歴</b><small>スキした人数 {value(p.reactions.savedLikeActors)} ／ 時刻不明 {value(p.reactions.unknownTime)} ／ 貼付前 {value(p.reactions.before)}・後 {value(p.reactions.after)} ／ 紹介作者一致 前 {value(p.reactions.matchedBefore)}・後 {value(p.reactions.matchedAfter)}</small><small>購入通知 {value(p.reactions.notificationTypes?.purchase)} ／ 高評価通知 {value(p.reactions.notificationTypes?.rating)}。その他の通知種別（最大90日以内の保存分）{Object.entries(p.reactions.notificationTypes||{}).map(([k,v])=>k+" "+v).join(" ／ ")||"未取得"}。購入・高評価の公式件数とは別です。</small></div>}</>:<small>対象記事を選んで照合してください。未連携・未取得は0件とみなしません。</small>}
- <small>note連携端末の「INSIGHT 観測を保存」から、本人ホーム・掲載順・公開記事本文の紹介リンクを保存できます。観測は本人画面に限り、紹介との一致は直接流入ではありません。</small></details>
+ <small>note連携端末の「INSIGHT 観測を保存」から、本人ホーム・掲載順・公開記事本文の紹介リンクを保存できます。端末保存後はこの記事メーカーで「保存データ・共通情報を更新」を押すと同期結果を確認できます。観測は本人画面に限り、紹介との一致は直接流入ではありません。</small></details>
  </section><AlgorithmArticleStudio account={account} savedContext library={library} initialArticle={initialArticle} prepare={prepare} sessionToken={token} promptFirst={new URL(location.href).searchParams.get("studioTask")==="prompt"}/></>;
 }
 
