@@ -137,7 +137,7 @@ test("research-first generation requires evidence beyond the owner, and syncs ne
  const read=p=>readFile(new URL("../"+p,import.meta.url),"utf8");
  const ui=await read("src/algorithm-lab.tsx"),studio=await read("src/algorithm-article-studio.tsx"),local=await read("public/algorithm-research-local.mjs");
  assert.ok(ui.includes("ensureExternalResearch(signal)"));assert.ok(ui.includes("!external&&!realPeer(p.report)&&!realPeer(p.archive)"));
- assert.ok(studio.includes('const latest=(savedContext&&account!=="ss_yr"?sourceSeed:readEntries(sourceSeed))'));
+ assert.ok(studio.includes('const latest=(savedContext&&account!=="ss_yr"?freshSeed:readEntries(freshSeed))'));
  assert.ok(local.includes("export async function syncSavedResearch"));
  assert.doesNotMatch(local,/action:"(?:collect|auto)"/);
  assert.match(attachKnowledge("本人原稿",[]).text,/他者の実測・公式情報・ジャンル横断研究を先に評価/);
