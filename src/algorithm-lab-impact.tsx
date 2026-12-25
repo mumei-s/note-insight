@@ -91,11 +91,33 @@ export function tagPlan(r:Prepared,value:string){
  if(e?.official?.status==="observed"&&trendAge>=0&&trendAge<=86400000)for(const k of e.official.terms)add(k,"公式急上昇で観測（"+stamp(e.official.at)+" JST）",2);
  const past=r.prior;
  if((!p||p.traits.n<3)&&past&&past.tagSample>=3)for(const x of past.commonTags)if(x.n>=3)add(x.tag,"過去に本人より前の "+x.n+"/"+past.tagSample+"本",7);
- const report=r.report;
- if(!p?.position&&!past?.position&&report&&report.tagSample>=3)for(const x of report.commonTags||[])if(x.n>=3)add(x.tag,(r.origin?.includes("保存")?"保存分":"一般の上位側")+" "+x.n+"/"+report.tagSample+"件",4);
+ const report=r.report||r.archive;
+ if(!p?.position&&!past?.position&&report&&report.tagSample>=3)for(const x of report.commonTags||[])if(x.n>=3)add(x.tag,(r.archive===report?"同テーマの保存観測・上位側 "+report.date:r.origin?.includes("保存")?"保存分":"一般の上位側")+" "+x.n+"/"+report.tagSample+"件",4);
  for(const x of e?.candidates||[])if(x.ok&&x.depth>0)add(x.keyword,"無料範囲と関連し、公開面の取得あり",5);
  for(const k of relevantTerms(source))add(k,"無料部分の語",1);
- for(const x of r.tagEvidence||[]){const age=Date.now()-Date.parse(x.at);const labels:Record<string,string>={trend:"公式急上昇",category:"カテゴリ注目",contest:"公式お題",popular:"人気順",new:"新着",saved:"保存掲載面"};if(x.kind==="contest"&&!/参加|応募|企画|お題|コンテスト/.test(source))continue;if(age>=0&&labels[x.kind])add(x.term,labels[x.kind]+(x.category?"・"+x.category:"")+"（"+stamp(x.at)+"、"+(age>86400000?"古い保存分":"取得時点")+"）",age>86400000?1:4);}
+ const surfaceWeights:Record<string,number>={trend:3,category:3,contest:2,popular:4,new:2,saved:1};
+ const labels:Record<string,string>={trend:"公式急上昇",category:"カテゴリ注目",contest:"公式お題",popular:"人気順",new:"新着",saved:"保存掲載面（順序未確認）"};
+ const latest=new Map<string,NonNullable<Prepared["tagEvidence"]>[number]>();
+ for(const x of r.tagEvidence||[]){
+  if(!labels[x.kind]||!x.term||!Number.isFinite(Date.parse(x.at)))continue;
+  if(x.kind==="contest"&&!/参加|応募|企画|お題|コンテスト/.test(source))continue;
+  const key=[fold(x.term),x.kind,x.kind==="category"?fold(x.category):""].join("|");
+  const old=latest.get(key);if(!old||Date.parse(x.at)>Date.parse(old.at))latest.set(key,x);
+ }
+ const corroborated=new Map<string,{kinds:Set<string>;categories:Set<string>}>();
+ for(const x of latest.values()){
+  const age=Date.now()-Date.parse(x.at);if(age<0)continue;
+  const key=fold(x.term);
+  add(x.term,labels[x.kind]+(x.category?"・"+x.category:"")+"（"+stamp(x.at)+"、"+(age>86400000?"古い保存分":"取得時点")+"）",age>86400000?1:surfaceWeights[x.kind]);
+  if(!out.has(key)||age>86400000||x.kind==="saved")continue;
+  const item=corroborated.get(key)||{kinds:new Set<string>(),categories:new Set<string>()};
+  item.kinds.add(x.kind);if(x.kind==="category"&&x.category)item.categories.add(fold(x.category));corroborated.set(key,item);
+ }
+ for(const [key,x] of corroborated){
+  const candidate=out.get(key)!;
+  if(x.kinds.size>=2){candidate.weight+=Math.min(4,x.kinds.size-1);candidate.reason+="・独立した掲載面"+x.kinds.size+"種（需要・因果は未確認）";}
+  if(x.categories.size>=2){candidate.weight+=Math.min(3,x.categories.size-1);candidate.reason+="・複数カテゴリ"+x.categories.size+"面で一致";}
+ }
  const picks=[...out.values()].sort((a,b)=>b.weight-a.weight||b.term.length-a.term.length);
  // Avoid suggesting a shorter generic tag purely because it is part of a longer phrase.
  return picks.filter((x,i)=>!picks.slice(0,i).some(y=>contains(y.term,x.term)&&!contains(fold(source).replaceAll(fold(y.term),""),x.term))).slice(0,Math.max(1,Math.min(30,r.tagLimit??30)));
@@ -135,10 +157,10 @@ function decide(r:Prepared,mode:StudioMode,access:Access,terms:string[],locked:s
  const theme=entry?"「"+entry+"」":"無料部分の主題";
  const page=published&&r.listing?.keyword===r.keyword?r.listing:null;
  const records:string[]=[];
- const matched=r.report;
+ const matched=r.report||r.archive;
  if(matched&&matched.keyword===r.keyword){
   const small=Math.min(matched.top.n,matched.control.n)<3;
-  records.push(matched.date+" "+r.origin+"「"+r.keyword+"」上位側"+matched.top.n+"本、比較側"+matched.control.n+"本"+(small?"。標本不足。":"。"));
+  records.push(matched.date+" "+(matched===r.archive?"保存比較（取得時点）":r.origin)+"「"+r.keyword+"」上位側"+matched.top.n+"本、比較側"+matched.control.n+"本"+(small?"。標本不足。":"。"));
  }else records.push("同じテーマの比較は未取得。");
  if(page)records.push(stamp(page.at)+" JST 公開面"+page.depth+"件のうち"+(page.position?"対象を"+page.position+"番目に抽出。":"対象は確認できず。")+(page.otherPosition?"別の自記事を"+page.otherPosition+"番目に抽出。":""));
  else if(published)records.push("主題の公開面での位置は未確認。");
@@ -195,7 +217,7 @@ function decide(r:Prepared,mode:StudioMode,access:Access,terms:string[],locked:s
 export function planFor(r:Prepared,b:Brief,mode:StudioMode,value:string,locked="",unknown=false,access:Access=unknown?"unknown":"free"){
  const p=r.above,t=p?.traits,enough=!!t&&t.n>=3;
  const narrative=isNarrativeTopic(r.keyword);
- const matched=r.report;
+ const matched=r.report||r.archive;
  const preserve=mode!=="new"&&(narrative||(!(enough&&p?.keyword===r.keyword)&&(!matched||matched.keyword!==r.keyword||Math.min(matched.top.n,matched.control.n)<3)));
  const favored=(k:"front"|"digit"|"question")=>!!t&&enough&&t[k]*2>t.n;
  const pub=unknown&&publicDraft(value)===value?locked:publicDraft(value);
