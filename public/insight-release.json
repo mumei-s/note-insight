@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.25.1",
+  "appVersion": "2026.12.25.2",
   "notificationVersion": "3.6.99",
   "dashboardVersion": "1.8.1",
   "releasedAt": "2026-12-25",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ss_yr専用の観測ボタンを通知画面・対象外ページから除去し、観測画面では小型化。本人通知・保存済みデータは変更なし。",
+  "note": "ss_yr専用の観測ボタンを通知画面・対象外ページから除去し、観測画面では小型化。旧研究ページも本人認証前は非表示。記事メーカー・研究はss_yr専用。本人通知・保存済みデータは変更なし。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",
