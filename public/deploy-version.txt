@@ -1,4 +1,4 @@
-INSIGHT 2026.12.25.1 / notification 3.6.99 / dashboard 1.8.1 / DM 1.4.23
+INSIGHT 2026.12.25.2 / notification 3.6.99 / dashboard 1.8.1 / DM 1.4.23
 Expose notification categories directly in the owner inbox. Do not double-request history on open.
 Recover unresolved destinations once after owner sign-in. Reuse the page's indexed status read on slow connections.
 Keep interrupted checks eligible and preserve observation times of protected membership rows.
