@@ -344,7 +344,7 @@ function savedComparison(e:StudioEvidence,urls:string[],target:string,byUrl:Map<
  const top=evidenceSummary({...e,top:used,control:[]});
  return {aggregate:evidenceSummary(e),prior:page.summary.position&&top?.top.n?{...page.summary,sample:top.top,commonTags:top.commonTags,tagSample:top.tagSample}:null};
 }
-async function compressedTopic(keyword:string,target=""){
+async function compressedTopic(keyword:string,target="",access="unknown"){
  const key=(await sha(keyword.normalize("NFKC"))).slice(0,16)+"_";
  const list=await db.storage.from(ARCHIVE_BUCKET).list(ARCHIVE_PREFIX,{search:key,limit:10,sortBy:{column:"name",order:"desc"}});
  if(list.error)throw list.error;
@@ -361,6 +361,7 @@ async function compressedTopic(keyword:string,target=""){
    const byUrl=new Map<string,Sample>();
    for(const a of b.articles){if(a.group!=="peer"||a.status!=="ok"||!a.metrics)continue;const rank=s.urls.indexOf(a.url)+1;if(!(rank>=1&&rank<=8)&&!(rank>=16&&rank<=23))continue;const m=a.metrics;
     const sample:Sample={titleChars:count(m.titleChars),bodyChars:count(m.bodyChars),headings:count(m.headings),introChars:count(m.introChars),likes:count(m.likes),comments:count(m.comments),ratings:count(m.ratings),price:count(m.price),linkedNotes:count(m.linkedNotes),tags:Array.isArray(m.tags)&&m.tags.every((x:unknown)=>typeof x==="string")?m.tags:null};
+    if(access!=="unknown"&&!sameAccess(sample,access))continue;
     byUrl.set(canonical(a.url),sample);(rank<=8?e.top:e.control).push(sample);
    }
    if(e.top.length||e.control.length)return savedComparison(e,s.urls.map(canonical),target,byUrl);
@@ -583,7 +584,17 @@ Deno.serve(async req=>{
   if(!identity)return out({ok:false,error:"AUTH_REQUIRED"},403);
   const b=await req.json().catch(()=>({}));
   if(identity.account!=="ss_yr")return out({ok:false,error:"OWNER_ONLY"},403);
-  if(b.action==="studio-context")return out(await savedStudio(db,identity,b,publicBody));
+  if(b.action==="studio-context"){
+   const context=await savedStudio(db,identity,b,publicBody);
+   const keyword=text(b.topic).normalize("NFKC").trim(),selected=text(b.articleId);
+   const access=["free","paid"].includes(b.comparisonAccess)?b.comparisonAccess:"unknown";
+   if(b.includeComparison===true&&keyword&&keyword.length<=35&&!/[\s/?#@\p{Cc}]/u.test(keyword)&&keyword!=="."&&keyword!==".."){
+    const target=context.articles.some((a:{id:string})=>a.id===selected)?ROOT+"/ss_yr/n/"+selected:"";
+    const v=await studioWithin(compressedTopic(keyword,target,access).then(value=>({value,ok:true})),3500,{value:null,ok:false});
+    return out({...context,comparison:{key:[keyword,selected,access].join("|"),archive:v.value?.aggregate??null,prior:v.value?.prior??null,available:v.ok}});
+   }
+   return out(context);
+  }
   if(b.action==="participant-research"){const r=await db.rpc("insight_studio_participant_research",{p_keyword:text(b.topic).slice(0,35),p_refresh:b.refresh===true});return r.error?out({ok:false,error:"PARTICIPANT_RESEARCH_UNAVAILABLE"},502):out({ok:true,participantResearch:r.data});}
   if(b.action==="papers")return out({ok:true,papers:await papersCache("public",scanPapers)});
   if(b.action==="panorama")return out({ok:true,wide:await panorama()});
