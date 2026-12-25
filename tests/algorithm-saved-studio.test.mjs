@@ -85,3 +85,12 @@ test("standalone research hides even its heading until owner authorization and a
   }finally{w.close();}
  }
 });
+
+test("owner observation receipt reports accepted rows and actual delta writes without another query",async()=>{
+ const calls=[],db={from(table){const q={};for(const method of ["select","eq","order","limit","in","or","like"]){q[method]=()=>q;}q.maybeSingle=()=>q;q.then=(ok)=>Promise.resolve({data:table==="insight_studio_observations"||table==="insight_notification_profiles"?null:[],error:null}).then(ok);return q;},
+ rpc(name,args){calls.push({name,args});if(name==="insight_studio_save_delta")return Promise.resolve({data:1,error:null});if(name==="insight_studio_participant_research")return Promise.resolve({data:null,error:null});throw Error(name);}};
+ const at=new Date().toISOString(),row={kind:"home",at,surface:"home",positions:[{url:"https://note.com/ss_yr/n/n123456789abc"}]};
+ const r=await edge.savedStudio(db,{account:"ss_yr",member:"owner"},{observations:[row,{kind:"bad",at}]});
+ assert.deepEqual(r.observationReceipt,{received:2,accepted:1,advanced:1,latestAt:at});assert.equal(calls.length,2);
+ assert.equal(calls[0].args.p_member,"owner");assert.equal(calls[0].args.p_rows[0].payload.positions[0].id,"n123456789abc");
+});
