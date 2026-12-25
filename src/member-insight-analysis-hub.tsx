@@ -8,7 +8,7 @@ const AlgorithmLab = lazy(() => import("./algorithm-lab").then(m => ({default:m.
 import { useVisibleMotion } from "./insight-visible-motion";
 import { loadNotificationSummary } from "./member-insight-analysis-summary-client";
 import { MemberInsightAnalyticsProV3 } from "./member-insight-analytics-pro-v3";
-import { INSIGHT_TOKEN_KEY, currentStoredInsightAccount } from "./insight-account-store";
+import { EXPLICIT_LOGOUT_KEY_PREFIX, INSIGHT_TOKEN_KEY, currentStoredInsightAccount } from "./insight-account-store";
 import { isFreshInsightView } from "./insight-view-lifecycle";
 import * as traffic from "./insight-view-lifecycle";
 import "./member-insight-analysis-hub.css";
@@ -111,16 +111,19 @@ function requestedPanel(): AnalysisPanel {
   const value = new URL(window.location.href).searchParams.get("analysisPanel");
   return value === "dashboard" || value === "notifications" || value === "verdict" || value === "algorithm" || value === "studio" ? value : "menu";
 }
-export function MemberInsightAnalysisHub({revision=0,noteId="",algorithmToken=""}:{revision?:number;algorithmToken?:string;onBack?:()=>void;noteId?:string;dashboardInstalled?:string;notificationInstalled?:string;dashboardLatest?:string;notificationLatest?:string}){
+export function MemberInsightAnalysisHub({revision=0,noteId="",algorithmToken="",ownerToolsEnabled=false}:{revision?:number;algorithmToken?:string;ownerToolsEnabled?:boolean;onBack?:()=>void;noteId?:string;dashboardInstalled?:string;notificationInstalled?:string;dashboardLatest?:string;notificationLatest?:string}){
   const scene = useVisibleMotion<HTMLElement>(), [panel, setPanel] = useState<AnalysisPanel>(requestedPanel);
   const cleanNoteId=String(noteId||"").match(/[A-Za-z0-9_-]+/)?.[0]?.toLowerCase()||"",role=cleanNoteId==="ss_yr"?"owner":"member";
-  const canLab = cleanNoteId==="ss_yr" && !!algorithmToken && algorithmToken===localStorage.getItem(INSIGHT_TOKEN_KEY);
+  // The common/legacy analysis menu is never an entrance to owner research. Only the verified new owner workspace can enable the panels.
+  const [,recheckSession]=useState(0);
+  useEffect(()=>{const check=()=>recheckSession(n=>n+1);const events=["storage","focus","pageshow","mumei-insight-accounts"];for(const event of events)window.addEventListener(event,check);return()=>{for(const event of events)window.removeEventListener(event,check)}},[]);
+  const canLab = ownerToolsEnabled && cleanNoteId==="ss_yr" && currentStoredInsightAccount()?.noteId?.toLowerCase()==="ss_yr" && !!algorithmToken && algorithmToken===localStorage.getItem(INSIGHT_TOKEN_KEY) && localStorage.getItem(EXPLICIT_LOGOUT_KEY_PREFIX+"ss_yr")!=="1";
   const canStudio=canLab;
   const selectedPanel = (panel==="algorithm"&&!canLab||panel==="studio"&&!canStudio) ? "menu" : panel==="notifications"||panel==="verdict"?"dashboard":panel;
   const returnUrl = new URL(window.location.href); returnUrl.searchParams.set("insightMode", "analysis"); returnUrl.searchParams.delete("analysisPanel"); returnUrl.searchParams.delete("studioArticle"); returnUrl.hash = "dashboard";
   const setupHref=`./dashboard-setup.html?from=analysis&role=${role}&account=${encodeURIComponent(cleanNoteId)}&return=${encodeURIComponent(returnUrl.href)}&auto=0`;
   const normalHref=`./install-free-analysis-v3.html?account=${encodeURIComponent(cleanNoteId)}&return=${encodeURIComponent(returnUrl.href)}`;
-  useEffect(() => { const restore = () => setPanel(requestedPanel()); window.addEventListener("popstate", restore); return () => window.removeEventListener("popstate", restore); }, []);
+  useEffect(() => { const restore = () => setPanel(requestedPanel()); const events=["popstate","mumei-insight-navigation"]; for(const event of events)window.addEventListener(event,restore); return () => {for(const event of events)window.removeEventListener(event,restore);}; }, []);
   function openPanel(next: AnalysisPanel, article="") {
     if (next==="algorithm"&&!canLab||next==="studio"&&!canStudio) return;
     if (next === panel) return;
@@ -140,17 +143,15 @@ export function MemberInsightAnalysisHub({revision=0,noteId="",algorithmToken=""
   const choices = [
     { id: "normal", title: "通常分析", icon: "◈", copy: "公開記事・スキ・コメント", hint: "本人通知なしで利用", settings: "" },
     { id: "dashboard", title: "INSIGHT 分析", icon: "▥", copy: "公式ダッシュボード・本人通知・総合判定", hint: "保存データをまとめて確認", settings: "#dashboardTitle" },
-    ...(canLab ? [{ id: "algorithm", title: "アルゴリズム研究", icon: "◎", copy: "分野別の傾向と自記事を比較", hint: "ss_yr専用", settings: "" }] : []),
-    ...(canStudio ? [{ id:"studio", title:"記事メーカー", icon:"✎", copy:"記事の作成・添削とプロンプト", hint:"本人専用・保存データ", settings:"" }] : []),
   ];
   return <section ref={scene.ref} className="miah" data-panel={selectedPanel} data-motion={scene.motion ? "on" : "off"} aria-label="分析メニュー">
     <header className="miah-menu-heading"><span>分析を選ぶ</span></header>
     <nav className="miah-menu" aria-label="分析一覧">{choices.map((choice, order) => <article key={choice.id} className={`miah-menu-card miah-kind-${choice.id}`} data-choice={choice.id} data-selected={selectedPanel===choice.id} style={{ "--card-order": order } as React.CSSProperties}>
-      {choice.id === "normal" || choice.id === "researchArchive" ? <a className="miah-menu-main" href={choice.id==="researchArchive"?import.meta.env.BASE_URL+"algorithm-research.html":normalHref}><i aria-hidden="true">{choice.icon}</i><strong>{choice.title}</strong><span>{choice.copy}</span><small>{choice.hint}</small></a> : <button className="miah-menu-main" onClick={() => openPanel(choice.id as AnalysisPanel)} aria-pressed={selectedPanel===choice.id}><i aria-hidden="true">{choice.icon}</i><strong>{choice.title}</strong><span>{choice.copy}</span><small>{choice.hint}</small></button>}
-      {choice.id !== "normal" && choice.id !== "algorithm" && choice.id !== "studio" && choice.id !== "researchArchive" && <a className="miah-menu-settings" href={setupHref+choice.settings} aria-label={`${choice.title}の設定`}>⚙</a>}
+      {choice.id === "normal" ? <a className="miah-menu-main" href={normalHref}><i aria-hidden="true">{choice.icon}</i><strong>{choice.title}</strong><span>{choice.copy}</span><small>{choice.hint}</small></a> : <button className="miah-menu-main" onClick={() => openPanel(choice.id as AnalysisPanel)} aria-pressed={selectedPanel===choice.id}><i aria-hidden="true">{choice.icon}</i><strong>{choice.title}</strong><span>{choice.copy}</span><small>{choice.hint}</small></button>}
+      {choice.id === "dashboard" && <a className="miah-menu-settings" href={setupHref+choice.settings} aria-label={`${choice.title}の設定`}>⚙</a>}
     </article>)}</nav>
     {selectedPanel==="menu"&&<TrafficDetails/>}
-    {selectedPanel !== "menu" && <section key={`${cleanNoteId}:${selectedPanel}`} className={`miah-selected miah-kind-${selectedPanel}`} aria-label={choices.find(choice=>choice.id===selectedPanel)?.title}>
+    {selectedPanel !== "menu" && <section key={`${cleanNoteId}:${selectedPanel}`} className={`miah-selected miah-kind-${selectedPanel}`} aria-label={selectedPanel==="studio"?"記事メーカー":selectedPanel==="algorithm"?"アルゴリズム研究":choices.find(choice=>choice.id===selectedPanel)?.title}>
       <button className="miah-menu-back" onClick={() => openPanel("menu")}>← 分析一覧</button>
       {(selectedPanel === "algorithm" || selectedPanel === "studio") ? <Suspense fallback={<p>研究室を読み込んでいます…</p>}>{selectedPanel==="studio"?<SavedArticleStudio key={cleanNoteId+algorithmToken} account={cleanNoteId} token={algorithmToken} initialArticle={new URL(window.location.href).searchParams.get("studioArticle")||""}/>:<AlgorithmLab key={algorithmToken} token={algorithmToken} openStudio={id=>openPanel("studio",id)}/>}</Suspense> : <MemberInsightAnalyticsProV3 revision={revision} view="unified" renderNotification={(data,loading,error,onRefresh)=><UnifiedNotificationDetails data={data} loading={loading} error={error} onRefresh={onRefresh} setupHref={setupHref+"#noticeTitle"}/>}/>}
     </section>}
