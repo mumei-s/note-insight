@@ -64,3 +64,24 @@ test("unlinked member receives public-only results and no private selected-artic
  assert.equal(r.linked,false);assert.equal(r.personal.reactions,null);assert.equal(r.knowledge,undefined);assert.equal(scopeCalls.length,6);
  for(const call of scopeCalls.filter(c=>c.table.startsWith("insight_dashboard")||c.table.startsWith("insight_public")||c.table==="insight_notification_profiles"))assert.ok(call.filters.some(f=>f[0]==="eq"&&f[1]==="member_id"&&f[2]==="member-a"));
 });
+
+test("standalone research hides even its heading until owner authorization and after an account switch",async()=>{
+ const {JSDOM}=await import("jsdom"),mod=await import("../public/algorithm-research-local.mjs");
+ const html=get("public/algorithm-research.html"),script=html.split('<script type="module">')[1].split("</script>")[0].replace(/import \{([^}]+)\} from "[^"]+";/,'const {$1}=window.__mod;');
+ for(const scenario of ["loggedout","member","owner"]){
+  const {window:w}=new JSDOM(html,{url:"https://mumei-s.github.io/note-insight/algorithm-research.html",runScripts:"outside-only"});
+  try{
+   w.__mod=mod;w.TextEncoder=TextEncoder;w.TextDecoder=TextDecoder;w.AbortSignal=AbortSignal;
+   const key="mumei-insight-access-token";
+   if(scenario!=="loggedout")w.localStorage.setItem(key,scenario);
+   let requests=0;w.fetch=async()=>{requests++;return {status:scenario==="owner"?200:403,ok:scenario==="owner",json:async()=>({ok:scenario==="owner",files:[]})}};
+   const hidden=()=>["research-heading","panel","manage"].every(id=>w.document.getElementById(id).hidden);
+   assert.ok(hidden());assert.equal(w.document.title,"INSIGHT");
+   w.eval(script);await new Promise(resolve=>setImmediate(resolve));
+   if(scenario==="owner"){
+    assert.equal(requests,1);assert.ok(["research-heading","panel","manage"].every(id=>!w.document.getElementById(id).hidden));assert.equal(w.document.title,"ALGORITHM RESEARCH");
+    w.localStorage.setItem(key,"member");w.dispatchEvent(new w.StorageEvent("storage"));assert.ok(hidden());assert.equal(w.document.title,"INSIGHT");
+   }else{assert.ok(hidden());assert.equal(w.document.title,"INSIGHT");assert.equal(requests,scenario==="member"?1:0);}
+  }finally{w.close();}
+ }
+});
