@@ -10,8 +10,10 @@
  const links=(root,limit)=>Array.from(new Set(Array.from(root.querySelectorAll("a[href],iframe[src],[data-url]")).map(el=>canonical(el.getAttribute("href")||el.getAttribute("src")||el.getAttribute("data-url")||"")).filter(Boolean))).slice(0,limit);
  if(location.origin==="https://mumei-s.github.io"&&location.pathname.startsWith("/note-insight/")){
   window.addEventListener("insight-studio-request-observations",async e=>{
-   const x=e.detail||{},account=String(x.account||"").toLowerCase();if(account!=="ss_yr"||typeof x.nonce!=="string"||localStorage.getItem("mumei-insight-active-account-v3")!==account||!localStorage.getItem("mumei-insight-access-token"))return;
-   await write(ENABLE,true);let rows=await read(key(account));if(!Array.isArray(rows))rows=[];
+   const x=e.detail||{},account=String(x.account||"").toLowerCase(),token=localStorage.getItem("mumei-insight-access-token");
+   const current=()=>account==="ss_yr"&&typeof x.nonce==="string"&&Boolean(token)&&localStorage.getItem("mumei-insight-active-account-v3")===account&&localStorage.getItem("mumei-insight-access-token")===token&&localStorage.getItem("mumei-insight-explicit-logout:ss_yr")!=="1";
+   if(!current())return;
+   await write(ENABLE,true);let rows=await read(key(account));if(!current())return;if(!Array.isArray(rows))rows=[];
    window.dispatchEvent(new CustomEvent("insight-studio-observations",{detail:{account,nonce:x.nonce,rows:rows.slice(0,12)}}));
   });return;
  }
@@ -41,11 +43,11 @@
   const button=document.createElement("button");button.id=BUTTON;button.type="button";button.textContent="観測";button.title="INSIGHT 観測を保存";button.setAttribute("aria-label","INSIGHT 観測を保存");
   Object.assign(button.style,{position:"fixed",bottom:"max(66px,env(safe-area-inset-bottom,0px))",right:"8px",font:"600 11px/1 system-ui",padding:"0",width:"52px",height:"30px",boxSizing:"border-box",zIndex:"10001",background:"#12474d",color:"#fff",border:"1px solid #a5cecf",borderRadius:"5px",boxShadow:"0 1px 3px #0002",whiteSpace:"nowrap",touchAction:"manipulation"});
   button.onclick=async()=>{
-   if(!eligible())return;
-   button.disabled=true;
+   if(!enabled||!verified||!eligible())return;
+   const generation=identityGeneration;button.disabled=true;
    try{
-    const account=await identity();if(account!=="ss_yr"){verified=false;button.remove();throw Error("無名S note 本人専用です");}
-    if(!eligible())throw Error("通知を閉じ、観測対象の画面を開いてください");
+    const account=await identity();if(account!=="ss_yr"){invalidateIdentity();throw Error("無名S note 本人専用です");}
+    if(generation!==identityGeneration||!enabled||!verified||!eligible())throw Error("本人の観測対象画面を開き直してください");
     const now=new Date().toISOString(),a=location.href.match(article),main=document.querySelector("main");if(!main)throw Error("本文・一覧を開いてください");
     let row;
     if(a&&a[1].toLowerCase()===account){
@@ -66,23 +68,28 @@
      if(!sort)throw Error("人気順／新着の選択状態が確認できません");
      row={kind:sort,at:now,surface:decodeURIComponent(m[1]),positions:links(main,20).map(url=>({url}))};
     }
+    if(row.kind!=="paste"&&!row.positions.length)throw Error("観測対象の記事が読み込まれていません");
     let past=await read(key(account));if(!Array.isArray(past))past=[];
+    if(generation!==identityGeneration||!enabled||!verified||!eligible())throw Error("本人の観測対象画面を開き直してください");
     await write(key(account),[row,...past.filter(x=>!(x.kind===row.kind&&x.surface===row.surface))].slice(0,12));
-    button.textContent="保存済";button.title="保存済み・INSIGHTで更新";button.setAttribute("aria-label","保存済み・INSIGHTで更新");
+    button.textContent="保存済";button.title="端末に保存済み・INSIGHTの記事メーカーで保存データを更新";button.setAttribute("aria-label","端末に保存済み・INSIGHTの記事メーカーで保存データを更新");
    }catch(e){window.alert(String(e?.message||e));}finally{button.disabled=false;}
   };
   document.body.append(button);
  }
- let verified=false,identityAttempted=false,scheduled=false,lastPath="";
+ let verified=false,identityAttempted=false,scheduled=false,lastPath="",identityGeneration=0,enabled=false,watching=false;
+ const accountRoute=path=>/^\/(?:login|logout|sign_in|sign_out|account|accounts|settings)(?:\/|$)/i.test(path);
+ function invalidateIdentity(){identityGeneration++;verified=false;identityAttempted=false;document.getElementById(BUTTON)?.remove()}
  function reconcile(){
-  scheduled=false;lastPath=location.pathname;
+  scheduled=false;const previous=lastPath;lastPath=location.pathname;
+  if(previous!==lastPath&&(accountRoute(previous)||accountRoute(lastPath)))invalidateIdentity();
   const button=document.getElementById(BUTTON);
-  if(!eligible()){button?.remove();return}
+  if(!enabled||document.visibilityState==="hidden"||!eligible()){button?.remove();return}
   if(verified){install();return}
   if(identityAttempted)return;
   identityAttempted=true;
-  // One account verification for an enabled owner's eligible document; no polling.
-  void identity().then(id=>{verified=id==="ss_yr";if(verified)reconcile()}).catch(()=>{});
+  // One check per eligible document/account lifecycle; no polling or reads on ordinary notice open/close.
+  const generation=identityGeneration;void identity().then(id=>{if(generation!==identityGeneration||!enabled)return;verified=id==="ss_yr";if(verified)reconcile()}).catch(()=>{});
  }
  function schedule(){if(scheduled)return;scheduled=true;requestAnimationFrame(reconcile)}
  function relevant(record){
@@ -98,13 +105,26 @@
   }
   return false;
  }
- async function ownerInstall(){
-  if(await read(ENABLE)!==true)return;
-  reconcile();
-  new MutationObserver(records=>{if(records.some(relevant))schedule()}).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:["class","style","hidden","aria-hidden","aria-expanded","inert"]});
+ function startWatching(){
+  if(watching)return;watching=true;
+  new MutationObserver(records=>{if(enabled&&records.some(relevant))schedule()}).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:["class","style","hidden","aria-hidden","aria-expanded","inert"]});
   document.addEventListener("click",schedule,{capture:true,passive:true});
   window.addEventListener("popstate",schedule);
-  window.addEventListener("pageshow",schedule);
+  // A hidden tab may return under a different note login. Remove the old
+  // control immediately and verify once on return, including BFCache restores.
+  document.addEventListener("visibilitychange",()=>{invalidateIdentity();if(document.visibilityState!=="hidden"&&enabled)schedule()});
+  window.addEventListener("pageshow",e=>{if(e.persisted)invalidateIdentity();if(enabled)schedule()});
+ }
+ function setEnabled(next){
+  if(enabled===next)return;enabled=next;invalidateIdentity();
+  if(enabled){startWatching();schedule()}
+ }
+ async function ownerInstall(){
+  // A note tab that was already open can become enabled when the owner
+  // requests observations in INSIGHT. Managers without change events still
+  // initialize correctly on reload; never poll shared storage.
+  try{if(typeof GM!=="undefined"&&GM.addValueChangeListener)await GM.addValueChangeListener(ENABLE,(_k,_old,value)=>setEnabled(value===true));else if(typeof GM_addValueChangeListener==="function")GM_addValueChangeListener(ENABLE,(_k,_old,value)=>setEnabled(value===true))}catch{}
+  setEnabled(await read(ENABLE)===true);
  }
  if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",ownerInstall,{once:true});else void ownerInstall();
 })();
