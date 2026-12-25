@@ -386,7 +386,8 @@ test('本人切替は以前の表示条件を混ぜず新scopeの最新確認を
 
 test('4,464件の通常起動は先頭500件だけを取得し全履歴確認済みと表示しない',async t=>{
  const calls=[],rows=Array.from({length:500},(_,i)=>event('c'+i,'通常表示'+i,{actor_image_url:'https://images.test/peer.png'}));
- const h=await fixture(t,{fetch:async(_url,init)=>{calls.push(JSON.parse(init.body));return response(rows,4464)}});
+ // This test verifies a successful saved-page read, not a paused note collector.
+ const h=await fixture(t,{fetch:async(_url,init)=>{calls.push(JSON.parse(init.body));return response(rows,4464)},refreshFetch:async()=>Response.json({ok:true,skipped:true,reason:"recent"})});
  await h.start();await settle();assert.deepEqual(calls.map(p=>[p.page,p.pageSize]),[[1,500]]);
  assert.equal(h.savedView().value.rows.length,500);assert.equal(h.savedView().value.total,4464);
  assert.doesNotMatch(h.body(),/全履歴 保存済み|保存先の全履歴を確認しました/);
