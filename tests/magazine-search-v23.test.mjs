@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import * as React from 'react';
 import { sceneFixture, pause } from './react-scene-fixture.mjs';
 
@@ -59,4 +60,19 @@ test('中止は保存済みの結果を保ち、待機表示を終える', async
   await h.click([...h.card('mA').querySelectorAll('button')].find(b => b.textContent === '中止'));
   assert.equal(h.requests[0].signal.aborted, true); assert.equal(h.card('mA').querySelector('.mimag-progress'), null); assert.match(h.card('mA').textContent, /Aの記事/);
   await h.finish(0, { rows: [{ title: '中止後の返答' }] }); assert.doesNotMatch(h.card('mA').textContent, /中止後の返答/);
+});
+
+test('共同マガジンの参加者プレビューは等幅の列と固定正円アイコンを使い、長い名前で画像を縮めない', () => {
+  const css=readFileSync('src/member-insight-magazines.css','utf8');
+  const list=css.match(/\.mimag \.miu-member-faces\s*\{([^{}]+)\}/)?.[1]||'';
+  const row=css.match(/\.mimag \.mimag-member-row\s*\{([^{}]+)\}/)?.[1]||'';
+  const avatar=css.match(/\.mimag \.miu-member-faces \.miu-avatar\s*\{([^{}]+)\}/)?.[1]||'';
+  const name=css.match(/\.mimag \.mimag-member-name\s*\{([^{}]+)\}/)?.[1]||'';
+  assert.match(list,/display:grid;grid-template-columns:repeat\(auto-fit,minmax\(min\(100%,46px\),1fr\)\)/);
+  assert.match(row,/grid-template-columns:minmax\(0,1fr\)/);assert.match(row,/min-width:0;width:100%/);
+  assert.match(avatar,/width:40px;min-width:40px;max-width:40px/);
+  assert.match(avatar,/height:40px;min-height:40px;max-height:40px/);
+  assert.match(avatar,/margin:0;border-radius:50%;object-fit:cover/);
+  assert.match(name,/overflow:hidden;text-overflow:ellipsis;white-space:nowrap/);
+  assert.match(css,/button\.insight-owner-avatar-trigger,a:not\(\.mimag-member-name\)/);
 });
