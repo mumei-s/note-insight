@@ -83,3 +83,35 @@ test('保存通知の区間集計は本人の選択期間に限定、種別・�
  assert.equal(result.total,4);assert.equal(result.people,2);assert.equal(result.repeatPeople,1);assert.equal(result.kindCounts.purchase,1);assert.equal(result.kindCounts.tip,1);assert.equal(result.exactTimeCount,3);assert.equal(result.topActors[0].count,3);assert.doesNotMatch(JSON.stringify(result),/Hidden/);
  const empty=combine([],28,Date.now());assert.equal(empty.total,0);assert.equal(empty.peakHour,null);
 });
+
+test('一般参加者とss_yrの旧画面では研究・記事メーカーを表示せず、新本人メニューの遷移だけを許可する',async t=>{
+ let account="member-fixture";
+ const h=await sceneFixture(t,{globals:{requestAnimationFrame:fn=>h.w.requestAnimationFrame(fn),cancelAnimationFrame:id=>h.w.cancelAnimationFrame(id)},dependencies:{
+  './insight-account-store':{INSIGHT_TOKEN_KEY:"fixture-token",EXPLICIT_LOGOUT_KEY_PREFIX:"logout:",currentStoredInsightAccount:()=>({noteId:account})},
+  './member-insight-analytics-pro-v3':{MemberInsightAnalyticsProV3:()=>null},
+  './algorithm-saved-studio':{SavedArticleStudio:()=>React.createElement("div",{"data-owner-tool":"studio"})},
+  './algorithm-lab':{AlgorithmLab:()=>React.createElement("div",{"data-owner-tool":"algorithm"})}
+ }});
+ const {MemberInsightAnalysisHub:C}=h.load("src/member-insight-analysis-hub.tsx"),doc=h.w.document,ls=h.w.localStorage,token="verified-fixture";
+ ls.setItem("fixture-token",token);
+ const menu=()=>assert.deepEqual([...doc.querySelectorAll(".miah-menu-main strong")].map(el=>el.textContent),["通常分析","INSIGHT 分析"]);
+ const closed=()=>{menu();assert.equal(doc.querySelector(".miah-selected"),null);assert.equal(doc.querySelector("[data-owner-tool]"),null);assert.doesNotMatch(doc.body.textContent,/記事メーカー|アルゴリズム研究/);};
+ const route=async(panel,event="popstate")=>{await React.act(async()=>{h.w.history.replaceState({}, "", "?analysisPanel="+panel+"#dashboard");h.w.dispatchEvent(new h.w.Event(event));await pause()});};
+ // Actual participant shape, including a matching local token, cannot enable either owner route.
+ await h.render(C,{noteId:account,algorithmToken:token,ownerToolsEnabled:true});closed();
+ for(const panel of ["algorithm","studio"]){await route(panel);closed();}
+ // ss_yr authenticated, but classic menu: still exactly two common analysis choices.
+ account="ss_yr";await h.render(C,{noteId:account,algorithmToken:token,ownerToolsEnabled:false});closed();
+ for(const panel of ["algorithm","studio"]){await route(panel);closed();}
+ // New owner workspace may open either panel, but the common menu never grows duplicate cards.
+ await h.render(C,{noteId:account,algorithmToken:token,ownerToolsEnabled:true});
+ await route("algorithm","mumei-insight-navigation");await React.act(async()=>{await pause()});
+ menu();assert.ok(doc.querySelector(".miah-kind-algorithm.miah-selected"));
+ await route("studio","mumei-insight-navigation");await React.act(async()=>{await pause()});
+ menu();assert.ok(doc.querySelector(".miah-kind-studio.miah-selected"));
+ // Toggling classic or changing account while a studio panel is open closes it.
+ await h.render(C,{noteId:account,algorithmToken:token,ownerToolsEnabled:false});closed();
+ await h.render(C,{noteId:account,algorithmToken:token,ownerToolsEnabled:true});
+ account="member-fixture";ls.setItem("fixture-token","different");
+ await React.act(async()=>{h.w.dispatchEvent(new h.w.Event("storage"));await pause()});closed();
+});
