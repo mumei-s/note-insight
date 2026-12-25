@@ -17,9 +17,27 @@
 @keyframes mimag-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.mimag .miu-mag-search,.mimag-progress>i,.mimag-progress::after{animation:none}.mimag-progress::after{width:100%;opacity:.6}}
 
-.mimag-member-row, .mimag-article-row { display: contents; }
-.mimag .miu-member-faces:has(.insight-owner-actions) { flex-wrap: wrap; gap: 4px 12px; }
-.mimag-member-row:has(> .insight-owner-actions) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.mimag-article-row { display: contents; }
 .mimag-article-row:has(> .insight-owner-actions) { display: grid; grid-template-rows: 1fr auto; min-width: 0; }
 
-.mimag .mimag-member-row{display:grid;justify-items:center;gap:3px;min-width:0;max-width:6em}.mimag .mimag-member-name{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:#b8e9f2}.mimag .mimag-owner a,.mimag .mimag-author a{color:inherit;text-decoration:none}.mimag .mimag-author>a{display:inline;padding:0;background:transparent;border:0}
+/* Member names must never squeeze avatar circles. Give each creator a real
+   column and wrap only when eight previews cannot fit at the current width. */
+.mimag .miu-member-faces{
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,46px),1fr));
+  gap:7px 5px;align-items:start;justify-items:center;min-width:0;width:100%;
+}
+.mimag .mimag-member-row{
+  display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;
+  gap:3px;min-width:0;width:100%;max-width:100%;
+}
+.mimag .miu-member-faces .mimag-member-row > :is(button.insight-owner-avatar-trigger,a:not(.mimag-member-name)){
+  display:grid;place-items:center;box-sizing:border-box;
+  width:44px;min-width:44px;max-width:44px;height:44px;min-height:44px;max-height:44px;
+  flex:none;margin:0;padding:0;border:0;background:transparent;
+}
+.mimag .miu-member-faces .miu-avatar{
+  box-sizing:border-box;width:40px;min-width:40px;max-width:40px;
+  height:40px;min-height:40px;max-height:40px;aspect-ratio:1 / 1;
+  flex:none;margin:0;border-radius:50%;object-fit:cover;
+}
+.mimag .mimag-member-name{width:100%;max-width:100%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center;font-size:11px;color:#b8e9f2}.mimag .mimag-owner a,.mimag .mimag-author a{color:inherit;text-decoration:none}.mimag .mimag-author>a{display:inline;padding:0;background:transparent;border:0}
