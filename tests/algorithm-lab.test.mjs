@@ -37,8 +37,11 @@ test("CSV preserves blanks and guards spreadsheet formulas",()=>{
 test("research and article maker owner gate use verified session, not fallback creator ID",async()=>{
   const read=p=>readFile(new URL("../src/"+p,import.meta.url),"utf8");
   const live=await read("member-insight-live-v2.tsx"),hub=await read("member-insight-analysis-hub.tsx"),lab=await read("algorithm-lab.tsx");
-  assert.ok(live.includes('algorithmToken={official?.member?.noteId==="ss_yr"?official.token:""}'));
-  assert.ok(hub.includes('cleanNoteId==="ss_yr" && !!algorithmToken'));
+  assert.ok(live.includes('ownerToolsEnabled={ownerLayout} algorithmToken={ownerLayout?official.token:""}'));
+  assert.ok(live.includes('accountScope==="ss_yr"&&official?.member?.noteId==="ss_yr"&&official.token&&!ownerClassic'));
+  assert.ok(hub.includes('ownerToolsEnabled && cleanNoteId==="ss_yr"'));
+  assert.ok(hub.includes('algorithmToken===localStorage.getItem(INSIGHT_TOKEN_KEY)'));
+  assert.doesNotMatch(hub,/\.{3}\(can(?:Lab|Studio) \?/);
   assert.ok(hub.includes("const canStudio=canLab"));
   assert.ok(hub.includes('(panel==="algorithm"&&!canLab||panel==="studio"&&!canStudio) ? "menu" : panel'));
   assert.ok(lab.includes("verifiedInsightSessionIdentity(await readInsightSession(token))"));
