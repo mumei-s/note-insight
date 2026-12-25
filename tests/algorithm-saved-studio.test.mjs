@@ -48,12 +48,25 @@ test("tag candidates: stale evidence stays labeled, irrelevant terms and English
  const selected=tagPlan({keyword:"入院生活",tagEvidence:entries,tagLimit:2},"入院生活と手術、paid 【ここから有料】有料ネタ");
  assert.equal(selected.length,2);assert.deepEqual(new Set(selected.map(x=>x.term)),new Set(["入院生活","手術"]));assert.ok(selected.some(x=>x.reason.includes("古い保存分")));
 });
-test("saved maker uses a verified session, no per-draft request or timer poll",()=>{
+test("tag evidence merges independent current surfaces and saved peer tags without unrelated or duplicate tags",async()=>{
+ const stub='const GENRES={};const publicDraft=(v)=>v.split("【ここから有料】")[0];const isNarrativeTopic=()=>false;const stamp=x=>x;';
+ const source=get("src/algorithm-lab-impact.tsx").split("\n").filter(l=>!l.startsWith("import ")).join("\n");
+ const pure=source.slice(source.indexOf("const fold="),source.indexOf("// Deliberately retain"))+source.slice(source.indexOf("function publicText("),source.indexOf("export function peerLines("));
+ const {tagPlan}=await load(stub+pure);
+ const at=new Date(Date.now()-60000).toISOString(),row=(term,kind,category="")=>({term,kind,category,at,source:"public"});
+ const entries=[row("入院生活","trend"),row("手術","category","健康"),row("手術","category","日記"),row("手術","category","日記"),row("手術","popular"),row("無関係","trend"),row("限定内容","category","健康")];
+ const r=tagPlan({keyword:"入院生活",archive:{date:"2026-12-23",tagSample:5,commonTags:[{tag:"闘病生活",n:4},{tag:"無関係",n:5}]},tagEvidence:entries,tagLimit:30},"入院生活、手術、闘病生活【ここから有料】限定内容");
+ assert.deepEqual(new Set(r.map(x=>x.term)),new Set(["入院生活","手術","闘病生活"]));
+ assert.match(r.find(x=>x.term==="手術").reason,/複数カテゴリ2面/);assert.match(r.find(x=>x.term==="手術").reason,/掲載面2種/);
+ assert.match(r.find(x=>x.term==="闘病生活").reason,/保存観測.*4\/5/);
+});
+test("saved maker uses a verified session, explicit maker lookup only and no timer poll",()=>{
  const ui=get("src/algorithm-saved-studio.tsx"),server=get("supabase/functions/insight-algorithm-research/index.ts"),capture=get("public/insight-studio-capture-v1.js");
- assert.match(server,/if\(b.action==="studio-context"\)return out\(await savedStudio\(db,identity,b,publicBody\)\)/);
+ assert.match(server,/if\(b.action==="studio-context"\)\{[\s\S]*?await savedStudio\(db,identity,b,publicBody\)/);
  assert.match(server,/if\(identity.account!=="ss_yr"\)/);
  assert.ok(server.indexOf('if(identity.account!=="ss_yr")')<server.indexOf('if(b.action==="studio-context")'));
  assert.doesNotMatch(ui.slice(ui.indexOf("const prepare="),ui.indexOf("const p=context")),/fetch\(/);
+ assert.match(ui,/if\(input.refreshResearch===true\)/);assert.match(ui,/await refresh\(true,selected,/);assert.match(ui,/comparison\?\.key===key/);assert.match(server,/b.includeComparison===true/);assert.match(server,/compressedTopic\(keyword,target,access\)/);
  assert.doesNotMatch(ui+capture,/setInterval\(/);
  assert.match(capture,/mumei-insight-active-account-v3/);assert.match(capture,/account!=="ss_yr"/);assert.match(get("src/member-insight-analysis-hub.tsx"),/const canStudio=canLab/);
 });
@@ -93,4 +106,42 @@ test("owner observation receipt reports accepted rows and actual delta writes wi
  const r=await edge.savedStudio(db,{account:"ss_yr",member:"owner"},{observations:[row,{kind:"bad",at}]});
  assert.deepEqual(r.observationReceipt,{received:2,accepted:1,advanced:1,latestAt:at});assert.equal(calls.length,2);
  assert.equal(calls[0].args.p_member,"owner");assert.equal(calls[0].args.p_rows[0].payload.positions[0].id,"n123456789abc");
+});
+
+test("compressed comparison reads only saved peer samples of the requested access, leaving mixed legacy mode intact",async()=>{
+ const source=get("supabase/functions/insight-algorithm-research/index.ts"),fn=source.slice(source.indexOf("async function compressedTopic("),source.indexOf("async function archivedTopic("));
+ const stub=`import {gzipSync} from "node:zlib";
+ const sha=async()=>"0123456789abcdef";const ARCHIVE_PREFIX="v1",ARCHIVE_BUCKET="archive",count=x=>typeof x==="number"?x:null;
+ const canonical=x=>x;const sameAccess=(x,a)=>a==="free"?x.price===0:x.price>0;
+ const urls=["https://note.com/peer1/n/n123456789abc","https://note.com/peer2/n/n123456789abd","https://note.com/peer3/n/n123456789abe","https://note.com/ss_yr/n/n123456789abf"];
+ const batch={topic:"入院生活",at:"2026-12-23T00:00:00Z",surfaces:[{kind:"keyword",status:"ok",urls}],articles:urls.map((url,i)=>({url,group:i===3?"own":"peer",status:"ok",metrics:{price:[0,500,null,0][i],tags:[["手術"],["有料note"],["不明"],["本人"]][i]}}))};
+ const db={storage:{from(){return {list:async()=>({data:[{name:"0123456789abcdef_1798000000000_abcd1234.json.gz"}]}),download:async()=>({data:new Blob([gzipSync(JSON.stringify(batch))])})}}}};
+ const savedComparison=(e,urls,target,byUrl)=>({e,target,byUrl:[...byUrl.keys()]});`;
+ const {compressedTopic}=await load(stub+fn+"\nexport {compressedTopic};");
+ const free=await compressedTopic("入院生活","","free"),paid=await compressedTopic("入院生活","","paid"),mixed=await compressedTopic("入院生活");
+ assert.deepEqual(free.e.top.map(x=>x.tags),[["手術"]]);assert.deepEqual(paid.e.top.map(x=>x.tags),[["有料note"]]);assert.equal(mixed.e.top.length,3);
+});
+
+test("maker uses selected article and topic in one explicit request, never transmits draft text, and ordinary account does not mount",async t=>{
+ const {sceneFixture,pause}=await import("./react-scene-fixture.mjs");const React=await import("react");
+ const calls=[];let props;
+ const id="n0123456789ab",topic="入院生活",token="owner-test";
+ const at=new Date().toISOString(),context={ok:true,account:"ss_yr",linked:true,at,entries:[],status:{},articles:[{id,title:"入院生活の記録"}],knowledge:[{id:"retained"}],personal:null};
+ const h=await sceneFixture(t,{globals:{queueMicrotask},dependencies:{
+ "./algorithm-article-studio":{AlgorithmArticleStudio:p=>{props=p;return React.createElement("div",{"data-maker":true})}},
+ "./algorithm-lab-studio":{inferGenre:()=>({sub:topic}),publicDraft:s=>s.split("【ここから有料】")[0],studioPrompt:()=> "prompt"},
+ "./insight-saved-view":{readSavedInsightView:()=>null,writeSavedInsightView:()=>{}},
+ "./insight-account-store":{INSIGHT_TOKEN_KEY:"fixture-token"}
+ },fetch:async(_url,init)=>{const b=JSON.parse(init.body);calls.push(b);return Response.json({...context,...(b.includeComparison?{personal:{articleId:id,publicBody:"入院生活の公開本文",publicBodyAt:at,positions:[]},comparison:{key:[topic,id,"unknown"].join("|"),archive:null,available:true}}:{})})}});
+ h.w.localStorage.setItem("fixture-token",token);
+ h.w.addEventListener("insight-studio-request-observations",e=>h.w.dispatchEvent(new h.w.CustomEvent("insight-studio-observations",{detail:{...e.detail,rows:[]}})));
+ const {SavedArticleStudio:C}=h.load("src/algorithm-saved-studio.tsx");
+ await h.render(C,{account:"participant",token});assert.equal(h.w.document.querySelector("[data-maker]"),null);assert.equal(calls.length,0);
+ await h.render(C,{account:"ss_yr",token});await React.act(async()=>{await pause();await pause()});
+ assert.equal(calls.length,1);assert.ok(props.library.articles.some(a=>a.id===id));assert.equal(props.contextLoading,false);
+ let result;await React.act(async()=>{result=await props.prepare({mode:"published",articleId:id,topic,refreshResearch:true,draft:"PRIVATE_DRAFT"},new AbortController().signal)});
+ assert.equal(calls.length,2);assert.equal(calls[1].topic,topic);assert.equal(calls[1].articleId,id);assert.equal(calls[1].readBody,true);assert.ok(!JSON.stringify(calls[1]).includes("PRIVATE_DRAFT"));
+ assert.equal(result.original,"入院生活の公開本文");assert.equal(result.archiveAvailable,true);
+ await React.act(async()=>{await props.prepare({mode:"published",articleId:id,topic,refreshResearch:false},new AbortController().signal)});
+ assert.equal(calls.length,2);
 });
