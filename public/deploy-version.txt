@@ -1,4 +1,4 @@
-INSIGHT 2026.12.25.4 / notification 3.6.100 / dashboard 1.8.1 / DM 1.4.23
+INSIGHT 2026.12.25.5 / notification 3.6.100 / dashboard 1.8.1 / DM 1.4.23
 Expose notification categories directly in the owner inbox. Do not double-request history on open.
 Recover unresolved destinations once after owner sign-in. Reuse the page's indexed status read on slow connections.
 Keep interrupted checks eligible and preserve observation times of protected membership rows.
@@ -128,3 +128,5 @@ Explicit short-period bundle; preserve long-term snapshots and avoid unchanged r
 2026-12-16: Compare same-access articles, show one evidence-based editing choice and separate annual and daily owner research.
 
 2026-12-25: Owner maker starts with article editing, uses chosen article and topic, restores imported research and archived tag comparison; distinct current surfaces and categories, explicit bounded requests only.
+
+2026-12-25: Keep magazine member avatars square in responsive nonoverlapping grid columns for owner buttons and participant links; no data or notification changes.
