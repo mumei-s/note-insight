@@ -17,7 +17,7 @@ export type StudioLibrary={
 };
 type Period={start:string|null;end:string|null;at:string;savedAt:string;count:number};
 export type Prepared={
-  tagEvidence?:import("./algorithm-saved-studio").StudioTagEvidence[]; tagLimit?:number;personal?:unknown;
+  knowledge?:unknown[];tagEvidence?:import("./algorithm-saved-studio").StudioTagEvidence[]; tagLimit?:number;personal?:unknown;
   boundary?:{intent:Access;marked:boolean};
   listing?:ReturnType<typeof targetListing>;paidCheck?:ReturnType<typeof paidOrder>|null;
   periods?:{daily:Period|null;annual:Period|null}|null;
@@ -27,7 +27,7 @@ export type Prepared={
   keyword:string; prompt:string; origin:string; report:Aggregate; archive:Aggregate; archiveAvailable:boolean;
   rankEvidence?:RankEvidence|null; exposure?:{official:{status:string;at:string;terms:string[]};candidates:{keyword:string;ok:boolean;depth:number;topSample:unknown[]}[]}; sourceScope:string; related:{title:string;url:string}[];
 };
-type Props={account?:string;savedContext?:boolean;research?:Research;promptFirst?:boolean;sessionToken?:string;library:StudioLibrary;initialArticle:string;prepare:(input:Record<string,unknown>,signal:AbortSignal)=>Promise<Prepared>};
+type Props={contextLoading?:boolean;account?:string;savedContext?:boolean;research?:Research;promptFirst?:boolean;sessionToken?:string;library:StudioLibrary;initialArticle:string;prepare:(input:Record<string,unknown>,signal:AbortSignal)=>Promise<Prepared>};
 const count=(n:number|null)=>n==null?"未取得":n.toLocaleString("ja-JP")+"件";
 const modes=[["new","新しく書く"],["published","公開記事を直す"],["draft","下書きを直す"]] as const;
 
@@ -82,7 +82,7 @@ function SampleView({data,label}:{data:Aggregate;label:string}){
   </div>;
 }
 
-export function AlgorithmArticleStudio({research,library,initialArticle,prepare,sessionToken="",promptFirst=false,account="ss_yr",savedContext=false}:Props){
+export function AlgorithmArticleStudio({research,library,initialArticle,prepare,sessionToken="",promptFirst=false,account="ss_yr",savedContext=false,contextLoading=false}:Props){
   const [brief,setBrief]=useState<Brief>(initialArticle?{...defaultBrief,form:"添削と修正稿"}:defaultBrief);
   const scope={account,token:sessionToken};
   const [compareId,setCompareId]=useState(""),[edited,setEdited]=useState<string|null>(null);
@@ -153,17 +153,18 @@ export function AlgorithmArticleStudio({research,library,initialArticle,prepare,
   const validTopic=topic!=="."&&topic!==".."&&!/[\s/?#@]/u.test(topic);
   function reset(){setEdited(null);setResult(null);setSelected([]);setStatus("");}
   function stop(message="調査を中断しました。原稿は保持しています。再試行できます。"){const c=request.current;request.current=null;c?.abort();setBusy(false);setStatus(message);}
-  async function make(){
-    if(!ready||!validTopic||request.current)return;
+  async function make(refreshResearch=true){
+    if(!ready||!validTopic||request.current||contextLoading)return;
     const controller=new AbortController();request.current=controller;setBusy(true);reset();
     const timeout=window.setTimeout(()=>{if(request.current===controller)stop("調査が時間切れになりました。原稿は保持しています。再試行できます。");},75000);
     try{
-      const response=await prepare({action:"studio",mode,genre,sub,intent:mode==="new"?intent:undefined,topic,compareId:mode==="published"?"":compareId,publicMaterial:mode==="new"?brief.facts+"\n"+brief.takeaway:"",publicTerms:mode==="new"?relevantTerms(brief.facts+"\n"+brief.takeaway):[],articleId:mode==="published"?article:"",draft:mode==="draft"?draft:"",draftAccess:mode==="draft"?access:undefined,draftTitle:lock,memo},controller.signal);
+      const response=await prepare({action:"studio",refreshResearch,mode,genre,sub,intent:mode==="new"?intent:undefined,topic,compareId:mode==="published"?"":compareId,publicMaterial:mode==="new"?brief.facts+"\n"+brief.takeaway:"",publicTerms:mode==="new"?relevantTerms(brief.facts+"\n"+brief.takeaway):[],articleId:mode==="published"?article:"",draft:mode==="draft"?draft:"",draftAccess:mode==="draft"?access:undefined,draftTitle:lock,memo},controller.signal);
       if(controller.signal.aborted)return;
       if(!response.prompt||!response.keyword)throw Error("執筆用の比較結果を取得できませんでした");
       const material=mode==="published"?articleTitle+" "+(response.original||""):mode==="draft"?
         lock+" "+(access==="unknown"?"":publicDraft(draft)):genre+" "+publicDraft(brief.facts+"\n"+brief.takeaway);
-      const latest=(savedContext&&account!=="ss_yr"?sourceSeed:readEntries(sourceSeed));setEntries(latest);
+      const freshSeed=Array.isArray(response.knowledge)?response.knowledge.map(normalizeEntry).filter((e):e is Entry=>e!==null):sourceSeed;
+      const latest=(savedContext&&account!=="ss_yr"?freshSeed:readEntries(freshSeed));setEntries(latest);
       const picked=chooseKnowledge(latest.filter(generalEvidence),response.keyword,material);
       setSelected(picked.map(e=>e.id));setResult(response);setVersion(x=>x+1);
     }catch(e){if(request.current===controller&&!controller.signal.aborted)setStatus(String((e as Error).message));}
@@ -185,7 +186,7 @@ export function AlgorithmArticleStudio({research,library,initialArticle,prepare,
      <div className="alab-tabs"><button aria-pressed={!showPrompt} onClick={()=>setShowPrompt(false)}>原稿を編集</button><button aria-pressed={showPrompt} onClick={()=>setShowPrompt(true)}>プロンプトを調整</button></div>
      <small>{showPrompt?"読者と目的を選び、保存した観測をもとに指示文を作れます。":"入力をもとにたたき台を作り、無料部分を点検します。noteへの自動投稿はありません。"}</small>
     </header>
-    {(!savedContext||account==="ss_yr")&&<PopularStudy entries={sourceSeed}/>}
+    {!savedContext&&<PopularStudy entries={sourceSeed}/>}
     {sessionToken&&copies.length>0&&<label>保存した原稿を開く<select disabled={busy} value="" onChange={e=>{if(e.target.value)reopen(copies[Number(e.target.value)]);}}><option value="">原稿を選ぶと入力が切り替わります</option>{copies.map((x,i)=><option value={i} key={i}>{stamp(new Date(x.at).toISOString())}　{x.text.slice(0,32)}</option>)}</select></label>}
     <div className="alab-tabs" aria-label="記事の種類">{modes.map(([key,label])=><button key={key} disabled={busy} aria-pressed={mode===key} onClick={()=>{if(mode===key)return;setMode(key);setBrief({...brief,form:key==="new"?"記事全文":"添削と修正稿",topic:""});reset();}}>{label}</button>)}</div>
     {mode==="new"&&<div className="alab-form"><label>制作目的<select value={intent} disabled={busy} onChange={e=>{setIntent(e.target.value==="paid"?"paid":"free");reset();}}><option value="free">無料記事を伸ばす</option><option value="paid">有料記事を伸ばす・販売につなげる</option></select></label><label>ジャンル<select disabled={busy} value={genre} onChange={e=>{setGenre(e.target.value);setSub(GENRES[e.target.value][0]);reset();}}>{Object.keys(GENRES).map(g=><option key={g}>{g}</option>)}</select></label>
@@ -208,15 +209,17 @@ export function AlgorithmArticleStudio({research,library,initialArticle,prepare,
       <p>キーワードの「人気」は同じ作者から1本。公開面で別の自記事が選ばれていたら、順位低下と決めずに改稿を保留します。ログイン状態による差、経過日数による入れ替わり、高評価の影響は検証中です。</p>
       <small>同じ公開区分の他者と比較し、掲載・表示・PV・読後反応を分けます。無料は高評価の対象外。有料は購入前に分かることと、購入後の価値を分けます。</small>
     </details>
-    <button className="alab-primary" disabled={busy||!ready||!validTopic} onClick={()=>void make()}>{busy?"同じテーマの記事を照合中…":showPrompt||!sessionToken?"記事用プロンプトを作る":mode==="new"?"観測して原稿を作る":"観測して添削する"}</button>
+    <button className="alab-primary" disabled={busy||contextLoading||!ready||!validTopic} onClick={()=>void make()}>{busy?"同じテーマの記事を照合中…":contextLoading?"保存データ確認中…":showPrompt||!sessionToken?"記事用プロンプトを作る":mode==="new"?"観測して原稿を作る":"観測して添削する"}</button>
+    {savedContext&&<button disabled={busy||contextLoading||!ready||!validTopic} onClick={()=>void make(false)}>保存分だけで作成（通信を減らす）</button>}
     {busy&&<><p role="status">自記事より前の掲載例と公式急上昇、関連面を照合しています。原稿は保持されています。</p><button onClick={()=>stop()}>中断して原稿に戻る</button></>}
     {output&&result&&plan&&<div className="alab-section alab-result" ref={resultRef}>
+      {mode==="published"&&!result.original&&<small role="alert">選択記事の公開本文が未取得です。観測して添削するか、原文を下書きモードに貼ってください。未取得部分は補作しません。</small>}
       <Advice r={result} plan={plan}/>
       <div hidden={showPrompt}><DraftPad key={version} access={access} plan={plan} onEdit={setEdited} onSave={setCopies} result={result} token={sessionToken} account={account} original={original}/></div>
-      {showPrompt&&plan.tagLine&&<div className="alab-record"><b>タグ候補</b>{plan.tagLine}</div>}
+      {plan.tagLine&&<details className="alab-record"><summary>タグ候補 {plan.topics.length}件・選定根拠</summary>{plan.topics.map(x=><small key={x.term}><b>#{x.term}</b>　{x.reason}</small>)}<button type="button" onClick={async()=>{try{await navigator.clipboard.writeText(plan.tagLine);setStatus("タグをコピーしました");}catch{setStatus("タグ欄を選択してコピーしてください");}}}>タグを一括コピー</button><textarea aria-label="タグ候補" readOnly rows={2} value={plan.tagLine}/></details>}
       <h4>「{brief.form}」用プロンプト</h4>
       <small>コピー範囲には本人メモ、選択した資料、入力した原稿が含まれます。外部に貼る前に全文を確認してください。</small>
-      <small>表示順の仮説を比較。{result.rankEvidence?"端末観測で比較済み":"端末比較は未取得"}（公式順位式ではありません）</small><p>テーマ「{result.keyword}」／ 横断研究 {result.wide?.observed?"今回の観測を使用":output.used.some(e=>e.id==="local-cross-v1")?"保存分を使用":"未取得"} ／ 研究資料{output.used.length}項目 ／ {result.report?"同テーマの上位側 "+result.report.top.n+"件・比較側 "+result.report.control.n+"件":"同テーマの比較は未取得"}</p>
+      <small>表示順の仮説を比較。{result.rankEvidence?"端末観測で比較済み":"端末比較は未取得"}（公式順位式ではありません）</small><p>テーマ「{result.keyword}」／ 横断研究 {result.wide?.observed?"今回の観測を使用":output.used.some(e=>e.id==="local-cross-v1")?"保存分を使用":"未取得"} ／ 研究資料{output.used.length}項目 ／ {result.report?"同テーマの上位側 "+result.report.top.n+"件・比較側 "+result.report.control.n+"件":result.archive?"同テーマの保存比較：上位側 "+result.archive.top.n+"件・比較側 "+result.archive.control.n+"件":"同テーマの比較は未取得"}</p>
       {lostMarker&&<small role="alert">有料ラインが外れました。戻すまでプロンプトの表示とコピーを停止します。</small>}
       <div className="alab-tabs"><button className="alab-primary" disabled={lostMarker} onClick={()=>void copy()}>最終プロンプトをコピー</button><a href="https://chatgpt.com/" target="_blank" rel="noreferrer">ChatGPTを開く</a></div>
       <details className="alab-drawer"><summary>今回の根拠を見る</summary><div className="alab-section">
@@ -224,7 +227,7 @@ export function AlgorithmArticleStudio({research,library,initialArticle,prepare,
         <small>原稿の範囲　{result.sourceScope}</small>{result.exposure&&<div className="alab-record"><b>露出候補の観測</b><small>公式急上昇：{result.exposure.official.status==="observed"?result.exposure.official.terms.join(" ／ "):"最新性または取得未確認"} ／ {result.exposure.official.at}</small>{result.exposure.candidates.map(c=><small key={c.keyword}>{c.keyword}：{c.ok?"抽出 "+c.depth+"件・上位調査 "+c.topSample.length+"件":"未取得"}</small>)}<small>上昇率・検索需要の実測ではありません。</small></div>}<details><summary>実測から生成した編集設計・検閲基準</summary><p className="alab-pre">{output.plan}</p><small>ChatGPTで完成稿を作る際の指示です。生成された記事そのものの検閲はChatGPTで実施します。</small></details>
         <SampleView data={result.report} label={result.origin}/>
         <SampleView data={result.archive} label="同テーマの保存観測"/>
-        {!result.archive&&<small>{result.archiveAvailable?"収集台帳に同テーマの成功記録はありません。":"収集台帳を確認できませんでした。"}</small>}
+        {!result.archive&&<small>{result.archiveAvailable?"今回のテーマ・公開区分で使える保存比較は見つかりませんでした。":"保存比較は未確認です。必要に応じて観測して作成してください。"}</small>}
         <small>関連記事候補　{result.related?.map(x=>x.title).join(" ／ ")||"該当なし"}</small>
         {output.used.map(e=><details key={e.id}><summary>{e.id}　{e.title}</summary><small>{[e.level,e.date,e.source].filter(Boolean).join(" ／ ")}</small><p className="alab-pre">{e.body}</p></details>)}
         <details><summary>研究資料の選択（通常は操作不要）</summary>{general.map(e=><label key={e.id} className="alab-consent"><input type="checkbox" checked={selected.includes(e.id)} onChange={v=>{setSelected(old=>v.target.checked?[...old,e.id]:old.filter(x=>x!==e.id));setStatus("");}}/>{e.title}</label>)}</details>
@@ -238,6 +241,6 @@ export function AlgorithmArticleStudio({research,library,initialArticle,prepare,
       <dt>保存済みの比較グラフ</dt><dd>{count(inv.runs)}</dd>
       <dt>本人専用の研究資料</dt><dd>{sourceSeed.length}項目 ／ 制作に使用可能 {general.length}項目 ／ 個別資料など {entries.length-general.length}項目は保管のみ</dd>
     </dl><small>件数確認　{new Date(inv.at).toLocaleString("ja-JP",{timeZone:"Asia/Tokyo"})} JST</small></details>
-    {!busy&&(!savedContext||account==="ss_yr")&&<details className="alab-drawer"><summary>研究資料の管理とバックアップ</summary><AlgorithmKnowledge entries={entries} onChange={next=>{setEntries(next);setStatus("");}}/></details>}
+    {!busy&&(!savedContext||account==="ss_yr")&&<details className="alab-drawer"><summary>研究資料の管理とバックアップ</summary>{savedContext&&<PopularStudy entries={sourceSeed}/>}<AlgorithmKnowledge entries={entries} onChange={next=>{setEntries(next);setStatus("");}}/></details>}
   </section>;
 }
