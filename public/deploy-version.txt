@@ -1,4 +1,4 @@
-INSIGHT 2026.12.26.1 / notification 3.6.101 / dashboard 1.8.1 / DM 1.4.23
+INSIGHT 2026.12.26.2 / notification 3.6.102 / dashboard 1.8.1 / DM 1.4.23
 Expose notification categories directly in the owner inbox. Do not double-request history on open.
 Recover unresolved destinations once after owner sign-in. Reuse the page's indexed status read on slow connections.
 Keep interrupted checks eligible and preserve observation times of protected membership rows.
@@ -132,3 +132,5 @@ Explicit short-period bundle; preserve long-term snapshots and avoid unchanged r
 2026-12-25: Keep magazine member avatars square in responsive nonoverlapping grid columns for owner buttons and participant links; no data or notification changes.
 
 2026-12-26: Retire note-side local observation capture and uploads; preserve existing research history and manual article maker.
+
+2026-12-26: Receive by existing wake hints, bounded lock recovery, no recurring gallery warmup. Preserve lease checks and record device result time in existing receipt. Android physical-device verification pending.

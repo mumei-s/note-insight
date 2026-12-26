@@ -21,7 +21,7 @@ export type OwnerRelayRow = { observedAt?:number; key: string; title: string; ad
 export type OwnerRelayReply = { observedAt?: number; fresh?:boolean; added?: boolean; following?: boolean; liked?: boolean; states?: {key:string; liked?:boolean; added?:boolean; observedAt?:number; fresh?:boolean}[];
   magazine?: string; verified?: boolean; pending?: boolean; magazineTitle?: string; articles?: OwnerRelayRow[];
   magazines?: OwnerRelayRow[]; changes?: OwnerMagazineChange[]; hasMore?: boolean; already?: boolean; catalogOnly?: boolean; jobId?: string };
-type DeliveryTiming = {acceptedAt?:string|null; firstClaimedAt?:string|null; lastClaimedAt?:string|null; finishedAt?:string|null; noteConfirmedAt?:string|null};
+type DeliveryTiming = {acceptedAt?:string|null; firstClaimedAt?:string|null; lastClaimedAt?:string|null; finishedAt?:string|null; deviceReceivedAt?:string|null; deviceResultAt?:string|null; noteConfirmedAt?:string|null};
 export type OwnerDeliveryTiming = DeliveryTiming & {jobId:string; action:string; receivedAt?:number; receiptAppliedAt:number; cardCommittedAt?:number};
 type Job = { timing?:DeliveryTiming; id: string; status: "queued"|"running"|"done"|"failed"; result?: OwnerRelayReply; error?: string; wake?:unknown };
 export type OwnerSyncDetail = OwnerRelayRequest & {jobId:string; requestedAt?:number; result?:OwnerRelayReply; error?:string};
@@ -328,7 +328,7 @@ function rememberTiming(token:string, receipt:Receipt, job:Job, receivedAt:numbe
   if(reads.has(receipt.request.action)||!job.timing||!ownerSessionActive(token))return;
   try {
     const row:OwnerDeliveryTiming={jobId:receipt.id,action:receipt.request.action,receivedAt,receiptAppliedAt:Date.now()};
-    for(const key of ["acceptedAt","firstClaimedAt","lastClaimedAt","finishedAt","noteConfirmedAt"] as const) {
+    for(const key of ["acceptedAt","firstClaimedAt","lastClaimedAt","finishedAt","deviceReceivedAt","deviceResultAt","noteConfirmedAt"] as const) {
       const value=job.timing[key];
       if(typeof value==="string"&&Number.isFinite(Date.parse(value)))row[key]=value;
     }

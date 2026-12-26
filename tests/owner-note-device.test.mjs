@@ -362,3 +362,47 @@ test('a resumed former leader only finishes leased reads without changing the hy
   assert.deepEqual(h.actions.map(q=>q.action),['status','articles'],'no new related reads when the lock is regained');
   assert.equal(saves,0);
 });
+
+test('reactive receiver catches a missed wake under a held lock on a bounded visible safety check',async t=>{
+  let now=Date.now();
+  class Clock extends Date { constructor(...args){super(...(args.length?args:[now]));} static now(){return now;} }
+  const locks={async request(_name,_options,callback){await callback(null);}};
+  const h=fixture(t,{clock:Clock,navigator:{locks},api:{reactive:true,prefetch:false}});
+  await h.step();
+  assert.equal(h.posts.filter(p=>p.op==='claim').length,1);
+  assert.equal(h.nextDelay(),60000);
+  const n=h.posts.length;
+  await h.step();await h.step();assert.equal(h.posts.length,n,'no additional RPC inside the cooldown even without a socket');
+  h.queue.push({id:'missed',lease:'once',request:{action:'status',articles:[article],fields:['liked']}});
+  now+=60000;
+  await h.step();
+  assert.equal(h.posts.filter(p=>p.op==='finish'&&p.id==='missed').length,1);
+  assert.equal(h.actions.length,1);
+});
+
+test('reactive quiet receiver does not start periodic gallery/catalog hydration',async t=>{
+  let now=Date.now(),hint;
+  class Clock extends Date { constructor(...args){super(...(args.length?args:[now]));} static now(){return now;} }
+  const h=fixture(t,{clock:Clock,config:{},wake:{listen(_kind,callback){hint=callback;return {update(){},stop(){},connected:()=>true};}},api:{reactive:true}});
+  await h.step();assert.equal(h.nextDelay(),90000);
+  for(let i=0;i<8;i++){now+=90000;await h.step();}
+  assert.equal(h.actions.length,0,'no periodic note read');
+  assert.equal(h.posts.filter(p=>p.op==='publish').length,0);
+  assert.equal(h.posts.filter(p=>p.op==='claim').length,9);
+  h.queue.push({id:'manual',lease:'l',request:{action:'status',articles:[article],fields:['liked']}});
+  hint();await h.flush();
+  assert.equal(h.posts.filter(p=>p.op==='finish'&&p.id==='manual').length,1,'manual request still gets a receipt');
+});
+
+test('reactive receiver does not poll while frozen and resumes from a fresh event',async t=>{
+  let wake;const h=fixture(t,{config:{},wake:{listen(_kind,callback){wake=callback;return {update(){},stop(){},connected:()=>true};}},api:{reactive:true,prefetch:false}});
+  await h.step();const before=h.posts.length;
+  h.document.visibilityState='hidden';
+  h.document.dispatchEvent(new Event('freeze'));
+  wake();await h.flush();assert.equal(h.posts.length,before,'frozen means no RPC');
+  assert.equal(h.nextDelay(),undefined);
+  h.queue.push({id:'resume',lease:'resume-lease',request:{action:'status',articles:[article],fields:['liked']}});
+  h.document.visibilityState='visible';
+  h.document.dispatchEvent(new Event('resume'));
+  await h.flush();assert.equal(h.posts.filter(p=>p.op==='finish'&&p.id==='resume').length,1);
+});

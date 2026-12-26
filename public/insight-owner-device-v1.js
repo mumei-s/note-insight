@@ -6,7 +6,7 @@
   const articleKey = /^n[0-9a-f]{12}$/, magazineKey = /^m[0-9a-f]{12}$/;
   const iso = () => new Date().toISOString();
   function start(api) {
-    let stopped = false, timer = 0, busy = false, warming = false, warmedAt = 0;
+    let stopped = false, suspended = false, timer = 0, busy = false, warming = false, warmedAt = 0;
     let lastReady = 0, warmIdentity = '', wakeAgain = false, idle = 0, unlock, seeking = false, leader = false;
     const pendingReads = new Map(), recentReads = new Map(), retries = new Map(), pages = new Map();
     // A feed can shift a single article and change every six-key batch. Remember
@@ -15,12 +15,16 @@
     let checkpointScope = '', hydrationEpoch = 0;
     const activeJobs = new Map();
     let signal, signalToken, retryAt = 0, writeGeneration = 0;
-    let foregroundDrain = document.visibilityState === 'visible';
+    let foregroundDrain = document.visibilityState === 'visible', fallbackAt = 0;
+    // In production the wake channel and a bounded safety check replace continuous
+    // gallery crawling. Explicit reads and result verification remain available.
+    const reactive = api.reactive === true;
+    const fallbackInterval = 60000;
     function disconnect() { signal?.stop(); signal = undefined; signalToken = undefined; }
     const closed = () => { if (stopped) throw new Error('同期を終了しました。'); };
     const keyOf = r => r.action + ':' + (r.creator || '') + ':' + (r.page || '') + ':' +
       (r.article || '') + ':' + (r.articles || []).join(',') + ':' + (r.fields || []).join(',');
-    const later = ms => { if (!stopped) { clearTimeout(timer); timer = setTimeout(tick,ms); } };
+    const later = ms => { if (!stopped && !suspended) { clearTimeout(timer); timer = setTimeout(tick,ms); } };
     const autoStatus = r => r.action === 'status' && !r.fields && Array.isArray(r.articles);
     function fresh(at, now) { return Number.isSafeInteger(at) && at > 0 && at <= now && now-at < freshness; }
     function remaining(r,now) {
@@ -108,7 +112,7 @@
         }
       }
       warmedAt = saved.at<=Date.now() ? saved.at : 0;
-      for (const task of saved.requests || []) if (task && reads.has(task.action)) enqueue(task);
+      for (const task of saved.requests || []) if (task && reads.has(task.action) && (!reactive || !['catalog','articles'].includes(task.action))) enqueue(task);
       for (const [creator,entries] of saved.chains || []) if (!pages.has(creator)) pages.set(creator,new Map(entries));
     }
     async function ownerToken() {
@@ -150,7 +154,7 @@
         if (!api.statusPublishesMagazines) for (const article of keys) enqueue({action:'magazines',article});
         // A server that ignores page= can return the same last page forever.
         const repeated = signature ? previous === signature : previous === '' && chain.get(page-2) === '';
-        if (result.hasMore && !repeated && (!unchanged || !chain.has(page+1))) enqueue({action:'articles',creator,page:page+1});
+        if (!reactive && result.hasMore && !repeated && (!unchanged || !chain.has(page+1))) enqueue({action:'articles',creator,page:page+1});
         checkpoint();
       }
     }
@@ -243,7 +247,7 @@
     async function warm(token) {
       if (api.prefetch === false || warming || stopped) return;
       const now = Date.now();
-      if (now-warmedAt >= freshness) {
+      if (!reactive && now-warmedAt >= freshness) {
         warmedAt = now;
         // Recheck the feed on schedule. Individual successful status reads
         // keep their own five-minute clock, including delayed retries.
@@ -290,20 +294,26 @@
     // status checks. The lock holder alone owns prefetch and its checkpoint.
     function tick() {
       const locks = typeof navigator !== 'undefined' && navigator.locks;
-      if (stopped || seeking) return;
+      if (stopped || suspended || seeking) return;
       if (!locks || leader) { foregroundDrain=false; void cycle(); return; }
       seeking = true;
       void ownerToken().then(()=>locks.request('insight-owner-cloud-device-v1',{ifAvailable:true},async lock => {
         seeking = false;
-        if (stopped) return;
+        if (stopped || suspended) return;
         if (!lock) {
-          if (foregroundDrain && document.visibilityState==='visible') {
+          // An open note/INSIGHT tab must recover even when a frozen peer cannot
+          // release its origin lock or the previous socket missed a wake.
+          const visible = document.visibilityState==='visible';
+          if (visible && (foregroundDrain || reactive && Date.now()>=fallbackAt)) {
             foregroundDrain=false;
+            fallbackAt=Date.now()+fallbackInterval;
             await cycle(true);
           } else {
             // Do not retain an extra WebSocket after a fallback tab is hidden.
             if (document.visibilityState==='hidden') disconnect();
-            later(12500);
+            // No network calls while probing a held lock. A visible fallback
+            // with no push receives at most one safety claim per minute.
+            later(reactive && visible ? Math.max(1000, fallbackAt-Date.now()) : 12500);
           }
           return;
         }
@@ -316,7 +326,7 @@
       })).catch(()=>{seeking=false;later(12500);});
     }
     async function cycle(foregroundLeaseOnly=false) {
-      if (busy || stopped) return;
+      if (busy || stopped || suspended) return;
       busy = true; let delay = 6500;
       try {
         if (activeJobs.size >= 2 || Date.now()<retryAt) { delay=Math.max(1000,retryAt-Date.now()); return; }
@@ -326,6 +336,7 @@
         await ready();
         if (!foregroundLeaseOnly && api.prefetch !== false) await loadCheckpoint(token);
         closed();
+        if (suspended) return;
         // The server prioritizes writes. Always reserve the second slot for them.
         const {job,wake:config} = await api.rpc(token,{op:'claim',...(activeJobs.size || warming?{writesOnly:true}:{})});
         if (config) {
@@ -350,7 +361,11 @@
           // An actual push, lost channel, foreground return or job completion
           // interrupts the safety timer. Never slow down background read work.
           const quiet = idle >= 4 && !activeJobs.size && !warming && !pendingReads.size;
-          if (quiet && signal?.connected?.()) delay = 45000;
+          if (reactive && !activeJobs.size && !warming && !pendingReads.size) {
+            // Preserve immediate event-driven wake; idle safety checks are
+            // less frequent than before, including before a channel joins.
+            delay = foregroundLeaseOnly ? fallbackInterval : signal?.connected?.() ? 90000 : 45000;
+          } else if (quiet && signal?.connected?.()) delay = 45000;
           else delay = document.visibilityState === 'hidden' ? Math.min(18000,5000+1000*idle) : Math.min(9500,1800+450*idle);
         }
       } catch (error) {
@@ -364,7 +379,7 @@
       }
     }
     function wake() {
-      if (stopped) return;
+      if (stopped || suspended) return;
       idle=0;
       if (document.visibilityState==='visible') foregroundDrain=true;
       if (retryAt>Date.now()) { later(retryAt-Date.now()); return; }
@@ -374,16 +389,25 @@
       // tab's timer queue is throttled. Locks and busy still serialize claims.
       tick();
     }
-    function suspend() { foregroundDrain=false; disconnect(); unlock?.(); clearTimeout(timer); }
+    function suspend() { suspended=true; foregroundDrain=false; disconnect(); unlock?.(); clearTimeout(timer); }
+    function resume() {
+      if (stopped) return;
+      if (suspended) { suspended=false; lastReady=0; fallbackAt=0; }
+      wake();
+    }
+    function visibility() {
+      if (document.visibilityState==='visible') resume();
+      else if (!reactive) wake();
+    }
     function stop() {
       stopped = true; suspend();
-      window.removeEventListener('online',wake); window.removeEventListener('pageshow',wake);
-      window.removeEventListener('pagehide',suspend); document.removeEventListener('freeze',suspend); document.removeEventListener('resume',wake);
-      window.removeEventListener('focus',wake); document.removeEventListener('visibilitychange',wake);
+      window.removeEventListener('online',resume); window.removeEventListener('pageshow',resume);
+      window.removeEventListener('pagehide',suspend); document.removeEventListener('freeze',suspend); document.removeEventListener('resume',resume);
+      window.removeEventListener('focus',resume); document.removeEventListener('visibilitychange',visibility);
     }
-    window.addEventListener('online',wake); window.addEventListener('pageshow',wake); window.addEventListener('pagehide',suspend);
-    window.addEventListener('focus',wake); document.addEventListener('visibilitychange',wake);
-    document.addEventListener('freeze',suspend); document.addEventListener('resume',wake); later(80);
+    window.addEventListener('online',resume); window.addEventListener('pageshow',resume); window.addEventListener('pagehide',suspend);
+    window.addEventListener('focus',resume); document.addEventListener('visibilitychange',visibility);
+    document.addEventListener('freeze',suspend); document.addEventListener('resume',resume); later(80);
     return {wake,stop,observe,deferMagazines,invalidate};
   }
   function install(api) {
@@ -484,7 +508,7 @@
       void Promise.resolve(set(bus,{type,id,at,...hint})).catch(()=>{});
     };
     const announce = id => document.dispatchEvent(new CustomEvent('insight-owner-job-updated',{detail:JSON.stringify({id})}));
-    const engine = start({token,rpc,admit,ready,batchMagazines:api.batchMagazines,completed(id) {
+    const engine = start({token,rpc,admit,ready,reactive:true,batchMagazines:api.batchMagazines,completed(id) {
       if (api.appPage) announce(id);
       emit('done',id);
     },released(id) { emit('ready',id); },async act(request,current,authorize,ownedMagazines) {

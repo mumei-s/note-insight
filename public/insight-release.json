@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.26.1",
-  "notificationVersion": "3.6.101",
+  "appVersion": "2026.12.26.2",
+  "notificationVersion": "3.6.102",
   "dashboardVersion": "1.8.1",
   "releasedAt": "2026-12-26",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "端末の観測機能を廃止し、記事メーカーの新規端末観測同期を停止。既存の保存データと本人通知は維持。",
+  "note": "端末観測機能を廃止。既存の通知で受信を起こし、復帰・ロック競合時の低頻度確認を追加。自動ギャラリー巡回を停止し、既存の認証・リース・保存済みデータを維持。Android実機4条件は要確認。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",

@@ -79,6 +79,16 @@ async function bodyOf(req:Request){
   catch{throw new Fault(400,'INVALID_REQUEST');}
 }
 const observed=(val:unknown)=>{const time=typeof val==='string'?Date.parse(val):NaN;return new Date(Number.isFinite(time)?Math.min(time,Date.now()):Date.now()).toISOString();};
+// Store only two small timestamps inside the existing authenticated receipt.
+ // They are sampled on the device; do not manufacture a value or assume its
+ // clock is synchronized with the server. No additional request or row.
+function deviceDeliveryTiming(received:unknown,completed:unknown,now=Date.now()) {
+  const first=typeof received==='string'?Date.parse(received):NaN;
+  const last=typeof completed==='string'?Date.parse(completed):NaN;
+  if(!Number.isFinite(first)||!Number.isFinite(last)||last<first||last-first>3600000||
+     last>now+300000||first<now-86400000)return {};
+  return {deviceReceivedAt:new Date(first).toISOString(),deviceResultAt:new Date(last).toISOString()};
+}
 async function snapshots(keys:string[]){
   const rows=data(await db.from(snapTable).select('key,value,observed_at').in('key',keys));
   return new Map<string,Row>(rows!.map(r=>[r.key,r]));
@@ -284,7 +294,7 @@ function view(j:Row){if(['queued','running'].includes(j.status)&&Date.parse(j.ex
   // The server records acknowledgement, not the time note committed the
   // operation, the client received it, or the card became visible.
   const timing=action && (action==='magazines'||!reads.has(action)) && (j.status==='done'||j.status==='failed')
-    ? {acceptedAt:j.created_at,firstClaimedAt:j.first_claimed_at,lastClaimedAt:j.last_claimed_at,finishedAt:j.finished_at}
+    ? {acceptedAt:j.created_at,firstClaimedAt:j.first_claimed_at,lastClaimedAt:j.last_claimed_at,finishedAt:j.finished_at,...(j.result?.deliveryTiming||{})}
     : undefined;
   return {id:j.id,status:j.status,...(result!==null?{result}:{}),...(j.error?{error:j.error}:{}),...(timing?{timing}:{})};}
 function canonical(value:unknown):string {
@@ -319,6 +329,10 @@ Deno.serve(async req=>{
         if(typeof b.error==='string'&&b.error)error=b.error.slice(0,350);
         else {
           ({result,items}=observation(current.request,b.result));
+          if(finishedWrite&&result) {
+            const sample=deviceDeliveryTiming(b.observedAt,b.noteResultAt);
+            if(sample.deviceReceivedAt)result.deliveryTiming=sample;
+          }
           const event=outgoingLikeEvent(current.request,b.result,b.id);
           if(event)items[event.key]=event.value;
         }

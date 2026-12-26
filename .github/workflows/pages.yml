@@ -74,7 +74,7 @@ jobs:
       - name: Check article studio controls and copy flow
         run: node --test tests/algorithm-article-studio-ui.test.mjs
       - name: Verify owner archive isolation, editor and push fallback
-        run: node --experimental-vm-modules --test tests/owner-history-read.test.mjs tests/owner-workspace.test.mjs tests/insight-update-return-context.test.mjs tests/algorithm-owner-studio.test.mjs tests/owner-note-wake.test.mjs tests/owner-note-device.test.mjs
+        run: node --experimental-vm-modules --test tests/owner-history-read.test.mjs tests/owner-workspace.test.mjs tests/insight-update-return-context.test.mjs tests/algorithm-owner-studio.test.mjs tests/owner-note-wake.test.mjs tests/owner-note-device.test.mjs tests/owner-device-traffic.test.mjs tests/owner-delivery-timestamps.test.mjs
       - name: Check saved article maker account isolation and delta observations
         run: node --test tests/algorithm-saved-studio.test.mjs tests/studio-observation-visibility.test.mjs
       - run: npm run build
