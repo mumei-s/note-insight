@@ -68,7 +68,7 @@ test("saved maker uses a verified session, explicit maker lookup only and no tim
  assert.doesNotMatch(ui.slice(ui.indexOf("const prepare="),ui.indexOf("const p=context")),/fetch\(/);
  assert.match(ui,/if\(input.refreshResearch===true\)/);assert.match(ui,/await refresh\(true,selected,/);assert.match(ui,/comparison\?\.key===key/);assert.match(server,/b.includeComparison===true/);assert.match(server,/compressedTopic\(keyword,target,access\)/);
  assert.doesNotMatch(ui+capture,/setInterval\(/);
- assert.match(capture,/mumei-insight-active-account-v3/);assert.match(capture,/account!=="ss_yr"/);assert.match(get("src/member-insight-analysis-hub.tsx"),/const canStudio=canLab/);
+ assert.doesNotMatch(capture,/GM\.|fetch\(|addEventListener/);assert.doesNotMatch(ui,/insight-studio-request-observations/);assert.match(get("src/member-insight-analysis-hub.tsx"),/const canStudio=canLab/);
 });
 test("unlinked member receives public-only results and no private selected-article history",async()=>{
  const scopeCalls=[];
@@ -99,13 +99,12 @@ test("standalone research hides even its heading until owner authorization and a
  }
 });
 
-test("owner observation receipt reports accepted rows and actual delta writes without another query",async()=>{
+test("retired observations do not upload even from an older client",async()=>{
  const calls=[],db={from(table){const q={};for(const method of ["select","eq","order","limit","in","or","like"]){q[method]=()=>q;}q.maybeSingle=()=>q;q.then=(ok)=>Promise.resolve({data:table==="insight_studio_observations"||table==="insight_notification_profiles"?null:[],error:null}).then(ok);return q;},
  rpc(name,args){calls.push({name,args});if(name==="insight_studio_save_delta")return Promise.resolve({data:1,error:null});if(name==="insight_studio_participant_research")return Promise.resolve({data:null,error:null});throw Error(name);}};
  const at=new Date().toISOString(),row={kind:"home",at,surface:"home",positions:[{url:"https://note.com/ss_yr/n/n123456789abc"}]};
  const r=await edge.savedStudio(db,{account:"ss_yr",member:"owner"},{observations:[row,{kind:"bad",at}]});
- assert.deepEqual(r.observationReceipt,{received:2,accepted:1,advanced:1,latestAt:at});assert.equal(calls.length,2);
- assert.equal(calls[0].args.p_member,"owner");assert.equal(calls[0].args.p_rows[0].payload.positions[0].id,"n123456789abc");
+ assert.deepEqual(r.observationReceipt,{received:2,accepted:0,advanced:0,latestAt:null});assert.equal(calls.length,1);assert.equal(calls[0].name,"insight_studio_participant_research");
 });
 
 test("compressed comparison reads only saved peer samples of the requested access, leaving mixed legacy mode intact",async()=>{

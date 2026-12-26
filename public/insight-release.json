@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.25.5",
-  "notificationVersion": "3.6.100",
+  "appVersion": "2026.12.26.1",
+  "notificationVersion": "3.6.101",
   "dashboardVersion": "1.8.1",
-  "releasedAt": "2026-12-25",
+  "releasedAt": "2026-12-26",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "共同マガジンの参加クリエイター画像を正円・固定サイズに修正し、狭いスマホ画面では名前と重ならず必要に応じて折り返し。記事メーカー・研究の本人限定と既存操作・データは維持。",
+  "note": "端末の観測機能を廃止し、記事メーカーの新規端末観測同期を停止。既存の保存データと本人通知は維持。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",

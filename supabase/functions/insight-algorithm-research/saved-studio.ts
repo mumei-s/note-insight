@@ -94,7 +94,6 @@ export async function savedStudio(db:any,identity:{account:string;member:string}
  const profile=base[1].error?null:base[1].data;
  const snapshots=check(base[2]),catalog=check(base[3]).filter((x:any)=>parseArticle(x.url)?.account===account);
  let linked=snapshots.length>0;
- const incoming=(Array.isArray(b.observations)?b.observations.slice(0,12):[]).map((x:any)=>normalizeObservation(x,account,member)).filter((x:any)=>x!==null) as Row[];
  if(!linked&&profile?.verified_at){
   // Public watchers also create profiles. A profile alone is not a proof of private note linkage.
   const [notice,previous]=await Promise.all([
@@ -103,18 +102,9 @@ export async function savedStudio(db:any,identity:{account:string;member:string}
   ]);
   linked=!!notice.data?.length||!!previous.data?.length;
  }
- if(incoming.length)linked=true;
  let knowledge:unknown[]|undefined;if(account==="ss_yr"&&b.needKnowledge===true){const k=await db.from("insight_algorithm_lab_config").select("knowledge_seed").eq("owner_id","ss_yr").maybeSingle();if(!k.error&&Array.isArray(k.data?.knowledge_seed))knowledge=k.data.knowledge_seed;}
  if(b.refresh===true)common=await refreshCommon(db,common,clean(b.topic));
- // New observations are bounded and written only if their timestamp advances.
- let captured:Row[]=[],advanced=0;
- if(linked&&Array.isArray(b.observations)){
-  captured=incoming;
-  if(captured.length){
-   const delta=await db.rpc("insight_studio_save_delta",{p_member:member,p_rows:captured.map(({kind,surface_key,observed_at,payload})=>({kind,surface_key,observed_at,payload}))});
-   if(delta.error)throw Error("OBSERVATION_DELTA");advanced=Number(delta.data)||0;
-  }
- }
+ // Device observation uploads are retired; old clients cannot cause new writes. Historical rows remain readable.
  const personal:any={linked,articleId:article||null,metrics:[],positions:[],reactions:null,paste:null};
  if(article){
   const match=catalog.find((x:any)=>x.article_key===article);
@@ -138,6 +128,6 @@ export async function savedStudio(db:any,identity:{account:string;member:string}
  }
  const entries=[...(common?.payload?.entries||[]),...(base[4].error?[]:base[4].data||[]).flatMap((x:any)=>tag(x.keyword)?[{kind:"saved",term:tag(x.keyword),category:"",at:x.observed_at,source:"保存済み掲載面（並び順未確認）"}]:[])];
  const participant=account==="ss_yr"?await db.rpc("insight_studio_participant_research",{p_keyword:clean(b.topic,35),p_refresh:b.refresh===true}):{data:null,error:null};
- const observationReceipt={received:Array.isArray(b.observations)?Math.min(12,b.observations.length):0,accepted:captured.length,advanced,latestAt:captured.map(x=>x.observed_at).sort().at(-1)||null};
+ const observationReceipt={received:Array.isArray(b.observations)?Math.min(12,b.observations.length):0,accepted:0,advanced:0,latestAt:null};
  return {ok:true,account,linked,knowledge,observationReceipt,participantResearch:participant.error?null:participant.data,at:new Date().toISOString(),entries,status:common?.payload?.status||{},articles:catalog.map((x:any)=>({id:x.article_key,title:x.title})),personal};
 }
