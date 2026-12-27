@@ -1,12 +1,12 @@
 {
   "appVersion": "2026.12.27.1",
   "notificationVersion": "3.6.103",
-  "dashboardVersion": "1.8.1",
-  "releasedAt": "2026-12-27",
+  "dashboardVersion": "1.8.2",
+  "releasedAt": "2026-12-28",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "連携端末の休止・終了時の安全な操作解放、再取得時の対象照合、不要な空確認と起動通知の削減。既存の認証・保存データを維持。",
+  "note": "ダッシュボードの7日・28日流入元時系列と記事一覧の取得を改善。既存の20件選択式、通信量削減、連携・保存履歴を維持。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",
@@ -14,4 +14,3 @@
   },
   "dmLabel": "DM同期"
 }
-
