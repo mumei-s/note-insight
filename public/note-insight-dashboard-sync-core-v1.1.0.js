@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note INSIGHT｜公式Dashboard同期
 // @namespace    https://mumei-s.github.io/note-insight/
-// @version      1.8.1
+// @version      1.8.2
 // @description  note公式Dashboardを本人アカウント完全一致でINSIGHTへ読み込み。インプレッション・PV・スキ・コメント・売上・流入元・日別系列・記事/メンシプ/マガジン対応。本人通知とは独立しています。
 // @match        https://note.com/sitesettings/stats*
 // @match        https://note.com/dashboard*
@@ -26,7 +26,7 @@
     });return;
   }
   if(!document.documentElement){const ready=new MutationObserver(()=>{if(document.documentElement){ready.disconnect();startDashboardCore()}});ready.observe(document,{childList:true});return}
-  const VERSION='1.8.1';
+  const VERSION='1.8.2';
   if(document.documentElement?.getAttribute('data-mumei-dashboard-core'))return;
   document.documentElement?.setAttribute('data-mumei-dashboard-core',VERSION);
   const TOKEN_API='https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-dashboard-import-token';
@@ -184,15 +184,16 @@
   const optionalNumber=v=>v===null||v===undefined||v===''||typeof v==='boolean'||!['number','string'].includes(typeof v)||!Number.isFinite(Number(String(v).replace(/,/g,'')))?null:Number(String(v).replace(/,/g,''));
   function metricName(v){const k=text(v).toLowerCase();if(k==='page_view')return 'pageViews';for(const[field,names]of Object.entries(metricFields))if(field.toLowerCase()===k||names.some(x=>x.toLowerCase()===k))return field;return({'ページビュー':'pageViews','pv':'pageViews','インプレッション':'impressions','スキ':'likes','コメント':'comments','売上':'salesYen'})[k]||''}
   function mergeMetrics(rows){const m=new Map();for(const r of rows){if(!r.date)continue;const old=m.get(r.date)||{date:r.date,impressions:null,pageViews:null,likes:null,comments:null,salesYen:null};let found=false;for(const f of Object.keys(metricFields)){const v=optionalNumber(r[f]);if(v!==null&&v>=0){old[f]=v;found=true}}if(found)m.set(r.date,old)}return[...m.values()].sort((a,b)=>a.date.localeCompare(b.date))}
-  function dailyMetrics(payload,context={}){
-   const rows=[];
-   const chartDate=value=>{
-    const full=dateOf({date:value});if(full)return full;
-    const m=text(value).match(/^(\d{1,2})[\/月-](\d{1,2})(?:日)?$/),p=context.period;
+  function dateInPeriod(value,p){
+    const full=dateOf({date:value});if(full)return (!p?.periodStart||full>=p.periodStart)&&(!p?.periodEnd||full<=p.periodEnd)?full:'';
+    const m=text(value).match(/^(\d{1,2})[\/月-](\d{1,2})(?:日)?$/);
     if(!m||!p?.periodStart||!p.periodEnd)return '';
     const matches=[];for(let y=Number(p.periodStart.slice(0,4));y<=Number(p.periodEnd.slice(0,4))&&matches.length<2;y++){const d=dateOf({date:`${y}-${m[1]}-${m[2]}`});if(d&&d>=p.periodStart&&d<=p.periodEnd)matches.push(d)}
     return matches.length===1?matches[0]:'';
-   };
+  }
+  function dailyMetrics(payload,context={}){
+   const rows=[];
+   const chartDate=value=>dateInPeriod(value,context.period);
    const add=(date,field,value)=>{const day=chartDate(date),n=optionalNumber(value);if(day&&field&&n!==null&&n>=0)rows.push({date:day,[field]:n})};
    function visit(v,field='',depth=0){
     if(depth>10||v==null)return;if(Array.isArray(v)){if(field&&v.length===2&&chartDate(v[0])){add(v[0],field,v[1]);return}for(const x of v.slice(0,6000))visit(x,field,depth+1);return}if(typeof v!=='object')return;
@@ -384,10 +385,24 @@
       else{if(progress.pending.tab)progress.activeLabel=progress.pending.label;collect();progress.done.push(progress.pending.key);progress.pending=null;saveCheckpoint(checkpoint)}
     }
     collect();
-    if(!progress.started){const active=activeContentLabel();progress.activeLabel=active||'記事';progress.done.push('tab:'+progress.activeLabel);progress.started=true;saveCheckpoint(checkpoint)}
+    if(!progress.started){const active=activeContentLabel();progress.activeLabel=active||'記事';if(active)progress.done.push('tab:'+active);progress.started=true;saveCheckpoint(checkpoint)}
     for(let pass=0;pass<60;pass++){
       ensureRunning();
       if(!isDashboard()||dashboardLocation()!==href||(initialPeriod!==null&&periodKey()!==initialPeriod))throw new Error('表示期間または画面が変わりました。変更前の読込は停止しました [VIEW_CHANGED]');
+      const articleTab=panelControls().find(el=>contentTab(el)&&contentLabel(el)==='記事');
+      if(articleTab&&!progress.done.includes('tab:記事')&&(progress.activeLabel!=='記事'||!read.result.articles.some(isArticleRow))){
+        if(!usableLease())viewLease={href,period:initialPeriod,root:dashboardRouteRoot(),connection:connectionKey()};
+        progress.pending={key:'tab:記事',tab:true,label:'記事'};saveCheckpoint(checkpoint);
+        articleTab.click();progress.opened++;await waitForDashboard(href,initialPeriod,'記事');progress.activeLabel='記事';collect();progress.done.push('tab:記事');progress.pending=null;saveCheckpoint(checkpoint);continue;
+      }
+      const toggle=trafficToggle();
+      if(toggle&&!progress.trafficAttempted){
+        progress.trafficAttempted=true;saveCheckpoint(checkpoint);
+        if(!read.result.trafficSeries.length){
+          if(!usableLease())viewLease={href,period:initialPeriod,root:dashboardRouteRoot(),connection:connectionKey()};
+          readStage='記事の流入元・時系列';toggle.click();await waitForDashboard(href,initialPeriod);collect();
+        }
+      }
       await readDashboardCharts(href,initialPeriod,read,checkpoint);
       const capped=articleLimitReached(read.result.articles,checkpoint.articleLimit);
       const candidates=panelControls().filter(el=>!progress.done.includes(controlKey(el,progress))&&!(capped&&isArticlePagination(el,progress.activeLabel)));
@@ -411,7 +426,7 @@
   }
   function officialDataSignature(){
     // Live help text and response timestamps are not dashboard values.
-    return JSON.stringify([tableArticles(),dailyTableMetrics(),chartDomMetrics(),detectTotals(),detectSummary(),detectTraffic(),panelControls().map(el=>[panelLabel(el),el.getAttribute('aria-expanded')])]);
+    return JSON.stringify([tableArticles(),dailyTableMetrics(),chartDomMetrics(),detectTotals(),detectSummary(),detectTraffic(),trafficDomRows(detectTraffic().map(r=>r.source)),panelControls().map(el=>[panelLabel(el),el.getAttribute('aria-expanded')])]);
   }
   async function waitForDashboard(href,initialPeriod,expectedTab='',expectedMetric=''){
     let quiet=0,previous='';
@@ -433,14 +448,87 @@
     throw new Error('公式データの待機が15秒を超えました [READ_WAIT]');
   }
 
+  function trafficPeriod(scope){
+    try{const [periodStart,periodEnd]=JSON.parse(scope?.period||periodKey());return {periodStart,periodEnd}}catch{return detectPeriod()}
+  }
+  function trafficChartRows(chart,period,knownSources=[]){
+    const rows=[],names=new Set(knownSources.map(text).filter(Boolean));
+    if(!chart||typeof chart!=='object')return rows;
+    const granularity=text(chart.granularity||chart.interval||chart.unit).toUpperCase();
+    if(/^(WEEK|WEEKLY|MONTH|MONTHLY|YEAR|YEARLY)$/.test(granularity))return rows;
+    const short=period?.periodStart&&period?.periodEnd&&(Date.parse(period.periodEnd)-Date.parse(period.periodStart))<31*86400000;
+    const add=(day,source,value)=>{
+      if(day&&typeof day==='object'&&day.startDate&&day.endDate&&day.startDate!==day.endDate)return;
+      const date=dateInPeriod(typeof day==='object'?(day.startDate??day.date??day.label??day.x):day,period);
+      const name=text(source),pv=optionalNumber(typeof value==='object'&&value!==null?(value.value??value.count??value.pv??value.y):value);
+      if(date&&name&&name.length<=200&&pv!==null&&pv>=0)rows.push({date,source:name,pv});
+    };
+    const labels=chart.labels||chart.dates||chart.days;
+    const series=chart.datasets||chart.series||chart.data;
+    if(Array.isArray(series)&&Array.isArray(labels)){
+      for(const item of series){
+        const name=text(item?.label||item?.name||item?.source||item?.key||item?.referrer);
+        const values=item?.data||item?.values||item?.points;
+        if(!name||!Array.isArray(values))continue;
+        labels.forEach((day,i)=>add(day,name,values[i]));
+      }
+    }
+    if(Array.isArray(series))for(const item of series){
+      const name=text(item?.label||item?.name||item?.source||item?.key||item?.referrer);
+      const points=item?.points||item?.data;
+      if(name&&Array.isArray(points))for(const point of points)if(point&&typeof point==='object'&&!Array.isArray(point))add(point,name,point);
+    }
+    // Rendered stacked bars may be an array of date-keyed objects instead of series arrays.
+    // Only known official legend keys can be read from these objects.
+    const points=Array.isArray(chart)?chart:Array.isArray(chart.points)?chart.points:Array.isArray(chart.data)?chart.data:[];
+    if(short||granularity==='DAY')for(const point of points){
+      if(!point||typeof point!=='object'||Array.isArray(point))continue;
+      const day=point.startDate??point.date??point.label??point.x;
+      if(!day||point.endDate&&point.startDate!==point.endDate)continue;
+      for(const name of names)if(Object.hasOwn(point,name))add(day,name,point[name]);
+      if(names.has(text(point.source||point.referrer)))add(day,point.source||point.referrer,point);
+    }
+    return uniq(rows,r=>r.date+':'+r.source.toLowerCase());
+  }
+  function trafficToggle(){
+    for(const el of dashboardRoot().querySelectorAll('button,[role="button"],[role="tab"],[role="radio"]')){
+      if(!readable(el)||el.disabled||el.getAttribute('aria-disabled')==='true'||contentLabel(el)!=='時系列')continue;
+      for(let parent=el.parentElement,depth=0;parent&&parent!==dashboardRoot()&&depth<7;parent=parent.parentElement,depth++){
+        if([...parent.querySelectorAll('button,[role="button"],[role="tab"],[role="radio"]')].some(b=>readable(b)&&contentLabel(b)==='円グラフ')&&/記事の流入元|流入元/.test(text(parent.querySelector('h2,h3,h4,[role="heading"]')?.textContent)))return el;
+      }
+    }
+    return null;
+  }
+  function trafficDomRows(knownSources){
+    const period=detectPeriod(),rows=[],toggle=trafficToggle();
+    if(!toggle)return rows;
+    for(const figure of (pageWindow().document.querySelector('main,[role="main"]')||pageWindow().document.body).querySelectorAll('figure[data-name="StackedBarChart"],figure')){
+      if(!readable(figure))continue;
+      let inSection=false;
+      for(let p=figure.parentElement,d=0;p&&p!==dashboardRoot()&&d<7;p=p.parentElement,d++)if(p.contains(toggle)&&/流入元/.test(text(p.querySelector('h2,h3,h4,[role="heading"]')?.textContent))){inSection=true;break}
+      if(!inSection)continue;
+      const key=Object.getOwnPropertyNames(figure).find(k=>k.startsWith('__reactFiber$'));
+      chartParents: for(let f=key&&figure[key],depth=0;f&&depth<14;f=f.return,depth++){
+        for(const candidate of [f,f.alternate]){
+          const props=candidate?.memoizedProps;if(!props||typeof props!=='object')continue;
+          for(const data of [props.timeSeriesBarChart,props.data,props.chartData,props]){
+            const found=trafficChartRows(data,period,knownSources);
+            if(found.length){rows.push(...found);break chartParents}
+          }
+        }
+        if(f.stateNode===dashboardRoot())break;
+      }
+    }
+    return uniq(rows,r=>r.date+':'+r.source.toLowerCase());
+  }
   function mineNetwork(scope=null){const articles=[],sources=[],trafficSeries=[],metricRows=[],chartRows=[];for(const cap of CAPTURE){if(scope?cap.href!==scope.href||cap.period!==scope.period||cap.connection!==scope.connection:!currentCapture(cap))continue;
     const official=cap.payload?.data||{};
     for(const edge of official.dashboardNoteListConnection?.edges||[]){const o=edge.node,n=o?.note,m=o?.metrics;if(!n?.title||!m)continue;const url=text(n.link?.absoluteUrl),pv=pick(m,aliases.pageViews);articles.push({key:url||text(o.id),title:text(n.title),url,impressions:pick(m,aliases.impressions),pageViews:pv,views:pv,likes:pick(m,aliases.likes),comments:pick(m,aliases.comments),salesYen:pick(m,aliases.sales),contentType:'article',status:text(n.status).toLowerCase(),publishedAt:text(n.publishedAt)})}
     const referrers=official.dashboardNoteReferrersChart;
     for(const row of referrers?.legend||[]){const pv=optionalNumber(row.count);if(text(row.name)&&pv!==null)sources.push({source:text(row.name),pv})}
     const chart=referrers?.timeSeriesBarChart;
-    if(chart&&Array.isArray(chart.labels))for(const series of chart.data||[])for(let i=0;i<chart.labels.length;i++){const date=dateOf({date:chart.labels[i]}),pv=optionalNumber(series.data?.[i]);if(date&&pv!==null)trafficSeries.push({date,source:text(series.label),pv})}
-    chartRows.push(...chartMetrics(cap.payload,{field:cap.metric}));metricRows.push(...dailyMetrics(cap.payload,{field:cap.metric}));walk(cap.payload,o=>{const title=titleOf(o),url=urlOf(o),key=keyOf(o),pv=pick(o,aliases.pageViews),imp=pick(o,aliases.impressions),likes=pick(o,aliases.likes),comments=pick(o,aliases.comments),sales=pick(o,aliases.sales),shares=pick(o,aliases.shares),date=dateOf(o);if(title&&(url||key)&&(pv||imp||likes||comments||sales||shares)){articles.push({key:key||url,title,url,impressions:imp,pageViews:pv,views:pv,likes,comments,salesYen:sales,shares,status:text(o.status),publishedAt:text(o.published_at||o.publishedAt||o.publish_at),contentType:text(o.content_type||o.contentType||'article')})}const source=text(o.referrer||o.referrer_name||o.source||o.domain||o.host);const spv=pick(o,['pv','page_views','pageViews','count','value']);if(source&&spv&&!/^https?:/i.test(source)&&source.length<100){if(date)trafficSeries.push({date,source,pv:spv});else sources.push({source,pv:spv})}})}return{articles:uniq(articles,r=>r.url||r.key||r.title),sources:uniq(sources,r=>r.source.toLowerCase()),trafficSeries,metricSeries:mergeMetrics(metricRows),chartSeries:mergeChartMetrics(chartRows)}}
+    trafficSeries.push(...trafficChartRows(chart,trafficPeriod(scope||cap),(referrers?.legend||[]).map(row=>row.name)));
+    chartRows.push(...chartMetrics(cap.payload,{field:cap.metric}));metricRows.push(...dailyMetrics(cap.operation==='Dashboard_ReferrerSectionQuery'?{}:cap.payload,{field:cap.metric,period:trafficPeriod(scope||cap)}));walk(cap.payload,o=>{const title=titleOf(o),url=urlOf(o),key=keyOf(o),pv=pick(o,aliases.pageViews),imp=pick(o,aliases.impressions),likes=pick(o,aliases.likes),comments=pick(o,aliases.comments),sales=pick(o,aliases.sales),shares=pick(o,aliases.shares),date=dateOf(o);if(title&&(url||key)&&(pv||imp||likes||comments||sales||shares)){articles.push({key:key||url,title,url,impressions:imp,pageViews:pv,views:pv,likes,comments,salesYen:sales,shares,status:text(o.status),publishedAt:text(o.published_at||o.publishedAt||o.publish_at),contentType:text(o.content_type||o.contentType||'article')})}const source=text(o.referrer||o.referrer_name||o.source||o.domain||o.host);const spv=pick(o,['pv','page_views','pageViews','count','value']);if(source&&spv&&!/^https?:/i.test(source)&&source.length<100){if(date)trafficSeries.push({date,source,pv:spv});else sources.push({source,pv:spv})}})}return{articles:uniq(articles,r=>r.url||r.key||r.title),sources:uniq(sources,r=>r.source.toLowerCase()),trafficSeries,metricSeries:mergeMetrics(metricRows),chartSeries:mergeChartMetrics(chartRows)}}
   function dashboardNetworkTotals(){
     const totals={};for(const cap of CAPTURE){if(!currentCapture(cap))continue;const values=cap.payload?.data?.dashboardSummary?.metrics;if(!values)continue;for(const [field,names]of Object.entries(metricFields)){const key=names.find(k=>Object.prototype.hasOwnProperty.call(values,k)),value=optionalNumber(values[key]);if(value!==null&&value>=0)totals[field]=value}}
     return totals;
@@ -483,7 +571,7 @@
   function detectCollected(){const m=(dashboardText()).match(/(20\d{2})[\/.年](\d{1,2})[\/.月](\d{1,2})[^\d]+(\d{1,2}):(\d{2})\s*集計/);if(!m)return null;const p=x=>String(x).padStart(2,'0');return`${m[1]}-${p(m[2])}-${p(m[3])}T${p(m[4])}:${p(m[5])}:00+09:00`}
   function detectTraffic(){const body=dashboardText(),rows=[];const rx=/(^|\n)\s*([A-Za-z0-9._-]+|X|Facebook|Instagram|no referrer|other)\s+([0-9.]+)%\s*\(([0-9,]+)PV\)/g;let m;while((m=rx.exec(body)))rows.push({source:text(m[2]),percent:num(m[3]),pv:num(m[4])});return uniq(rows,r=>r.source.toLowerCase())}
   function detectSummary(){const body=dashboardText(),a=body.match(/記事数\s*([0-9,]+)\s*本/),s=body.match(/シェアされた記事\s*([0-9,]+)\s*回/),r=body.match(/収益\s*[￥¥]?\s*([0-9,]+)/);return{articles:a?num(a[1]):0,sharedArticles:s?num(s[1]):0,revenueYen:r?num(r[1]):0}}
-  function tableArticles(contentType='article'){const out=[];for(const table of dashboardRoot().querySelectorAll('table')){if(!readable(table))continue;const headers=[...table.querySelectorAll('thead th')].map(x=>text(x.textContent));if(!headers.some(x=>/タイトル|^記事$/.test(x)))continue;const idx=(rx)=>headers.findIndex(x=>rx.test(x));const I={title:idx(/タイトル|^記事$/),imp:idx(/インプレッション/),pv:idx(/ページビュー|PV|^ビュー$/),like:idx(/スキ/),comment:idx(/コメント/),sales:idx(/売上/)};for(const tr of table.querySelectorAll('tbody tr')){if(!readable(tr))continue;const cells=[...tr.querySelectorAll('td')];if(!cells.length)continue;const c=i=>i>=0?text(cells[i]?.textContent):'';const a=tr.querySelector('a[href*="/n/"]');const title=c(I.title)||text(a?.textContent);if(!title)continue;const url=a?.href||'';out.push({key:url||title,title,url,impressions:num(c(I.imp)),pageViews:num(c(I.pv)),views:num(c(I.pv)),likes:num(c(I.like)),comments:num(c(I.comment)),salesYen:num(c(I.sales)),contentType,status:/公開中/.test(text(tr.textContent))?'published':'',publishedAt:(text(tr.textContent).match(/20\d{2}年\d{1,2}月\d{1,2}日/)||[])[0]||''})}}return out}
+  function tableArticles(contentType='article'){const out=[];for(const table of dashboardRoot().querySelectorAll('table,[role="table"]')){if(!readable(table))continue;const headers=[...table.querySelectorAll('thead th,[role="columnheader"]')].map(x=>text(x.textContent));if(!headers.some(x=>/タイトル|^記事$/.test(x)))continue;const idx=(rx)=>headers.findIndex(x=>rx.test(x));const I={title:idx(/タイトル|^記事$/),imp:idx(/インプレッション/),pv:idx(/ページビュー|PV|^ビュー$/),like:idx(/スキ/),comment:idx(/コメント/),sales:idx(/売上/)};for(const tr of table.querySelectorAll('tbody tr,[role="row"]')){if(!readable(tr))continue;const cells=[...tr.querySelectorAll('td,[role="cell"]')];if(!cells.length)continue;const c=i=>i>=0?text(cells[i]?.textContent):'';const a=tr.querySelector('a[href*="/n/"]');const title=c(I.title)||text(a?.textContent);if(!title)continue;const url=a?.href||'';out.push({key:url||title,title,url,impressions:num(c(I.imp)),pageViews:num(c(I.pv)),views:num(c(I.pv)),likes:num(c(I.like)),comments:num(c(I.comment)),salesYen:num(c(I.sales)),contentType,status:/公開中/.test(text(tr.textContent))?'published':'',publishedAt:(text(tr.textContent).match(/20\d{2}年\d{1,2}月\d{1,2}日/)||[])[0]||''})}}return out}
   function dailyTableMetrics(){
     const rows=[];
     for(const table of dashboardRoot().querySelectorAll('table,[role="table"]')){
@@ -513,7 +601,7 @@
       const preferred=activeType==='article'&&articleLimitReached(combined,limit)?visible:[];
       result.articles=limitArticleRows(preferred.length?uniq([...preferred,...combined],r=>r.url||r.key||r.title):combined,limit);
       result.sources=uniq([...result.sources,...mined.sources,...detectTraffic()],r=>r.source.toLowerCase());
-      result.trafficSeries=uniq([...result.trafficSeries,...mined.trafficSeries],r=>r.date+':'+r.source);
+      result.trafficSeries=uniq([...result.trafficSeries,...mined.trafficSeries,...trafficDomRows(result.sources.map(r=>r.source))],r=>r.date+':'+r.source.toLowerCase());
       // React may expose the previous period's chart props until its next metric render.
       // Replace each metric's buckets as a set; never append stale DAY points to MONTH history.
       let charts=result.chartSeries||[];const domCharts=chartDomMetrics(true);
@@ -544,16 +632,22 @@
   async function getCheckpoint(scope){
     if(lastCollection&&lastCollection.articleLimit===runArticleLimit&&currentCapture(lastCollection.scope)&&Date.now()-lastCollection.at<CHECKPOINT_AGE)return lastCollection;
     const hash=await checkpointHash({...scope,articleLimit:runArticleLimit});
-    if(hash)try{const cached=JSON.parse(await saveQueue.recall(CHECKPOINT_KEY)||sessionStorage.getItem(CHECKPOINT_KEY)||'null');if(cached?.hash===hash&&Date.now()-cached.at<CHECKPOINT_AGE&&cached.result&&cached.progress){lastCollection={...cached,scope};return lastCollection}}catch{}
+    if(hash)try{const cached=JSON.parse(await saveQueue.recall(CHECKPOINT_KEY)||sessionStorage.getItem(CHECKPOINT_KEY)||'null');if(cached?.version===VERSION&&cached?.hash===hash&&Date.now()-cached.at<CHECKPOINT_AGE&&cached.result&&cached.progress){lastCollection={...cached,scope};return lastCollection}}catch{}
     // A loading page may not expose its period yet; keep the last checkpoint until a new read is collected.
     return {scope,hash,articleLimit:runArticleLimit,period:detectPeriod(),at:Date.now(),result:null,progress:{started:false,activeLabel:activeContentLabel()||'記事',done:[],opened:0,pending:null,complete:false},pendingSave:null};
   }
   function payloadFor(checkpoint,paired,partial=false){
     const mined=checkpoint.result,limit=normalizeArticleLimit(checkpoint.articleLimit),articles=limitArticleRows(mined.articles,limit);
+    const articleCount=articles.filter(isArticleRow).length,trafficDays=new Set(mined.trafficSeries.map(r=>r.date)).size;
+    const expectedDays=checkpoint.period.periodStart&&checkpoint.period.periodEnd?Math.round((Date.parse(checkpoint.period.periodEnd)-Date.parse(checkpoint.period.periodStart))/86400000)+1:0;
+    const shortPeriod=expectedDays>0&&expectedDays<=31;
+    const missing=[];
+    if(shortPeriod&&mined.sources.some(r=>r.pv>0)&&trafficDays<expectedDays)missing.push('流入元時系列');
+    if(!articleCount&&(articles.some(r=>!isArticleRow(r))||mined.summary.articles>0))missing.push('記事一覧');
     return {action:'ingest',schemaVersion:5,connectorVersion:VERSION,noteId:paired,articles,
       totals:{impressions:null,pageViews:null,likes:null,comments:null,salesYen:null,...mined.totals},
       trafficSources:mined.sources,trafficSeries:mined.trafficSeries,metricSeries:mined.metricSeries,chartSeries:mined.chartSeries,summary:mined.summary,
-      contentSections:{article:{count:articles.length,scope:partial?'partial-read':articleLimitReached(articles,limit)?'selected-limit':'current-period-expanded',requestedLimit:limit},openedPanels:checkpoint.progress.opened,...(Object.keys(checkpoint.progress.graph?.failed||{}).length?{unselectedChartMetrics:checkpoint.progress.graph.failed}:{})},
+      contentSections:{article:{count:articleCount,scope:partial||missing.includes('記事一覧')?'partial-read':articleLimitReached(articles,limit)?'selected-limit':'current-period-expanded',requestedLimit:limit},traffic:{days:trafficDays,expectedDays:shortPeriod?expectedDays:null,count:mined.trafficSeries.length,scope:missing.includes('流入元時系列')?'partial-read':trafficDays?'captured':'not-observed'},missing,openedPanels:checkpoint.progress.opened,...(Object.keys(checkpoint.progress.graph?.failed||{}).length?{unselectedChartMetrics:checkpoint.progress.graph.failed}:{})},
       officialCollectedAt:detectCollected(),...checkpoint.period,pages:1};
   }
   async function finishCaptured(checkpoint){
@@ -615,7 +709,7 @@
         const totals={impressions:null,pageViews:null,likes:null,comments:null,salesYen:null,...mined.totals};
         if(!articles.length&&totals.pageViews===null&&totals.impressions===null&&!mined.metricSeries.length)throw new Error('表示中の公式データを取得できませんでした [NO_DATA]');
         const payload=payloadFor(checkpoint,paired);
-        const signature=JSON.stringify([connectionKey(),{...payload,contentSections:{article:payload.contentSections.article,unselectedChartMetrics:payload.contentSections.unselectedChartMetrics}}]);
+        const signature=JSON.stringify([connectionKey(),{...payload,contentSections:{article:payload.contentSections.article,unselectedChartMetrics:payload.contentSections.unselectedChartMetrics,traffic:payload.contentSections.traffic,missing:payload.contentSections.missing}}]);
         const signatureHash=await checkpointHash({signature});
         const periodSaveKey=saveKey+':period:'+JSON.stringify([payload.periodType,payload.periodStart,payload.periodEnd]);
         if(signature===lastSnapshotSignature||signatureHash===await saveQueue.recall(periodSaveKey)||signatureHash===saveQueue.cached(saveKey+':last-saved')){const previous=await saveQueue.recall(periodSaveKey+':result')||await saveQueue.recall('mumei-dashboard-last-result:'+paired)||'取得済みデータを保存済み';entryResult=previous.startsWith('✓ 同期完了')?'unchanged':'partial';setStatus(previous,entryResult==='unchanged'?'ok':'partial');return}
@@ -628,7 +722,7 @@
       const queued=await saveQueue.flush(saveKey,pending.queueId);
       if(!queued)throw new Error('保存結果を確認できませんでした [SAVE_RESPONSE]');
       const {saved,verified}=queued;entryResult='ok';
-      saveQueue.remember(saveKey+':last-saved',await checkpointHash({signature:JSON.stringify([connectionKey(),{...payload,contentSections:{article:payload.contentSections.article,unselectedChartMetrics:payload.contentSections.unselectedChartMetrics}}])}));
+      saveQueue.remember(saveKey+':last-saved',await checkpointHash({signature:JSON.stringify([connectionKey(),{...payload,contentSections:{article:payload.contentSections.article,unselectedChartMetrics:payload.contentSections.unselectedChartMetrics,traffic:payload.contentSections.traffic,missing:payload.contentSections.missing}}])}));
       checkpoint.pendingSave=null;saveCheckpoint(checkpoint);resumeLabel='';
       const count=Number(verified.dailyPvDays),at=new Date(verified.capturedAt||saved.capturedAt||Date.now()).toLocaleTimeString('ja-JP',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit'});
       saveQueue.remember('mumei-dashboard-last-sync',String(Date.now()));
@@ -638,15 +732,15 @@
       const graphSaved=payload.chartSeries?.some(r=>r.pageViews!=null),complete=count||graphSaved;
       const unselected=payload.contentSections.unselectedChartMetrics;
       const missingChart=unselected?Object.keys(unselected).filter(field=>!payload.chartSeries?.some(r=>r[field]!=null)&&!payload.metricSeries.some(r=>r[field]!=null)):[];
-      if(!complete||missingChart.length)entryResult='partial';
-      const message=missingChart.length?`保存済み ${at}｜記事${verified.articleCount}件・日別PV ${count}日｜グラフの一部は未取得：${missingChart.map(f=>chartMetricLabels[f]).join('、')}`:complete?`✓ 同期完了 ${at}｜保存確認 記事${verified.articleCount}件・${count?'日別PV '+count+'日':'全期間グラフ '+chartCount+'点'}`:`保存済み ${at}｜記事${verified.articleCount}件・日別PV 0日（未取得：${missingDaily}）`;
-      lastSnapshotSignature=JSON.stringify([connectionKey(),{...payload,contentSections:{article:payload.contentSections.article,unselectedChartMetrics:payload.contentSections.unselectedChartMetrics}}]);
+      const missingSections=payload.contentSections.missing||[];if(!complete||missingChart.length||missingSections.length||payload.contentSections.article.scope==='partial-read')entryResult='partial';
+      const message=missingSections.length?`保存済み ${at}｜記事${payload.contentSections.article.count}件・日別PV ${count}日｜未取得：${missingSections.join('、')}`:missingChart.length?`保存済み ${at}｜記事${verified.articleCount}件・日別PV ${count}日｜グラフの一部は未取得：${missingChart.map(f=>chartMetricLabels[f]).join('、')}`:complete?`✓ 同期完了 ${at}｜保存確認 記事${verified.articleCount}件・${count?'日別PV '+count+'日':'全期間グラフ '+chartCount+'点'}`:`保存済み ${at}｜記事${verified.articleCount}件・日別PV 0日（未取得：${missingDaily}）`;
+      lastSnapshotSignature=JSON.stringify([connectionKey(),{...payload,contentSections:{article:payload.contentSections.article,unselectedChartMetrics:payload.contentSections.unselectedChartMetrics,traffic:payload.contentSections.traffic,missing:payload.contentSections.missing}}]);
       saveQueue.remember('mumei-dashboard-last-result:'+paired,message);
       const periodSaveKey=saveKey+':period:'+JSON.stringify([payload.periodType,payload.periodStart,payload.periodEnd]);
       saveQueue.remember(periodSaveKey,saveQueue.cached(saveKey+':last-saved'));
       saveQueue.remember(periodSaveKey+':result',message);
-      if(captureRevision!==pending.readRevision||officialDataSignature()!==pending.readSignature){entryResult='partial';if(autoOn()){setStatus('保存確認済み｜遅れて届いた公式データを追加読込中…');autoTimer=setTimeout(()=>void syncNow({automatic:true}),900)}else setStatus('保存確認済み｜追加データあり。読込で保存します','ok');return}
-      setStatus(message,complete&&!missingChart.length?'ok':'partial');
+      if(captureRevision!==pending.readRevision||officialDataSignature()!==pending.readSignature){entryResult='partial';if(autoOn()){setStatus('保存確認済み｜遅れて届いた公式データを追加読込中…');autoTimer=setTimeout(()=>void syncNow({automatic:true}),900)}else setStatus('保存確認済み｜追加データあり。読込で保存します','partial');return}
+      setStatus(message,entryResult==='ok'?'ok':'partial');
       if(missingChart.length)reportDiagnostic('['+unselected[missingChart[0]]+']',checkpoint,scope,token);
       else if(!complete)reportDiagnostic('[DAILY_NOT_FOUND]',checkpoint,scope,token);
     }catch(e){
@@ -730,7 +824,7 @@
     const line=panel?.querySelector('#mumei-dash-brief');if(!line)return;
     const counts=message.match(/記事\d+件・日別PV \d+日/)?.[0];
     const reason=/HTTP_402/.test(message)?'保存先が利用制限中':/VIEW_CHANGED/.test(message)?'期間・画面変更で停止':/SURFACE_LEFT/.test(message)?'画面を離れたため一時停止':/READ_WAIT|TIMEOUT/.test(message)?'公式データの応答待ちで停止':/SAVE_COUNT|SAVE_VALUE|SAVE_RESPONSE/.test(message)?'保存を確認できません':/ACCOUNT_MISMATCH|アカウント不一致/.test(message)?'アカウント不一致':/連携/.test(message)?'保存先の連携を確認':/PANEL_NOT_OPEN|TAB_NOT_OPEN|METRIC_NOT_SELECTED/.test(message)?'公式表示を開けず停止':'読込が止まりました';
-    line.textContent=kind==='warn'?reason:kind==='paused'?'一時停止｜読み込みで再開':kind==='partial'?(/グラフの一部/.test(message)?'記事保存済み｜グラフ一部未取得':/週・月単位/.test(message)?'記事保存済み｜グラフは週・月単位':'記事保存済み｜日別PV未取得'):kind==='ok'?`保存済み｜${counts||'保存確認済み'}`:busy?'読み込み中'+(counts?'｜'+counts:''):needsPair?'未連携｜連携してください':autoOn()?'ダッシュボード同期':'読み込みで開始';
+    line.textContent=kind==='warn'?reason:kind==='paused'?'一時停止｜読み込みで再開':kind==='partial'?(/未取得：(?:流入元時系列|記事一覧)/.test(message)?message.split('｜').at(-1):/グラフの一部/.test(message)?'記事保存済み｜グラフ一部未取得':/週・月単位/.test(message)?'記事保存済み｜グラフは週・月単位':'記事保存済み｜日別PV未取得'):kind==='ok'?`保存済み｜${counts||'保存確認済み'}`:busy?'読み込み中'+(counts?'｜'+counts:''):needsPair?'未連携｜連携してください':autoOn()?'ダッシュボード同期':'読み込みで開始';
     line.dataset.kind=kind;
   }
   function paintMode(){
@@ -800,3 +894,4 @@
   window.addEventListener('popstate',updateDashboardSurface);document.addEventListener('visibilitychange',updateDashboardSurface);document.addEventListener('mumei-dashboard-surface',updateDashboardSurface);
   if(document.readyState!=='loading')mount();
 })();
+
