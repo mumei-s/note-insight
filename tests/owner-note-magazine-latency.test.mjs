@@ -48,9 +48,9 @@ function fixture(options={}) {
   vm.runInNewContext(source+'\nInsightOwnerActions.install("notification");',{window:firstParty,location,document:{cookie:'',addEventListener(){}},
     localStorage:{getItem(key){return key==='mumei-insight-access-token'?'session':null;}},GM:gm,
     InsightOwnerDevice:{install(api){device=api;return {};}},URL,URLSearchParams,AbortController,Response,fetch,setTimeout,clearTimeout});
-  const act=(q,ownedMagazines)=>device.act(q,async()=>{},async()=>{},ownedMagazines);
+  const act=(q,ownedMagazines,reclaimed)=>device.act(q,async()=>{},async()=>{},ownedMagazines,reclaimed);
   return {inside,calls,get managerAborts(){return managerAborts;},account(id){user=id;},picker:(selected=article)=>act({action:'magazines',article:selected}),
-    change:(added,ownedMagazines)=>act({action:'magazine-batch',article,changes:[{magazine:target,added}]},ownedMagazines)};
+    change:(added,ownedMagazines,reclaimed)=>act({action:'magazine-batch',article,changes:[{magazine:target,added}]},ownedMagazines,reclaimed)};
 }
 test('159-item cached picker authorizes the selection while fresh article evidence verifies the addition',async t=>{
   const h=fixture({initial:[target],delayPicker:120,delayDetail:6});
@@ -180,4 +180,19 @@ test('a selected magazine can confirm a committed POST when article membership i
     assert.equal(h.calls.filter(([,p])=>p===picker).length,key===article?0:1);
     assert.equal(h.calls.filter(([m])=>m==='POST').length,1);
   }
+});
+
+
+test('reclaimed batch verifies exact current membership even when detail omits an already-added target',async()=>{
+  const h=fixture({initial:[target],detail:()=>({belonging_magazine_keys:[]})});
+  const result=await h.change(true,[target],true);
+  assert.equal(result.changes[0].verified,true);
+  assert.equal(h.calls.filter(([,path])=>path===picker).length,1);
+  assert.equal(h.calls.filter(([method])=>method==='POST').length,0);
+});
+test('reclaimed batch with confirmed absence makes exactly one selected mutation',async()=>{
+  const h=fixture();
+  const result=await h.change(true,[target],true);
+  assert.equal(result.changes[0].verified,true);
+  assert.equal(h.calls.filter(([method])=>method==='POST').length,1);
 });

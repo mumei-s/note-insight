@@ -1,0 +1,29 @@
+name: Owner device recovery candidate
+on:
+  pull_request:
+    paths:
+      - 'public/insight-owner-*.js'
+      - 'supabase/functions/insight-owner-actions/**'
+      - 'scripts/owner-device-recovery-20261227.sql'
+      - 'tests/owner-device-recovery*.test.mjs'
+      - '.github/workflows/owner-device-recovery-verify.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - run: |
+          node --experimental-strip-types --test             tests/owner-device-recovery.test.mjs             tests/owner-device-recovery-db.test.mjs             tests/owner-device-push-window.test.mjs             tests/owner-note-device.test.mjs             tests/owner-device-traffic.test.mjs             tests/owner-runtime-traffic.test.mjs             tests/owner-note-magazine-latency.test.mjs             tests/owner-action-sync-db.test.mjs             tests/owner-note-wake-server.test.mjs             tests/owner-note-actions-bridge.test.mjs             tests/owner-note-handoff.test.mjs
+      - run: npm run build

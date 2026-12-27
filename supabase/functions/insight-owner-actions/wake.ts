@@ -41,3 +41,23 @@ export function ownerWake(projectUrl: string, candidateKey: string, key: Promise
   }
   return { config, broadcast };
 }
+
+
+// Coalesce writes accepted by one Edge isolate in the original 8s window.
+// The database still fences separate isolates using the existing 2min cooldown.
+export function ownerPushWindow(send:(ids:string[])=>Promise<void>,
+  wait:()=>Promise<void>=()=>new Promise(resolve=>setTimeout(resolve,8000))) {
+  let window: {ids:Set<string>; task:Promise<void>} | undefined;
+  return function schedule(id:string) {
+    if (window && window.ids.size<40) {
+      window.ids.add(id); return window.task;
+    }
+    const group={ids:new Set([id]),task:Promise.resolve()};
+    window=group;
+    group.task=wait().then(async()=>{
+      if(window===group)window=undefined;
+      await send([...group.ids]);
+    }).catch(()=>console.warn('Device push unavailable'));
+    return group.task;
+  };
+}

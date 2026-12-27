@@ -134,3 +134,5 @@ Explicit short-period bundle; preserve long-term snapshots and avoid unchanged r
 2026-12-26: Retire note-side local observation capture and uploads; preserve existing research history and manual article maker.
 
 2026-12-26: Receive by existing wake hints, bounded lock recovery, no recurring gallery warmup. Preserve lease checks and record device result time in existing receipt. Android physical-device verification pending.
+
+2026-12-27: Fence lifecycle changes, release pre-mutation claims, preserve completed receipts, reconcile reclaimed writes, skip known-empty trailing claims and group existing wake checks. No new巡回/観測.

@@ -1,5 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2.112.4";
-import { ownerWake } from './wake.ts';
+import { ownerWake, ownerPushWindow } from './wake.ts';
 import { newPushSigner, pushEndpoint, sendPush } from './push.ts';
 import { Fault, check, observation, outgoingLikeEvent, reads, request, statusFields, uuid } from './protocol.ts';
 
@@ -33,9 +33,8 @@ async function pushSigner() {
   if (!signer) throw new Fault(503,'PUSH_UNAVAILABLE');
   return signer;
 }
-async function wakeSleepingDevice(id:string) {
-  await new Promise(resolve=>setTimeout(resolve,8000));
-  const due=data(await db.rpc('insight_owner_push_due',{p_job:id}));
+async function wakeSleepingDevice(ids:string[]) {
+  const due=data(await db.rpc('insight_owner_push_due_batch',{p_jobs:ids}));
   if (!due?.length) return;
   const signer=await pushSigner();
   await Promise.all(due.map(async (row:{endpoint:string;endpoint_hash:string})=>{
@@ -46,6 +45,8 @@ async function wakeSleepingDevice(id:string) {
   }));
 }
 
+const scheduleSleepingWake=ownerPushWindow(wakeSleepingDevice);
+  
 async function activeSession(field:'token_hash'|'id',value:string) {
   const s=data(await db.from('insight_member_sessions').select('id,application_id').eq(field,value)
     .is('revoked_at',null).gt('expires_at',new Date().toISOString()).maybeSingle());
@@ -340,6 +341,7 @@ Deno.serve(async req=>{
       const ok=data(await db.rpc('insight_owner_action_ack',{p_op:b.op,p_worker:who,p_id:b.id,p_lease:b.lease,p_result:result,p_error:error,p_items:items,p_at:observed(b.observedAt)}));
       if(!ok)throw new Fault(409,'LEASE_LOST');
       if (finishedWrite) announce(wake.config().then(channel=>wake.broadcast('settled',channel)));
+      else if (b.op==='release') announce(wake.config().then(channel=>wake.broadcast('queued',channel)));
       return out({ok:true});
     }
     if(b.op==='record-like'){
@@ -429,10 +431,11 @@ Deno.serve(async req=>{
       if(!q&&b.wakeQueued===true&&receipt.status==='queued'&&!reads.has(job.request?.action))announce(wake.broadcast('queued',channel));
       if(q&&receipt.status==='queued') {
         announce(wake.broadcast('queued',channel));
-        if (inserted && !reads.has(q.action)) announce(wakeSleepingDevice(b.id).catch(()=>console.warn('Device push unavailable')));
+        if (inserted && !reads.has(q.action)) announce(scheduleSleepingWake(b.id));
       }
       return out({ok:true,...receipt,...(channel?{wake:channel}:{})});
     }
     throw new Fault(400,'UNKNOWN_OPERATION');
   }catch(e){return out({ok:false,error:e instanceof Fault?e.message:'SYNC_UNAVAILABLE'},e instanceof Fault?e.status:503);}
 });
+
