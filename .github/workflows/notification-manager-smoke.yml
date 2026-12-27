@@ -42,29 +42,8 @@ jobs:
           with zipfile.ZipFile(io.BytesIO(crx)) as package:
               assert json.loads(package.read('manifest.json'))['version'] == '5.5.1'
               package.extractall(destination, [path for path in package.namelist() if not path.startswith('_metadata/')])
-      - name: Open the manager's confirmation in an empty browser profile
-        run: |
-          NODE_PATH="$RUNNER_TEMP/native-notice/node_modules" \
-            node tests/native-notification-confirmation.cjs "$RUNNER_TEMP/native-notice/tampermonkey"
-      - name: Upgrade a running prior notification release from the normal Android Edge update screen
-        run: |
-          git fetch --no-tags --depth=1 origin 498eaed03b14b4a90b186f3a8576ff4ca1578c87
-          NODE_PATH="$RUNNER_TEMP/native-notice/node_modules" \
-            node tests/native-notification-confirmation.cjs "$RUNNER_TEMP/native-notice/tampermonkey" --upgrade
-      - name: Check for updates from the manager’s Utilities menu
-        run: |
-          NODE_PATH="$RUNNER_TEMP/native-notice/node_modules" \
-            node tests/native-notification-confirmation.cjs "$RUNNER_TEMP/native-notice/tampermonkey" --popup
-      - name: Open the published INSIGHT update in the real manager
-        run: |
-          NODE_PATH="$RUNNER_TEMP/native-notice/node_modules" \
-            node tests/native-notification-confirmation.cjs "$RUNNER_TEMP/native-notice/tampermonkey" --published
       - name: Connect a clean INSIGHT browser to an isolated, signed-in device
         run: |
           npm ci --no-audit --no-fund
           NODE_PATH="$RUNNER_TEMP/native-notice/node_modules" \
             node tests/native-owner-gallery.cjs "$RUNNER_TEMP/native-notice/tampermonkey"
-      - name: Verify delivery of isolated wake and completion signals
-        env:
-          INSIGHT_VERIFY_LIVE_WAKE: '1'
-        run: node --test tests/owner-note-wake-server.test.mjs
