@@ -334,9 +334,9 @@ test('途中のパネル失敗から再開しても取得済みの記事タブ�
   for(const tab of w.document.querySelectorAll('[role="tab"]'))tab.onclick=()=>{clicks.push(tab.textContent);for(const el of w.document.querySelectorAll('[role="tab"]'))el.setAttribute('aria-selected',String(el===tab));render(tab.textContent)};
  }});
  for(let i=0;i<100&&!h.w.document.querySelector('.status')?.textContent.includes('PANEL_NOT_OPEN');i++)await pause(20);
- assert.match(h.w.document.querySelector('.status').textContent,/取得済み 記事2件/);assert.equal(h.saves.length,0);assert.equal(h.w.document.getElementById('mumei-dash-run').textContent,'読み込み');
+ assert.match(h.w.document.querySelector('.status').textContent,/取得済み 記事1件/);assert.equal(h.saves.length,0);assert.equal(h.w.document.getElementById('mumei-dash-run').textContent,'読み込み');
  allow=true;h.w.document.getElementById('mumei-dash-run').click();await saved(h);
- assert.deepEqual(clicks,['メンバーシップ','グラフ','グラフ']);assert.deepEqual(h.saves[0].articles.map(r=>r.title),['記事','メンバーシップ']);assert.match(h.w.document.querySelector('.status').textContent,/同期完了/);
+ assert.deepEqual(clicks,['メンバーシップ','グラフ','グラフ']);assert.deepEqual(h.saves[0].articles.map(r=>r.title),['記事','メンバーシップ']);assert.equal(h.saves[0].contentSections.article.count,1,'メンバーシップを記事件数に合算しない');assert.match(h.w.document.querySelector('.status').textContent,/同期完了/);
 });
 
 for(const failure of ['ingest','confirmation'])test('保存の失敗はタブを再巡回せず必要な通信だけ再試行する: '+failure,async t=>{
