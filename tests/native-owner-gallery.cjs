@@ -72,10 +72,13 @@ function ownerRelay(protocol) {
     assert.equal(headers['x-owner-worker'],deviceToken);
     if(body.op==='publish') {save(body.request,body.result,body.observedAt);observations.add(body.request.action);return {ok:true};}
     if(body.op==='claim') {
-      const job=[...jobs.values()].find(j=>j.status==='queued');
+      const job=[...jobs.values()].find(j=>j.status==='queued' && (!body.writesOnly ||
+        ['like','unlike','add','remove','magazine-batch','follow','unfollow'].includes(j.request.action)));
       if(!job)return {ok:true,job:null};
+      const reclaimed=!!job.lease;
       job.status='running';job.lease=crypto.randomUUID();
-      return {ok:true,job:{id:job.id,lease:job.lease,request:job.request}};
+      const queueEmpty=![...jobs.values()].some(j=>j!==job&&['queued','running'].includes(j.status));
+      return {ok:true,job:{id:job.id,lease:job.lease,request:job.request,...(reclaimed?{reclaimed:true}:{}),...(queueEmpty?{queueEmpty:true}:{})}};
     }
     const job=jobs.get(body.id);
     assert.ok(job);assert.equal(job.lease,body.lease);
@@ -267,14 +270,29 @@ async function verify() {
     });
     console.log('Native owner bridge probes:',JSON.stringify(wires));
     assert.ok(wires.some(result=>result.ok),'the installed owner runtime answered a page probe');
-    // Keep the linked device running in its own profile. All clicks below are
-    // made in a second browser with no userscript and no note network access.
+    // Reactive receivers no longer prefetch anyone's gallery automatically.
+    // Assert the retired crawl is absent, then submit the same bounded,
+    // authenticated read requests a controller can explicitly ask for.
+    // First-party note is in front while the paired INSIGHT tab is behind.
+    assert.equal(relay.jobs.size,0,'no unsolicited queued gallery reads');
+    assert.equal(relay.observations.size,0,'no automatic gallery publication');
+    assert.deepEqual(writes,[],'a read must not mutate note');
+    await firstParty.bringToFront();
+    for(const request of [{action:'articles',creator:'ss_yr',page:1},
+      {action:'status',articles:[key]},{action:'magazines',article:key}]){
+      const id=crypto.randomUUID();
+      const reply=relay.handle({op:'enqueue',id,request},{'x-insight-token':'inert-fixture'});
+      assert.equal(reply.status,'queued');
+      await page.evaluate(id=>document.dispatchEvent(new CustomEvent('insight-owner-job-ready',{detail:JSON.stringify({id})})),id);
+    }
+    // Preserve the linked device profile; subsequent cloud clicks have no
+    // userscript or note network access.
     const until=Date.now()+75000;
     const stored=()=>relay.read({action:'magazines',article:key})?.magazines?.some(m=>m.key===previous && m.added===true)
       && relay.read({action:'status',articles:[key]})?.states[0]?.liked===true
       && relay.read({action:'articles',creator:'ss_yr',page:1})?.articles?.some(a=>a.key===key && a.thumbnail===cover(key));
     while (!stored() && Date.now()<until) await new Promise(done=>setTimeout(done,250));
-    assert.ok(stored(),'the linked device must prefetch article metadata, memberships, and likes before the cloud gallery opens');
+    assert.ok(stored(),'the foreground note receiver must fulfill only the requested article metadata, membership and like reads');
     const blocked=[];
     cloudBrowser=await chromium.launch({
       ...(process.env.OWNER_TEST_CHROMIUM?{executablePath:process.env.OWNER_TEST_CHROMIUM}:{channel:'chromium'}),
@@ -364,3 +382,4 @@ async function verify() {
   }
 }
 verify().catch(error=>{console.error(error);process.exitCode=1});
+
