@@ -415,7 +415,7 @@
       progress.pending={key,tab,label};readStage=label;saveCheckpoint(checkpoint);
       if(!usableLease())viewLease={href,period:initialPeriod,root:dashboardRouteRoot(),connection:connectionKey()};
       control.scrollIntoView?.({block:'center',behavior:'instant'});control.click();progress.opened++;
-      setStatus(`公式パネルを読込中… ${label}（取得済み ${read.result.articles.length}件）`);
+      setStatus(`公式パネルを読込中… ${label}（取得済み 記事${read.result.articles.filter(isArticleRow).length}件）`);
       await waitForDashboard(href,initialPeriod,tab?label:'');
       if(panelControls().some(el=>controlKey(el,progress)===key&&el.getAttribute('aria-expanded')==='false')){progress.pending=null;saveCheckpoint(checkpoint);throw new Error('公式パネルを開けませんでした：'+label+' [PANEL_NOT_OPEN]')}
       if(tab&&activeContentLabel()&&activeContentLabel()!==label){progress.pending=null;saveCheckpoint(checkpoint);throw new Error('公式タブを切り替えられませんでした：'+label+' [TAB_NOT_OPEN]')}
@@ -716,8 +716,8 @@
         checkpoint.pendingSave={payload,readRevision:captureRevision,readSignature:officialDataSignature(),saved:null};saveQueue.stage(saveKey,checkpoint.pendingSave);saveCheckpoint(checkpoint);
         }
       }
-      const pending=checkpoint.pendingSave,{payload}=pending,{articles,totals}=payload,dailyPvDays=payload.metricSeries.filter(r=>r.pageViews!==null).length,chartCount=payload.chartSeries?.length||0;
-      readStage='取得済みデータの保存';setStatus(`読込 記事${articles.length}件／日別PV ${dailyPvDays}日 → 保存中…`);
+      const pending=checkpoint.pendingSave,{payload}=pending,{articles,totals}=payload,articleCount=articles.filter(isArticleRow).length,dailyPvDays=payload.metricSeries.filter(r=>r.pageViews!==null).length,chartCount=payload.chartSeries?.length||0;
+      readStage='取得済みデータの保存';setStatus(`読込 記事${articleCount}件／日別PV ${dailyPvDays}日 → 保存中…`);
       saveQueue.stage(saveKey,pending);
       const queued=await saveQueue.flush(saveKey,pending.queueId);
       if(!queued)throw new Error('保存結果を確認できませんでした [SAVE_RESPONSE]');
@@ -733,7 +733,7 @@
       const unselected=payload.contentSections.unselectedChartMetrics;
       const missingChart=unselected?Object.keys(unselected).filter(field=>!payload.chartSeries?.some(r=>r[field]!=null)&&!payload.metricSeries.some(r=>r[field]!=null)):[];
       const missingSections=payload.contentSections.missing||[];if(!complete||missingChart.length||missingSections.length||payload.contentSections.article.scope==='partial-read')entryResult='partial';
-      const message=missingSections.length?`保存済み ${at}｜記事${payload.contentSections.article.count}件・日別PV ${count}日｜未取得：${missingSections.join('、')}`:missingChart.length?`保存済み ${at}｜記事${verified.articleCount}件・日別PV ${count}日｜グラフの一部は未取得：${missingChart.map(f=>chartMetricLabels[f]).join('、')}`:complete?`✓ 同期完了 ${at}｜保存確認 記事${verified.articleCount}件・${count?'日別PV '+count+'日':'全期間グラフ '+chartCount+'点'}`:`保存済み ${at}｜記事${verified.articleCount}件・日別PV 0日（未取得：${missingDaily}）`;
+      const message=missingSections.length?`保存済み ${at}｜記事${payload.contentSections.article.count}件・日別PV ${count}日｜未取得：${missingSections.join('、')}`:missingChart.length?`保存済み ${at}｜記事${articleCount}件・日別PV ${count}日｜グラフの一部は未取得：${missingChart.map(f=>chartMetricLabels[f]).join('、')}`:complete?`✓ 同期完了 ${at}｜保存確認 記事${articleCount}件・${count?'日別PV '+count+'日':'全期間グラフ '+chartCount+'点'}`:`保存済み ${at}｜記事${articleCount}件・日別PV 0日（未取得：${missingDaily}）`;
       lastSnapshotSignature=JSON.stringify([connectionKey(),{...payload,contentSections:{article:payload.contentSections.article,unselectedChartMetrics:payload.contentSections.unselectedChartMetrics,traffic:payload.contentSections.traffic,missing:payload.contentSections.missing}}]);
       saveQueue.remember('mumei-dashboard-last-result:'+paired,message);
       const periodSaveKey=saveKey+':period:'+JSON.stringify([payload.periodType,payload.periodStart,payload.periodEnd]);
@@ -752,7 +752,7 @@
       if(/INGEST_TOKEN_INVALID|INGEST_TOKEN_REQUIRED/.test(message)&&localStorage.getItem(TOKEN_KEY)===tokenAtStart)localStorage.removeItem(TOKEN_KEY);
       resumeLabel=valid?(checkpoint.pendingSave?(checkpoint.pendingSave.saved?'保存確認を再試行':'保存を再試行'):'続きから読込'):'';
       if(connectionVerified&&!message.includes('[SURFACE_LEFT]'))reportDiagnostic(message,checkpoint,runScope,tokenAtStart);
-      const kept=valid&&checkpoint.result?`｜取得済み 記事${checkpoint.result.articles.length}件・日別${checkpoint.result.metricSeries.length}日を保持`:'';
+      const kept=valid&&checkpoint.result?`｜取得済み 記事${checkpoint.result.articles.filter(isArticleRow).length}件・日別${checkpoint.result.metricSeries.length}日を保持`:'';
       setStatus(/INGEST_TOKEN_INVALID|INGEST_TOKEN_REQUIRED/.test(message)?'連携が無効｜接続し直してください':`${cancelRequested?'':'⚠ '}${readStage}：${message}${kept}`,cancelRequested?'paused':'warn',/INGEST_TOKEN|再連携|ACCOUNT_MISMATCH|からダッシュボードを連携/.test(message)?'connect':'read',true);
     }finally{busy=false;activeReadAutomatic=false;panel?.querySelector('#mumei-dash-stop')?.setAttribute('hidden','');if(button){button.disabled=false;button.textContent=needsPair?'連携して読み込む':resumeLabel||'再読込'}paintMode();if(featureResumePending&&featureOn()){featureResumePending=false;cancelRequested=false;stickyStatus=null;autoBlockedScope=null;surfaceSuspended=true;saveHistory()}resumeSurfaceRead();finishEntry(entryResult)}
   }
@@ -770,7 +770,7 @@
     recordStatus(message,kind);
     if(stickyStatus&&!force)return;
     if(action)needsPair=action==='connect';
-    if(busy&&!kind){const r=lastCollection&&currentCapture(lastCollection.scope)?lastCollection.result:null;message=`読み込み中｜取得 記事${r?.articles.length||0}件・日別PV ${r?.metricSeries.filter(x=>x.pageViews!==null).length||0}日`}
+    if(busy&&!kind){const r=lastCollection&&currentCapture(lastCollection.scope)?lastCollection.result:null;message=`読み込み中｜取得 記事${r?.articles.filter(isArticleRow).length||0}件・日別PV ${r?.metricSeries.filter(x=>x.pageViews!==null).length||0}日`}
     lastPresentation={message,kind,action};
     if(kind==='warn'||kind==='paused'){stickyStatus=lastPresentation;autoBlockedScope=autoBlockedScope||{};clearTimeout(autoTimer);saveHistory()}
     renderCompactStatus(message,kind);
