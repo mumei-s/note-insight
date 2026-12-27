@@ -25,6 +25,29 @@ const notePage = 'https://' + note + '/ss_yr/n/' + key;
 // The real worker and a separate, extensionless cloud browser communicate only
 // through this disposable queue. Reads never peek at the fake note server.
 function ownerRelay(protocol) {
+  // Reproduce only the existing empty Realtime hints. Never deliver job IDs
+  // or note data through this socket; the worker still authenticates and claims.
+  const wake={topic:'insight-owner-'+'a'.repeat(64),apiKey:'sb_publishable_inertfixture'};
+  const channel='realtime:'+wake.topic, sockets=new Set();
+  const broadcast=event=>{
+    for (const socket of sockets) {
+      try { socket.send(JSON.stringify({topic:channel,event:'broadcast',payload:{event,payload:{}}})); }
+      catch { sockets.delete(socket); }
+    }
+  };
+  async function routeWake(context) {
+    await context.routeWebSocket(/wss:\/\/xxhaerjvrgmnadxjqetz\.supabase\.co\/realtime\/v1\/websocket/,socket=>{
+      socket.onMessage(message=>{
+        const frame=JSON.parse(String(message));
+        if(frame.event==='phx_join') {assert.equal(frame.topic,channel);sockets.add(socket);}
+        if(frame.event==='phx_join'||frame.event==='heartbeat') socket.send(JSON.stringify({
+          topic:frame.topic,event:'phx_reply',ref:frame.ref,payload:{status:'ok',response:{}}
+        }));
+      });
+      socket.onClose(()=>sockets.delete(socket));
+    });
+  }
+
   const jobs=new Map(), snapshots=new Map(), observations=new Set();
   const deviceToken='w1_'+'a'.repeat(64);
   const readActions=new Set(['catalog','articles','status','magazines']);
@@ -89,34 +112,38 @@ function ownerRelay(protocol) {
       if(body.op==='archive') return {ok:true,result:{articles:[],hasMore:false}};
       if(body.op==='jobs') {
         assert.ok(Array.isArray(body.ids) && body.ids.length>0 && body.ids.length<=40);
-        return {ok:true,jobs:body.ids.map(id=>jobs.get(id)).filter(Boolean).map(view)};
+        const receipts=body.ids.map(id=>jobs.get(id)).filter(Boolean).map(view);
+        if(body.wakeQueued&&receipts.some(j=>j.status==='queued'))broadcast('queued');
+        return {ok:true,jobs:receipts,...(receipts.some(j=>['queued','running'].includes(j.status))?{wake}:{})};
       }
       if(body.op==='enqueue' && !jobs.has(body.id)) jobs.set(body.id,{id:body.id,request:body.request,status:'queued',createdAt:Date.now()});
       const job=jobs.get(body.id);assert.ok(job);
-      return {ok:true,...view(job)};
+      if(job.status==='queued'&&(body.op==='enqueue'||body.wakeQueued))broadcast('queued');
+      return {ok:true,...view(job),...(['queued','running'].includes(job.status)?{wake}:{})};
     }
     assert.equal(headers['x-owner-worker'],deviceToken);
     if(body.op==='publish') {save(body.request,body.result,body.observedAt);observations.add(body.request.action);return {ok:true};}
     if(body.op==='claim') {
       const job=[...jobs.values()].find(j=>j.status==='queued' && (!body.writesOnly ||
         ['like','unlike','add','remove','magazine-batch','follow','unfollow'].includes(j.request.action)));
-      if(!job)return {ok:true,job:null};
+      if(!job)return {ok:true,job:null,wake};
       const reclaimed=!!job.lease;
       job.status='running';job.lease=crypto.randomUUID();job.firstClaimedAt??=Date.now();job.lastClaimedAt=Date.now();
       const queueEmpty=![...jobs.values()].some(j=>j!==job&&['queued','running'].includes(j.status));
-      return {ok:true,job:{id:job.id,lease:job.lease,request:job.request,...(reclaimed?{reclaimed:true}:{}),...(queueEmpty?{queueEmpty:true}:{})}};
+      return {ok:true,job:{id:job.id,lease:job.lease,request:job.request,...(reclaimed?{reclaimed:true}:{}),...(queueEmpty?{queueEmpty:true}:{})},wake};
     }
     const job=jobs.get(body.id);
     assert.ok(job);assert.equal(job.lease,body.lease);
-    if(body.op==='release'){job.status='queued';return {ok:true};}
+    if(body.op==='release'){job.status='queued';broadcast('queued');return {ok:true};}
     if(body.op==='renew')return {ok:true};
     assert.equal(body.op,'finish');
     job.finishedAt=Date.now();
     if(body.error) {job.error=body.error;job.status='failed';}
     else {job.result=save(job.request,body.result,readActions.has(job.request.action)?body.observedAt:new Date(job.finishedAt).toISOString());job.status='done';}
+    if(!readActions.has(job.request.action))broadcast('settled');
     return {ok:true};
   }
-  return {handle,jobs,observations,read};
+  return {handle,jobs,observations,read,routeWake};
 }
 
 async function verify() {
@@ -158,6 +185,7 @@ async function verify() {
       fetched.add(url.href);
       return res.writeHead(200,{'content-type':'text/javascript'}).end(await fs.readFile(path.join(pub,path.basename(url.pathname))));
     }
+    if(url.hostname===pages && url.pathname==='/note-insight/insight-owner-wake-v1.js') return res.writeHead(200,{'content-type':'text/javascript'}).end(await fs.readFile(path.join(pub,'insight-owner-wake-v1.js')));
     if(url.hostname===pages && url.pathname==='/note-insight/'+wrapper) return res.writeHead(200,{'content-type':'text/javascript'}).end(contents);
     if(url.hostname===pages && url.pathname==='/note-insight/bundle.js') return res.writeHead(200,{'content-type':'text/javascript'}).end(asset);
     if(url.hostname===pages && url.pathname==='/note-insight/bundle.css') return res.writeHead(200,{'content-type':'text/css'}).end(styles);
@@ -244,6 +272,7 @@ async function verify() {
         '--host-resolver-rules='+resolver,'--ignore-certificate-errors-spki-list='+fingerprint],
       viewport:{width:430,height:790}, hasTouch:true
     });
+    await relay.routeWake(browser);
     const worker=browser.serviceWorkers()[0] || await browser.waitForEvent('serviceworker');
     const manager=new URL(worker.url()).host;
     const settings=await browser.newPage();
@@ -326,6 +355,7 @@ async function verify() {
       args:['--no-proxy-server','--host-resolver-rules='+resolver,'--ignore-certificate-errors-spki-list='+fingerprint]
     });
     const cloud=await cloudBrowser.newContext({viewport:{width:430,height:790},hasTouch:true});
+    await relay.routeWake(cloud);
     await cloud.route(/^https?:\/\/([^/]+\.)?note\.com(?:\/|$)/i,route=>{blocked.push(route.request().url());return route.abort();});
     page=await cloud.newPage();
     await page.goto(app);
