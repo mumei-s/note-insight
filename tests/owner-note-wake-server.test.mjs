@@ -7,7 +7,7 @@ import ts from 'typescript';
 const file = path => readFile(new URL('../' + path, import.meta.url), 'utf8');
 const source = await file('supabase/functions/insight-owner-actions/wake.ts');
 const { outputText } = ts.transpileModule(source, { compilerOptions: { module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022 } });
-const { ownerWake } = await import('data:text/javascript;base64,' + Buffer.from(outputText).toString('base64'));
+const { ownerWake, ownerPushWindow } = await import('data:text/javascript;base64,' + Buffer.from(outputText).toString('base64'));
 const key = () => crypto.subtle.generateKey({ name:'HMAC', hash:'SHA-256' }, false, ['sign']);
 
 test('one authenticated query reads a bounded group of receipts from this owner session',async()=>{
@@ -37,7 +37,7 @@ test('one authenticated query reads a bounded group of receipts from this owner 
   }};
   runInNewContext(entry,{exports:{},require(name){
     if(name==='./protocol.ts')return exports;
-    if(name==='./wake.ts')return {ownerWake};
+    if(name==='./wake.ts')return {ownerWake,ownerPushWindow};
     if(name==='./push.ts')return pushExports;
     assert.match(name,/^npm:@supabase\/supabase-js@/);return {createClient:()=>db};
   },Deno:{env:{get:()=> 'sb_publishable_fixture'},serve:fn=>{handler=fn;}},crypto,TextEncoder,TextDecoder,Response,atob});
@@ -131,7 +131,7 @@ test("empty push resolves to one unclaimed write only for this owner's paired an
  runInNewContext(await compile("index"),{exports:{},require(name){
   if(name==="./protocol.ts")return protocol;
   if(name==="./push.ts")return push;
-  if(name==="./wake.ts")return {ownerWake:()=>({broadcast:async()=>{broadcasts++;}})};
+  if(name==="./wake.ts")return {ownerPushWindow,ownerWake:()=>({broadcast:async()=>{broadcasts++;}})};
   return {createClient:()=>db};
  },Deno:{env:{get:()=>"fixture"},serve:fn=>{handler=fn;}},crypto,TextEncoder,TextDecoder,Response,atob});
  const call=(value=endpoint)=>handler(new Request("https://example.invalid",{method:"POST",headers:{"X-Insight-Token":"test"},body:JSON.stringify({op:"push-wake",endpoint:value})}));
@@ -141,3 +141,4 @@ test("empty push resolves to one unclaimed write only for this owner's paired an
  registered=true;assert.deepEqual(await (await call()).json(),{ok:true,ready:id});
  assert.equal(queries,1);assert.equal(broadcasts,0);
 });
+

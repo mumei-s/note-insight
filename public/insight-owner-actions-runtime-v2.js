@@ -608,7 +608,7 @@
   async function mutate(request, token, assertCurrent = () => checkSession(token), authorizeWrite = async () => {
     checkSession(token);
     if (isFollow(request.action)) checkFollow();
-  }, deviceRead = false, batchCatalog) {
+  }, deviceRead = false, batchCatalog, reclaimed = false) {
     const { action, creator, article, magazine } = request;
     const positive = action === 'like' || action === 'add' || action === 'follow';
     const method = positive ? 'POST' : 'DELETE';
@@ -618,7 +618,7 @@
       path = '/api/v3/notes/' + article + '/likes';
       readback = () => liked(article);
     } else if (isMagazine(action)) {
-      const result = batchCatalog || await magazines(article,deviceRead);
+      const result = batchCatalog || (reclaimed ? await magazines(article,deviceRead,true,true) : await magazines(article,deviceRead));
       const target = result.entries.find(m => m.key === magazine);
       if (!target || result.excluded.has(magazine)) {
         if (appPage && !result.authoritative && !result.excluded.has(magazine)) throw firstPartyRequired('選択したマガジンの編集権限をnoteで確認してください。');
@@ -652,7 +652,7 @@
     }
     await assertCurrent();
     if (before === positive) return { already:true };
-    if (typeof before !== 'boolean' && (!positive || isFollow(action))) {
+    if (typeof before !== 'boolean' && (reclaimed || !positive || isFollow(action))) {
       throw new Error('現在の状態を確認できません。noteで確認してください。');
     }
     await authorizeWrite();
@@ -698,7 +698,7 @@
         await assertCurrent();
         if (value === positive) return changed();
       } catch (error) {
-        if (error.code === 'NOTE_ACCOUNT_CHANGED' || error.code === 'NOTE_FIRST_PARTY_REQUIRED') throw error;
+        if (error.code === 'NOTE_ACCOUNT_CHANGED' || error.code === 'NOTE_FIRST_PARTY_REQUIRED' || error.code === 'OWNER_DEVICE_PAUSED') throw error;
         break;
       }
     }
@@ -734,7 +734,10 @@
     }
     return present ? keys : null;
   }
-  async function initialBatchPicker(article,changes,ownedMagazines) {
+  async function initialBatchPicker(article,changes,ownedMagazines,reclaimed=false) {
+    // A previously leased write can already have changed note. Absence in the
+    // lightweight detail response is not proof of non-membership.
+    if (reclaimed) return magazines(article,true,true,true);
     const session=appPage ? localToken() : owner;
     const exact=pickerGrants.get(article);
     const recent=exact && exact.session===session && Date.now()-exact.at<60000;
@@ -766,13 +769,13 @@
     }
   }
 
-  async function batchMagazines(request,token,current,authorize,ownedMagazines) {
+  async function batchMagazines(request,token,current,authorize,ownedMagazines,reclaimed=false) {
     const article = validate(request.article,articlePattern), changes = request.changes;
     if (!Array.isArray(changes) || !changes.length || changes.some(c=>!magazinePattern.test(c?.magazine) ||
         typeof c.added !== 'boolean') || new Set(changes.map(c=>c.magazine)).size !== changes.length)
       throw new Error('選択したマガジンを確認できません。');
     const started=Date.now();
-    const [initial] = await Promise.all([initialBatchPicker(article,changes,ownedMagazines),checkNoteAccount()]);
+    const [initial] = await Promise.all([initialBatchPicker(article,changes,ownedMagazines,reclaimed),checkNoteAccount()]);
     await current();
     rememberPickerGrants(article,initial);
     const prepared=Date.now(), applied=[];
@@ -781,9 +784,10 @@
       await current();
       const q={action:c.added?'add':'remove',article,magazine:c.magazine};
       try {
-        const result=await oncePerTarget(pending,q,token,()=>mutate(q,token,current,authorize,true,initial));
+        const result=await oncePerTarget(pending,q,token,()=>mutate(q,token,current,authorize,true,initial,reclaimed));
         applied.push({...c,verified:result.verified!==false});
       } catch(error) {
+        if (error.code==='OWNER_DEVICE_PAUSED') throw error;
         if (!applied.length && ['NOTE_ACCOUNT_CHANGED','NOTE_FIRST_PARTY_REQUIRED'].includes(error.code)) throw error;
         applied.push({...c,verified:false,error:String(error.message || '反映を確認できません。').slice(0,180)});
         if (abortMagazineRead(error)) {
@@ -850,7 +854,7 @@
     return promise;
   }
 
-  async function act(request, token, assertCurrent = () => checkSession(token), authorizeWrite, deviceSession, ownedMagazines) {
+  async function act(request, token, assertCurrent = () => checkSession(token), authorizeWrite, deviceSession, ownedMagazines, reclaimed=false) {
     const { action } = request;
     if (!writes.has(action) && !['ping', 'articles', 'magazines', 'status'].includes(action) && !(deviceSession && ['catalog','magazine-batch'].includes(action))) throw new Error('操作を確認できません。');
     if (action === 'articles' || isFollow(action)) validate(request.creator, creatorPattern);
@@ -877,7 +881,7 @@
     if (!['articles','like','unlike','magazine-batch'].includes(action)) await checkNoteAccount();
     await assertCurrent();
     if (action === 'ping') return { owner: true };
-    if (action === 'magazine-batch') return batchMagazines(request,token,assertCurrent,authorizeWrite,ownedMagazines);
+    if (action === 'magazine-batch') return batchMagazines(request,token,assertCurrent,authorizeWrite,ownedMagazines,reclaimed);
     if (action === 'status') return readStatus(request, assertCurrent, deviceSession);
     if (action === 'catalog') {
       const rows = new Map();
@@ -902,13 +906,13 @@
       return result;
     }
     // Multiple cards for the same person/article share one in-flight mutation.
-    return oncePerTarget(pending, request, token, () => mutate(request, token, assertCurrent, authorizeWrite,!!deviceSession));
+    return oncePerTarget(pending, request, token, () => mutate(request, token, assertCurrent, authorizeWrite,!!deviceSession,undefined,reclaimed));
   }
 
   let device;
   if (appPage || ordinaryNote) device = globalThis.InsightOwnerDevice?.install?.({
     appPage, localToken, checkInsightAccount, checkNoteAccount, batchMagazines:true,
-    act:(request,current,authorize,ownedMagazines) => act(request,'owner-device',current,authorize,device,ownedMagazines)
+    act:(request,current,authorize,ownedMagazines,reclaimed) => act(request,'owner-device',current,authorize,device,ownedMagazines,reclaimed)
   });
   if (ordinaryNote) {
     globalThis.InsightOwnerSession?.listen(channel,{act});
@@ -1044,3 +1048,4 @@
   }
   globalThis.InsightOwnerActions = Object.freeze({install});
 })();
+

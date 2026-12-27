@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.26.2",
-  "notificationVersion": "3.6.102",
+  "appVersion": "2026.12.27.1",
+  "notificationVersion": "3.6.103",
   "dashboardVersion": "1.8.1",
-  "releasedAt": "2026-12-26",
+  "releasedAt": "2026-12-27",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "端末観測機能を廃止。既存の通知で受信を起こし、復帰・ロック競合時の低頻度確認を追加。自動ギャラリー巡回を停止し、既存の認証・リース・保存済みデータを維持。Android実機4条件は要確認。",
+  "note": "連携端末の休止・終了時の安全な操作解放、再取得時の対象照合、不要な空確認と起動通知の削減。既存の認証・保存データを維持。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",
@@ -14,3 +14,4 @@
   },
   "dmLabel": "DM同期"
 }
+
