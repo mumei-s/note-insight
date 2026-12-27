@@ -65,8 +65,9 @@ test('the saved status endpoint returns the same timestamps in a single like-onl
   const compile = async name => ts.transpileModule(await readFile(
     new URL('../supabase/functions/insight-owner-actions/' + name, import.meta.url), 'utf8'
   ), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  const protocol = {}, calls = [];
+  const protocol = {}, wake = {}, calls = [];
   runInNewContext(await compile('protocol.ts'), { exports: protocol });
+  runInNewContext(await compile('wake.ts'), { exports: wake, setTimeout });
   const rows = [saved('liked/' + a, true),
     { ...saved('liked/' + b, false), observed_at: new Date(now - 300000).toISOString() }];
   const db = { from: table => ({
@@ -81,7 +82,7 @@ test('the saved status endpoint returns the same timestamps in a single like-onl
     Deno: { env: { get: () => 'fixture' }, serve() {} },
     require(name) {
       if (name === './protocol.ts') return protocol;
-      if (name === './wake.ts') return { ownerWake() {} };
+      if (name === './wake.ts') return wake;
       if (name === './push.ts') return {};
       assert.match(name, /^npm:@supabase\/supabase-js@/);
       return { createClient: () => db };
@@ -181,3 +182,4 @@ test('a slow but successful projection is kept in the first creator page without
   assert.equal(byKey(ownerStatus,a).added,true);
   assert.equal(reads,1);assert.equal(publicRequests,1);
 });
+

@@ -27,6 +27,19 @@ const notePage = 'https://' + note + '/ss_yr/n/' + key;
 function ownerRelay(protocol) {
   const jobs=new Map(), snapshots=new Map(), observations=new Set();
   const deviceToken='w1_'+'a'.repeat(64);
+  const readActions=new Set(['catalog','articles','status','magazines']);
+  // Match the real receipt's committed server time and exact observed flags.
+  // A mock which returns request time (or a fresh timestamp for stale reads)
+  // can incorrectly leave the UI in its pending state.
+  function view(job) {
+    const result=job.status==='done' && (job.result?.verified===true ||
+      job.request.action==='magazine-batch'&&Array.isArray(job.result?.changes)) ?
+        {...job.result,observedAt:job.finishedAt}:job.result;
+    const timing=job.finishedAt && (!readActions.has(job.request.action)||job.request.action==='magazines') ?
+      {acceptedAt:new Date(job.createdAt).toISOString(),firstClaimedAt:new Date(job.firstClaimedAt).toISOString(),
+        lastClaimedAt:new Date(job.lastClaimedAt).toISOString(),finishedAt:new Date(job.finishedAt).toISOString()}:undefined;
+    return {id:job.id,status:job.status,result,error:job.error,timing};
+  }
   function save(request,rawResult,observedAt) {
     const {items,result}=protocol.observation(protocol.request(request),rawResult);
     const time=Date.parse(observedAt)||Date.now();
@@ -44,30 +57,43 @@ function ownerRelay(protocol) {
       if(!group) return value('catalog')?{magazines:value('catalog'),catalogOnly:true}:null;
       const magazines=group.value.map(row=>{
         const current=snapshots.get('member/'+req.article+'/'+row.key);
-        return current && current.time>=group.time ? {...row,added:current.value} : row;
+        return current && current.time>=group.time ? {...row,added:current.value,observedAt:current.time} : row;
       });
-      return {magazines,added:value('added/'+req.article)};
+      return {magazines,added:value('added/'+req.article),observedAt:group.time};
     }
     if(req.action==='status') {
       const following=value('following/'+req.creator);
-      const states=(req.articles||[]).map(key=>({key,liked:value('liked/'+key),added:value('added/'+key)}));
+      const states=(req.articles||[]).map(key=>{
+        const liked=snapshots.get('liked/'+key);
+        return {key,liked:liked?.value,added:value('added/'+key),...(liked?{observedAt:liked.time,fresh:Date.now()-liked.time<300000}:{})};
+      });
       return following!==undefined||states.some(row=>row.liked!==undefined||row.added!==undefined)?{following,states}:null;
     }
     throw Error('Unexpected read '+req.action);
+  }
+  function updatedAt(req) {
+    let keys=[];
+    if(req.action==='articles')keys=['articles/'+req.creator+'/'+(req.page||1)];
+    if(req.action==='magazines')keys=[snapshots.has('magazines/'+req.article)?'magazines/'+req.article:'catalog'];
+    if(req.action==='catalog')keys=['catalog'];
+    if(req.action==='status')keys=[...(req.creator?['following/'+req.creator]:[]),...(req.articles||[]).flatMap(key=>
+      (req.fields||['liked','added']).map(field=>field+'/'+key))];
+    const times=keys.map(k=>snapshots.get(k)?.time).filter(Number.isFinite);
+    return times.length?new Date(Math.min(...times)).toISOString():null;
   }
   function handle(body,headers) {
     if(['read','archive','enqueue','job','jobs','pair'].includes(body.op)) {
       assert.equal(headers['x-insight-token'],'inert-fixture');
       if(body.op==='pair') return {ok:true,workerToken:deviceToken};
-      if(body.op==='read') return {ok:true,result:read(body.request)||null,updatedAt:new Date().toISOString()};
+      if(body.op==='read') return {ok:true,result:read(body.request)||null,updatedAt:updatedAt(body.request)};
       if(body.op==='archive') return {ok:true,result:{articles:[],hasMore:false}};
       if(body.op==='jobs') {
         assert.ok(Array.isArray(body.ids) && body.ids.length>0 && body.ids.length<=40);
-        return {ok:true,jobs:body.ids.map(id=>jobs.get(id)).filter(Boolean).map(({id,status,result,error})=>({id,status,result,error}))};
+        return {ok:true,jobs:body.ids.map(id=>jobs.get(id)).filter(Boolean).map(view)};
       }
-      if(body.op==='enqueue' && !jobs.has(body.id)) jobs.set(body.id,{id:body.id,request:body.request,status:'queued'});
+      if(body.op==='enqueue' && !jobs.has(body.id)) jobs.set(body.id,{id:body.id,request:body.request,status:'queued',createdAt:Date.now()});
       const job=jobs.get(body.id);assert.ok(job);
-      return {ok:true,id:job.id,status:job.status,result:job.result,error:job.error};
+      return {ok:true,...view(job)};
     }
     assert.equal(headers['x-owner-worker'],deviceToken);
     if(body.op==='publish') {save(body.request,body.result,body.observedAt);observations.add(body.request.action);return {ok:true};}
@@ -76,7 +102,7 @@ function ownerRelay(protocol) {
         ['like','unlike','add','remove','magazine-batch','follow','unfollow'].includes(j.request.action)));
       if(!job)return {ok:true,job:null};
       const reclaimed=!!job.lease;
-      job.status='running';job.lease=crypto.randomUUID();
+      job.status='running';job.lease=crypto.randomUUID();job.firstClaimedAt??=Date.now();job.lastClaimedAt=Date.now();
       const queueEmpty=![...jobs.values()].some(j=>j!==job&&['queued','running'].includes(j.status));
       return {ok:true,job:{id:job.id,lease:job.lease,request:job.request,...(reclaimed?{reclaimed:true}:{}),...(queueEmpty?{queueEmpty:true}:{})}};
     }
@@ -85,8 +111,9 @@ function ownerRelay(protocol) {
     if(body.op==='release'){job.status='queued';return {ok:true};}
     if(body.op==='renew')return {ok:true};
     assert.equal(body.op,'finish');
+    job.finishedAt=Date.now();
     if(body.error) {job.error=body.error;job.status='failed';}
-    else {job.result=save(job.request,body.result,body.observedAt);job.status='done';}
+    else {job.result=save(job.request,body.result,readActions.has(job.request.action)?body.observedAt:new Date(job.finishedAt).toISOString());job.status='done';}
     return {ok:true};
   }
   return {handle,jobs,observations,read};
