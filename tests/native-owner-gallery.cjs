@@ -182,7 +182,9 @@ async function verify() {
       }
       if(url.pathname.endsWith('/insight-owner-actions')) {
         let data='';for await(const chunk of req)data+=chunk;
-        return json(relay.handle(JSON.parse(data),req.headers));
+        const body=JSON.parse(data), result=relay.handle(body,req.headers);
+        if(['enqueue','job','jobs','finish'].includes(body.op)) console.log('Fixture receipt',body.op,JSON.stringify(body),JSON.stringify(result));
+        return json(result);
       }
       if(url.pathname.endsWith('/insight-access')) return json({ok:true,application:{status:'active',noteId:'ss_yr'}},req.headers['x-insight-token']==='inert-fixture'?200:401);
       if(url.pathname.endsWith('/insight-member-extras')) {
@@ -398,6 +400,7 @@ async function verify() {
     assert.ok(relay.observations.size,'the linked device published its fetched data');
     console.log('Verified a separate cloud browser, no note.com requests, all six confirmed note fixture mutations on the linked device, and restoration with '+fetched.size+' actual @require files.');
   } catch(error) {
+    if(page) console.error('Cloud receipt visibility and storage',await page.evaluate(()=>({hidden:document.hidden,visibility:document.visibilityState,local:Object.keys(localStorage).filter(k=>k.includes('owner-relay')||k.includes('owner-write')).map(k=>[k,localStorage.getItem(k)]),session:Object.keys(sessionStorage).filter(k=>k.includes('owner-relay')).map(k=>[k,sessionStorage.getItem(k)])})).catch(()=>null));
     console.error('Missing @requires:',[...dependencies].filter(path=>!fetched.has(path)), 'fixture writes:',writes, 'page errors:',browserErrors,'relay:',[...relay.jobs.values()].map(j=>[j.request.action,j.status,j.error]),'published:',[...relay.observations]);
     if(page) console.error(await page.locator('body').innerText({timeout:1500}).catch(()=>''),await page.locator('html').getAttribute('data-mumei-notification-live-version').catch(()=>null));
     throw error;

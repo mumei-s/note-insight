@@ -2,7 +2,7 @@ name: Native notification update confirmation
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [diagnostics/owner-native-receipt-20261227]
     paths:
       - '.github/workflows/notification-manager-smoke.yml'
       - 'tests/native-notification-confirmation.cjs'
