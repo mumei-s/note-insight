@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note INSIGHT｜公式Dashboard同期
 // @namespace    https://mumei-s.github.io/note-insight/
-// @version      1.8.2
+// @version      1.8.3
 // @description  note公式Dashboardを本人アカウント完全一致でINSIGHTへ読み込み。インプレッション・PV・スキ・コメント・売上・流入元・日別系列・記事/メンシプ/マガジン対応。本人通知とは独立しています。
 // @match        https://note.com/sitesettings/stats*
 // @match        https://note.com/dashboard*
@@ -26,7 +26,7 @@
     });return;
   }
   if(!document.documentElement){const ready=new MutationObserver(()=>{if(document.documentElement){ready.disconnect();startDashboardCore()}});ready.observe(document,{childList:true});return}
-  const VERSION='1.8.2';
+  const VERSION='1.8.3';
   if(document.documentElement?.getAttribute('data-mumei-dashboard-core'))return;
   document.documentElement?.setAttribute('data-mumei-dashboard-core',VERSION);
   const TOKEN_API='https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-dashboard-import-token';
@@ -97,7 +97,7 @@
   const isDashboard=()=>featureOn()&&isDashboardRoute()&&document.visibilityState!=='hidden'&&!foregroundSurface();
   const statsUrl=url=>{try{const u=new URL(url,location.href);return u.origin==='https://note.com'&&/^\/api\/v\d+\/(?:stats|dashboards?|analytics)(?:\/|$)/.test(u.pathname)}catch{return false}};
   const graphqlUrl=url=>{try{const u=new URL(url,location.href);return u.origin==='https://graphql.note.com'&&u.pathname==='/graphql'}catch{return false}};
-  const contentLabel=el=>text(el?.getAttribute('aria-label')||el?.textContent);
+  const contentLabel=el=>{const label=text(el?.textContent);return /^(?:記事|マガジン|メンバーシップ)$/.test(label)?label:text(el?.getAttribute('aria-label')||label)};
   const contentTab=el=>/^(?:記事|マガジン|メンバーシップ)$/.test(contentLabel(el));
   const connectionKey=()=>JSON.stringify([localStorage.getItem(NOTE_KEY),localStorage.getItem(TOKEN_KEY)]);
   const dashboardRouteRoot=()=>location.pathname.match(/^\/(?:sitesettings\/stats|dashboard)(?=\/|$)/)?.[0]||'';
@@ -251,8 +251,13 @@
     }
     return text([el.getAttribute('aria-label'),el.textContent,controlled?.getAttribute('aria-label'),controlled?.querySelector('h2,h3,h4,caption')?.textContent,heading].filter(Boolean).join(' '));
   }
-  function panelControls(){const active=activeContentLabel();return [...dashboardRoot().querySelectorAll('details:not([open]) > summary,button,[role="button"],[role="tab"]')].filter(el=>{
-    if(!readable(el)||el.disabled||el.getAttribute('aria-disabled')==='true'||el.hasAttribute('aria-haspopup')||el.matches('a,[type="submit"]'))return false;
+  function safeContentLink(el){
+    if(!el.matches('a'))return true;
+    try{const u=new URL(el.href,location.href);return contentTab(el)&&u.origin===location.origin&&u.pathname===location.pathname&&u.search===location.search&&u.hash!==location.hash}catch{return false}
+  }
+  function contentControls(){return [...dashboardRoot().querySelectorAll('button,[role="button"],[role="tab"],a[href]')].filter(el=>contentTab(el)&&readable(el)&&!el.disabled&&el.getAttribute('aria-disabled')!=='true'&&!el.hasAttribute('aria-haspopup')&&!el.matches('[type="submit"]')&&safeContentLink(el))}
+  function panelControls(){const active=activeContentLabel();return [...dashboardRoot().querySelectorAll('details:not([open]) > summary,button,[role="button"],[role="tab"],a[href]')].filter(el=>{
+    if(!readable(el)||el.disabled||el.getAttribute('aria-disabled')==='true'||el.hasAttribute('aria-haspopup')||el.matches('[type="submit"]')||!safeContentLink(el))return false;
     if(contentTab(el))return contentLabel(el)!=='マガジン'&&(active?contentLabel(el)!==active:el.getAttribute('aria-selected')!=='true'&&el.getAttribute('aria-pressed')!=='true');
     if(el.matches('[role="tab"]'))return false;
     if(/^(?:過去.*|.*日間|.*順|期間.*|並び替え.*)$/.test(text(el.getAttribute('aria-label')||el.textContent)))return false;
@@ -260,17 +265,36 @@
     const named=!el.hasAttribute('aria-expanded')&&/^(?:グラフを(?:表示|開く)|詳細を表示|詳細を見る|もっと(?:見る|みる)|さらに表示|続きを表示|開く|表示する)$/.test(text(el.getAttribute('aria-label')||el.textContent));
     return (disclosure||named)&&metricPanel.test(panelLabel(el));
   })}
+  function tableContentLabel(table){
+    const headers=[...table.querySelectorAll('thead th,[role="columnheader"]')].map(el=>text(el.textContent));
+    const metric=headers.some(h=>/PV|ビュー|インプレッション|スキ|コメント/.test(h));
+    if(headers.some(h=>/記事数|メンバーシップ名/.test(h))&&!metric)return 'メンバーシップ';
+    if(metric&&headers.some(h=>/タイトル|^記事$/.test(h))){
+      for(const row of table.querySelectorAll('tbody tr,[role="row"]')){
+        if(!readable(row))continue;
+        const link=[...row.querySelectorAll('a[href*="/n/"]')].some(a=>{try{const u=new URL(a.href);return u.origin==='https://note.com'&&/\/n\/n[0-9a-f]{12}(?:$|\/)/i.test(u.pathname)}catch{return false}});
+        if(link||(/公開中|公開済み|下書き|公開停止/.test(text(row.textContent))&&/20\d{2}年\d{1,2}月\d{1,2}日/.test(text(row.textContent))))return '記事';
+      }
+    }
+    return '';
+  }
   function activeContentLabel(){
     const root=dashboardRoot();
-    // Mobile and desktop navigation can coexist; hidden old selection is not the visible tab.
-    // Membership name plus an article-count table provides direct evidence of that content view.
-    const membership=[...root.querySelectorAll('dt,label,p,span,div')].some(el=>text(el.textContent)==='メンバーシップ名'&&readable(el));
-    if(membership&&[...root.querySelectorAll('table thead,[role="columnheader"]')].some(el=>readable(el)&&/記事数/.test(text(el.textContent))&&!/PV|ビュー|インプレッション/.test(text(el.textContent))))return 'メンバーシップ';
+    // Selection attributes may lag while the mobile list remounts after a period change.
+    const rendered=[...new Set([...root.querySelectorAll('table,[role="table"]')].filter(readable).map(tableContentLabel).filter(Boolean))];
+    if(rendered.length===1)return rendered[0];
     const selected=[...root.querySelectorAll('[aria-selected="true"],[aria-pressed="true"],[aria-current="page"],[aria-current="true"],[data-state="active"],[data-state="selected"]')].filter(el=>contentTab(el)&&readable(el));
     const labels=[...new Set(selected.map(contentLabel))];return labels.length===1?labels[0]:'';
   }
+  function articleListReady(){
+    const active=activeContentLabel(),type=active==='メンバーシップ'?'membership':active==='マガジン'?'magazine':active==='記事'?'article':'unknown';
+    if(tableArticles(type).some(isArticleRow))return true;
+    if(CAPTURE.some(cap=>currentCapture(cap)&&cap.payload?.data?.dashboardNoteListConnection?.edges?.some(edge=>edge.node?.note?.title&&edge.node?.metrics)))return true;
+    return active==='記事'&&[...dashboardRoot().querySelectorAll('p,div,span,td')].some(el=>readable(el)&&/^(?:表示する記事がありません|記事がありません|該当する記事がありません)$/.test(text(el.textContent)));
+  }
+  function dashboardLoading(){return [...dashboardRoot().querySelectorAll('[aria-busy="true"],[role="progressbar"]:not([aria-valuenow])')].some(readable)}
   function controlKey(el,progress){
-    if(contentTab(el))return 'tab:'+text(el.getAttribute('aria-label')||el.textContent);
+    if(contentTab(el))return 'tab:'+contentLabel(el);
     const label=panelLabel(el),base=JSON.stringify([progress.activeLabel,el.id,el.getAttribute('aria-controls'),label]);
     // Pagination may reuse one button, but reopening a remounted accordion is not progress.
     return /^(もっと(?:見る|みる)|さらに表示|続きを表示)$/.test(text(el.textContent))?base+JSON.stringify([tableArticles(),dailyTableMetrics()]):base;
@@ -381,7 +405,8 @@
     if(progress.pending){
       readStage=progress.pending.label;await waitForDashboard(href,initialPeriod);
       const target=panelControls().find(el=>controlKey(el,progress)===progress.pending.key);
-      if(target&&(progress.pending.tab||target.getAttribute('aria-expanded')==='false'))progress.pending=null;
+      if(progress.pending.key==='tab:記事'&&!articleListReady())progress.pending=null;
+      else if(target&&(progress.pending.tab||target.getAttribute('aria-expanded')==='false'))progress.pending=null;
       else{if(progress.pending.tab)progress.activeLabel=progress.pending.label;collect();progress.done.push(progress.pending.key);progress.pending=null;saveCheckpoint(checkpoint)}
     }
     collect();
@@ -389,11 +414,33 @@
     for(let pass=0;pass<60;pass++){
       ensureRunning();
       if(!isDashboard()||dashboardLocation()!==href||(initialPeriod!==null&&periodKey()!==initialPeriod))throw new Error('表示期間または画面が変わりました。変更前の読込は停止しました [VIEW_CHANGED]');
-      const articleTab=panelControls().find(el=>contentTab(el)&&contentLabel(el)==='記事');
-      if(articleTab&&!progress.done.includes('tab:記事')&&(progress.activeLabel!=='記事'||!read.result.articles.some(isArticleRow))){
+      const articleTab=contentControls().find(el=>contentLabel(el)==='記事');
+      if(articleTab&&!progress.articleConfirmed&&!progress.done.includes('tab:記事')&&activeContentLabel()!=='記事'){
         if(!usableLease())viewLease={href,period:initialPeriod,root:dashboardRouteRoot(),connection:connectionKey()};
-        progress.pending={key:'tab:記事',tab:true,label:'記事'};saveCheckpoint(checkpoint);
-        articleTab.click();progress.opened++;await waitForDashboard(href,initialPeriod,'記事');progress.activeLabel='記事';collect();progress.done.push('tab:記事');progress.pending=null;saveCheckpoint(checkpoint);continue;
+        progress.pending={key:'tab:記事',tab:true,label:'記事'};readStage='記事一覧';saveCheckpoint(checkpoint);
+        let previous=null;
+        for(let attempt=0;attempt<2;attempt++){
+          ensureRunning();
+          if(!currentCapture(checkpoint.scope))throw new Error('表示期間または画面が変わりました [VIEW_CHANGED]');
+          if(attempt&&articleListReady()){await waitForDashboard(href,initialPeriod,'記事');break}
+          const choices=contentControls().filter(el=>contentLabel(el)==='記事');
+          const target=choices.find(el=>el!==previous)||choices[0];
+          if(!target)throw new Error('公式記事タブを確認できません [TAB_NOT_OPEN]');
+          target.scrollIntoView?.({block:'center',behavior:'instant'});
+          // A scroll can remount the mobile control. Resolve the live node again.
+          const live=target.isConnected&&readable(target)?target:contentControls().find(el=>contentLabel(el)==='記事');
+          if(!live)throw new Error('公式記事タブを確認できません [TAB_NOT_OPEN]');
+          if(!currentCapture(checkpoint.scope))throw new Error('表示期間または画面が変わりました [VIEW_CHANGED]');
+          previous=live;live.click();progress.opened++;
+          setStatus('公式の記事一覧を読込中…');
+          try{await waitForDashboard(href,initialPeriod,'記事');break}
+          catch(e){
+            if(attempt||!/\[TAB_NOT_OPEN\]|\[READ_WAIT\]/.test(String(e?.message||e))||pendingStats||dashboardLoading())throw e;
+            // Only one retry, and only after the first attempt has settled without article data.
+            collect();
+          }
+        }
+        progress.activeLabel='記事';collect();progress.articleConfirmed=true;progress.done.push('tab:記事');progress.pending=null;saveCheckpoint(checkpoint);continue;
       }
       const toggle=trafficToggle();
       if(toggle&&!progress.trafficAttempted){
@@ -411,7 +458,7 @@
         if(!progress.scannedBottom&&!(capped&&progress.activeLabel==='記事')){progress.scannedBottom=true;dashboardRoot().lastElementChild?.scrollIntoView?.({block:'end',behavior:'instant'});await waitForDashboard(href,initialPeriod);collect();continue}
         progress.complete=true;saveCheckpoint(checkpoint);return progress.opened;
       }
-      const key=controlKey(control,progress),tab=contentTab(control),label=text(control.getAttribute('aria-label')||control.textContent);
+      const key=controlKey(control,progress),tab=contentTab(control),label=tab?contentLabel(control):text(control.getAttribute('aria-label')||control.textContent);
       progress.pending={key,tab,label};readStage=label;saveCheckpoint(checkpoint);
       if(!usableLease())viewLease={href,period:initialPeriod,root:dashboardRouteRoot(),connection:connectionKey()};
       control.scrollIntoView?.({block:'center',behavior:'instant'});control.click();progress.opened++;
@@ -433,9 +480,9 @@
     for(let tick=0;tick<100;tick++){
       ensureRunning();
       if(!isDashboard()||dashboardLocation()!==href||(initialPeriod!==null&&periodKey()!==initialPeriod))throw new Error('表示期間または画面が変わりました。変更前の読込は停止しました [VIEW_CHANGED]');
-      const loading=[...dashboardRoot().querySelectorAll('[aria-busy="true"],[role="progressbar"]:not([aria-valuenow])')].some(readable);
+      const loading=dashboardLoading();
       const signature=JSON.stringify([captureRevision,officialDataSignature()]);
-      const active=activeContentLabel(),selectionReady=!expectedTab||!active||active===expectedTab;
+      const active=activeContentLabel(),selectionReady=expectedTab==='記事'?articleListReady():!expectedTab||!active||active===expectedTab;
       quiet=selectionReady&&!pendingStats&&!loading&&signature===previous?quiet+1:0;previous=signature;
       if(quiet>=(initialPeriod===null?6:2)){
         if(!expectedMetric||selectedChartMetric()===expectedMetric)return;
@@ -444,7 +491,7 @@
       if(tick%4===0)setStatus(`公式データを読込中…${pendingStats?' 通信 '+pendingStats+'件':''}`);
       await sleep(150);
     }
-    if(expectedTab&&activeContentLabel()&&activeContentLabel()!==expectedTab)throw new Error('公式タブを切り替えられませんでした：'+expectedTab+' [TAB_NOT_OPEN]');
+    if(expectedTab==='記事'?!articleListReady():expectedTab&&activeContentLabel()&&activeContentLabel()!==expectedTab)throw new Error('公式タブを切り替えられませんでした：'+expectedTab+' [TAB_NOT_OPEN]');
     throw new Error('公式データの待機が15秒を超えました [READ_WAIT]');
   }
 
@@ -571,7 +618,7 @@
   function detectCollected(){const m=(dashboardText()).match(/(20\d{2})[\/.年](\d{1,2})[\/.月](\d{1,2})[^\d]+(\d{1,2}):(\d{2})\s*集計/);if(!m)return null;const p=x=>String(x).padStart(2,'0');return`${m[1]}-${p(m[2])}-${p(m[3])}T${p(m[4])}:${p(m[5])}:00+09:00`}
   function detectTraffic(){const body=dashboardText(),rows=[];const rx=/(^|\n)\s*([A-Za-z0-9._-]+|X|Facebook|Instagram|no referrer|other)\s+([0-9.]+)%\s*\(([0-9,]+)PV\)/g;let m;while((m=rx.exec(body)))rows.push({source:text(m[2]),percent:num(m[3]),pv:num(m[4])});return uniq(rows,r=>r.source.toLowerCase())}
   function detectSummary(){const body=dashboardText(),a=body.match(/記事数\s*([0-9,]+)\s*本/),s=body.match(/シェアされた記事\s*([0-9,]+)\s*回/),r=body.match(/収益\s*[￥¥]?\s*([0-9,]+)/);return{articles:a?num(a[1]):0,sharedArticles:s?num(s[1]):0,revenueYen:r?num(r[1]):0}}
-  function tableArticles(contentType='article'){const out=[];for(const table of dashboardRoot().querySelectorAll('table,[role="table"]')){if(!readable(table))continue;const headers=[...table.querySelectorAll('thead th,[role="columnheader"]')].map(x=>text(x.textContent));if(!headers.some(x=>/タイトル|^記事$/.test(x)))continue;const idx=(rx)=>headers.findIndex(x=>rx.test(x));const I={title:idx(/タイトル|^記事$/),imp:idx(/インプレッション/),pv:idx(/ページビュー|PV|^ビュー$/),like:idx(/スキ/),comment:idx(/コメント/),sales:idx(/売上/)};for(const tr of table.querySelectorAll('tbody tr,[role="row"]')){if(!readable(tr))continue;const cells=[...tr.querySelectorAll('td,[role="cell"]')];if(!cells.length)continue;const c=i=>i>=0?text(cells[i]?.textContent):'';const a=tr.querySelector('a[href*="/n/"]');const title=c(I.title)||text(a?.textContent);if(!title)continue;const url=a?.href||'';out.push({key:url||title,title,url,impressions:num(c(I.imp)),pageViews:num(c(I.pv)),views:num(c(I.pv)),likes:num(c(I.like)),comments:num(c(I.comment)),salesYen:num(c(I.sales)),contentType,status:/公開中/.test(text(tr.textContent))?'published':'',publishedAt:(text(tr.textContent).match(/20\d{2}年\d{1,2}月\d{1,2}日/)||[])[0]||''})}}return out}
+  function tableArticles(contentType='article'){const out=[];for(const table of dashboardRoot().querySelectorAll('table,[role="table"]')){if(!readable(table))continue;const headers=[...table.querySelectorAll('thead th,[role="columnheader"]')].map(x=>text(x.textContent));if(!headers.some(x=>/タイトル|^記事$/.test(x)))continue;const explicitType=tableContentLabel(table),rowType=explicitType==='記事'?'article':explicitType==='メンバーシップ'?'membership':contentType;const idx=(rx)=>headers.findIndex(x=>rx.test(x));const I={title:idx(/タイトル|^記事$/),imp:idx(/インプレッション/),pv:idx(/ページビュー|PV|^ビュー$/),like:idx(/スキ/),comment:idx(/コメント/),sales:idx(/売上/)};for(const tr of table.querySelectorAll('tbody tr,[role="row"]')){if(!readable(tr))continue;const cells=[...tr.querySelectorAll('td,[role="cell"]')];if(!cells.length)continue;const c=i=>i>=0?text(cells[i]?.textContent):'';const a=tr.querySelector('a[href*="/n/"]');const title=c(I.title)||text(a?.textContent);if(!title)continue;const url=a?.href||'';out.push({key:url||title,title,url,impressions:num(c(I.imp)),pageViews:num(c(I.pv)),views:num(c(I.pv)),likes:num(c(I.like)),comments:num(c(I.comment)),salesYen:num(c(I.sales)),contentType:rowType,status:/公開中/.test(text(tr.textContent))?'published':'',publishedAt:(text(tr.textContent).match(/20\d{2}年\d{1,2}月\d{1,2}日/)||[])[0]||''})}}return out}
   function dailyTableMetrics(){
     const rows=[];
     for(const table of dashboardRoot().querySelectorAll('table,[role="table"]')){
@@ -598,7 +645,7 @@
       // In a limited refresh, prioritize the currently displayed official article order.
       // Existing rows remain available for merging, but cannot crowd out a newly visible article.
       const combined=uniq([...result.articles,...mined.articles,...visible],r=>r.url||r.key||r.title);
-      const preferred=activeType==='article'&&articleLimitReached(combined,limit)?visible:[];
+      const preferred=activeType==='article'&&articleLimitReached(combined,limit)?visible.filter(isArticleRow):[];
       result.articles=limitArticleRows(preferred.length?uniq([...preferred,...combined],r=>r.url||r.key||r.title):combined,limit);
       result.sources=uniq([...result.sources,...mined.sources,...detectTraffic()],r=>r.source.toLowerCase());
       result.trafficSeries=uniq([...result.trafficSeries,...mined.trafficSeries,...trafficDomRows(result.sources.map(r=>r.source))],r=>r.date+':'+r.source.toLowerCase());
@@ -643,7 +690,7 @@
     const shortPeriod=expectedDays>0&&expectedDays<=31;
     const missing=[];
     if(shortPeriod&&mined.sources.some(r=>r.pv>0)&&trafficDays<expectedDays)missing.push('流入元時系列');
-    if(!articleCount&&(articles.some(r=>!isArticleRow(r))||mined.summary.articles>0))missing.push('記事一覧');
+    if(!articleCount&&(articles.some(r=>!isArticleRow(r))||mined.summary.articles>0||checkpoint.progress.pending?.key==='tab:記事'))missing.push('記事一覧');
     return {action:'ingest',schemaVersion:5,connectorVersion:VERSION,noteId:paired,articles,
       totals:{impressions:null,pageViews:null,likes:null,comments:null,salesYen:null,...mined.totals},
       trafficSources:mined.sources,trafficSeries:mined.trafficSeries,metricSeries:mined.metricSeries,chartSeries:mined.chartSeries,summary:mined.summary,
@@ -894,4 +941,5 @@
   window.addEventListener('popstate',updateDashboardSurface);document.addEventListener('visibilitychange',updateDashboardSurface);document.addEventListener('mumei-dashboard-surface',updateDashboardSurface);
   if(document.readyState!=='loading')mount();
 })();
+
 
