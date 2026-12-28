@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.27.1",
+  "appVersion": "2026.12.28.1",
   "notificationVersion": "3.6.103",
   "dashboardVersion": "1.8.2",
   "releasedAt": "2026-12-28",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ダッシュボードの7日・28日流入元時系列と記事一覧の取得を改善。既存の20件選択式、通信量削減、連携・保存履歴を維持。",
+  "note": "記事メーカーのタグ選定を流入実績優先へ改善。タグURL直接PV、記事PV同時観測、公式注目面、掲載順位を分離。新規巡回なし。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",
