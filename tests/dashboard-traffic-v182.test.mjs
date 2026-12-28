@@ -62,3 +62,34 @@ test('メンバーシップから読み込みを始めても記事タブを先�
  assert.equal(read.result.articles.find(p.isArticleRow).url,'https://note.com/test/n/n1502c9aeb73c');
  assert.equal(read.result.articles.find(r=>r.contentType==='membership').title,'メンバーシップ');
 });
+
+
+test('7日切替直後に会員表だけ残り記事タブの初回操作が不発でも、一度だけ再試行して記事一覧を保存',async t=>{
+ const markup='<p>2026/12/22〜2026/12/28</p><button role="tab" aria-label="記事のアクセス状況" aria-selected="false" id="article">記事</button><button role="tab" aria-selected="true">メンバーシップ</button><section id="list"><p>メンバーシップ名</p><table><thead><tr><th>タイトル</th><th>記事数</th></tr></thead><tbody><tr><td>会員プラン</td><td>12</td></tr></tbody></table></section>';
+ const {w,p}=page(t,markup),article=w.document.getElementById('article'),timer=w.setTimeout.bind(w);
+ w.setTimeout=(fn,ms,...args)=>timer(fn,Math.min(ms,2),...args);
+ let clicks=0,scrolls=0;
+ article.scrollIntoView=()=>{scrolls++};
+ article.onclick=()=>{
+  if(++clicks===1)return;
+  // The real title/date table has rendered, but the old selected attribute has not.
+  w.document.getElementById('list').innerHTML='<table><thead><tr><th>タイトル</th><th>インプレッション</th><th>PV</th></tr></thead><tbody><tr><td>7日間の最新記事 公開中 2026年12月28日</td><td>1395</td><td>173</td></tr></tbody></table>';
+ };
+ const scope=p.captureScope(),read=p.collector(null,'20'),checkpoint={scope,period,articleLimit:'20',progress:{started:false,activeLabel:'メンバーシップ',done:[],opened:0,pending:null,complete:false},result:null};
+ await p.expandDashboardPanels(scope.href,scope.period,read,checkpoint);
+ assert.equal(clicks,2);assert.equal(scrolls,2);
+ assert.equal(read.result.articles.filter(p.isArticleRow).length,1);
+ assert.equal(read.result.articles.find(p.isArticleRow).pageViews,173);
+ assert.equal(read.result.articles.find(r=>r.contentType==='membership').title,'会員プラン');
+ const saved=p.payloadFor(checkpoint,'fixture');assert.equal(saved.periodStart,'2026-12-22');assert.equal(saved.contentSections.article.count,1);assert.ok(!saved.contentSections.missing.includes('記事一覧'));
+});
+
+test('7日間の記事タブが2回とも不発なら、メンバーシップを記事にせず取得済みだけ保存',async t=>{
+ const {w,p}=page(t,'<p>2026/12/22〜2026/12/28</p><button role="tab" aria-selected="true">記事</button><button role="tab">メンバーシップ</button><table><thead><tr><th>タイトル</th><th>記事数</th></tr></thead><tbody><tr><td>会員プラン</td><td>12</td></tr></tbody></table>');
+ const timer=w.setTimeout.bind(w);w.setTimeout=(fn,ms,...args)=>timer(fn,Math.min(ms,1),...args);
+ let clicks=0;w.document.querySelector('[role="tab"]').onclick=()=>{clicks++};
+ const scope=p.captureScope(),read=p.collector(null,'20'),checkpoint={scope,period,articleLimit:'20',progress:{started:false,activeLabel:'メンバーシップ',done:[],opened:0,pending:null,complete:false},result:null};
+ await assert.rejects(p.expandDashboardPanels(scope.href,scope.period,read,checkpoint),/TAB_NOT_OPEN/);
+ assert.equal(clicks,2);assert.equal(read.result.articles.filter(p.isArticleRow).length,0);
+ assert.ok(p.payloadFor(checkpoint,'fixture',true).contentSections.missing.includes('記事一覧'));
+});
