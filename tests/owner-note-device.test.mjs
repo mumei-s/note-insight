@@ -161,17 +161,33 @@ test('installing the extension in a cloud controller never probes note without p
   const key='mumei_insight_notification_sync_token_v2:ss_yr', heart='insight-owner-device-v1:note-active';
   const fingerprint=Buffer.from(await webcrypto.subtle.digest('SHA-256',new TextEncoder().encode('owner-session'))).toString('hex');
   const values=new Map([['insight-owner-device-v1',{session:fingerprint,workerToken:'scoped-device'}]]);
-  const timers=new Map(),posts=[],listeners=new Map(); let seq=0, noteProbes=0;
+  const timers=new Map(),posts=[],listeners=new Map(); let seq=0, noteProbes=0, nextJob=null, mutations=0;
   const window=new EventTarget(), document=new EventTarget();
   document.documentElement={setAttribute(){}};document.visibilityState='visible';
+  let focused=false;document.hasFocus=()=>focused;
   const realm=vm.createContext({window,document,Map,Set,Promise,Date,crypto:{subtle:{async digest(){return Buffer.from(fingerprint,'hex');}}},TextEncoder,AbortController,
     GM:{async getValue(k,other){return values.get(k)??other;},async setValue(k,v){values.set(k,v);},addValueChangeListener(k,fn){listeners.set(k,fn);return listeners.size;}},
-    async fetch(url,init){assert.ok(String(url).endsWith('/functions/v1/insight-owner-actions'));posts.push(JSON.parse(init.body));return Response.json({ok:true,job:null});},
+    async fetch(url,init){
+      assert.ok(String(url).endsWith('/functions/v1/insight-owner-actions'));
+      const body=JSON.parse(init.body);posts.push(body);
+      const job=body.op==='claim'?nextJob:null;if(job)nextJob=null;
+      return Response.json({ok:true,job});
+    },
     setTimeout(fn,ms){timers.set(++seq,{fn,ms});return seq;},clearTimeout(id){timers.delete(id);},
     setInterval(){return ++seq;},clearInterval(){}});
   vm.runInContext(script,realm);
   const engine=realm.InsightOwnerDevice.install({appPage:true,localToken:()=> 'owner-session',checkInsightAccount(){},
-    async checkNoteAccount(){noteProbes++;},async act(r){return r.action==='articles'?{articles:[],hasMore:false}:{magazines:[]};}});
+    async checkNoteAccount(){noteProbes++;},
+    async act(r,current,authorize){
+      if(r.action==='like'){
+        // Switch back to a live note tab during preflight. This must not
+        // turn an already fenced claim into a permanent failed receipt.
+        focused=false;values.set(heart,{at:Date.now(),visible:true,tab:'other-note'});
+        await current();await authorize();mutations++;
+        return {already:false,verified:true};
+      }
+      return r.action==='articles'?{articles:[],hasMore:false}:{magazines:[]};
+    }});
   t.after(()=>engine.stop());
   async function step(){
     const [id,task]=timers.entries().next().value;timers.delete(id);task.fn();
@@ -185,15 +201,26 @@ test('installing the extension in a cloud controller never probes note without p
   assert.equal(noteProbes,1);
   assert.equal(posts.filter(b=>b.op==='claim').length,1);
   values.set(heart,Date.now());await step();
-  assert.equal(posts.filter(b=>b.op==='claim').length,1,'yield immediately to an active first-party device even when ready is cached');
+  assert.equal(posts.filter(b=>b.op==='claim').length,1,'unfocused INSIGHT yields to an active first-party device even when ready is cached');
+  // Android may freeze/close note without sending an inactive marker. The
+  // focused, paired INSIGHT should take over immediately, without polling.
+  nextJob={id:'foreground-like',lease:'fenced',request:{action:'like',article},queueEmpty:true};
+  focused=true;window.dispatchEvent(new Event('focus'));
+  for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(posts.filter(b=>b.op==='claim').length,2,'focused INSIGHT claims even with a stale visible note marker');
+  assert.equal(mutations,1,'the paired INSIGHT completes the authorized write with no note page');
+  assert.equal(posts.filter(b=>b.op==='finish'&&b.id==='foreground-like'&&b.result?.verified===true).length,1);
+  assert.equal(posts.filter(b=>b.op==='release'&&b.id==='foreground-like').length,0);
+  focused=false;
+  const claimsBeforeHidden=posts.filter(b=>b.op==='claim').length;
   const prior=values.get(heart), hidden={at:Date.now(),visible:false,tab:'hidden'};
   values.set(heart,hidden);listeners.get(heart)(heart,prior,hidden,true);
   for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(posts.filter(b=>b.op==='claim').length,2,'a hidden note tab immediately permits a paired INSIGHT tab to claim');
+  assert.equal(posts.filter(b=>b.op==='claim').length,claimsBeforeHidden+1,'a hidden note tab immediately permits a paired INSIGHT tab to claim');
   const next={...hidden,at:Date.now()+1};values.set(heart,next);
   listeners.get(heart)(heart,hidden,next,true);
   for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(posts.filter(b=>b.op==='claim').length,2,'periodic hidden heartbeats do not trigger extra claims');
+  assert.equal(posts.filter(b=>b.op==='claim').length,claimsBeforeHidden+1,'periodic hidden heartbeats do not trigger extra claims');
 });
 
 test('the batch receiver uses owner keys from the leased job envelope only',async t=>{

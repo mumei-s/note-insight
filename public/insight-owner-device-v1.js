@@ -583,7 +583,7 @@
       await set(slot,{session:fingerprint,workerToken:result.workerToken});
       previous = result.workerToken; return previous;
     }
-    async function admit() {
+    async function admit(continuing = false) {
       if (!api.appPage) return;
       const marker = await get(presence,0), at = Number(marker?.at ?? marker);
       const witnessed = Number.isFinite(at) && at > 0 && at <= Date.now()+2000;
@@ -593,8 +593,15 @@
         const paired = await get('mumei_insight_notification_sync_token_v2:ss_yr',null);
         if (typeof paired !== 'string' || !paired.trim()) throw sessionError();
       }
-      // A fresh first-party heartbeat wins immediately, even while ready() is cached.
-      if (witnessed && marker?.visible !== false && at > Date.now()-65000) throw Object.assign(sessionError(),{code:'NOTE_RECEIVER_ACTIVE'});
+      // A genuinely foreground INSIGHT must not wait on the heartbeat of a
+      // note tab that Android may have closed or frozen without pagehide.
+      // Background INSIGHT still yields to a fresh first-party receiver. A
+      // lease already held is fenced by the server; finish it (or release on
+      // real auth/lifecycle loss) rather than treating a tab switch as failure.
+      const focused = document.visibilityState==='visible' &&
+        (typeof document.hasFocus !== 'function' || document.hasFocus());
+      if (!continuing && !focused && witnessed && marker?.visible !== false && at > Date.now()-65000)
+        throw Object.assign(sessionError(),{code:'NOTE_RECEIVER_ACTIVE'});
     }
     async function presenceChanged(visible) {
       if (api.appPage || !verifiedHere) return;
@@ -619,8 +626,8 @@
       if (api.appPage) announce(id);
       emit('done',id);
     },released(id) { emit('ready',id); },async act(request,current,authorize,ownedMagazines,reclaimed) {
-      await admit();
-      return api.act(request,current,async()=>{await admit();await authorize();},ownedMagazines,reclaimed);
+      await admit(true);
+      return api.act(request,current,async()=>{await admit(true);await authorize();},ownedMagazines,reclaimed);
     },statusPublishesMagazines:true,
       async checkpointScope(worker) {
         const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(worker));

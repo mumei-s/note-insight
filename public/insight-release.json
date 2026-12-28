@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.28.3",
-  "notificationVersion": "3.6.103",
+  "appVersion": "2026.12.29.1",
+  "notificationVersion": "3.6.104",
   "dashboardVersion": "1.8.3",
-  "releasedAt": "2026-12-28",
+  "releasedAt": "2026-12-29",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "ダッシュボード同期：7日間の記事一覧の切り替え・取得確認を改善。記事メーカー：他者実測の最終観測時刻を照合し、古い成長例を過去研究として分離。保存資料の時刻を先に選別して取得数の上限を維持。",
+  "note": "本人通知：noteを閉じた際のINSIGHT受信引き継ぎと処理中のタブ切り替えを改善。常時巡回は増やしません。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",
