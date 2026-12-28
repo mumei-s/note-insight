@@ -185,8 +185,14 @@
       } catch (_) {}
       cleanUpdateQuery();
     }
-    const showApp = Boolean(published.appVersion && published.appVersion !== confirmed.split('|')[0] && published.appVersion !== hidden.split('|')[0]);
     const helper = window.MumeiInsightUpdateReturn;
+    // A confirmed click is not evidence that the new bundle actually loaded.
+    const actualApp = helper?.version(document.documentElement.getAttribute('data-mumei-insight-live-app-version'));
+    const targetApp = helper?.version(published.appVersion);
+    const appNeedsUpdate = actualApp && targetApp
+      ? helper.compare(actualApp, targetApp) < 0
+      : published.appVersion !== confirmed.split('|')[0];
+    const showApp = Boolean(published.appVersion && appNeedsUpdate && published.appVersion !== hidden.split('|')[0]);
     const running = helper?.live('notification');
     const target = helper?.version(published.notificationVersion);
     const stale = running && target && target !== hiddenNotice && helper.compare(running, target) < 0;
@@ -211,6 +217,7 @@
 
   function boot() {
     window.addEventListener('mumei-insight-tool-ready', paint);
+    window.addEventListener('mumei-insight-app-ready', paint);
     const refresh = () => {
       if (document.visibilityState === 'visible' && window.navigator?.onLine !== false) void checkRelease();
     };
