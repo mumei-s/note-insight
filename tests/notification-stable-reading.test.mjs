@@ -267,7 +267,7 @@ test('owner bell refreshes the inbox independently of history page, and opening 
  mode='manual';
  await h.click(update());
  assert.equal(requests.at(-1).action,'recent');
- assert.equal(requests.at(-1).since,old.captured_at,'manual refresh also reuses the last stored cursor');
+ assert.equal(requests.at(-1).since,null,'manual refresh ignores the stale cursor and asks the bounded latest window');
  assert.equal(requests.filter(b=>!b.action).length,full);
  assert.match(status(),/^確認 /);
  assert.equal(recent().open,false);
@@ -353,4 +353,42 @@ test('owner can select a saved notification category immediately without opening
  assert.equal(requests.filter(r=>!r.action).at(-1).kind,'purchase');
  assert.match(d.querySelector('.minf-history-category').textContent,/購入/);
  assert.deepEqual([...d.querySelectorAll('.minf-list [data-notification-row]')].map(e=>e.dataset.notificationRow),['purchase']);
+});
+
+
+test('bridge-free Yahoo inbox starts from current server window, not a stale saved cursor, and updates explicitly',async t=>{
+ const noteId='ss_yr',token='yahoo-no-userscript-fixture',now=Date.now(),at=n=>new Date(now+n*1000).toISOString();
+ const old=records('old-yahoo',at(-3600)),mag={...records('new-magazine',at(-90)),notification_type:'magazine_article_added',display_category:'magazine_article_added',actor_name:'新しい追加者',actor_url:'https://note.com/newmag',raw_text:'新しい追加者さんがマガジンに追加しました'};
+ const tip=records('new-tip',at(-80)),manual=records('force-latest',at(-20)),requests=[];
+ let stage=0;
+ const h=await sceneFixture(t,{fetch:async(url,init)=>{
+  const b=JSON.parse(init.body||'{}');
+  if(!String(url).includes('insight-notification-feed-final'))return Response.json({ok:true,checked:0,nextCursor:null});
+  requests.push(b);
+  assert.equal(b.action,'recent','owner inbox must not fetch the entire history');
+  const rows=b.since?[]:stage===0?[tip,mag]:[manual,tip,mag];
+  return Response.json({ok:true,noteId,rows,watermark:rows[0]?.captured_at||b.since,recentKnown:rows.map((_,i)=>String(i+1).repeat(24))});
+ }});
+ const {w}=h,d=w.document;
+ w.localStorage.setItem('mumei-insight-access-token',token);
+ w.localStorage.setItem('mumei-notification-board:'+noteId,JSON.stringify([old]));
+ w.localStorage.setItem('mumei-notification-reclassify-version:'+noteId,'action-v28-context:evidence-v2-articles');
+ h.load('src/insight-saved-view.ts').writeSavedInsightView('notifications-owner-cursor',{account:noteId,token},{watermark:at(-1),anchor:old.id,known:['1'.repeat(24)]});
+ const C=h.load('src/member-insight-notifications-final.tsx').MemberInsightNotificationsFinal;
+ await h.render(C,{noteId,primaryInbox:true});
+ const panel=()=>d.querySelector('.minf-personal-fresh'),rows=()=>[...panel().querySelectorAll('li')].map(el=>el.querySelector('strong').textContent);
+ const status=()=>d.querySelector('.minf-inbox-check').textContent,update=()=>[...d.querySelectorAll('.minf-actions button')].find(b=>b.textContent==='今すぐ更新');
+ assert.equal(requests.length,1);assert.equal(requests[0].since,null);assert.deepEqual(requests[0].recentKnown,[]);
+ assert.ok(rows().includes('新しい追加者'),'server verified magazine rows do not disappear merely because the userscript bridge is absent');
+ assert.ok(rows().includes('Creator new-tip'));assert.ok(rows().includes('Creator old-yahoo'),'old history is retained');
+ assert.match(panel().textContent,/端末フィルター未確認.*未フィルター/);assert.match(status(),/確認 .*保存時刻/);
+ stage=1;await h.click(update());
+ assert.equal(requests.length,2);assert.equal(requests[1].since,null);assert.deepEqual(requests[1].recentKnown,[]);
+ assert.equal(rows()[0],'Creator force-latest');
+ // A verified device filter, if later delivered, still takes precedence over the fallback.
+ await React.act(async()=>{w.dispatchEvent(new w.MessageEvent('message',{origin:w.location.origin,data:{source:'mumei-notification-status-bridge-v1',type:'state',noteId,ownerInboxFilter:{enabled:true,ids:['newmag'],names:{}}}}));await pause()});
+ assert.ok(!rows().includes('新しい追加者'));assert.ok(rows().includes('Creator force-latest'));
+ assert.equal(requests.length,2,'applying saved filter does not make an extra server read');
+ await React.act(async()=>{w.dispatchEvent(new w.Event('focus'));w.dispatchEvent(new w.Event('pageshow'));await new Promise(resolve=>setTimeout(resolve,210));await pause()});
+ assert.equal(requests.length,3);assert.equal(requests[2].since,manual.captured_at,'return still uses a bounded delta; no polling added');
 });
