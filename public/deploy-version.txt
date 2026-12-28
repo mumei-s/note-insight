@@ -1,4 +1,4 @@
-INSIGHT 2026.12.29.3 / notification 3.6.105 / dashboard 1.8.3 / DM 1.4.23
+INSIGHT 2026.12.29.4 / notification 3.6.105 / dashboard 1.8.3 / DM 1.4.23
 Expose notification categories directly in the owner inbox. Do not double-request history on open.
 Recover unresolved destinations once after owner sign-in. Reuse the page's indexed status read on slow connections.
 Keep interrupted checks eligible and preserve observation times of protected membership rows.
@@ -146,3 +146,5 @@ Explicit short-period bundle; preserve long-term snapshots and avoid unchanged r
 2026-12-28: Date independent peer growth evidence by cohort freshness, preserve historical evidence without treating it as current, skip too-close archive filenames before bounded download.
 
 2026-12-28: Recover the article table after a short-period switch from membership, with one bounded retry and same-period verification.
+
+2026-12-29: First open and explicit owner inbox refresh revalidate the bounded latest server notices; keep saved filters and show server-verified unfiltered magazine rows when no device bridge is present. No additional polling.
