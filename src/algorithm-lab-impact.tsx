@@ -85,17 +85,17 @@ export function tagPlan(r:Prepared,value:string){
  };
  if(r.keyword)add(r.keyword,"無料範囲の主題・比較テーマと一致",12);
  const p=r.above;
- if(p&&p.tagSample>=3)for(const x of p.commonTags)if(x.n>=3)add(x.tag,"本人より前の "+x.n+"/"+p.tagSample+"本",8);
+ if(p&&p.tagSample>=3)for(const x of p.commonTags)if(x.n>=3)add(x.tag,"本人より前の "+x.n+"/"+p.tagSample+"本",4);
  const e=r.exposure;
  const trendAge=Date.now()-Date.parse(e?.official?.at||"");
- if(e?.official?.status==="observed"&&trendAge>=0&&trendAge<=86400000)for(const k of e.official.terms)add(k,"公式急上昇で観測（"+stamp(e.official.at)+" JST）",2);
+ if(e?.official?.status==="observed"&&trendAge>=0&&trendAge<=86400000)for(const k of e.official.terms)add(k,"公式急上昇で観測（"+stamp(e.official.at)+" JST）",10);
  const past=r.prior;
- if((!p||p.traits.n<3)&&past&&past.tagSample>=3)for(const x of past.commonTags)if(x.n>=3)add(x.tag,"過去に本人より前の "+x.n+"/"+past.tagSample+"本",7);
+ if((!p||p.traits.n<3)&&past&&past.tagSample>=3)for(const x of past.commonTags)if(x.n>=3)add(x.tag,"過去に本人より前の "+x.n+"/"+past.tagSample+"本",3);
  const report=r.report||r.archive;
  if(!p?.position&&!past?.position&&report&&report.tagSample>=3)for(const x of report.commonTags||[])if(x.n>=3)add(x.tag,(r.archive===report?"同テーマの保存観測・上位側 "+report.date:r.origin?.includes("保存")?"保存分":"一般の上位側")+" "+x.n+"/"+report.tagSample+"件",4);
  for(const x of e?.candidates||[])if(x.ok&&x.depth>0)add(x.keyword,"無料範囲と関連し、公開面の取得あり",5);
  for(const k of relevantTerms(source))add(k,"無料部分の語",1);
- const surfaceWeights:Record<string,number>={trend:3,category:3,contest:2,popular:4,new:2,saved:1};
+ const surfaceWeights:Record<string,number>={trend:10,category:9,contest:5,popular:1,new:2,saved:1};
  const labels:Record<string,string>={trend:"公式急上昇",category:"カテゴリ注目",contest:"公式お題",popular:"人気順",new:"新着",saved:"保存掲載面（順序未確認）"};
  const latest=new Map<string,NonNullable<Prepared["tagEvidence"]>[number]>();
  for(const x of r.tagEvidence||[]){
@@ -105,11 +105,14 @@ export function tagPlan(r:Prepared,value:string){
   const old=latest.get(key);if(!old||Date.parse(x.at)>Date.parse(old.at))latest.set(key,x);
  }
  const corroborated=new Map<string,{kinds:Set<string>;categories:Set<string>}>();
+ const demand=new Set<string>();
+ if(e?.official?.status==="observed"&&trendAge>=0&&trendAge<=86400000)for(const term of e.official.terms)if(out.has(fold(term)))demand.add(fold(term));
  for(const x of latest.values()){
   const age=Date.now()-Date.parse(x.at);if(age<0)continue;
   const key=fold(x.term);
   add(x.term,labels[x.kind]+(x.category?"・"+x.category:"")+"（"+stamp(x.at)+"、"+(age>86400000?"古い保存分":"取得時点")+"）",age>86400000?1:surfaceWeights[x.kind]);
   if(!out.has(key)||age>86400000||x.kind==="saved")continue;
+  if(["trend","category","contest"].includes(x.kind))demand.add(key);
   const item=corroborated.get(key)||{kinds:new Set<string>(),categories:new Set<string>()};
   item.kinds.add(x.kind);if(x.kind==="category"&&x.category)item.categories.add(fold(x.category));corroborated.set(key,item);
  }
@@ -118,9 +121,45 @@ export function tagPlan(r:Prepared,value:string){
   if(x.kinds.size>=2){candidate.weight+=Math.min(4,x.kinds.size-1);candidate.reason+="・独立した掲載面"+x.kinds.size+"種（需要・因果は未確認）";}
   if(x.categories.size>=2){candidate.weight+=Math.min(3,x.categories.size-1);candidate.reason+="・複数カテゴリ"+x.categories.size+"面で一致";}
  }
- const picks=[...out.values()].sort((a,b)=>b.weight-a.weight||b.term.length-a.term.length);
- // Avoid suggesting a shorter generic tag purely because it is part of a longer phrase.
- return picks.filter((x,i)=>!picks.slice(0,i).some(y=>contains(y.term,x.term)&&!contains(fold(source).replaceAll(fold(y.term),""),x.term))).slice(0,Math.max(1,Math.min(30,r.tagLimit??30)));
+ // A ranking is a possible entrance, not demand or actual traffic. Current
+ // official trend/category corroboration comes before ranking-only evidence.
+ // Direct referrer evidence is strongest; repeated simultaneous article-PV
+ // observations receive only a bounded bonus, never attribution.
+ const traffic=r.tagTraffic?.status==="ok"&&Date.now()-Date.parse(r.tagTraffic.at)<=28*86400000?r.tagTraffic.tags:[];
+ for(const x of traffic||[]){
+  const direct=x.directArticles>0&&x.directPv!==null&&x.directPv>0&&x.directPvPerDay!==null&&x.directPvPerDay>0;
+  const matched=x.matchedArticles>=2&&x.medianPvPerDay!==null&&x.medianPvPerDay>0;
+  if(direct||matched)add(x.term,"無料範囲と一致する過去の流入照合",0);
+  const c=out.get(fold(x.term));if(!c)continue;
+  if(x.directArticles>0&&x.directPv!==null){
+   if(direct){demand.add(fold(x.term));c.weight+=22+Math.min(12,Math.log2(1+x.directPvPerDay!)*3)+Math.min(4,x.directArticles);}
+   c.reason+="・タグURL直接流入 "+x.directPv+"PV／"+x.directArticles+"記事（重複期間除外・"+stamp(x.at)+"）";
+  }
+  if(x.matchedArticles>0){
+   c.reason+="・掲載と同時間帯の記事PV変化 "+x.matchedArticles+"記事・"+x.matchedWindows+"区間"+(x.medianPvPerDay!==null?"、増分の日換算中央値 "+Math.round(x.medianPvPerDay*10)/10:"")+(x.medianConcurrentTags!==null?"・同時観測タグ中央値 "+x.medianConcurrentTags+"件":"")+"（複数経路を含む・タグへの帰属不可）";
+   if(matched)c.weight+=(Math.min(6,Math.log2(1+x.medianPvPerDay!))+Math.min(2,x.matchedArticles-1))/Math.sqrt(Math.max(1,x.medianConcurrentTags||1));
+  }
+ }
+ for(const c of out.values())if(!traffic?.some(x=>fold(x.term)===fold(c.term)&&x.directPv!==null))c.reason+="・タグ別直接PV未計測";
+ const primary=fold(r.keyword||"");
+ const picks=[...out.values()].sort((a,b)=>Number(fold(b.term)===primary)-Number(fold(a.term)===primary)||Number(demand.has(fold(b.term)))-Number(demand.has(fold(a.term)))||b.weight-a.weight||b.term.length-a.term.length);
+ const limit=Math.max(1,Math.min(30,r.tagLimit??30));
+ // Do not consume all available slots just because narrow tags are easy to rank.
+ // At most a third (at least one) are rank/content-only experiments; no forced fill.
+ let exploratory=0;
+ const chosen:typeof picks=[];
+ for(const x of picks){
+  if(chosen.length>=limit)break;
+  if(chosen.some(y=>contains(y.term,x.term)&&!contains(fold(source).replaceAll(fold(y.term),""),x.term)))continue;
+  const key=fold(x.term);
+  if(key!==primary&&!demand.has(key)){
+   if(exploratory>=Math.max(1,Math.floor(limit/3)))continue;
+   exploratory++;x.reason+="・検証枠（実流入の裏付け不足）";
+  }
+  chosen.push(x);
+ }
+ return chosen;
+
 }
 
 export function peerLines(r:Prepared){
@@ -298,7 +337,7 @@ export function editBrief(r:Prepared,p:Plan,research?:Research){
   "観測の解釈：表示上位とPV上位は一致しない例がある。長く掲載された記事もあり、一律28日終了を前提にしない。本人のデータは本人の診断に限る。外部の上位標本はジャンル差を比較する参考で、成功率・閲覧率・フォロワー外到達率には使わない。有料の高評価は欠測と0、無料の対象外を分け、通知数で補完しない。暫定式は同じ面の順序比較に限り、12月7日の変更、ログアウト面への移送、高評価の固定倍率・有料化の効果は未確認。",
   "診断順：候補入り→面内順位→配信（表示）→PV→読後反応・回遊／有料の購入・購入後評価。継続と再浮上は別に確認。表示不足なら主題と掲載先、表示の割にPVが弱ければタイトルか見出し画像の片方、PVはあるが同期間・同テーマで反応が弱ければ導入か本文の一箇所を検討。購入は実測がある場合だけ診断し、無料範囲と有料部分の追加価値を分ける。根拠が足りなければ仮説または保留とし、一度に複数を試さない。",
   p.mode==="new"?(isNarrativeTopic(r.keyword)?"新規：同テーマの他者から掲載先と読者の関心を探す。実体験・作品の語りと出来事の流れを優先し、未提供の体験は作らない。":"新規：同テーマ・同公開区分の他者から、読者が知りたいことと未回答の問いを探す。本文で実際に答えられる問いを一つ選び、冒頭で答えの一部、本文で具体例・条件・限界を出す。本人の未提供の体験や実績は作らない。"):"添削：本人の主旨・事実・固定タイトル・URL・KaTeX・公開区分と境界を維持。必要な箇所だけを直し、未取得の有料本文を補作しない。本人の顔文字・絵文字・語り・オチを残し、改稿の必要性が未確認なら原文を全文採用する。",
-  "タグ・掲載先：主題を表すタグを先頭にし、無料範囲で実質的に扱う隣接語だけ追加。実際に参加した企画は公式の対象・締切・指定タグまで確認。公式急上昇・関連面の観測は日付と条件を示し、今後1〜2週間の季節／企画候補は日時や関連する新着を根拠に別枠の仮説とする。語が一致するだけの流行語・同義語の水増しは除外。設定タグは重複なしで1行、実際の編集画面の上限以下、最大30個。",
+  "タグ・掲載先：主題を表すタグを先頭にし、無料範囲で実質的に扱う隣接語だけ追加。タグURLからの実測PVを最優先し、複数記事での同期間の記事PV増は弱い関連証拠、公式急上昇・カテゴリ注目は需要の参考、人気順位・競合の弱さは候補入りの参考にとどめる。流入未取得を0とせず、上位でも流入が確認できないタグだけで枠を埋めない。表示とPVを別々に追い、note.com全体の流入をタグへ配分しない。実際に参加した企画は公式の対象・締切・指定タグまで確認。公式急上昇・関連面の観測は日付と条件を示し、今後1〜2週間の季節／企画候補は日時や関連する新着を根拠に別枠の仮説とする。語が一致するだけの流行語・同義語の水増しは除外。設定タグは重複なしで1行、実際の編集画面の上限以下、最大30個。",
   "アカウントの日別 "+scope(r.periods?.daily??null,"日")+" ／ 365日 "+scope(r.periods?.annual??null,"区間")+"。月別から日別や記事別の増分を作らない。",
   "【今回の優先順位】同じ掲載面で本人の記事より先に出た他者の共通点を最初に検討。本人の実績は差の点検だけに使う。掲載順の比較から実際の他者インプレッション、因果、売上を推定しない。サンプル不足なら一般例と区別する。",
   ...peerLines(r),"以下は比較用の候補。複数の変更を同時に採用せず、保留なら原稿を維持する。",...p.next,p.goal,
@@ -331,3 +370,4 @@ export function Advice({r,plan}:{r:Prepared;plan:Plan}){
   <details className="alab-drawer"><summary>{plan.mode==="published"?"本人の表示・PVと集計期間":"参考記事の実績（今回の原稿とは別）"}</summary><ImpactView data={r.impact}/></details>
  </section>;
 }
+
