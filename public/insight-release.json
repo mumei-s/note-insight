@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.29.3",
+  "appVersion": "2026.12.29.4",
   "notificationVersion": "3.6.105",
   "dashboardVersion": "1.8.3",
   "releasedAt": "2026-12-29",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "本体の起動版を照合し、最新版で更新表示が残る問題を修正。本人通知は3.6.105のままです。",
+  "note": "本人通知：Yahoo等の連携ツールがないブラウザでも最新の保存通知を確認。明示更新は差分カーソルを使わず直近300件を再確認し、未確認の端末フィルターと保存時刻を明示。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",
@@ -14,4 +14,5 @@
   },
   "dmLabel": "DM同期"
 }
+
 
