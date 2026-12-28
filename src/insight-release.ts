@@ -7,6 +7,13 @@ import "./insight-notification-update-route-v1";
 import "./insight-update-guide-v18";
 
 export const CURRENT_INSIGHT_APP_VERSION = "2026.12.29.4";
+// App version evidence is emitted from the executing release module, not from the manifest.
+// Importing release metadata outside a real browser must not block app startup.
+if (typeof document !== "undefined" && typeof window !== "undefined" && document.documentElement?.setAttribute) {
+  document.documentElement.setAttribute("data-mumei-insight-live-app-version", CURRENT_INSIGHT_APP_VERSION);
+  window.dispatchEvent(new Event("mumei-insight-app-ready"));
+}
+
 export const CURRENT_NOTIFICATION_VERSION = "3.6.105";
 export const CURRENT_DASHBOARD_VERSION = "1.8.3";
 export const CURRENT_DM_VERSION = "1.4.23";

@@ -3,7 +3,7 @@ import { pendingBrowserWriteStatus, prepareBrowserStorage, retryBrowserStorage }
 import { Component, StrictMode, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
-import { CURRENT_INSIGHT_APP_VERSION } from "./insight-release";
+import "./insight-release";
 import { HomeScreenInstall } from "./home-screen-install";
 import { installApiBridge, registerServiceWorker } from "./api";
 import {
@@ -20,10 +20,6 @@ import {
 } from "./insight-account-store";
 import "./styles.css";
 import "./insight-source-boundaries";
-
-// This marker comes from the executing bundle, never from a fetched manifest.
-document.documentElement.setAttribute("data-mumei-insight-live-app-version", CURRENT_INSIGHT_APP_VERSION);
-window.dispatchEvent(new Event("mumei-insight-app-ready"));
 
 const ACCESS = "https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-access";
 const REACTIVATE = "https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-access-reactivate";
