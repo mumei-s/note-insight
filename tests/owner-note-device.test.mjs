@@ -161,12 +161,15 @@ test('installing the extension in a cloud controller never probes note without p
   const key='mumei_insight_notification_sync_token_v2:ss_yr', heart='insight-owner-device-v1:note-active';
   const fingerprint=Buffer.from(await webcrypto.subtle.digest('SHA-256',new TextEncoder().encode('owner-session'))).toString('hex');
   const values=new Map([['insight-owner-device-v1',{session:fingerprint,workerToken:'scoped-device'}]]);
-  const timers=new Map(),posts=[],listeners=new Map(); let seq=0, noteProbes=0, nextJob=null, mutations=0;
+  const timers=new Map(),posts=[],listeners=new Map(); let seq=0, noteProbes=0, nextJob=null, mutations=0, noteAlive=false;
   const window=new EventTarget(), document=new EventTarget();
   document.documentElement={setAttribute(){}};document.visibilityState='visible';
   let focused=false;document.hasFocus=()=>focused;
   const realm=vm.createContext({window,document,Map,Set,Promise,Date,crypto:{subtle:{async digest(){return Buffer.from(fingerprint,'hex');}}},TextEncoder,AbortController,
-    GM:{async getValue(k,other){return values.get(k)??other;},async setValue(k,v){values.set(k,v);},addValueChangeListener(k,fn){listeners.set(k,fn);return listeners.size;}},
+    GM:{async getValue(k,other){return values.get(k)??other;},async setValue(k,v){values.set(k,v);
+      if(noteAlive&&k==='insight-owner-device-v1:receiver-probe')
+        listeners.get('insight-owner-device-v1:receiver-ack')?.('ack',null,{nonce:v.nonce},true);
+    },addValueChangeListener(k,fn){listeners.set(k,fn);return listeners.size;}},
     async fetch(url,init){
       assert.ok(String(url).endsWith('/functions/v1/insight-owner-actions'));
       const body=JSON.parse(init.body);posts.push(body);
@@ -202,12 +205,22 @@ test('installing the extension in a cloud controller never probes note without p
   assert.equal(posts.filter(b=>b.op==='claim').length,1);
   values.set(heart,Date.now());await step();
   assert.equal(posts.filter(b=>b.op==='claim').length,1,'unfocused INSIGHT yields to an active first-party device even when ready is cached');
-  // Android may freeze/close note without sending an inactive marker. The
-  // focused, paired INSIGHT should take over immediately, without polling.
+  // A responding first-party note tab retains priority, even with INSIGHT focused.
+  noteAlive=true;focused=true;window.dispatchEvent(new Event('focus'));
+  for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(posts.filter(b=>b.op==='claim').length,1,'healthy note retains priority');
+  // A fresh marker with no local liveness response must not block focused INSIGHT.
+  noteAlive=false;values.set(heart,{at:Date.now(),visible:true,tab:'closed-note'});
+  // Android may freeze/close note without sending an inactive marker.
+
   nextJob={id:'foreground-like',lease:'fenced',request:{action:'like',article},queueEmpty:true};
   focused=true;window.dispatchEvent(new Event('focus'));
   for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(posts.filter(b=>b.op==='claim').length,2,'focused INSIGHT claims even with a stale visible note marker');
+  assert.equal(posts.filter(b=>b.op==='claim').length,1,'no server claim during local probe');
+  const timeout=[...timers.entries()].find(([,task])=>task.ms===400);
+  assert.ok(timeout);timers.delete(timeout[0]);timeout[1].fn();
+  for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(posts.filter(b=>b.op==='claim').length,2,'focused INSIGHT claims after stale note fails local probe');
   assert.equal(mutations,1,'the paired INSIGHT completes the authorized write with no note page');
   assert.equal(posts.filter(b=>b.op==='finish'&&b.id==='foreground-like'&&b.result?.verified===true).length,1);
   assert.equal(posts.filter(b=>b.op==='release'&&b.id==='foreground-like').length,0);

@@ -6,8 +6,8 @@ import "./insight-top-install-v16";
 import "./insight-notification-update-route-v1";
 import "./insight-update-guide-v18";
 
-export const CURRENT_INSIGHT_APP_VERSION = "2026.12.29.1";
-export const CURRENT_NOTIFICATION_VERSION = "3.6.104";
+export const CURRENT_INSIGHT_APP_VERSION = "2026.12.29.2";
+export const CURRENT_NOTIFICATION_VERSION = "3.6.105";
 export const CURRENT_DASHBOARD_VERSION = "1.8.3";
 export const CURRENT_DM_VERSION = "1.4.23";
 export const NOTIFICATION_VERSION_STORAGE_KEY = "mumei-notification-tool-version";

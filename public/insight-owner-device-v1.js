@@ -529,6 +529,7 @@
     if (!get || !set || (!api.appPage && !send)) return;
     const endpoint = 'https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-owner-actions';
     const slot = 'insight-owner-device-v1', presence = slot+':note-active', bus=slot+':signal';
+    const probeKey=slot+':receiver-probe', ackKey=slot+':receiver-ack';
     const tabId = String(Math.random()).slice(2);
     const jobId = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
     let login = '', fingerprint = '', previous, stopped = false, verifiedHere = false;
@@ -583,6 +584,25 @@
       await set(slot,{session:fingerprint,workerToken:result.workerToken});
       previous = result.workerToken; return previous;
     }
+    let probePending, probeCache;
+    function probeNote(marker) {
+      if (!listen) return Promise.resolve(true); // old manager: retain safe priority
+      const now=Date.now(), signature=String(marker?.tab||'')+':'+String(marker?.at??marker);
+      if (probeCache?.signature===signature && now-probeCache.at<(probeCache.alive?5000:65000)) return Promise.resolve(probeCache.alive);
+      if (probePending) return probePending.promise;
+      const nonce=tabId+':'+now+':'+Math.random();
+      let settle;
+      const promise=new Promise(resolve=>{settle=resolve;});
+      const finish=alive=>{
+        if(probePending?.nonce!==nonce)return;
+        clearTimeout(probePending.timer);probePending=undefined;
+        probeCache={signature,at:Date.now(),alive};settle(alive);
+      };
+      probePending={nonce,promise,finish,timer:setTimeout(()=>finish(false),400)};
+      // This is local userscript storage, not a network probe or authentication.
+      Promise.resolve(set(probeKey,{nonce,at:now})).catch(()=>finish(true));
+      return promise;
+    }
     async function admit(continuing = false) {
       if (!api.appPage) return;
       const marker = await get(presence,0), at = Number(marker?.at ?? marker);
@@ -600,7 +620,8 @@
       // real auth/lifecycle loss) rather than treating a tab switch as failure.
       const focused = document.visibilityState==='visible' &&
         (typeof document.hasFocus !== 'function' || document.hasFocus());
-      if (!continuing && !focused && witnessed && marker?.visible !== false && at > Date.now()-65000)
+      if (!continuing && witnessed && at > Date.now()-65000 &&
+          (focused ? await probeNote(marker) : marker?.visible !== false))
         throw Object.assign(sessionError(),{code:'NOTE_RECEIVER_ACTIVE'});
     }
     async function presenceChanged(visible) {
@@ -669,6 +690,15 @@
         }));
       }
     });
+    const probeListener=listen && listen(api.appPage?ackKey:probeKey,(_key,_old,value,remote)=>{
+      if(!remote||stopped||typeof value?.nonce!=='string')return;
+      if(api.appPage){
+        if(value.nonce===probePending?.nonce)probePending.finish(true);
+      }else if(verifiedHere &&
+        Number.isFinite(value.at) && Math.abs(Date.now()-value.at)<2000) {
+        void Promise.resolve(set(ackKey,{nonce:value.nonce})).catch(()=>{});
+      }
+    });
     const presenceListener = api.appPage && listen && listen(presence,(_key,_old,value,remote)=>{
       // A foreground return can precede the asynchronous GM visibility write.
       // Catch that transition, without waiting for the next idle timer.
@@ -681,6 +711,8 @@
       window.removeEventListener('pagehide',inactive);
       if (listener != null && unlisten) void Promise.resolve(listener).then(id=>unlisten(id)).catch(()=>{});
       if (presenceListener != null && presenceListener!==false && unlisten) void Promise.resolve(presenceListener).then(id=>unlisten(id)).catch(()=>{});
+      if (probeListener != null && probeListener!==false && unlisten) void Promise.resolve(probeListener).then(id=>unlisten(id)).catch(()=>{});
+      probePending?.finish(true);
     } });
     if (api.appPage) {
       const mark = () => document.documentElement?.setAttribute('data-insight-owner-device','1');
