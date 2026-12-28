@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.28.2",
+  "appVersion": "2026.12.28.3",
   "notificationVersion": "3.6.103",
   "dashboardVersion": "1.8.2",
   "releasedAt": "2026-12-28",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "記事メーカー：本人診断と他者ベンチマークを分離。同テーマ・同公開区分・近い公開後日数の他者実測スキ増分を優先。保存資料のみ使用、標本不足を明示。新規巡回なし。",
+  "note": "記事メーカー：他者実測の最終観測時刻を照合し、古い成長例を過去研究として分離。保存資料の時刻を先に選別して取得数の上限を維持。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",

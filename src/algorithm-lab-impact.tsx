@@ -92,7 +92,7 @@ export function tagPlan(r:Prepared,value:string){
  const past=r.prior;
  if((!p||p.traits.n<3)&&past&&past.tagSample>=3)for(const x of past.commonTags)if(x.n>=3)add(x.tag,"過去に本人より前の "+x.n+"/"+past.tagSample+"本",3);
  const growth=r.peerGrowth;
- if(growth?.status==="ok"&&growth.topic===r.keyword&&growth.tagSample>=3)for(const x of growth.commonTags)if(x.n>=3)add(x.tag,"同テーマで実測スキ増分が高い他者 "+x.n+"/"+growth.tagSample+"本（保存観測 "+stamp(growth.at||"")+"、流入は未計測）",growth.at&&Date.now()-Date.parse(growth.at)<=14*86400000?8:3);
+ if(growth?.status==="ok"&&growth.freshness==="current"&&growth.topic===r.keyword&&growth.tagSample>=3)for(const x of growth.commonTags)if(x.n>=3)add(x.tag,"同テーマで実測スキ増分が高い他者 "+x.n+"/"+growth.tagSample+"本（保存観測 "+stamp(growth.at||"")+"、流入は未計測）",growth.at&&Date.now()-Date.parse(growth.at)<=14*86400000?8:3);
  const report=r.report||r.archive;
  if(!p?.position&&!past?.position&&report&&report.tagSample>=3)for(const x of report.commonTags||[])if(x.n>=3)add(x.tag,(r.archive===report?"同テーマの保存観測・上位側 "+report.date:r.origin?.includes("保存")?"保存分":"一般の上位側")+" "+x.n+"/"+report.tagSample+"件",4);
  for(const x of e?.candidates||[])if(x.ok&&x.depth>0)add(x.keyword,"無料範囲と関連し、公開面の取得あり",5);
@@ -199,7 +199,7 @@ function decide(r:Prepared,mode:StudioMode,access:Access,terms:string[],locked:s
  const page=published&&r.listing?.keyword===r.keyword?r.listing:null;
  const records:string[]=[];
  const matched=r.report||r.archive;
- if(r.peerGrowth?.status==="ok"&&r.peerGrowth.topic===r.keyword&&r.peerGrowth.access===access)records.push("他者の実測成長 "+r.peerGrowth.pairs+"組。公開後日数が近い別作者のスキ増分を比較（流入は未確定）。");
+ if(r.peerGrowth?.status==="ok"&&r.peerGrowth.topic===r.keyword&&r.peerGrowth.access===access)records.push((r.peerGrowth.freshness==="current"?"他者の実測成長 ":"過去の他者成長比較（現在の成長は未確認） ")+r.peerGrowth.pairs+"組。公開後日数が近い別作者のスキ増分を比較（流入は未確定）。");
  if(matched&&matched.keyword===r.keyword){
   const small=Math.min(matched.top.n,matched.control.n)<3;
   records.push(matched.date+" "+(matched===r.archive?"保存比較（取得時点）":r.origin)+"「"+r.keyword+"」上位側"+matched.top.n+"本、比較側"+matched.control.n+"本"+(small?"。標本不足。":"。"));
@@ -260,7 +260,7 @@ export function planFor(r:Prepared,b:Brief,mode:StudioMode,value:string,locked="
  const p=r.above,t=p?.traits,enough=!!t&&t.n>=3;
  const narrative=isNarrativeTopic(r.keyword);
  const matched=r.report||r.archive;
- const growth=r.peerGrowth?.status==="ok"&&r.peerGrowth.topic===r.keyword&&r.peerGrowth.access===access?r.peerGrowth:null;
+ const growth=r.peerGrowth?.status==="ok"&&r.peerGrowth.freshness==="current"&&r.peerGrowth.topic===r.keyword&&r.peerGrowth.access===access?r.peerGrowth:null;
  const preserve=mode!=="new"&&(narrative||(!(enough&&p?.keyword===r.keyword)&&(!matched||matched.keyword!==r.keyword||Math.min(matched.top.n,matched.control.n)<3)));
  const favored=(k:"front"|"digit"|"question")=>!!t&&enough&&t[k]*2>t.n;
  const pub=unknown&&publicDraft(value)===value?locked:publicDraft(value);
@@ -378,4 +378,5 @@ export function Advice({r,plan}:{r:Prepared;plan:Plan}){
   <details className="alab-drawer"><summary>{plan.mode==="published"?"本人の表示・PVと集計期間":"参考記事の実績（今回の原稿とは別）"}</summary><ImpactView data={r.impact}/></details>
  </section>;
 }
+
 

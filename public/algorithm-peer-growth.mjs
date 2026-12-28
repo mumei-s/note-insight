@@ -8,8 +8,8 @@ const summary=rows=>{
  const stat=key=>{const a=rows.map(x=>x[key]).filter(valid);return {n:a.length,median:med(a)}};
  return {n:rows.length,metrics:Object.fromEntries(keys.map(k=>[k,stat(k)])),growthPerDay:stat("rate"),tagCount:stat("tagCount")};
 };
-export function peerGrowthSummary(rows,topic,access){
- const empty={status:"insufficient",topic,access,at:null,pairedArticles:0,pairs:0,top:null,control:null,commonTags:[],tagSample:0};
+export function peerGrowthSummary(rows,topic,access,now=Date.now()){
+ const empty={status:"insufficient",topic,access,at:null,oldestAt:null,freshness:"unavailable",pairedArticles:0,pairs:0,top:null,control:null,commonTags:[],tagSample:0};
  if(!["free","paid"].includes(access)||!topic)return empty;
  const byArticle=new Map();
  for(const r of rows||[]){
@@ -28,7 +28,7 @@ export function peerGrowthSummary(rows,topic,access){
   const hours=(Date.parse(current.at)-Date.parse(previous.at))/3600000;
   eligible.push({...current,rate:(current.likes-previous.likes)*24/hours,tagCount:Array.isArray(current.tags)?current.tags.length:valid(current.tags)?current.tags:null});
  }
- const at=eligible.map(x=>x.at).sort().at(-1)||null;
+ const at=eligible.map(x=>x.at).sort((a,b)=>Date.parse(a)-Date.parse(b)).at(-1)||null;
  const sorted=eligible.filter(x=>Date.parse(at)-Date.parse(x.at)<=72*3600000).sort((a,b)=>b.rate-a.rate||Date.parse(b.at)-Date.parse(a.at));
  const used=new Set(),high=[],low=[];
  for(const a of sorted){
@@ -40,5 +40,10 @@ export function peerGrowthSummary(rows,topic,access){
  if(high.length<3)return {...empty,at,pairedArticles:eligible.length,pairs:high.length};
  const named=high.filter(x=>Array.isArray(x.tags)),counts=new Map();
  for(const r of named)for(const tag of new Set(r.tags.filter(t=>typeof t==="string"&&/^[\p{L}\p{N}ー_]{2,35}$/u.test(t))))counts.set(tag,(counts.get(tag)||0)+1);
- return {status:"ok",topic,access,at,pairedArticles:eligible.length,pairs:high.length,top:summary(high),control:summary(low),commonTags:[...counts].filter(([,n])=>n>=3).sort((a,b)=>b[1]-a[1]).slice(0,12).map(([tag,n])=>({tag,n})),tagSample:named.length,limits:"同テーマ・同無料有料区分の他者、1作者1記事。24〜168時間の実測スキ増分を日換算し、近い公開後日数と観測時刻の対で比較。PV・流入・因果・順位保証ではない。"};
+ const pairedTimes=[...high,...low].map(r=>r.at).sort((a,b)=>Date.parse(a)-Date.parse(b));
+ const oldestAt=pairedTimes[0],cohortAt=pairedTimes.at(-1);
+ const age=now-Date.parse(oldestAt),latestAge=now-Date.parse(cohortAt);
+ const freshness=age>=0&&latestAge>=0&&age<=72*3600000?"current":"historical";
+ return {status:"ok",topic,access,at:cohortAt,oldestAt,freshness,pairedArticles:eligible.length,pairs:high.length,top:summary(high),control:summary(low),commonTags:[...counts].filter(([,n])=>n>=3).sort((a,b)=>b[1]-a[1]).slice(0,12).map(([tag,n])=>({tag,n})),tagSample:named.length,limits:"同テーマ・同無料有料区分の他者、1作者1記事。24〜168時間の実測スキ増分を日換算し、近い公開後日数と観測時刻の対で比較。PV・流入・因果・順位保証ではない。"};
 }
+

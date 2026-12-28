@@ -349,14 +349,15 @@ async function compressedTopic(keyword:string,target="",access="unknown"){
  const key=(await sha(keyword.normalize("NFKC"))).slice(0,16)+"_";
  const list=await db.storage.from(ARCHIVE_BUCKET).list(ARCHIVE_PREFIX,{search:key,limit:10,sortBy:{column:"name",order:"desc"}});
  if(list.error)throw list.error;
- let first:ReturnType<typeof savedComparison>|null=null,validArchives=0,firstTime=0;
+ let first:ReturnType<typeof savedComparison>|null=null,validArchives=0,firstTime=0,downloads=0;
  const growthRows:any[]=[];
- for(const file of (list.data||[]).filter(x=>x.name.startsWith(key)&&/^[a-f0-9]{16}_[0-9]{13}_[a-f0-9]{8}\.json\.gz$/.test(x.name)).slice(0,3)){
+ for(const file of (list.data||[]).filter(x=>x.name.startsWith(key)&&/^[a-f0-9]{16}_[0-9]{13}_[a-f0-9]{8}\.json\.gz$/.test(x.name)).slice(0,10)){
   try{
    // Filenames carry the capture timestamp; skip a redundant second download
    // when it cannot make a valid 24–168 hour growth pair.
    const fileTime=Number(file.name.split("_")[1]);
    if(first&&(firstTime-fileTime<24*3600000||firstTime-fileTime>168*3600000))continue;
+   if(downloads>=3)break;downloads++;
    const res=await db.storage.from(ARCHIVE_BUCKET).download(ARCHIVE_PREFIX+"/"+file.name);
    if(res.error||!res.data)continue;
    const reader=res.data.stream().pipeThrough(new DecompressionStream("gzip")).getReader(),parts:Uint8Array[]=[];let size=0;
@@ -626,3 +627,4 @@ Deno.serve(async req=>{
   return out({ok:false,error:"INVALID_ACTION"},400);
  }catch{return out({ok:false,error:"RESEARCH_UNAVAILABLE"},502);}
 });
+

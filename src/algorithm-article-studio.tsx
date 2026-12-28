@@ -18,7 +18,7 @@ export type StudioLibrary={
 type Period={start:string|null;end:string|null;at:string;savedAt:string;count:number};
 type PeerMetric={n:number;median:number|null};
 type PeerCohort={n:number;metrics:Record<string,PeerMetric>;growthPerDay:PeerMetric;tagCount:PeerMetric};
-export type PeerGrowth={status:"ok"|"insufficient";topic:string;access:Access;at:string|null;pairedArticles:number;pairs:number;top:PeerCohort|null;control:PeerCohort|null;commonTags:{tag:string;n:number}[];tagSample:number;limits?:string};
+export type PeerGrowth={status:"ok"|"insufficient";topic:string;access:Access;at:string|null;oldestAt?:string|null;freshness?:"current"|"historical"|"unavailable";pairedArticles:number;pairs:number;top:PeerCohort|null;control:PeerCohort|null;commonTags:{tag:string;n:number}[];tagSample:number;limits?:string};
 export type Prepared={
   peerGrowth?:PeerGrowth|null;
   knowledge?:unknown[];tagEvidence?:import("./algorithm-saved-studio").StudioTagEvidence[]; tagLimit?:number;personal?:unknown;tagTraffic?:import("./algorithm-saved-studio").StudioTagTraffic;
@@ -224,7 +224,7 @@ export function AlgorithmArticleStudio({research,library,initialArticle,prepare,
       {plan.tagLine&&<details className="alab-record"><summary>タグ候補 {plan.topics.length}件・流入と掲載の根拠</summary><small>本文との関連を必須とし、直接流入・記事PVの同時観測・公式注目面・掲載順位を区別。未計測はゼロとみなしません。</small>{plan.topics.map(x=><small key={x.term}><b>#{x.term}</b>　{x.reason}</small>)}<button type="button" onClick={async()=>{try{await navigator.clipboard.writeText(plan.tagLine);setStatus("タグをコピーしました");}catch{setStatus("タグ欄を選択してコピーしてください");}}}>タグを一括コピー</button><textarea aria-label="タグ候補" readOnly rows={2} value={plan.tagLine}/></details>}
       <h4>「{brief.form}」用プロンプト</h4>
       <small>コピー範囲には本人メモ、選択した資料、入力した原稿が含まれます。外部に貼る前に全文を確認してください。</small>
-      {result.peerGrowth?.status==="ok"?<div className="alab-record"><b>他者の実測成長・最優先</b><small>{result.peerGrowth.pairs}組・{result.peerGrowth.pairedArticles}記事の保存観測（{result.peerGrowth.at?stamp(result.peerGrowth.at):"日時未確認"}）。同テーマ・同公開区分・近い公開後日数。スキ増分の日換算で比較し、PV・流入は別。</small></div>:<small>他者の成長時系列は比較標本不足。本人の記事を成功例として代用しません。</small>}
+      {result.peerGrowth?.status==="ok"?<div className="alab-record"><b>{result.peerGrowth.freshness==="current"?"他者の実測成長・最優先":"過去の他者成長・保存研究"}</b><small>{result.peerGrowth.pairs}組・{result.peerGrowth.pairedArticles}記事の保存観測（{result.peerGrowth.at?stamp(result.peerGrowth.at):"日時未確認"}）。同テーマ・同公開区分・近い公開後日数。スキ増分の日換算で比較し、PV・流入は別。{result.peerGrowth.freshness!=="current"?" 現在の成長を示す証拠ではありません。":""}</small></div>:<small>他者の成長時系列は比較標本不足。本人の記事を成功例として代用しません。</small>}
        <small>表示順の仮説を比較。{result.rankEvidence?"端末観測で比較済み":"端末比較は未取得"}（公式順位式ではありません）</small><p>テーマ「{result.keyword}」／ 横断研究 {result.wide?.observed?"今回の観測を使用":output.used.some(e=>e.id==="local-cross-v1")?"保存分を使用":"未取得"} ／ 研究資料{output.used.length}項目 ／ {result.report?"同テーマの上位側 "+result.report.top.n+"件・比較側 "+result.report.control.n+"件":result.archive?"同テーマの保存比較：上位側 "+result.archive.top.n+"件・比較側 "+result.archive.control.n+"件":"同テーマの比較は未取得"}</p>
       {lostMarker&&<small role="alert">有料ラインが外れました。戻すまでプロンプトの表示とコピーを停止します。</small>}
       <div className="alab-tabs"><button className="alab-primary" disabled={lostMarker} onClick={()=>void copy()}>最終プロンプトをコピー</button><a href="https://chatgpt.com/" target="_blank" rel="noreferrer">ChatGPTを開く</a></div>
@@ -250,4 +250,5 @@ export function AlgorithmArticleStudio({research,library,initialArticle,prepare,
     {!busy&&(!savedContext||account==="ss_yr")&&<details className="alab-drawer"><summary>研究資料の管理とバックアップ</summary>{savedContext&&<PopularStudy entries={sourceSeed}/>}<AlgorithmKnowledge entries={entries} onChange={next=>{setEntries(next);setStatus("");}}/></details>}
   </section>;
 }
+
 

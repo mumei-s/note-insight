@@ -13,6 +13,13 @@ type Context={account:string;linked:boolean;at:string;entries:StudioTagEvidence[
 const KEY="article-studio-context-v2";
 const sessionChecked=new Map<string,Context>();
 const kinds:Record<string,string>={trend:"公式急上昇",category:"カテゴリ注目",contest:"公式お題・コンテスト",popular:"人気順",new:"新着",saved:"保存面（順序未確認）",home:"本人ホーム"};
+// Cached server observations may have aged since their last fetch. Legacy
+// results without both cohort timestamps cannot qualify as current.
+export function refreshPeerGrowthFreshness(p:PeerGrowth,now=Date.now()):PeerGrowth{
+ const oldest=Date.parse(p.oldestAt||""),latest=Date.parse(p.at||"");
+ const current=Number.isFinite(oldest)&&Number.isFinite(latest)&&oldest<=latest&&now>=latest&&now-oldest<=72*3600000;
+ return {...p,freshness:p.status!=="ok"?"unavailable":current?"current":"historical"};
+}
 const time=(v:string)=>v?new Date(v).toLocaleString("ja-JP",{timeZone:"Asia/Tokyo"}):"未取得";
 const value=(v:unknown)=>v==null?"未取得":String(v);
 type StudioProps={account:string;token:string;initialArticle?:string};
@@ -76,8 +83,8 @@ function OwnerSavedArticleStudio({account,token,initialArticle=""}:StudioProps){
   if(signal.aborted||!current())throw Error("利用者を確認できませんでした");
   const localGrowth=(rankEvidence as (NonNullable<Prepared["rankEvidence"]>&{peerGrowth?:PeerGrowth})|null)?.peerGrowth;
   const peerGrowth=[comparison?.peerGrowth,localGrowth].filter((p):p is PeerGrowth=>!!p&&p.topic===keyword&&p.access===boundary.intent)
-   .sort((a,b)=>Number(b.status==="ok")-Number(a.status==="ok")||Date.parse(b.at||"1970-01-01")-Date.parse(a.at||"1970-01-01"))[0]||null;
-  const peerInstruction="【成功例の最優先：本人以外の実測】本人の記事は文体・内容・本人の流入と改善前後の診断専用。本人の題名・タグ・反応を成功例に使わない。"+(peerGrowth?.status==="ok"?"同テーマ・同公開区分・近い公開後日数の他者、独立作者の実測スキ増分比較を参考に題材・タイトル・構成・関連タグを選ぶ。上位の掲載順・スキ増分は実PVや流入とは異なる。"+JSON.stringify(peerGrowth):"他者成長の時系列標本不足。保存されている同テーマ他者の上位・比較群は掲載順の参考であり、伸びの断定をしない。本人データを代用しない。");
+   .map(p=>refreshPeerGrowthFreshness(p)).sort((a,b)=>Number(b.freshness==="current")-Number(a.freshness==="current")||Number(b.status==="ok")-Number(a.status==="ok")||Date.parse(b.at||"1970-01-01")-Date.parse(a.at||"1970-01-01"))[0]||null;
+  const peerInstruction="【成功例の最優先：本人以外の実測】本人の記事は文体・内容・本人の流入と改善前後の診断専用。本人の題名・タグ・反応を成功例に使わない。"+(peerGrowth?.status==="ok"&&peerGrowth.freshness==="current"?"最終観測が直近72時間以内の同テーマ・同公開区分・近い公開後日数の他者、独立作者の実測スキ増分比較を参考に題材・タイトル・構成・関連タグを選ぶ。上位の掲載順・スキ増分は実PVや流入とは異なる。"+JSON.stringify(peerGrowth):peerGrowth?.status==="ok"?"現在の他者成長は未確認。以下は日付付きの過去の比較であり、最新の成長・需要・流入とみなさず、編集仮説の参考に限定する。本人データを代用しない。"+JSON.stringify(peerGrowth):"他者成長の時系列標本不足。保存されている同テーマ他者の上位・比較群は掲載順の参考であり、伸びの断定をしない。本人データを代用しない。");
   const prompt=studioPrompt(mode,keyword,comparison?.archive||null,mode==="draft"?raw:original,null,[],String(input.memo||"")).replaceAll("無名S noteの記事編集者","本人の記事編集者").replaceAll("無名Sの自然な口調","本人の自然な口調").replace(/現在のnote公式急上昇・カテゴリトピック・開催中のお題\/企画を日付付きで確認する。/,"保存された共通・本人データを使用し、取得日時と未確認を区別する。").replace("タグは原則28個以下（予備2枠、本人指定の上限を優先）","タグは最大"+tagLimit+"個").replace("タグは原則28個以下、最大30個","タグは最大"+tagLimit+"個");
   // Source observations are attached only to the editing instructions, not the final article.
   const fold=(x:string)=>x.normalize("NFKC").toLowerCase();
@@ -114,4 +121,5 @@ export function ParticipantEvidence({data}:{data:any}){
  {(data.dashboard||[]).map((r:any,i:number)=><small key={i}>{Object.entries(r).map(([k,v])=>k+" "+value(v)).join(" ／ ")}</small>)}
  {(data.notificationKinds||[]).map((r:any,i:number)=><small key={i}>{Object.entries(r).map(([k,v])=>k+" "+value(v)).join(" ／ ")}</small>)}</div>;
 }
+
 
