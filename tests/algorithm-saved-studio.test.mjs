@@ -144,3 +144,39 @@ test("maker uses selected article and topic in one explicit request, never trans
  await React.act(async()=>{await props.prepare({mode:"published",articleId:id,topic,refreshResearch:false},new AbortController().signal)});
  assert.equal(calls.length,2);
 });
+
+
+test("tag traffic uses only explicit article tag referrers and same-period measured PV; no account totals, duplicate windows or foreign rows",()=>{
+ const now=Date.parse("2026-12-28T04:00:00Z"),at=h=>new Date(now+h*3600000).toISOString();
+ const snap=(id,h,period="week",start="2026-12-22")=>({id,official_collected_at:at(h),captured_at:at(h+0.1),period_type:period,period_start:start,period_end:"2026-12-28",dashboard_schema_version:5,available:{pageViews:true,impressions:true}});
+ const a="n0123456789ab",b="n0123456789ac",c="n0123456789ad";
+ const row=(id,k,pv,imp,traffic=[],account="ss_yr",type="article")=>({snapshot_id:id,url:"https://note.com/"+account+"/n/"+k,content_type:type,page_views:pv,impressions:imp,traffic_sources:traffic,extra:{availableMetrics:{pageViews:true,impressions:true}}});
+ const sources=[{source:"note.com",pv:60},{source:"no referrer",pv:20},{source:"https://note.com/tag/手術",pv:12},{source:"https://note.com/tag/手術",pv:12},{source:"https://note.com/hashtag/未流入",pv:0},{source:"https://evil.test/tag/手術",pv:999}];
+ const snaps=[snap(1,-4),snap(2,-1),snap(3,-1,"month","2026-12-01"),snap(4,-4,"week","2026-12-21")];
+ const rows=[row(1,a,20,100),row(2,a,100,300,sources),row(3,a,500,900,[{source:"https://note.com/tag/手術",pv:100}]),row(1,b,50,100),row(2,b,60,200),row(4,c,50,100),row(2,c,70,200),row(2,"n0123456789ae",500,1000,sources,"other"),row(2,"n0123456789af",500,1000,sources,"ss_yr","membership")];
+ const common=[{kind:"popular",term:"個人賞",at:at(-2),depth:50,positions:[{account:"ss_yr",id:a,position:1},{account:"ss_yr",id:b,position:2},{account:"ss_yr",id:c,position:1}]},{kind:"new",term:"会話が苦手",at:at(-2),depth:50,positions:[{account:"ss_yr",id:a,position:3}]}];
+ const r=edge.summarizeTagTraffic("ss_yr",snaps,rows,common,[],now);
+ assert.equal(r.articleCount,3);
+ const direct=r.tags.find(x=>x.term==="手術");assert.equal(direct.directPv,12);assert.equal(direct.directArticles,1);
+ assert.equal(r.tags.find(x=>x.term==="未流入").directPv,0);
+ const assoc=r.tags.find(x=>x.term==="個人賞");assert.equal(assoc.directPv,null);assert.equal(assoc.matchedArticles,2);assert.equal(assoc.matchedWindows,2);assert.equal(assoc.medianPvPerDay,360);assert.equal(assoc.medianConcurrentTags,1.5);
+ assert.ok(!r.tags.some(x=>x.term==="note.com"||x.term==="no referrer"));
+ const empty=edge.summarizeTagTraffic("ss_yr",snaps,[row(2,a,100,300,[{source:"note.com",pv:100}])],common,[],now);
+ assert.equal(empty.tags.length,0);
+});
+test("tag selection puts verified PV first, uses attention before easy ranks, and never fills all slots with unmeasured tags",async()=>{
+ const stub='const GENRES={};const publicDraft=(v)=>v.split("【ここから有料】")[0];const isNarrativeTopic=()=>false;const stamp=x=>x;';
+ const source=get("src/algorithm-lab-impact.tsx").split("\n").filter(l=>!l.startsWith("import ")).join("\n");
+ const pure=source.slice(source.indexOf("const fold="),source.indexOf("// Deliberately retain"))+source.slice(source.indexOf("function publicText("),source.indexOf("export function peerLines("));
+ const {tagPlan}=await load(stub+pure);
+ const at=new Date(Date.now()-60000).toISOString(),row=(term,kind)=>({term,kind,category:"",at,source:"public",position:1});
+ const mk=(term,fields)=>({term,directArticles:0,directPv:null,directPvPerDay:null,matchedArticles:0,matchedWindows:0,medianPvPerDay:null,medianImpressionsPerDay:null,medianConcurrentTags:null,at,...fields});
+ const candidates=["個人賞","受賞発表","特別賞","受賞作品","結果発表","審査員","コミュ力","人付き合いが苦手","会話が苦手"];
+ const r={keyword:"コミュ障",tagLimit:6,tagEvidence:[...candidates.map(k=>row(k,"popular")),row("人付き合いが苦手","trend"),row("限定内容","trend")],tagTraffic:{status:"ok",at,tags:[mk("会話が苦手",{directArticles:2,directPv:90,directPvPerDay:6}),mk("個人賞",{matchedArticles:2,matchedWindows:2,medianPvPerDay:100,medianConcurrentTags:9}),mk("限定内容",{directArticles:3,directPv:999,directPvPerDay:800})]}};
+ const picked=tagPlan(r,"コミュ障 "+candidates.join(" ")+"【ここから有料】限定内容");
+ assert.deepEqual(picked.slice(0,3).map(x=>x.term),["コミュ障","会話が苦手","人付き合いが苦手"]);
+ assert.ok(picked.length<=5);
+ assert.ok(!picked.some(x=>x.term==="限定内容"));
+ assert.match(picked.find(x=>x.term==="会話が苦手").reason,/直接流入 90PV/);
+ assert.match(picked.find(x=>x.term==="個人賞").reason,/帰属不可.*直接PV未計測/);
+});
