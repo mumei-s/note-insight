@@ -1,3 +1,4 @@
+import {peerGrowthSummary} from "./algorithm-peer-growth.mjs";
 // Pure local research analysis. No network, private identifiers or server writes in its output.
 export const DATA_KEY="insight-algorithm-local-observations:ss_yr:v1";
 export const REPORT_KEY="insight-algorithm-local-report:ss_yr:v1";
@@ -19,7 +20,7 @@ export async function compactArchive(b){
   if(a.status!=="ok"||typeof a.url!=="string"||!/^https:\/\/note\.com\/[a-z0-9_-]+\/n\/n[0-9a-f]{12}$/i.test(a.url))continue;
   const m=a.metrics||{},at=validDate(a.observedAt)?a.observedAt:b.at;
   const rank=surface?surface.urls.indexOf(a.url)+1:0;
-  const group=a.group==="reference"?"reference":a.group==="own"?"own":kind==="reference"?"same_author":"peer";
+  const group=a.url.toLowerCase().startsWith("https://note.com/ss_yr/n/")||a.group==="own"?"own":a.group==="reference"?"reference":kind==="reference"?"same_author":"peer";
   rows.push({id:await hash(a.url),author:await hash(a.url.split("/")[3]),group,at,rank:rank||null,explicitTag:Array.isArray(m.tags)?m.tags.some(t=>norm(t).toLowerCase()===topic.toLowerCase()):null,age:validDate(m.published)?n((Date.parse(at)-Date.parse(m.published))/86400000):null,price:n(m.price),ratings:n(m.ratings),introChars:n(m.introChars),images:n(m.images),keywordInTitle:typeof m.keywordInTitle==="boolean"?m.keywordInTitle:null,keywordInIntro:typeof m.keywordInIntro==="boolean"?m.keywordInIntro:null,keywordInBody:typeof m.keywordInBody==="boolean"?m.keywordInBody:null,...Object.fromEntries(metrics.map(k=>[k,k==="tags"?Array.isArray(m.tags)?m.tags.length:null:n(m[k])]))});
  }
  const listingIds=surface?await Promise.all(surface.urls.filter(u=>typeof u==="string"&&/^https:\/\/note\.com\/[a-z0-9_-]+\/n\/n[0-9a-f]{12}$/i.test(u)).slice(0,50).map(hash)):[];
@@ -157,11 +158,11 @@ export function rankModelEvidence(batches,topic,selectedId=null,coefficients=RAN
  const f=[...freePairs.values()],p=[...paidPairs.values()],m=[...matched.values()],mix=[...mixedPairs.values()];
  return {version:1,coefficients,at:[...latest.values()].sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)).at(-1)?.at||null,freeArticles:free.size,paidArticles:paid.size,paidRatingsMissing:unknown.size,free:tally(f),freeMatched:tally(m),paid:tally(p),mixed:tally(mix),byTopic:[...new Set([...latest.values()].map(b=>b.topic))].map(topic=>({topic,free:tally(f.filter(v=>v.topic===topic)),paid:tally(p.filter(v=>v.topic===topic)),mixed:tally(mix.filter(v=>v.topic===topic))})),sameTopicFree:tally(f.filter(v=>v.topic===topic)),sameTopicPaid:tally(p.filter(v=>v.topic===topic)),selected};
 }
-export async function readLocalRankEvidence(topic,articleId,coefficients=RANK_MODEL,signal){
+export async function readLocalRankEvidence(topic,articleId,coefficients=RANK_MODEL,signal,access="unknown"){
  const raw=localStorage.getItem(DATA_KEY);if(!raw||signal?.aborted||typeof Worker==="undefined")return null;
- return await new Promise(resolve=>{let worker,timer;const finish=value=>{clearTimeout(timer);signal?.removeEventListener("abort",abort);worker?.terminate();resolve(value);};const abort=()=>finish(null);try{worker=new Worker(new URL(import.meta.url),{type:"module"});worker.onmessage=e=>finish(e.data?.result??null);worker.onerror=()=>finish(null);signal?.addEventListener("abort",abort,{once:true});timer=setTimeout(abort,8000);worker.postMessage({raw,topic,articleId,coefficients});}catch{finish(null);}});
+ return await new Promise(resolve=>{let worker,timer;const finish=value=>{clearTimeout(timer);signal?.removeEventListener("abort",abort);worker?.terminate();resolve(value);};const abort=()=>finish(null);try{worker=new Worker(new URL(import.meta.url),{type:"module"});worker.onmessage=e=>finish(e.data?.result??null);worker.onerror=()=>finish(null);signal?.addEventListener("abort",abort,{once:true});timer=setTimeout(abort,8000);worker.postMessage({raw,topic,articleId,coefficients,access});}catch{finish(null);}});
 }
-async function computeLocalRankEvidence(raw,topic,articleId,coefficients=RANK_MODEL){
+async function computeLocalRankEvidence(raw,topic,articleId,coefficients=RANK_MODEL,access="unknown"){
  let decoded=raw;
  if(raw.startsWith("gz:")){
   const bytes=Uint8Array.from(atob(raw.slice(3)),x=>x.charCodeAt(0)),reader=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")).getReader(),decoder=new TextDecoder();
@@ -173,9 +174,10 @@ async function computeLocalRankEvidence(raw,topic,articleId,coefficients=RANK_MO
  const key=String(articleId||"").match(/(?:^|\/)(n[0-9a-f]{12})\/?$/i)?.[1];
  const selectedId=key?await hash("https://note.com/ss_yr/n/"+key):null;
  const evidence=rankModelEvidence(pack.batches,topic,selectedId,coefficients);
- return {...evidence,freeStudy:freeFirstStudy(pack.batches,topic)};
+ const ownAuthor=await hash("ss_yr");
+ return {...evidence,freeStudy:freeFirstStudy(pack.batches,topic),peerGrowth:peerGrowthSummary(pack.batches.filter(b=>b.kind==="topic").flatMap(b=>b.rows.filter(r=>r.author!==ownAuthor).map(r=>({...r,topic:b.topic}))),topic,access)};
 }
-if(typeof WorkerGlobalScope!=="undefined"&&self instanceof WorkerGlobalScope){self.onmessage=async e=>{try{const {raw,topic,articleId,coefficients}=e.data;self.postMessage({result:await computeLocalRankEvidence(raw,topic,articleId,coefficients)});}catch{self.postMessage({result:null});}};}
+if(typeof WorkerGlobalScope!=="undefined"&&self instanceof WorkerGlobalScope){self.onmessage=async e=>{try{const {raw,topic,articleId,coefficients,access}=e.data;self.postMessage({result:await computeLocalRankEvidence(raw,topic,articleId,coefficients,access)});}catch{self.postMessage({result:null});}};}
 
 
 // Fit only on training observations, validate on different authors and later time/other topic.

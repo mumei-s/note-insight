@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.28.1",
+  "appVersion": "2026.12.28.2",
   "notificationVersion": "3.6.103",
   "dashboardVersion": "1.8.2",
   "releasedAt": "2026-12-28",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "記事メーカーのタグ選定を流入実績優先へ改善。タグURL直接PV、記事PV同時観測、公式注目面、掲載順位を分離。新規巡回なし。",
+  "note": "記事メーカー：本人診断と他者ベンチマークを分離。同テーマ・同公開区分・近い公開後日数の他者実測スキ増分を優先。保存資料のみ使用、標本不足を明示。新規巡回なし。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",

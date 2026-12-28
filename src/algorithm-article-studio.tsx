@@ -16,7 +16,11 @@ export type StudioLibrary={
   inventory:{at:string;own:number|null;others:number|null;surfaces:number|null;listings:number|null;observations:number|null;runs:number|null};
 };
 type Period={start:string|null;end:string|null;at:string;savedAt:string;count:number};
+type PeerMetric={n:number;median:number|null};
+type PeerCohort={n:number;metrics:Record<string,PeerMetric>;growthPerDay:PeerMetric;tagCount:PeerMetric};
+export type PeerGrowth={status:"ok"|"insufficient";topic:string;access:Access;at:string|null;pairedArticles:number;pairs:number;top:PeerCohort|null;control:PeerCohort|null;commonTags:{tag:string;n:number}[];tagSample:number;limits?:string};
 export type Prepared={
+  peerGrowth?:PeerGrowth|null;
   knowledge?:unknown[];tagEvidence?:import("./algorithm-saved-studio").StudioTagEvidence[]; tagLimit?:number;personal?:unknown;tagTraffic?:import("./algorithm-saved-studio").StudioTagTraffic;
   boundary?:{intent:Access;marked:boolean};
   listing?:ReturnType<typeof targetListing>;paidCheck?:ReturnType<typeof paidOrder>|null;
@@ -95,6 +99,7 @@ export function AlgorithmArticleStudio({research,library,initialArticle,prepare,
   const [mode,setMode]=useState<StudioMode>(initialArticle?"published":"new"),[genre,setGenre]=useState("note運用"),[sub,setSub]=useState("アルゴリズム");
   const [intent,setIntent]=useState<"free"|"paid">("free");
   const [draftAccess,setDraftAccess]=useState<"unknown"|"free"|"paid">("unknown"),[draftTitle,setDraftTitle]=useState("");
+  const [publishedAccess,setPublishedAccess]=useState<Access>("unknown");
   const [article,setArticle]=useState(initialArticle),[draft,setDraft]=useState(""),[memo,setMemo]=useState("");
   const [result,setResult]=useState<Prepared|null>(null),[selected,setSelected]=useState<string[]>([]),[busy,setBusy]=useState(false),[status,setStatus]=useState("");
   const request=useRef<AbortController|null>(null),outputRef=useRef<HTMLTextAreaElement>(null);
@@ -123,7 +128,7 @@ export function AlgorithmArticleStudio({research,library,initialArticle,prepare,
   const workingPrompt=accepted&&bodyToReplace&&start>=0?promptBase.slice(0,start)+accepted+promptBase.slice(start+bodyToReplace.length):promptBase+accepted;
   const output=base&&result&&plan?{...base,text:configure(editBrief(result,plan,research)+"\n\n"+workingPrompt,brief,mode,result.keyword,result.report)}:null;
   const ready=mode==="new"?!!sub:mode==="draft"?!!draft.trim()&&(draftAccess!=="paid"||marked)&&!(draftAccess==="free"&&marked):!!articleTitle;
-  const record=()=>({compareId,mode,genre,sub,intent,article,draftAccess,draftTitle,draft,memo,brief,at:Date.now()});
+  const record=()=>({compareId,mode,genre,sub,intent,article,draftAccess,publishedAccess,draftTitle,draft,memo,brief,at:Date.now()});
   type Item=ReturnType<typeof record>;
   const [past,setPast]=useState<Item[]>(()=>{const saved=readSavedInsightView<Item[]>(shelf,scope)?.value;return Array.isArray(saved)?saved:[];});
   const [copies,setCopies]=useState(()=>draftCopies(sessionToken,account));
@@ -144,7 +149,7 @@ export function AlgorithmArticleStudio({research,library,initialArticle,prepare,
   }
   function restore(x:Item){
    if(!sessionToken||localStorage.getItem(INSIGHT_TOKEN_KEY)!==sessionToken||!GENRES[x.genre])return;
-   setCompareId(x.compareId||"");setMode(x.mode);setGenre(x.genre);setSub(x.sub);setIntent(x.intent);setArticle(x.article);setDraftAccess(x.draftAccess);setDraftTitle(x.draftTitle);setDraft(x.draft);setMemo(x.memo);setBrief(x.brief);reset();
+   setCompareId(x.compareId||"");setMode(x.mode);setGenre(x.genre);setSub(x.sub);setIntent(x.intent);setArticle(x.article);setDraftAccess(x.draftAccess);setPublishedAccess(x.publishedAccess||"unknown");setDraftTitle(x.draftTitle);setDraft(x.draft);setMemo(x.memo);setBrief(x.brief);reset();
    setStatus("入力を復元しました。作成時は保存分を使用します。");
   }
   function adjust(next:Brief){setBrief(next);setStatus("");if(next.topic!==brief.topic||next.facts!==brief.facts||next.takeaway!==brief.takeaway)reset();}
@@ -158,7 +163,7 @@ export function AlgorithmArticleStudio({research,library,initialArticle,prepare,
     const controller=new AbortController();request.current=controller;setBusy(true);reset();
     const timeout=window.setTimeout(()=>{if(request.current===controller)stop("調査が時間切れになりました。原稿は保持しています。再試行できます。");},75000);
     try{
-      const response=await prepare({action:"studio",refreshResearch,mode,genre,sub,intent:mode==="new"?intent:undefined,topic,compareId:mode==="published"?"":compareId,publicMaterial:mode==="new"?brief.facts+"\n"+brief.takeaway:"",publicTerms:mode==="new"?relevantTerms(brief.facts+"\n"+brief.takeaway):[],articleId:mode==="published"?article:"",draft:mode==="draft"?draft:"",draftAccess:mode==="draft"?access:undefined,draftTitle:lock,memo},controller.signal);
+      const response=await prepare({action:"studio",refreshResearch,mode,genre,sub,intent:mode==="new"?intent:undefined,topic,compareId:mode==="published"?"":compareId,publicMaterial:mode==="new"?brief.facts+"\n"+brief.takeaway:"",publicTerms:mode==="new"?relevantTerms(brief.facts+"\n"+brief.takeaway):[],articleId:mode==="published"?article:"",publishedAccess:mode==="published"?publishedAccess:undefined,draft:mode==="draft"?draft:"",draftAccess:mode==="draft"?access:undefined,draftTitle:lock,memo},controller.signal);
       if(controller.signal.aborted)return;
       if(!response.prompt||!response.keyword)throw Error("執筆用の比較結果を取得できませんでした");
       const material=mode==="published"?articleTitle+" "+(response.original||""):mode==="draft"?
@@ -191,7 +196,7 @@ export function AlgorithmArticleStudio({research,library,initialArticle,prepare,
     <div className="alab-tabs" aria-label="記事の種類">{modes.map(([key,label])=><button key={key} disabled={busy} aria-pressed={mode===key} onClick={()=>{if(mode===key)return;setMode(key);setBrief({...brief,form:key==="new"?"記事全文":"添削と修正稿",topic:""});reset();}}>{label}</button>)}</div>
     {mode==="new"&&<div className="alab-form"><label>制作目的<select value={intent} disabled={busy} onChange={e=>{setIntent(e.target.value==="paid"?"paid":"free");reset();}}><option value="free">無料記事を伸ばす</option><option value="paid">有料記事を伸ばす・販売につなげる</option></select></label><label>ジャンル<select disabled={busy} value={genre} onChange={e=>{setGenre(e.target.value);setSub(GENRES[e.target.value][0]);reset();}}>{Object.keys(GENRES).map(g=><option key={g}>{g}</option>)}</select></label>
       <label>テーマ<select disabled={busy} value={sub} onChange={e=>{setSub(e.target.value);reset();}}>{GENRES[genre].map(g=><option key={g} value={g}>{g==="収益化"&&genre==="note運用"?"note収益化（#収益化）":g}</option>)}</select></label></div>}
-    {mode==="published"&&<ArticlePicker items={library.articles} value={article} onChoose={id=>{setArticle(id);reset()}} disabled={busy} token={savedContext?"":sessionToken} label={"公開記事（"+library.articles.length+"件）"} empty="記事を選ぶ"/>}
+    {mode==="published"&&<><ArticlePicker items={library.articles} value={article} onChoose={id=>{setArticle(id);setPublishedAccess("unknown");reset()}} disabled={busy} token={savedContext?"":sessionToken} label={"公開記事（"+library.articles.length+"件）"} empty="記事を選ぶ"/>{savedContext&&<label>比較する公開区分<select value={publishedAccess} disabled={busy} onChange={e=>{setPublishedAccess(e.target.value as Access);reset();}}><option value="unknown">未確認</option><option value="free">無料記事</option><option value="paid">有料記事</option></select></label>}</>}
     {mode==="draft"&&<><label>タイトル（任意・固定する場合）<input disabled={busy} value={draftTitle} onChange={e=>{setDraftTitle(e.target.value);reset();}}/></label><label>公開区分<select value={draftAccess} disabled={busy} onChange={e=>{setDraftAccess(e.target.value as typeof draftAccess);reset();}}><option value="unknown">原稿の区分を維持（未指定）</option><option value="free">無料記事</option><option value="paid">有料記事</option></select></label>{draftAccess==="paid"&&<small>有料ラインに【ここから有料】を1行挿入してください。見出し・紹介コードは維持します。</small>}<label>下書き<textarea rows={9} maxLength={30000} disabled={busy} value={draft} onChange={e=>{setDraft(e.target.value);reset();}} placeholder="タイトルと本文をそのまま貼り付け"/></label></>}
     {mode==="draft"&&marked&&draftAccess==="free"&&<small role="alert">有料ラインがある原稿です。公開区分を確認してください。</small>}
     <label>比較するキーワード（任意）<input maxLength={60} value={brief.topic} disabled={busy} onChange={e=>adjust({...brief,topic:e.target.value})} placeholder={mode==="new"?sub:"無料範囲から自動判定"}/></label>
@@ -219,7 +224,8 @@ export function AlgorithmArticleStudio({research,library,initialArticle,prepare,
       {plan.tagLine&&<details className="alab-record"><summary>タグ候補 {plan.topics.length}件・流入と掲載の根拠</summary><small>本文との関連を必須とし、直接流入・記事PVの同時観測・公式注目面・掲載順位を区別。未計測はゼロとみなしません。</small>{plan.topics.map(x=><small key={x.term}><b>#{x.term}</b>　{x.reason}</small>)}<button type="button" onClick={async()=>{try{await navigator.clipboard.writeText(plan.tagLine);setStatus("タグをコピーしました");}catch{setStatus("タグ欄を選択してコピーしてください");}}}>タグを一括コピー</button><textarea aria-label="タグ候補" readOnly rows={2} value={plan.tagLine}/></details>}
       <h4>「{brief.form}」用プロンプト</h4>
       <small>コピー範囲には本人メモ、選択した資料、入力した原稿が含まれます。外部に貼る前に全文を確認してください。</small>
-      <small>表示順の仮説を比較。{result.rankEvidence?"端末観測で比較済み":"端末比較は未取得"}（公式順位式ではありません）</small><p>テーマ「{result.keyword}」／ 横断研究 {result.wide?.observed?"今回の観測を使用":output.used.some(e=>e.id==="local-cross-v1")?"保存分を使用":"未取得"} ／ 研究資料{output.used.length}項目 ／ {result.report?"同テーマの上位側 "+result.report.top.n+"件・比較側 "+result.report.control.n+"件":result.archive?"同テーマの保存比較：上位側 "+result.archive.top.n+"件・比較側 "+result.archive.control.n+"件":"同テーマの比較は未取得"}</p>
+      {result.peerGrowth?.status==="ok"?<div className="alab-record"><b>他者の実測成長・最優先</b><small>{result.peerGrowth.pairs}組・{result.peerGrowth.pairedArticles}記事の保存観測（{result.peerGrowth.at?stamp(result.peerGrowth.at):"日時未確認"}）。同テーマ・同公開区分・近い公開後日数。スキ増分の日換算で比較し、PV・流入は別。</small></div>:<small>他者の成長時系列は比較標本不足。本人の記事を成功例として代用しません。</small>}
+       <small>表示順の仮説を比較。{result.rankEvidence?"端末観測で比較済み":"端末比較は未取得"}（公式順位式ではありません）</small><p>テーマ「{result.keyword}」／ 横断研究 {result.wide?.observed?"今回の観測を使用":output.used.some(e=>e.id==="local-cross-v1")?"保存分を使用":"未取得"} ／ 研究資料{output.used.length}項目 ／ {result.report?"同テーマの上位側 "+result.report.top.n+"件・比較側 "+result.report.control.n+"件":result.archive?"同テーマの保存比較：上位側 "+result.archive.top.n+"件・比較側 "+result.archive.control.n+"件":"同テーマの比較は未取得"}</p>
       {lostMarker&&<small role="alert">有料ラインが外れました。戻すまでプロンプトの表示とコピーを停止します。</small>}
       <div className="alab-tabs"><button className="alab-primary" disabled={lostMarker} onClick={()=>void copy()}>最終プロンプトをコピー</button><a href="https://chatgpt.com/" target="_blank" rel="noreferrer">ChatGPTを開く</a></div>
       <details className="alab-drawer"><summary>今回の根拠を見る</summary><div className="alab-section">

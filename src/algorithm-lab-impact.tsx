@@ -91,6 +91,8 @@ export function tagPlan(r:Prepared,value:string){
  if(e?.official?.status==="observed"&&trendAge>=0&&trendAge<=86400000)for(const k of e.official.terms)add(k,"公式急上昇で観測（"+stamp(e.official.at)+" JST）",10);
  const past=r.prior;
  if((!p||p.traits.n<3)&&past&&past.tagSample>=3)for(const x of past.commonTags)if(x.n>=3)add(x.tag,"過去に本人より前の "+x.n+"/"+past.tagSample+"本",3);
+ const growth=r.peerGrowth;
+ if(growth?.status==="ok"&&growth.topic===r.keyword&&growth.tagSample>=3)for(const x of growth.commonTags)if(x.n>=3)add(x.tag,"同テーマで実測スキ増分が高い他者 "+x.n+"/"+growth.tagSample+"本（保存観測 "+stamp(growth.at||"")+"、流入は未計測）",growth.at&&Date.now()-Date.parse(growth.at)<=14*86400000?8:3);
  const report=r.report||r.archive;
  if(!p?.position&&!past?.position&&report&&report.tagSample>=3)for(const x of report.commonTags||[])if(x.n>=3)add(x.tag,(r.archive===report?"同テーマの保存観測・上位側 "+report.date:r.origin?.includes("保存")?"保存分":"一般の上位側")+" "+x.n+"/"+report.tagSample+"件",4);
  for(const x of e?.candidates||[])if(x.ok&&x.depth>0)add(x.keyword,"無料範囲と関連し、公開面の取得あり",5);
@@ -133,7 +135,7 @@ export function tagPlan(r:Prepared,value:string){
   const c=out.get(fold(x.term));if(!c)continue;
   if(x.directArticles>0&&x.directPv!==null){
    if(direct){demand.add(fold(x.term));c.weight+=22+Math.min(12,Math.log2(1+x.directPvPerDay!)*3)+Math.min(4,x.directArticles);}
-   c.reason+="・タグURL直接流入 "+x.directPv+"PV／"+x.directArticles+"記事（重複期間除外・"+stamp(x.at)+"）";
+   c.reason+="・本人のタグURL直接流入 "+x.directPv+"PV／"+x.directArticles+"記事（重複期間除外・"+stamp(x.at)+"）";
   }
   if(x.matchedArticles>0){
    c.reason+="・掲載と同時間帯の記事PV変化 "+x.matchedArticles+"記事・"+x.matchedWindows+"区間"+(x.medianPvPerDay!==null?"、増分の日換算中央値 "+Math.round(x.medianPvPerDay*10)/10:"")+(x.medianConcurrentTags!==null?"・同時観測タグ中央値 "+x.medianConcurrentTags+"件":"")+"（複数経路を含む・タグへの帰属不可）";
@@ -197,6 +199,7 @@ function decide(r:Prepared,mode:StudioMode,access:Access,terms:string[],locked:s
  const page=published&&r.listing?.keyword===r.keyword?r.listing:null;
  const records:string[]=[];
  const matched=r.report||r.archive;
+ if(r.peerGrowth?.status==="ok"&&r.peerGrowth.topic===r.keyword&&r.peerGrowth.access===access)records.push("他者の実測成長 "+r.peerGrowth.pairs+"組。公開後日数が近い別作者のスキ増分を比較（流入は未確定）。");
  if(matched&&matched.keyword===r.keyword){
   const small=Math.min(matched.top.n,matched.control.n)<3;
   records.push(matched.date+" "+(matched===r.archive?"保存比較（取得時点）":r.origin)+"「"+r.keyword+"」上位側"+matched.top.n+"本、比較側"+matched.control.n+"本"+(small?"。標本不足。":"。"));
@@ -257,6 +260,7 @@ export function planFor(r:Prepared,b:Brief,mode:StudioMode,value:string,locked="
  const p=r.above,t=p?.traits,enough=!!t&&t.n>=3;
  const narrative=isNarrativeTopic(r.keyword);
  const matched=r.report||r.archive;
+ const growth=r.peerGrowth?.status==="ok"&&r.peerGrowth.topic===r.keyword&&r.peerGrowth.access===access?r.peerGrowth:null;
  const preserve=mode!=="new"&&(narrative||(!(enough&&p?.keyword===r.keyword)&&(!matched||matched.keyword!==r.keyword||Math.min(matched.top.n,matched.control.n)<3)));
  const favored=(k:"front"|"digit"|"question")=>!!t&&enough&&t[k]*2>t.n;
  const pub=unknown&&publicDraft(value)===value?locked:publicDraft(value);
@@ -282,13 +286,17 @@ export function planFor(r:Prepared,b:Brief,mode:StudioMode,value:string,locked="
  const putFirst=favored("front")&&anchor&&hook&&contains(hook,anchor)&&!contains(hook.slice(0,16),anchor)&&other&&!contains(other,anchor)?anchor+"｜"+other:"";
  const options=locked?[]:[putFirst,hook,other,main,words.find(question),words.find(specific),example,readerAngle].filter((x):x is string=>!!x).map(wrap);
  const titles=(preserve?[]:[...new Set(options)]).filter(x=>x!==current&&(mode==="new"||x!==tidy(lines[0]||""))&&[...x].length<=65).slice(0,2);
- const intro=p?.sample?.metrics?.introChars;
+ const intro=growth?.top?.metrics?.introChars||p?.sample?.metrics?.introChars;
  const bodyLines=lines.slice(knownTitle&&!locked?1:0);
  const first=bodyLines.find(plain)||"";
  const lead=preserve?"":bodyLines.filter(plain).map(x=>x.trim()).filter(x=>x&&x!==first.trim()&&x!==current&&[...x].length<=200&&(!kw||contains(x,kw)))
   .sort((a,c)=>{const score=(x:string)=>+(favored("digit")&&specific(x))*3+ +(favored("question")&&question(x))*3+(intro?.median!=null&&x.length<=intro.median?1:0);return score(c)-score(a);})[0]||"";
  const next:string[]=[];
- if(!preserve&&enough){
+ if(!preserve&&growth&&growth.top&&growth.control){
+  const t=growth.top.metrics.titleChars,c=growth.control.metrics.titleChars;
+  next.push("同テーマ・同公開区分、近い公開後日数の他者のスキ増分比較 "+growth.pairs+"組を先に参考にする。流入の因果は未確認。"+(t?.median!=null&&c?.median!=null?"題名文字数の中央値：高成長側"+t.median+"字、比較側"+c.median+"字。":"題名文字数は標本不足。"));
+ }
+ if(!preserve&&enough&&!growth){
   if(favored("front"))next.push("先に表示された記事の過半数が題名の冒頭に「"+p!.keyword+"」を使用。"+(contains(current.slice(0,16),p!.keyword)?"現在の配置を維持する。":kw===p!.keyword?"主題と一致するので冒頭に置く案を試す。":"無料範囲にない場合は追加しない。"));
   if(favored("digit"))next.push("数字を含む題名が過半数。"+(words.some(specific)?"原稿で確認できる数字だけを候補にする。":"実測がなければ数字は足さない。"));
   if(favored("question"))next.push("疑問形が多いので、本文で答えられる問いがあれば題名に使う。");
@@ -339,7 +347,7 @@ export function editBrief(r:Prepared,p:Plan,research?:Research){
   p.mode==="new"?(isNarrativeTopic(r.keyword)?"新規：同テーマの他者から掲載先と読者の関心を探す。実体験・作品の語りと出来事の流れを優先し、未提供の体験は作らない。":"新規：同テーマ・同公開区分の他者から、読者が知りたいことと未回答の問いを探す。本文で実際に答えられる問いを一つ選び、冒頭で答えの一部、本文で具体例・条件・限界を出す。本人の未提供の体験や実績は作らない。"):"添削：本人の主旨・事実・固定タイトル・URL・KaTeX・公開区分と境界を維持。必要な箇所だけを直し、未取得の有料本文を補作しない。本人の顔文字・絵文字・語り・オチを残し、改稿の必要性が未確認なら原文を全文採用する。",
   "タグ・掲載先：主題を表すタグを先頭にし、無料範囲で実質的に扱う隣接語だけ追加。タグURLからの実測PVを最優先し、複数記事での同期間の記事PV増は弱い関連証拠、公式急上昇・カテゴリ注目は需要の参考、人気順位・競合の弱さは候補入りの参考にとどめる。流入未取得を0とせず、上位でも流入が確認できないタグだけで枠を埋めない。表示とPVを別々に追い、note.com全体の流入をタグへ配分しない。実際に参加した企画は公式の対象・締切・指定タグまで確認。公式急上昇・関連面の観測は日付と条件を示し、今後1〜2週間の季節／企画候補は日時や関連する新着を根拠に別枠の仮説とする。語が一致するだけの流行語・同義語の水増しは除外。設定タグは重複なしで1行、実際の編集画面の上限以下、最大30個。",
   "アカウントの日別 "+scope(r.periods?.daily??null,"日")+" ／ 365日 "+scope(r.periods?.annual??null,"区間")+"。月別から日別や記事別の増分を作らない。",
-  "【今回の優先順位】同じ掲載面で本人の記事より先に出た他者の共通点を最初に検討。本人の実績は差の点検だけに使う。掲載順の比較から実際の他者インプレッション、因果、売上を推定しない。サンプル不足なら一般例と区別する。",
+  "【今回の優先順位】同テーマ・同公開区分・近い公開後日数の他者の実測成長比較を最初に検討。未取得なら同じ掲載面の他者比較を掲載順の参考とする。本人の実績は差の点検だけに使う。掲載順の比較から実際の他者インプレッション、因果、売上を推定しない。サンプル不足なら一般例と区別する。",
   ...peerLines(r),"以下は比較用の候補。複数の変更を同時に採用せず、保留なら原稿を維持する。",...p.next,p.goal,
   ...(p.mode==="published"?impactLines(r.impact):[]),
   ...p.titles.map(t=>"原稿から組み直した題名案　"+t),p.lead?"導入の候補　"+p.lead:"",

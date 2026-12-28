@@ -1,4 +1,4 @@
-INSIGHT 2026.12.28.1 / notification 3.6.103 / dashboard 1.8.2 / DM 1.4.23
+INSIGHT 2026.12.28.2 / notification 3.6.103 / dashboard 1.8.2 / DM 1.4.23
 Expose notification categories directly in the owner inbox. Do not double-request history on open.
 Recover unresolved destinations once after owner sign-in. Reuse the page's indexed status read on slow connections.
 Keep interrupted checks eligible and preserve observation times of protected membership rows.
@@ -139,3 +139,5 @@ Explicit short-period bundle; preserve long-term snapshots and avoid unchanged r
 2026-12-28: Read official 7/28-day referrer time series, prioritize article list, distinguish partial capture from completed capture; preserve article limit and existing refresh policy.
 
 2026-12-28: Article maker prioritizes measured tag referrer PV and separates repeated article growth correlations from current public demand and rank-only signals. Explicit bounded saved-data lookup only; no new note crawl or history writes.
+
+2026-12-28: Article maker prioritizes independent peers with measured reaction growth at matched topic/access/age; own data is diagnosis, not a success cohort. Explicit archive and existing on-device evidence only.

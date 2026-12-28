@@ -109,7 +109,9 @@ test("retired observations do not upload even from an older client",async()=>{
 
 test("compressed comparison reads only saved peer samples of the requested access, leaving mixed legacy mode intact",async()=>{
  const source=get("supabase/functions/insight-algorithm-research/index.ts"),fn=source.slice(source.indexOf("async function compressedTopic("),source.indexOf("async function archivedTopic("));
+ const growthModule="data:text/javascript;base64,"+Buffer.from(get("public/algorithm-peer-growth.mjs")).toString("base64");
  const stub=`import {gzipSync} from "node:zlib";
+ import {peerGrowthSummary} from "${growthModule}";
  const sha=async()=>"0123456789abcdef";const ARCHIVE_PREFIX="v1",ARCHIVE_BUCKET="archive",count=x=>typeof x==="number"?x:null;
  const canonical=x=>x;const sameAccess=(x,a)=>a==="free"?x.price===0:x.price>0;
  const urls=["https://note.com/peer1/n/n123456789abc","https://note.com/peer2/n/n123456789abd","https://note.com/peer3/n/n123456789abe","https://note.com/ss_yr/n/n123456789abf"];

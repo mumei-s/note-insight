@@ -1,3 +1,4 @@
+import {peerGrowthSummary} from "./peer-growth.mjs";
 import {savedStudio} from "./saved-studio.ts";
 import {paidOrder,sameAccess,targetListing,chartBuckets,periodInfo,yearHistory,summarizePapers,compareImpact,higherOnPage,titleShape,type Papers,type PageSample,type Shape} from "./papers.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.112.4";
@@ -348,8 +349,14 @@ async function compressedTopic(keyword:string,target="",access="unknown"){
  const key=(await sha(keyword.normalize("NFKC"))).slice(0,16)+"_";
  const list=await db.storage.from(ARCHIVE_BUCKET).list(ARCHIVE_PREFIX,{search:key,limit:10,sortBy:{column:"name",order:"desc"}});
  if(list.error)throw list.error;
+ let first:ReturnType<typeof savedComparison>|null=null,validArchives=0,firstTime=0;
+ const growthRows:any[]=[];
  for(const file of (list.data||[]).filter(x=>x.name.startsWith(key)&&/^[a-f0-9]{16}_[0-9]{13}_[a-f0-9]{8}\.json\.gz$/.test(x.name)).slice(0,3)){
   try{
+   // Filenames carry the capture timestamp; skip a redundant second download
+   // when it cannot make a valid 24–168 hour growth pair.
+   const fileTime=Number(file.name.split("_")[1]);
+   if(first&&(firstTime-fileTime<24*3600000||firstTime-fileTime>168*3600000))continue;
    const res=await db.storage.from(ARCHIVE_BUCKET).download(ARCHIVE_PREFIX+"/"+file.name);
    if(res.error||!res.data)continue;
    const reader=res.data.stream().pipeThrough(new DecompressionStream("gzip")).getReader(),parts:Uint8Array[]=[];let size=0;
@@ -358,19 +365,28 @@ async function compressedTopic(keyword:string,target="",access="unknown"){
    if(b.topic!==keyword.normalize("NFKC")||!Array.isArray(b.surfaces)||!Array.isArray(b.articles))continue;
    const s=b.surfaces.find((x:any)=>x.kind==="keyword"&&x.status==="ok"&&Array.isArray(x.urls));if(!s)continue;
    const e:StudioEvidence={keyword,at:s.at||b.at,depth:s.urls.length,top:[],control:[]};
-   const byUrl=new Map<string,Sample>();
-   for(const a of b.articles){if(a.group!=="peer"||a.status!=="ok"||!a.metrics)continue;const rank=s.urls.indexOf(a.url)+1;if(!(rank>=1&&rank<=8)&&!(rank>=16&&rank<=23))continue;const m=a.metrics;
+   const byUrl=new Map<string,Sample>(),authors=new Set<string>();
+   for(const a of [...b.articles].sort((x,y)=>s.urls.indexOf(x.url)-s.urls.indexOf(y.url))){if(a.group!=="peer"||a.status!=="ok"||!a.metrics)continue;
+    const url=canonical(a.url),author=url.split("/")[3];
+    if(!author||author==="ss_yr"||!url)continue;
+    const observed=a.observedAt||b.at,m=a.metrics,age=Number.isFinite(Date.parse(m.published))?(Date.parse(observed)-Date.parse(m.published))/86400000:null;
+    growthRows.push({...m,id:url,author,group:"peer",topic:keyword,at:observed,age});
+    const rank=s.urls.indexOf(a.url)+1;if(!(rank>=1&&rank<=8)&&!(rank>=16&&rank<=23))continue;
     const sample:Sample={titleChars:count(m.titleChars),bodyChars:count(m.bodyChars),headings:count(m.headings),introChars:count(m.introChars),likes:count(m.likes),comments:count(m.comments),ratings:count(m.ratings),price:count(m.price),linkedNotes:count(m.linkedNotes),tags:Array.isArray(m.tags)&&m.tags.every((x:unknown)=>typeof x==="string")?m.tags:null};
     if(access!=="unknown"&&!sameAccess(sample,access))continue;
-    byUrl.set(canonical(a.url),sample);(rank<=8?e.top:e.control).push(sample);
+    if(authors.has(author))continue;authors.add(author);
+    byUrl.set(url,sample);(rank<=8?e.top:e.control).push(sample);
    }
-   if(e.top.length||e.control.length)return savedComparison(e,s.urls.map(canonical),target,byUrl);
+   if(e.top.length||e.control.length){
+    if(!first){first=savedComparison(e,s.urls.map(canonical),target,byUrl);firstTime=fileTime;}
+    validArchives++;if(validArchives>=2||access==="unknown")break;
+   }
   }catch{/* A corrupt archive is not counted as evidence. */}
  }
- return null;
+ return first?{...first,peerGrowth:peerGrowthSummary(growthRows,keyword,access)}:null;
 }
-async function archivedTopic(keyword:string,target:string){
- try{const compressed=await (target?compressedTopic(keyword,target):compressedTopic(keyword));if(compressed)return compressed;}catch{/* Preserve access to legacy observations. */}
+async function archivedTopic(keyword:string,target:string,access="unknown",skipCompressed=false){
+ if(!skipCompressed)try{const compressed=await (!target&&access==="unknown"?compressedTopic(keyword):compressedTopic(keyword,target,access));if(compressed)return compressed;}catch{/* Preserve access to legacy observations. */}
  const l=await db.from("insight_algorithm_listing_observations").select("observed_at,urls").eq("keyword",keyword)
   .eq("kind","keyword").eq("status","ok").order("observed_at",{ascending:false}).limit(1).maybeSingle();
  if(l.error)throw l.error;
@@ -379,7 +395,7 @@ async function archivedTopic(keyword:string,target:string){
  const ranked=urls.map((url:string,i:number)=>({url,rank:i+1})).filter((r:{url:string;rank:number})=>
   r.url&&!r.url.startsWith(ROOT+"/ss_yr/")&&(r.rank<=8||(r.rank>=16&&r.rank<=23)));
  const evidence:StudioEvidence={keyword,at,depth:urls.length,top:[],control:[]};
- const byUrl=new Map<string,Sample>();
+ const byUrl=new Map<string,Sample>(),authors=new Set<string>();
  if(ranked.length){
   const when=Date.parse(at),windowMs=86400000;
   const {data,error}=await db.from("insight_algorithm_article_observations").select("url,observed_at,metrics")
@@ -394,6 +410,8 @@ async function archivedTopic(keyword:string,target:string){
    const sample:Sample={titleChars:count(m.titleChars),bodyChars:count(m.bodyChars),headings:count(m.headings),introChars:count(m.introChars),
     likes:count(m.likes),comments:count(m.comments),ratings:count(m.ratings),price:count(m.price),linkedNotes:count(m.linkedNotes),
     tags:Array.isArray(m.tags)&&m.tags.every((t:unknown)=>typeof t==="string")?m.tags:null};
+   if(access!=="unknown"&&!sameAccess(sample,access))continue;
+   const author=r.url.split("/")[3];if(!author||author==="ss_yr"||authors.has(author))continue;authors.add(author);
    byUrl.set(r.url,sample);(r.rank<=8?evidence.top:evidence.control).push(sample);
   }
  }
@@ -590,8 +608,8 @@ Deno.serve(async req=>{
    const access=["free","paid"].includes(b.comparisonAccess)?b.comparisonAccess:"unknown";
    if(b.includeComparison===true&&keyword&&keyword.length<=35&&!/[\s/?#@\p{Cc}]/u.test(keyword)&&keyword!=="."&&keyword!==".."){
     const target=context.articles.some((a:{id:string})=>a.id===selected)?ROOT+"/ss_yr/n/"+selected:"";
-    const v=await studioWithin(compressedTopic(keyword,target,access).then(value=>({value,ok:true})),3500,{value:null,ok:false});
-    return out({...context,comparison:{key:[keyword,selected,access].join("|"),archive:v.value?.aggregate??null,prior:v.value?.prior??null,available:v.ok}});
+    const v=await studioWithin(compressedTopic(keyword,target,access).catch(()=>null).then(async value=>({value:value||await archivedTopic(keyword,target,access,true),ok:true})).catch(()=>({value:null,ok:false})),5500,{value:null,ok:false});
+    return out({...context,comparison:{key:[keyword,selected,access].join("|"),archive:v.value?.aggregate??null,prior:v.value?.prior??null,peerGrowth:v.value&&"peerGrowth" in v.value?v.value.peerGrowth:null,available:v.ok}});
    }
    return out(context);
   }
