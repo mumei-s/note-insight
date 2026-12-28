@@ -1,0 +1,32 @@
+--- a/src/member-insight-magazine-addition-audit.tsx
++++ b/src/member-insight-magazine-addition-audit.tsx
+@@ -91,9 +91,9 @@
+   useEffect(() => { void check(); }, [magazineKey, day, selectedDay]);
+   const latestEvent=events[0];
+   return <section className="mimag-audit" aria-label="マガジン追加の通知時刻">
+-    <div className="mimag-audit-head"><b>追加通知の日時</b><small>{busy?"時刻を確認中…":latestEvent?"最新 "+jstTime(latestEvent.occurred_at || latestEvent.captured_at):checkedDay?"該当通知なし":"保存履歴を照合"}</small></div>
++    <div className="mimag-audit-head"><b>追加通知の日時</b><small>{busy?"時刻を確認中…":latestEvent?"最新 "+jstTime(latestEvent.occurred_at || latestEvent.captured_at):checkedDay?"保存範囲内で該当なし":"直近300件を照合"}</small></div>
+     <div className="mimag-audit-body">
+-      <p>記事の投稿日とは別に、noteの🔔通知が発生した日時を表示します。個別記事の追加確定時刻とは区別してください。</p>
++      <p>記事の投稿日とは別に、noteの🔔通知が発生した日時を表示します。個別記事の追加確定時刻とは区別してください。保存済みの直近300件のみを表示します。古い通知は分析用の記録に移行するため、個別の追加通知を確認できない場合があります。</p>
+       <div className="mimag-audit-controls">
+         <label>追加通知日 <input type="date" value={day} onChange={e => { setDay(e.target.value); setCheckedDay(""); }} /></label>
+         <button type="button" disabled={busy} onClick={() => void check()}>{busy ? "照合中…" : "再照合"}</button>
+@@ -101,7 +101,7 @@
+       </div>
+       {error ? <p role="alert" className="mimag-audit-error">{error}</p> : null}
+       {checkedDay ? <>
+-        <strong className="mimag-audit-count">{checkedDay.replaceAll("-", "/")} の追加通知：{events.length}件{partial ? "（取得範囲内）" : ""}</strong>
++        <strong className="mimag-audit-count">{checkedDay.replaceAll("-", "/")} の追加通知：{events.length}件（保存範囲内）{partial ? "・取得上限あり" : ""}</strong>
+         {events.length ? <ul>{events.map(r => {
+           const id=creatorNoteId(r),profile=id ? "https://note.com/"+id : undefined,name=String(r.actor_name || id || "投稿者不明");
+           return <li key={noticeIdentity(r)}><time>{jstTime(r.occurred_at || r.captured_at)}</time>
+@@ -110,7 +110,7 @@
+             </OwnerNoteActions><a href={profile} target="_blank" rel="noreferrer"><b>{name}</b></a></div>
+             <span>{String(r.raw_text || "追加通知")}</span>{r.target_url ? <a href={String(r.target_url)} target="_blank" rel="noreferrer">マガジン ↗</a> : null}
+           </li>;
+-        })}</ul> : <p>この日の該当マガジンの追加通知は、保存済み履歴内で確認できませんでした。</p>}
++        })}</ul> : <p>保存範囲内では該当通知を確認できませんでした。過去の追加がなかったという意味ではありません。</p>}
+         <p className="mimag-audit-warning">表示時刻は追加を知らせた通知の発生時刻です。複数人・複数記事が1件にまとまるため、個別記事の追加時刻や1日1件ルール違反を確定するものではありません。取得できない期間は含まれません。</p>
+       </> : null}
+     </div>
