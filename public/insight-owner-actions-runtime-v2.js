@@ -142,7 +142,16 @@
         received = true; clearTimeout(timer); reject(probeTimeout());
         try { request?.abort?.(); } catch { /* The read already expired. */ }
       }
-      if (brief) timer=setTimeout(timeout,timeoutMs);
+      // Bound a missing manager callback across suspension. For a magazine
+      // mutation use the same ambiguous-response path as a transport failure:
+      // abort the transport, then verify membership without retrying the POST.
+      if (brief || method==='GET' || path.startsWith('/api/v3/magazines/')) {
+        timer=setTimeout(()=>{
+          if (received) return;
+          timeout();
+          if (!brief) try { request?.abort?.(); } catch { /* settled */ }
+        },timeoutMs);
+      }
       try {
         request = send({
           method, url, anonymous, timeout: timeoutMs, redirect: 'error', nocache: true, headers,

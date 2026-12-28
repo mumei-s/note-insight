@@ -203,7 +203,7 @@ test('installing the extension in a cloud controller never probes note without p
   await step();
   assert.equal(noteProbes,1);
   assert.equal(posts.filter(b=>b.op==='claim').length,1);
-  values.set(heart,Date.now());await step();
+  noteAlive=true;values.set(heart,Date.now());await step();
   assert.equal(posts.filter(b=>b.op==='claim').length,1,'unfocused INSIGHT yields to an active first-party device even when ready is cached');
   // A responding first-party note tab retains priority, even with INSIGHT focused.
   noteAlive=true;focused=true;window.dispatchEvent(new Event('focus'));
@@ -445,4 +445,21 @@ test('reactive receiver does not poll while frozen and resumes from a fresh even
   h.document.visibilityState='visible';
   h.document.dispatchEvent(new Event('resume'));
   await h.flush();assert.equal(h.posts.filter(p=>p.op==='finish'&&p.id==='resume').length,1);
+});
+
+test('a delayed renew reply cannot authorize a magazine write after lease expiry',async t=>{
+  let now=100,mutations=0;
+  const posts=[];
+  const h=fixture(t,{clock:class extends Date{static now(){return now;}},api:{
+    reactive:true,prefetch:false,
+    async rpc(_,body){
+      posts.push(body.op);
+      if(body.op==='claim'&&posts.length===1)return {job:job({action:'add',article,magazine:magazines[0]})};
+      if(body.op==='renew')now+=90001;
+      return {ok:true};
+    },
+    async act(_,current,authorize){await current();await authorize();mutations++;}
+  }});
+  await h.step();
+  assert.equal(mutations,0);assert.deepEqual(posts,['claim','renew','release','claim']);
 });

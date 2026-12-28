@@ -14,7 +14,12 @@
     const hydrated = new Map(), freshness = 300000;
     let checkpointScope = '', hydrationEpoch = 0;
     const activeJobs = new Map(), controls = new Map(), receipts = new Map();
-    let lifecycle = 0, receiptTimer=0;
+    let lifecycle = 0, receiptTimer=0, deferredClaim=false;
+    // A writes-only claim cannot consume a queued status check. Keep the
+    // wake until a full claim, even if the older lease saw an empty queue.
+    function drainDeferred() {
+      if (deferredClaim && !activeJobs.size && !warming) wake();
+    }
     const paused = () => Object.assign(new Error('連携端末が休止しました。'),{code:'OWNER_DEVICE_PAUSED'});
     // A release is fenced by the original lease. It never creates a new job.
     async function release(token,claim) {
@@ -27,7 +32,7 @@
     }
     function retire(id,lease,drain=true) {
       if (activeJobs.get(id)===lease) {
-        activeJobs.delete(id); controls.delete(id); if(drain) wake();
+        activeJobs.delete(id); controls.delete(id); if(drain) wake(); else drainDeferred();
       }
     }
     // A completed note response is never converted into an error receipt just
@@ -229,9 +234,14 @@
       }
       async function renew() {
         ensureActive();
+        // A callback delivered after Android resumes may describe an
+        // already expired lease. Never date it from callback delivery.
+        const sent=Date.now();
         if (!renewing) renewing = Promise.resolve(api.rpc(token,{op:'renew',...claim}))
-          .then(() => { touched = Date.now(); })
-          .catch(error => { lostLease(); throw error; }).finally(() => { renewing = null; });
+          .then(() => {
+            touched=sent;
+            if (Date.now()-sent>=90000) throw paused();
+          },error => { lostLease(); throw error; }).finally(() => { renewing = null; });
         return renewing;
       }
       async function authorize() {
@@ -314,6 +324,7 @@
           // act has now settled: there is no further note request from this
           // lease. A reclaimed write must reconcile actual membership first.
           await releaseOnce().catch(()=>{});
+          retire(id,lease);
         } else if (error?.code === 'NOTE_FIRST_PARTY_REQUIRED' || error?.code === 'NOTE_ACCOUNT_CHANGED') {
           lastReady = 0;
           retryAt = Date.now()+15000;
@@ -366,7 +377,7 @@
           if (error?.code==='WARM_READ_PAUSED') { if (!pendingReads.has(k)) pendingReads.set(k,{request:task.request}); }
           else retryRead(k,task);
         }
-      } finally { warming = false; checkpoint(); }
+      } finally { warming = false; checkpoint(); drainDeferred(); }
     }
     // A frozen tab can retain the hydration lock indefinitely. On an explicit
     // foreground wake, handle only jobs leased by the server, including queued
@@ -421,7 +432,9 @@
         closed();
         if (suspended || lifecycle!==epoch) return;
         // The server prioritizes writes. Always reserve the second slot for them.
-        const {job,wake:config} = await api.rpc(token,{op:'claim',...(activeJobs.size || warming?{writesOnly:true}:{})});
+        const writesOnly=!!(activeJobs.size || warming);
+        if (reactive) deferredClaim=writesOnly;
+        const {job,wake:config} = await api.rpc(token,{op:'claim',...(writesOnly?{writesOnly:true}:{})});
         if (stopped || suspended || lifecycle!==epoch) {
           if (job) await release(token,{id:job.id,lease:job.lease}).catch(()=>{});
           return;
@@ -482,7 +495,7 @@
       if (document.visibilityState==='visible') foregroundDrain=true;
       if (retryAt>Date.now()) { later(retryAt-Date.now()); return; }
       if (busy || seeking) { wakeAgain=true; return; }
-      if (reactive && activeJobs.size>=2) return;
+      if (reactive && activeJobs.size>=2) { deferredClaim=true; return; }
       clearTimeout(timer);
       // A delivered push or job completion can start I/O even if a background
       // tab's timer queue is throttled. Locks and busy still serialize claims.
@@ -515,7 +528,7 @@
     window.addEventListener('online',resume); window.addEventListener('pageshow',resume); window.addEventListener('pagehide',suspend);
     window.addEventListener('focus',resume); document.addEventListener('visibilitychange',visibility);
     document.addEventListener('freeze',suspend); document.addEventListener('resume',resume); later(80);
-    return {wake,stop,observe,deferMagazines,invalidate};
+    return {wake,stop,observe,deferMagazines,invalidate,canReceive:()=>!stopped && !suspended && Date.now()>=retryAt};
   }
   function install(api) {
     const gm = typeof GM !== 'undefined' ? GM : {};
@@ -613,15 +626,11 @@
         const paired = await get('mumei_insight_notification_sync_token_v2:ss_yr',null);
         if (typeof paired !== 'string' || !paired.trim()) throw sessionError();
       }
-      // A genuinely foreground INSIGHT must not wait on the heartbeat of a
-      // note tab that Android may have closed or frozen without pagehide.
-      // Background INSIGHT still yields to a fresh first-party receiver. A
-      // lease already held is fenced by the server; finish it (or release on
-      // real auth/lifecycle loss) rather than treating a tab switch as failure.
-      const focused = document.visibilityState==='visible' &&
-        (typeof document.hasFocus !== 'function' || document.hasFocus());
+      // Focus is not evidence that the other receiver is alive. Use
+      // the same local challenge on an already scheduled background wake.
+      // A hidden marker has already yielded. Never interrupt a held lease.
       if (!continuing && witnessed && at > Date.now()-65000 &&
-          (focused ? await probeNote(marker) : marker?.visible !== false))
+          marker?.visible !== false && await probeNote(marker))
         throw Object.assign(sessionError(),{code:'NOTE_RECEIVER_ACTIVE'});
     }
     async function presenceChanged(visible) {
@@ -694,7 +703,7 @@
       if(!remote||stopped||typeof value?.nonce!=='string')return;
       if(api.appPage){
         if(value.nonce===probePending?.nonce)probePending.finish(true);
-      }else if(verifiedHere &&
+      }else if(verifiedHere && engine.canReceive() &&
         Number.isFinite(value.at) && Math.abs(Date.now()-value.at)<2000) {
         void Promise.resolve(set(ackKey,{nonce:value.nonce})).catch(()=>{});
       }
@@ -702,7 +711,7 @@
     const presenceListener = api.appPage && listen && listen(presence,(_key,_old,value,remote)=>{
       // A foreground return can precede the asynchronous GM visibility write.
       // Catch that transition, without waiting for the next idle timer.
-      if (remote && value?.visible===false && _old?.visible!==false && document.visibilityState==='visible') engine.wake();
+      if (remote && value?.visible===false && _old?.visible!==false) engine.wake();
     });
     // BFCache suspends timers. The resumed tab can reacquire a fresh lease normally.
     window.addEventListener('pagehide',event=>{ if (!event.persisted) {
