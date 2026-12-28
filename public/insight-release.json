@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.29.2",
+  "appVersion": "2026.12.29.3",
   "notificationVersion": "3.6.105",
   "dashboardVersion": "1.8.3",
   "releasedAt": "2026-12-29",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "本人通知：noteを閉じた際のINSIGHT受信引き継ぎと処理中のタブ切り替えを改善。常時巡回は増やしません。",
+  "note": "本体の起動版を照合し、最新版で更新表示が残る問題を修正。本人通知は3.6.105のままです。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",
