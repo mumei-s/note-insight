@@ -265,7 +265,7 @@
           typeof MutationObserver==='function' && location.hash==='#dashboard') {
         observed=true;
         const observer=new MutationObserver(()=>{
-          if(!document.querySelector('.miv5-owner-hero'))return;
+          if(!document?.querySelector('.miv5-owner-hero'))return;
           observer.disconnect(); void upgradeOwner(targetApp);
         });
         observer.observe(document.body,{subtree:true,childList:true});
