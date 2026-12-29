@@ -162,6 +162,28 @@ export async function readLocalRankEvidence(topic,articleId,coefficients=RANK_MO
  const raw=localStorage.getItem(DATA_KEY);if(!raw||signal?.aborted||typeof Worker==="undefined")return null;
  return await new Promise(resolve=>{let worker,timer;const finish=value=>{clearTimeout(timer);signal?.removeEventListener("abort",abort);worker?.terminate();resolve(value);};const abort=()=>finish(null);try{worker=new Worker(new URL(import.meta.url),{type:"module"});worker.onmessage=e=>finish(e.data?.result??null);worker.onerror=()=>finish(null);signal?.addEventListener("abort",abort,{once:true});timer=setTimeout(abort,8000);worker.postMessage({raw,topic,articleId,coefficients,access});}catch{finish(null);}});
 }
+// Diagnostic only. The public list's order does not identify its sort or the
+// viewer. Select the latest capture *before* looking for another owner article.
+function ownAlternative(batches,topic,selectedId,ownAuthor){
+ const term=norm(topic||"");
+ if(!term||term==="テーマ未特定")return null;
+ const now=Date.now();
+ let latest=null;
+ for(const b of batches){
+  if(b.kind!=="topic"||norm(b.topic)!==term||Date.parse(b.at)>now)continue;
+  if(!latest||Date.parse(b.at)>=Date.parse(latest.at))latest=b;
+ }
+ if(!latest||latest.httpFreshness==="stale"||!Number.isSafeInteger(latest.depth)||latest.depth<1||latest.ownListed===0)return null;
+ let position=null;
+ for(const row of latest.rows){
+  if(row.group!=="own"||row.author!==ownAuthor||row.id===selectedId||Date.parse(row.at)>now)continue;
+  const rank=row.rank;
+  if(!Number.isSafeInteger(rank)||rank<1||rank>latest.depth)continue;
+  if(Array.isArray(latest.listingIds)&&rank<=50&&latest.listingIds[rank-1]!==row.id)continue;
+  if(position===null||rank<position)position=rank;
+ }
+ return position===null?null:{term,at:latest.at,position,depth:latest.depth};
+}
 async function computeLocalRankEvidence(raw,topic,articleId,coefficients=RANK_MODEL,access="unknown"){
  let decoded=raw;
  if(raw.startsWith("gz:")){
@@ -171,11 +193,12 @@ async function computeLocalRankEvidence(raw,topic,articleId,coefficients=RANK_MO
  }
  const pack=JSON.parse(decoded);
  if(!Array.isArray(pack.batches)||!pack.batches.every(validCompact))throw Error("端末の観測資料を確認してください");
- const key=String(articleId||"").match(/(?:^|\/)(n[0-9a-f]{12})\/?$/i)?.[1];
+ const key=String(articleId||"").match(/(?:^|\/)(n[0-9a-f]{12})\/?(?:[?#].*)?$/i)?.[1]?.toLowerCase();
  const selectedId=key?await hash("https://note.com/ss_yr/n/"+key):null;
  const evidence=rankModelEvidence(pack.batches,topic,selectedId,coefficients);
  const ownAuthor=await hash("ss_yr");
- return {...evidence,freeStudy:freeFirstStudy(pack.batches,topic),peerGrowth:peerGrowthSummary(pack.batches.filter(b=>b.kind==="topic").flatMap(b=>b.rows.filter(r=>r.author!==ownAuthor).map(r=>({...r,topic:b.topic}))),topic,access)};
+ const alternative=articleId&&!key?null:ownAlternative(pack.batches,topic,selectedId,ownAuthor);
+ return {...evidence,ownAlternative:alternative,freeStudy:freeFirstStudy(pack.batches,topic),peerGrowth:peerGrowthSummary(pack.batches.filter(b=>b.kind==="topic").flatMap(b=>b.rows.filter(r=>r.author!==ownAuthor).map(r=>({...r,topic:b.topic}))),topic,access)};
 }
 if(typeof WorkerGlobalScope!=="undefined"&&self instanceof WorkerGlobalScope){self.onmessage=async e=>{try{const {raw,topic,articleId,coefficients,access}=e.data;self.postMessage({result:await computeLocalRankEvidence(raw,topic,articleId,coefficients,access)});}catch{self.postMessage({result:null});}};}
 

@@ -45,3 +45,11 @@
 .alab .ae-pad .alab-record button{height:auto;white-space:normal;text-align:left;line-height:1.5;padding:10px}
 .alab .ae-tags{user-select:all;-webkit-user-select:all;font-weight:700}
 .alab .alab-result{scroll-margin-block-start:12px}
+
+.alab .alab-tag-choices{gap:10px;min-width:0;overflow-wrap:anywhere}
+.alab .alab-tag-row{border-top:1px solid #8199a555;padding-block:5px;min-width:0}
+.alab .alab-tag-row label{display:flex;align-items:center;gap:9px;min-height:40px;cursor:pointer}
+.alab .alab-tag-row input[type=checkbox]{flex:0 0 19px;width:19px;height:19px;margin:0;accent-color:#21967d}
+.alab .alab-tag-row summary{font-size:.86em;line-height:1.6;padding:4px 0}
+.alab .alab-tag-choices small{display:block;line-height:1.6}
+.alab .alab-tag-choices textarea{line-height:1.55}

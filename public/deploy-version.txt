@@ -1,4 +1,5 @@
-INSIGHT 2026.12.29.7 / notification 3.6.107 / dashboard 1.8.3 / DM 1.4.23
+INSIGHT 2026.12.29.8 / notification 3.6.107 / dashboard 1.8.3 / DM 1.4.23
+Choose relevant tags with source-specific peer evidence, private placement notes and a short editable shortlist. No automatic observation or article changes.
 Compare independent creators without a self reference and provide actionable drafting validation and optional public peer checks.
 Recover a stalled receiver and refresh the signed-in owner inbox with the current application bundle.
 Recover deferred owner checks and reconcile magazine changes after suspension.

@@ -1,6 +1,33 @@
 import type { Snapshot } from "./algorithm-lab-diagnosis";
 import type { Sample, StudioEvidence } from "./algorithm-lab-studio";
 
+// A code identifies one observed article within this memo, never its author.
+export type PeerPlacement={day:string;kind:"home"|"category";term:string;code:string;category:string};
+export function parsePeerPlacements(input:string):{rows:PeerPlacement[];ignored:number}{
+ const today=new Date(Date.now()+9*3600000).toISOString().slice(0,10);
+ const label=(s:string)=>/^[\p{L}\p{N}ー・]{1,35}$/u.test(s)&&
+  !/^(?:n[0-9a-f]{12}|[0-9a-f]{16,}|\d+|https?|www)$/i.test(s);
+ const rows:PeerPlacement[]=[],seen=new Set<string>();
+ let ignored=0;
+ for(const line of input.split(/\r\n?|\n/)){
+  if(!line.trim())continue;
+  const fields=line.trim().split(/\s+/);
+  const [day,where,rawTerm="",code="",rawCategory=""]=fields;
+  const term=rawTerm.normalize("NFKC"),category=rawCategory.normalize("NFKC");
+  const kind=where==="ホーム"?"home":where==="カテゴリ"?"category":null;
+  const date=Date.parse(day+"T00:00:00Z");
+  if(!kind||fields.length!==(kind==="home"?4:5)||!/^\d{4}-\d{2}-\d{2}$/.test(day)||
+     !Number.isFinite(date)||new Date(date).toISOString().slice(0,10)!==day||day>today||
+     !label(term)||!(/^[A-Z]\d{0,3}$/.test(code))||kind==="category"&&!label(category)){
+   ignored++;continue;
+  }
+  const key=[day,kind,term.toLowerCase(),code,category.toLowerCase()].join("|");
+  if(seen.has(key)){ignored++;continue;}
+  seen.add(key);rows.push({day,kind,term,code,category});
+ }
+ return {rows,ignored};
+}
+
 // Preserve the public listing's positions even when some authors or observations are excluded.
 export function publicPeerSample(archive:unknown,topic:string,access:"free"|"paid"|"unknown"):StudioEvidence|null {
  const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v);
