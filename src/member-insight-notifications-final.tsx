@@ -564,7 +564,24 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     }}
     finally{finishCheck();if(id===request.current.id){const repair=currentPageRepair(),reload=Boolean(repair?.id===id&&repair.needsReload&&valid());request.current.repair=null;request.current.controller=null;setLoading(false);if(reload)void load(p,k,true,day,true);else if(recentDeferred.current){recentDeferred.current=false;void refreshRecent()}}}
   }
-  async function refreshOwnerInbox(explicit=false,saveArrived=false){
+  // The previous bundle may just have verified this inbox before the
+  // one-time navigation. Reuse that exact session's fresh anchored cursor
+  // only once. Magazine notices need a new server proof in each document.
+  function upgradeCursor(){
+    try{
+      const version=document.documentElement.getAttribute("data-mumei-insight-live-app-version");
+      if(!version||new URL(window.location.href).searchParams.get("insightAppVersion")!==version||
+         sessionStorage.getItem("mumei-insight-owner-upgrade-v1:inbox")!==version)return null;
+      sessionStorage.removeItem("mumei-insight-owner-upgrade-v1:inbox");
+      const prior=loadRecentCheckpoint(account,sessionToken,"notifications-owner-cursor");
+      const board=readBoard(account),at=Date.parse(prior.watermark);
+      if(!prior.anchor||!prior.known.length||!Number.isFinite(at)||at>Date.now()||Date.now()-at>120000||
+         !board.some(row=>row.id===prior.anchor&&Date.parse(row.captured_at||"")===at)||
+         board.some(row=>displayType(row)==="magazine_article_added"))return null;
+      return prior;
+    }catch{return null}
+  }
+  async function refreshOwnerInbox(explicit=false,saveArrived=false,upgrading=false){
     if(!ownerInbox||document.visibilityState==="hidden"||localStorage.getItem(INSIGHT_TOKEN_KEY)!==sessionToken)return;
     const active=inboxRequest.current;
     if(active.controller){if(saveArrived||explicit)active.queued=true;if(explicit)active.queuedForce=true;return}
@@ -581,14 +598,16 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
       // A manual refresh (and the first visible inbox check) must not trust a
       // stale browser cursor or its fingerprints. The existing RPC is bounded
       // to the newest 300 saved rows, not the entire history or a note crawl.
-      const replace=explicit||!active.checkpoint;
-      const prior=replace?emptyRecentCheckpoint():active.checkpoint!;
+      const carried=upgrading&&!active.checkpoint?upgradeCursor():null;
+      const replace=!carried&&(explicit||!active.checkpoint);
+      const prior=carried||(replace?emptyRecentCheckpoint():active.checkpoint!);
       const x=await post({action:"recent",since:prior.watermark||null,recentKnown:prior.known,deltaRecent:true},controller.signal,sessionToken);
       if(!valid())return;
       if(String(x.noteId||"").toLowerCase()!==account){invalidate();setInboxStatus({checking:false,checkedAt:0,latestSavedAt:0,error:"通知のアカウントが一致しません"});return}
       const incoming=mergeMagazineJoinRows(repairActorRows(x.rows||[])).filter(boardRow);
       if(incoming.length){retainBoard(account,incoming);rememberPersonalFresh(incoming,sessionToken)}
       active.checkpoint=saveRecentCheckpoint(account,sessionToken,"notifications-owner-cursor",prior,x,incoming);
+      if(carried)setInboxStatus(v=>({...v,latestSavedAt:Date.parse(carried.watermark)}));
       rememberInboxServer(incoming,replace);
       setInboxStatus(v=>({...v,checking:false}));
     }catch(e){
@@ -710,7 +729,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     const persisted=savedNotificationView(account,sessionToken),target={kind,selectedDay,handlingStatus,page:p},saved=persisted&&selectionId(persisted.value.selection)===selectionId(target)?persisted:null,verified=fresh&&p===1?filterBoard(account,kind,selectedDay,handlingStatus):[],instant=overlayEdits(cached?.rows||saved?.value.rows||verified,p===1).filter(r=>(kind==="all"||displayType(r)===kind)&&(!selectedDay||new Date(r.occurred_at||r.captured_at).toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"})===selectedDay)),display=cached||saved?.value;
     setRows(instant);setVisibleOwner(selectionKey);setPage(p);setLoading(!display&&!verified.length);setVisibleSelection(display?selectionId(target):"");setSavedDisplayAt(cached?(cached.needsCheck?cached.cachedAt:0):saved?.savedAt||0);
     if(display){setStatusCounts(display.statusCounts||{});setTotal(display.total);setCategoryCounts(display.categoryCounts);setUpdatedAt(display.updatedAt);setSyncAt(display.syncAt);setServerSync(display.serverSync)}else{setStatusCounts({});setTotal(identityChanged?instant.length:categoryCounts[kind]??instant.length);if(identityChanged){setCategoryCounts({});setUpdatedAt("");setSyncAt("");setServerSync({received:0,confirmed:0,source:""});setCheckedAt(null)}}
-    if(ownerInbox&&!historyOpen){void refreshOwnerInbox(opening||force)}else{void load(p,kind,true,selectedDay,force);if(opening&&!ownerInbox&&p===1)void refreshRecent(true)}
+    if(ownerInbox&&!historyOpen){void refreshOwnerInbox(opening||force,false,opening)}else{void load(p,kind,true,selectedDay,force);if(opening&&!ownerInbox&&p===1)void refreshRecent(true)}
     return()=>{recentRequest.current.controller?.abort();recentRequest.current.controller=null;request.current.id++;request.current.controller?.abort();request.current.controller=null}
   },[kind,handlingStatus,selectedDay,revision,memberNoteId,sessionToken,ownerInbox,historyOpen]);
   useEffect(()=>{

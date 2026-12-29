@@ -392,3 +392,30 @@ test('bridge-free Yahoo inbox starts from current server window, not a stale sav
  await React.act(async()=>{w.dispatchEvent(new w.Event('focus'));w.dispatchEvent(new w.Event('pageshow'));await new Promise(resolve=>setTimeout(resolve,210));await pause()});
  assert.equal(requests.length,3);assert.equal(requests[2].since,manual.captured_at,'return still uses a bounded delta; no polling added');
 });
+
+test('a same-login upgrade uses one fresh inbox delta, then explicit refresh still bypasses the cursor',async t=>{
+ const noteId='ss_yr',token='upgrade-only-fixture',version='2026.12.29.6',requests=[];
+ const previous=records('prior',new Date(Date.now()-10000).toISOString());
+ const latest=records('latest',new Date(Date.now()-1000).toISOString());
+ const h=await sceneFixture(t,{fetch:async(url,init)=>{
+   if(!String(url).includes('insight-notification-feed-final'))return Response.json({ok:true});
+   const body=JSON.parse(init.body);requests.push(body);
+   return Response.json({ok:true,noteId,rows:[latest],watermark:latest.captured_at,recentKnown:['b'.repeat(24)]});
+ }});
+ const {w}=h;
+ w.history.replaceState({},'', '?insightAppVersion='+version+'#dashboard');
+ w.document.documentElement.setAttribute('data-mumei-insight-live-app-version',version);
+ w.sessionStorage.setItem('mumei-insight-owner-upgrade-v1:inbox',version);
+ w.localStorage.setItem('mumei-insight-access-token',token);
+ w.localStorage.setItem('mumei-notification-board:'+noteId,JSON.stringify([previous]));
+ w.localStorage.setItem('mumei-notification-reclassify-version:'+noteId,'action-v28-context:evidence-v2-articles');
+ h.load('src/insight-saved-view.ts').writeSavedInsightView('notifications-owner-cursor',{account:noteId,token},
+   {watermark:previous.captured_at,anchor:previous.id,known:['a'.repeat(24)]});
+ await h.render(h.load('src/member-insight-notifications-final.tsx').MemberInsightNotificationsFinal,{noteId,primaryInbox:true});
+ assert.equal(requests.length,1);assert.equal(requests[0].action,'recent');assert.equal(requests[0].since,previous.captured_at);
+ assert.deepEqual(requests[0].recentKnown,['a'.repeat(24)]);
+ const panel=w.document.querySelector('.minf-personal-fresh');
+ assert.match(panel.textContent,/Creator latest/);assert.match(panel.textContent,/Creator prior/);
+ await h.click([...w.document.querySelectorAll('.minf-actions button')].find(b=>b.textContent==='今すぐ更新'));
+ assert.equal(requests.length,2);assert.equal(requests[1].since,null);
+});
