@@ -1,4 +1,4 @@
-import {editTitle,moveLead,Method,type Plan} from "./algorithm-lab-impact";
+import {editTitle,moveLead,Method,peerComparison,type Plan} from "./algorithm-lab-impact";
 import {useState} from "react";
 import {readSavedInsightView,writeSavedInsightView} from "./insight-saved-view";
 import {INSIGHT_TOKEN_KEY} from "./insight-account-store";
@@ -24,10 +24,16 @@ const forms={
 };
 export const defaultBrief={goal:Object.keys(goals)[0] as keyof typeof goals,form:"記事全文" as keyof typeof forms,reader:"",topic:"",voice:"本人の口調を維持",length:"",facts:"",takeaway:""};
 export type Brief=typeof defaultBrief;
-export function configure(text:string,b:Brief,mode:StudioMode,topic:string,peer:Prepared["report"]){
- const title=peer?.top?.metrics?.titleChars,control=peer?.control?.metrics?.titleChars;
- const comparison=title?.median!=null&&control?.median!=null?
-  "同テーマのタイトル字数中央値は上位側"+title.median+"字（"+title.n+"件）、比較側"+control.median+"字（"+control.n+"件）。字数の差だけで優劣を決めない。":
+function peerTitles(r:Prepared){
+ const {growth,matched,enough}=peerComparison(r);
+ const source=growth||(enough?matched:null);
+ return {title:source?.top?.metrics?.titleChars,control:source?.control?.metrics?.titleChars,
+  label:growth?"スキ増分が大きい他者":matched?.date?matched.date+"の掲載上位側":"掲載上位側"};
+}
+export function configure(text:string,b:Brief,mode:StudioMode,topic:string,peer:Prepared["report"],prepared?:Prepared){
+ const {title,control,label}=prepared?.peerFirst?peerTitles(prepared):{title:peer?.top?.metrics?.titleChars,control:peer?.control?.metrics?.titleChars,label:"上位側"};
+ const comparison=title?.median!=null&&control?.median!=null&&title.n>=3&&control.n>=3?
+  "同テーマのタイトル字数中央値は"+label+title.median+"字（"+title.n+"件）、比較側"+control.median+"字（"+control.n+"件）。字数の差だけで優劣を決めない。":
   "タイトルの同条件データ不足。最適な文字数を断定しない。";
  const narrative=isNarrativeTopic(topic);
  const preserve=mode!=="new"?"【原文優先・添削の最上位ルール】本人が書いた文章そのものが成果物。変更は明確な誤字、意味が通らない箇所、誤読・安全上の問題、本人が明示した修正、根拠がある改善に限定する。現状で伝わる文は一字一句維持。比較標本不足・閲覧や販売の問題未確認なら本文改稿を保留し、原文のまま維持する。全文を求められた場合だけ、最後まで全文を出す。タイトル・事実・数値・口調・顔文字・絵文字・会話・段落順・オチ・リンク・KaTeX・有料境界と価格は維持。勝手に締めや教訓・読者への問い・購入文句を追加しない。原稿が途中で終わっているように見えても未提供の続きは補作しない。":"";
@@ -99,13 +105,15 @@ export function writeDraft(topic:string,b:Brief,_memo:string,paid:boolean,plan?:
   b.goal==="メンバー募集につなぐ"?"【参加方法を最後に1か所】":b.goal==="関連記事へつなぐ"?"【次の疑問に答える関連記事】":""];
  return lines.filter(Boolean).join("\n\n");
 }
-export function proof(text:string,topic:string,r:Prepared){
- const pub=publicDraft(text),lines=pub.split(/\r?\n/),title=lines.find(x=>x.trim())||"",notes:string[]=[];
- const first=lines.slice(lines.indexOf(title)+1).find(x=>x.trim()&&!x.startsWith("#"))||"";
- const higher=r.above?.traits;
- const metric=higher&&higher.chars!=null?{n:higher.n,median:higher.chars}:r.above?.position?null:r.report?.top?.metrics?.titleChars;
- if(title&&metric?.median!=null)notes.push("タイトルは"+[...title].length+"字。"+(higher?.chars!=null?"本人より前の":"一般の上位側")+metric.n+"件の中央値は"+metric.median+"字です。読者が得る答えを前半で伝えられるか確認してください。");
- if(!first)notes.push("読者の状況と、読み終えた時にできることを冒頭で示してください。");
+export function proof(text:string,topic:string,r:Prepared,draftTitle?:string){
+ const pub=publicDraft(text),lines=pub.split(/\r?\n/),title=draftTitle??(lines.find(x=>x.trim())||""),notes:string[]=[];
+ const first=lines.slice(draftTitle===undefined?lines.indexOf(title)+1:0).find(x=>x.trim()&&!x.startsWith("#"))||"";
+ const higher=r.peerFirst?null:r.above?.traits;
+ const {title:metric,label}=r.peerFirst?peerTitles(r):{
+  title:higher&&higher.chars!=null?{n:higher.n,median:higher.chars}:r.above?.position?null:r.report?.top?.metrics?.titleChars,
+  label:higher?.chars!=null?"本人より前の":"一般の上位側"};
+ if(title&&metric?.median!=null&&metric.n>=3)notes.push("タイトルは"+[...title].length+"字。"+label+metric.n+"件の中央値は"+metric.median+"字です。字数は参考値です。");
+ if(!first&&!isNarrativeTopic(topic))notes.push("読者の状況と、読み終えた時にできることを冒頭で示してください。");
  if(topic&&topic!=="テーマ未特定"&&!pub.includes(topic))notes.push("「"+topic+"」は無料部分に出ていません。タグに採用する前に主題との関連を確認してください。");
  if(/必ず稼げ|絶対に売れ|100[%％]成功|確実に儲か/.test(pub))notes.push("成果を保証する表現があります。実績の期間や対象、例外を明記してください。");
  if(/【[^】]+】/.test(pub))notes.push("【 】内に書きかけの項目がないか確認してください。");
@@ -128,7 +136,7 @@ export function draftCopies(token:string,account="ss_yr"){
 export function DraftPad({original,result,token="",account="ss_yr",onSave,plan,onEdit,access="unknown"}:{access?:Access;plan?:Plan;onEdit?:(text:string)=>void;original:string;result:Prepared;token?:string;account?:string;onSave?:(v:SavedDraft[])=>void}){
  const [text,setText]=useState(original),[previous,setPrevious]=useState(""),[status,setStatus]=useState("");
  const limited=plan?.mode==="draft"&&access==="unknown"||access==="paid"&&plan?.mode!=="published"&&publicDraft(text)===text;
- const check=limited?{notes:["境界が確認できないので本文を無料部分として点検しません。"],edit:text,visible:0}:proof(text,result.keyword,result);
+ const check=limited?{notes:["境界が確認できないので本文を無料部分として点検しません。"],edit:text,visible:0}:proof(text,result.keyword,result,plan?.mode==="draft"&&!(text!==original&&text.endsWith(original))?plan.locked:undefined);
  function change(value:string){setText(value);onEdit?.(value);setStatus("");}
  function apply(value:string){setPrevious(text);change(value);}
  const moved=plan?moveLead(text,plan):text;

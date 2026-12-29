@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.29.6",
+  "appVersion": "2026.12.29.7",
   "notificationVersion": "3.6.107",
   "dashboardVersion": "1.8.3",
   "releasedAt": "2026-12-29",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "本人通知：受信タブの引き継ぎと通信待ちを改善。ログイン中の本人画面で本体を更新し、保存済みの新着を確認。",
+  "note": "記事メーカーで自記事を選ばずに同じテーマの他のクリエイターを比較。キーワードだけで調査でき、添削に不足する入力と修正方法を表示。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",
@@ -14,5 +14,3 @@
   },
   "dmLabel": "DM同期"
 }
-
-

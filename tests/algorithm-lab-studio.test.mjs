@@ -282,3 +282,29 @@ test("official 365-day series stay independent of recent and all-time snapshots"
  assert.equal(yearHistory({...source,period_type:"all"}),null);
 });
 
+
+import {publicPeerSample} from "../src/algorithm-lab-growth.ts";
+test("public comparison follows keyword positions with distinct peers and no owner anchor",()=>{
+ const topic="読書",at="2026-12-29T01:00:00Z";
+ const urls=Array.from({length:24},(_,i)=>"https://note.com/writer"+(i===15?0:i)+"/n/n"+String(i).padStart(12,"0"));
+ const page={kind:"keyword",status:"ok",at,urls};
+ const articles=urls.map((url,i)=>({url,status:"ok",group:"peer",observedAt:at,
+   metrics:{...sample,likes:i,tags:["読書","読書",url,"@private",null],title:"PRIVATE_TITLE"}}));
+ const archive={kind:"topic",topic,at,surfaces:[{...page,kind:"hashtag",urls:[...urls].reverse()},page],articles:[...articles].reverse()};
+ const peers=publicPeerSample(archive,topic,"free");
+ assert.deepEqual(peers.top.map(x=>x.likes),[0,1,2,3,4,5,6,7]);
+ assert.deepEqual(peers.control.map(x=>x.likes),[16,17,18,19,20,21,22]);
+ assert.deepEqual(evidenceSummary(peers).commonTags,[{tag:"読書",n:8}]);
+ assert.doesNotMatch(JSON.stringify(peers),/https:|writer|PRIVATE_TITLE|@private/);
+ urls[0]=articles[0].url=urls[0].replace("writer0","SS_YR");
+ urls[1]=articles[1].url=urls[1].replace("note.com","note.com.example");
+ articles[2].group="own";articles[3].status="failed";articles[4].observedAt="invalid";
+ articles[5].metrics.price=500;articles[6].metrics.price="0";articles[7].metrics.comments=-1;
+ const free=publicPeerSample(archive,topic,"free");
+ assert.deepEqual(free.top.map(x=>x.likes),[7]);assert.equal(free.top[0].comments,null);
+ assert.deepEqual(publicPeerSample(archive,topic,"paid").top.map(x=>x.likes),[5]);
+ assert.deepEqual(publicPeerSample(archive,topic,"unknown").top.map(x=>x.price),[500,null,0]);
+ assert.equal(publicPeerSample(archive,"旅行","free"),null);
+ page.at="invalid";assert.equal(publicPeerSample(archive,topic,"free"),null);
+ page.at=at;page.status="failed";assert.equal(publicPeerSample(archive,topic,"free"),null);
+});

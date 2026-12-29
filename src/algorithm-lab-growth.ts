@@ -1,4 +1,38 @@
 import type { Snapshot } from "./algorithm-lab-diagnosis";
+import type { Sample, StudioEvidence } from "./algorithm-lab-studio";
+
+// Preserve the public listing's positions even when some authors or observations are excluded.
+export function publicPeerSample(archive:unknown,topic:string,access:"free"|"paid"|"unknown"):StudioEvidence|null {
+ const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v);
+ const validTime=(v:unknown):v is string=>typeof v==="string"&&/^\d{4}-\d\d-\d\dT/.test(v)&&Number.isFinite(Date.parse(v));
+ const count=(v:unknown)=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0?v:null;
+ const keyword=topic.normalize("NFKC").trim();
+ if(!record(archive)||archive.kind!=="topic"||!keyword||archive.topic!==keyword||!validTime(archive.at)||
+    !Array.isArray(archive.surfaces)||!Array.isArray(archive.articles))return null;
+ const page=archive.surfaces.find(s=>s?.kind==="keyword"&&s.status==="ok");
+ if(!page||!validTime(page.at)||!Array.isArray(page.urls))return null;
+ const rows=new Map<string,Record<string,unknown>>();
+ for(const a of archive.articles){
+  if(a?.group==="peer"&&a.status==="ok"&&typeof a.url==="string"&&validTime(a.observedAt)&&record(a.metrics))rows.set(a.url,a.metrics);
+ }
+ const authors=new Set<string>(),top:Sample[]=[],control:Sample[]=[];
+ for(const [i,url] of page.urls.slice(0,23).entries()){
+  if(i>=8&&i<15)continue;
+  const author=typeof url==="string"&&/^https:\/\/note\.com\/([a-z0-9_-]+)\/n\/n[a-f0-9]{12}$/i.exec(url)?.[1].toLowerCase();
+  const m=rows.get(url);
+  if(!author||author==="ss_yr"||authors.has(author)||!m)continue;
+  const price=count(m.price);
+  if(access==="free"&&price!==0||access==="paid"&&(price===null||price===0))continue;
+  const tags=Array.isArray(m.tags)?[...new Set(m.tags.filter((v):v is string=>typeof v==="string"&&/^[\p{L}\p{N}ー_]{2,35}$/u.test(v)&&v.toLowerCase()!==author&&!/^n[a-f0-9]{12}$/i.test(v)))]:null;
+  const sample:Sample={titleChars:count(m.titleChars),bodyChars:count(m.bodyChars),introChars:count(m.introChars),headings:count(m.headings),linkedNotes:count(m.linkedNotes),
+   likes:count(m.likes),comments:count(m.comments),ratings:count(m.ratings),price,tags};
+  if(Object.values(sample).every(v=>v===null))continue;
+  authors.add(author);
+  (i<8?top:control).push(sample);
+ }
+ return authors.size?{keyword,at:page.at,depth:page.urls.length,top,control}:null;
+}
+
 function median(v:number[]){const a=[...v].sort((a,b)=>a-b);return a.length%2?a[(a.length-1)/2]:(a[a.length/2-1]+a[a.length/2])/2;}
 function group(s:Snapshot,g:string){return g==="own"?s.own:s.benchmark.filter(x=>x.group===g);}
 export function pairedGrowth(previous:Snapshot,current:Snapshot,g:string,metric:"likes"|"comments"){

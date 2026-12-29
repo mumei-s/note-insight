@@ -6,7 +6,7 @@ import "./insight-top-install-v16";
 import "./insight-notification-update-route-v1";
 import "./insight-update-guide-v18";
 
-export const CURRENT_INSIGHT_APP_VERSION = "2026.12.29.6";
+export const CURRENT_INSIGHT_APP_VERSION = "2026.12.29.7";
 // App version evidence is emitted from the executing release module, not from the manifest.
 // Importing release metadata outside a real browser must not block app startup.
 if (typeof document !== "undefined" && typeof window !== "undefined" && document.documentElement?.setAttribute) {

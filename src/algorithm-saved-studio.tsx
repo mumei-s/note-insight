@@ -1,11 +1,16 @@
 import {useEffect,useMemo,useRef,useState} from "react";
 import {AlgorithmArticleStudio,type Prepared,type StudioLibrary,type PeerGrowth} from "./algorithm-article-studio";
-import {inferGenre,publicDraft,studioPrompt,type StudioMode} from "./algorithm-lab-studio";
+import {publicPeerSample} from "./algorithm-lab-growth";
+import {evidenceSummary,inferGenre,publicDraft,studioPrompt,type StudioMode} from "./algorithm-lab-studio";
 import {readSavedInsightView,writeSavedInsightView} from "./insight-saved-view";
 import {INSIGHT_TOKEN_KEY} from "./insight-account-store";
 import type {Research} from "./algorithm-lab-impact";
 import type {Access} from "./algorithm-knowledge-model";
 import "./algorithm-lab.css";
+
+const usableTopic=(s:string)=>!!s&&s!=="テーマ未特定"&&s!=="."&&s!==".."&&s.length<=35&&!/[\s/?#@\p{Cc}]/u.test(s);
+type PublicComparison={report:NonNullable<Prepared["report"]>;at:string};
+
 // Compact aggregate, not raw article or participant data.
 export type StudioTagTraffic={at:string;status:"ok"|"unavailable";articleCount:number;rankCount:number;tags:{term:string;directArticles:number;directPv:number|null;directPvPerDay:number|null;matchedArticles:number;matchedWindows:number;medianPvPerDay:number|null;medianImpressionsPerDay:number|null;medianConcurrentTags:number|null;at:string}[]};
 export type StudioTagEvidence={kind:string;term:string;category:string;at:string;source:string;position?:number};
@@ -29,12 +34,22 @@ function OwnerSavedArticleStudio({account,token,initialArticle=""}:StudioProps){
  const [context,setContext]=useState<Context|null>(()=>readSavedInsightView<Context>(KEY,scope)?.value||null);
  const [article,setArticle]=useState(initialArticle),[topic,setTopic]=useState(""),[tagLimit,setLimit]=useState(30),[status,setStatus]=useState("保存データを確認中"),[loading,setLoading]=useState(false);
  const flight=useRef<AbortController|null>(null);
+ const lastPeers=useRef<{token:string;topic:string;access:Access;sample:PublicComparison}|null>(null);
  const current=()=>!!token&&localStorage.getItem(INSIGHT_TOKEN_KEY)===token;
  const oldLibrary=useMemo(()=>readSavedInsightView<StudioLibrary>("studio-shelf",scope)?.value,[account,token]);
  const research=useMemo(()=>readSavedInsightView<Research>("owner-research-papers-v1",scope)?.value,[account,token]);
  async function refresh(manual:boolean,selected=article,readBody=false,selectedTopic=topic,comparisonAccess?:Access,signal?:AbortSignal):Promise<Context|null>{
-  if(flight.current||!current()||signal?.aborted)return null;
+  if(!current()||signal?.aborted)return null;
+  // A user-initiated comparison supersedes a slow initial context read.
+  if(flight.current){
+   if(!comparisonAccess)return null;
+   flight.current.abort();
+  }
   const c=new AbortController();const abort=()=>c.abort();signal?.addEventListener("abort",abort,{once:true});flight.current=c;setLoading(true);
+  const timer=window.setTimeout(()=>{
+   if(flight.current!==c)return;
+   c.abort();flight.current=null;setLoading(false);setStatus("接続がタイムアウトしました。保存分から続けられます。");
+  },manual?25000:12000);
   try{
    if(c.signal.aborted)return null;
    const r=await fetch("https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-algorithm-research",{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify({action:"studio-context",refresh:manual,topic:selectedTopic,articleId:selected,readBody,includeComparison:!!comparisonAccess,comparisonAccess,needKnowledge:account==="ss_yr"&&(!context?.knowledge||manual&&!comparisonAccess)}),signal:c.signal,cache:"no-store"});
@@ -44,20 +59,41 @@ function OwnerSavedArticleStudio({account,token,initialArticle=""}:StudioProps){
 
    if(!x.tagTraffic&&context?.tagTraffic)x.tagTraffic=context.tagTraffic;if(!x.knowledge&&context?.knowledge)x.knowledge=context.knowledge;if(x.personal&&x.personal.articleId===context?.personal?.articleId&&!x.personal.publicBody&&context?.personal?.publicBody){x.personal.publicBody=context.personal.publicBody;x.personal.publicBodyAt=context.personal.publicBodyAt;}if(!x.comparison&&context?.comparison)x.comparison=context.comparison;sessionChecked.set(account+":"+token,x);if(sessionChecked.size>4)sessionChecked.delete(sessionChecked.keys().next().value!);setContext(x);writeSavedInsightView(KEY,scope,x);setStatus(x.linked?"他者の保存比較・共通データを優先。本人データは診断用":"未連携・公開データのみ使用");return x;
   }catch(e){if(!c.signal.aborted)setStatus("更新できませんでした。表示中の保存分は最新とみなしません。");return null;}
-  finally{signal?.removeEventListener("abort",abort);if(flight.current===c){flight.current=null;setLoading(false);}}
+  finally{window.clearTimeout(timer);signal?.removeEventListener("abort",abort);if(flight.current===c){flight.current=null;setLoading(false);}}
  }
  useEffect(()=>{let closed=false;const checked=sessionChecked.get(account+":"+token);if(checked&&(!initialArticle||checked.personal?.articleId===initialArticle)){setContext(checked);setStatus(checked.linked?"他者の保存比較・共通データを優先。本人データは診断用":"未連携・公開データのみ使用");}else queueMicrotask(()=>{if(!closed)void refresh(false)});return()=>{closed=true;flight.current?.abort();flight.current=null};},[account,token]);
  const library:StudioLibrary={knowledge:context?.knowledge||oldLibrary?.knowledge||[],articles:context?.articles||oldLibrary?.articles||[],inventory:{at:context?.at||new Date().toISOString(),own:context?.articles.length??null,others:null,surfaces:context?.entries.length??null,listings:null,observations:null,runs:null}};
+ // A separate, explicit, read-only check of one public topic. Only the anonymous
+ // summary is reused in this mounted session. Never send a draft or creator ID.
+ const readPeers=async(keyword:string,access:Access,signal:AbortSignal):Promise<PublicComparison>=>{
+  if(!current()||signal.aborted||!usableTopic(keyword))throw Error("比較条件を確認してください");
+  const response=await fetch("https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-algorithm-archive",{
+   method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},cache:"no-store",signal,
+   body:JSON.stringify({action:"observe",topic:keyword,focus:access==="free"?"free":"balanced"})
+  });
+  if(!response.ok)throw Error("公開面を取得できませんでした");
+  const data=await response.json();
+  if(!data.ok||signal.aborted||!current())throw Error("比較を中断しました");
+  const rows=publicPeerSample(data.archive,keyword,access);
+  const report=evidenceSummary(rows);
+  if(!rows||!report)throw Error("比較できる他者記事がありません");
+  const sample={report,at:rows.at};
+  lastPeers.current={token,topic:keyword,access,sample};
+  return sample;
+ };
  const prepare=async(input:Record<string,unknown>,signal:AbortSignal):Promise<Prepared>=>{
   if(signal.aborted||localStorage.getItem(INSIGHT_TOKEN_KEY)!==token)throw Error("利用者を確認できませんでした");
   const mode=input.mode as StudioMode,raw=String(input.draft||""),access=mode==="new"?input.intent:mode==="draft"?input.draftAccess:input.publishedAccess;
   const boundary={intent:access==="free"?"free" as const:access==="paid"?"paid" as const:"unknown" as const,marked:publicDraft(raw)!==raw};
   const visible=access==="free"||publicDraft(raw)!==raw?publicDraft(raw):"";
-  const selected=String(input.articleId||input.compareId||"");
-  const title=library.articles.find(a=>a.id===input.articleId)?.title||"";
-  const materials=mode==="new"?String(input.publicMaterial||""):mode==="draft"?visible:title;
+  const selected=mode==="published"?String(input.articleId||""):"";
+  const title=mode==="draft"?String(input.draftTitle||""):mode==="published"?library.articles.find(a=>a.id===selected)?.title||"":"";
+  const cachedText=selected&&context?.personal?.articleId===selected?String(context.personal.publicBody||""):"";
+  const materials=mode==="new"?String(input.publicMaterial||""):mode==="draft"?visible:cachedText;
+  // Only public terms are sent for lookup. For an unmarked, unspecified draft
+  // the body is private, even when the user asks to compare a particular topic.
   let keyword=String(input.topic||inferGenre(materials,title)?.sub||(mode==="new"?input.sub:"")||"テーマ未特定");
-  const lookup=keyword!=="テーマ未特定"&&keyword.length<=35&&!/[\s/?#@]/u.test(keyword)?keyword:"";
+  const lookup=usableTopic(keyword)?keyword:"";
   const key=[lookup,selected,boundary.intent].join("|");
   // Only this explicit maker action may trigger a bounded common/archived lookup.
   // The draft and its private material are never sent to this endpoint.
@@ -72,8 +108,11 @@ function OwnerSavedArticleStudio({account,token,initialArticle=""}:StudioProps){
   if(!input.topic&&keyword==="テーマ未特定"&&original)keyword=inferGenre(original,title)?.sub||keyword;
   const material=mode==="new"?materials:mode==="draft"?visible:original;
   const evidence=saved?.entries||[];
-  const personal=saved?.personal?.articleId&&(saved.personal.articleId===(input.articleId||input.compareId))?saved.personal:null;
+  const personal=selected&&saved?.personal?.articleId===selected?saved.personal:null;
+  const last=lastPeers.current;
+  const recent=last?.token===token&&last.topic===keyword&&last.access===boundary.intent&&Date.now()-Date.parse(last.sample.at)>=0&&Date.now()-Date.parse(last.sample.at)<900000?last.sample:null;
   const comparison=lookup===keyword&&saved?.comparison?.key===key?saved.comparison:null;
+  const archive=comparison?.archive?.keyword===keyword?comparison.archive:null;
   let rankEvidence:Prepared["rankEvidence"]=null;
   try{
    const url=new URL("algorithm-research-local.mjs",new URL(import.meta.env.BASE_URL,location.origin)).href;
@@ -85,18 +124,18 @@ function OwnerSavedArticleStudio({account,token,initialArticle=""}:StudioProps){
   const peerGrowth=[comparison?.peerGrowth,localGrowth].filter((p):p is PeerGrowth=>!!p&&p.topic===keyword&&p.access===boundary.intent)
    .map(p=>refreshPeerGrowthFreshness(p)).sort((a,b)=>Number(b.freshness==="current")-Number(a.freshness==="current")||Number(b.status==="ok")-Number(a.status==="ok")||Date.parse(b.at||"1970-01-01")-Date.parse(a.at||"1970-01-01"))[0]||null;
   const peerInstruction="【成功例の最優先：本人以外の実測】本人の記事は文体・内容・本人の流入と改善前後の診断専用。本人の題名・タグ・反応を成功例に使わない。"+(peerGrowth?.status==="ok"&&peerGrowth.freshness==="current"?"最終観測が直近72時間以内の同テーマ・同公開区分・近い公開後日数の他者、独立作者の実測スキ増分比較を参考に題材・タイトル・構成・関連タグを選ぶ。上位の掲載順・スキ増分は実PVや流入とは異なる。"+JSON.stringify(peerGrowth):peerGrowth?.status==="ok"?"現在の他者成長は未確認。以下は日付付きの過去の比較であり、最新の成長・需要・流入とみなさず、編集仮説の参考に限定する。本人データを代用しない。"+JSON.stringify(peerGrowth):"他者成長の時系列標本不足。保存されている同テーマ他者の上位・比較群は掲載順の参考であり、伸びの断定をしない。本人データを代用しない。");
-  const prompt=studioPrompt(mode,keyword,comparison?.archive||null,mode==="draft"?raw:original,null,[],String(input.memo||"")).replaceAll("無名S noteの記事編集者","本人の記事編集者").replaceAll("無名Sの自然な口調","本人の自然な口調").replace(/現在のnote公式急上昇・カテゴリトピック・開催中のお題\/企画を日付付きで確認する。/,"保存された共通・本人データを使用し、取得日時と未確認を区別する。").replace("タグは原則28個以下（予備2枠、本人指定の上限を優先）","タグは最大"+tagLimit+"個").replace("タグは原則28個以下、最大30個","タグは最大"+tagLimit+"個");
+  const prompt=studioPrompt(mode,keyword,recent?.report||archive,mode==="draft"?raw:original,null,[],String(input.memo||"")).replace("別々に評価し、実測流入を優先する。","別々に評価し、同テーマの他者の実測成長を優先する。本人の流入は診断用。").replaceAll("無名S noteの記事編集者","本人の記事編集者").replaceAll("無名Sの自然な口調","本人の自然な口調").replace(/現在のnote公式急上昇・カテゴリトピック・開催中のお題\/企画を日付付きで確認する。/,"他のクリエイターと公式掲載面の観測を参照し、取得日時と未確認を区別する。").replace("タグは原則28個以下（予備2枠、本人指定の上限を優先）","タグは最大"+tagLimit+"個").replace("タグは原則28個以下、最大30個","タグは最大"+tagLimit+"個");
   // Source observations are attached only to the editing instructions, not the final article.
   const fold=(x:string)=>x.normalize("NFKC").toLowerCase();
   const pub=fold(material.replace(/https?:\/\/\S+|(?:^|\s)[#@][^\s]+/gu," "));
   const related=evidence.filter(e=>pub.includes(fold(e.term))||fold(title).includes(fold(e.term))).slice(0,60);
-  return {keyword,peerGrowth,prompt:peerInstruction+"\n\n"+prompt+"\n\n【編集用・保存観測】本文に転載しない。端末の旧順位モデルと保存標本の比較は過去の参考であり、以下の最新検証仮説の検証結果とは分ける。参加者比較は匿名の標本・中央値で、公開区分不明、日付の異なる保存値を含むため順位や因果の確定に使用しない。2026年12月23日の研究仮説：暫定点は (スキ+1)×2^(-max(0,公開後日数-7)/15)。有料側の高評価による補正は×(1+0.15×高評価数)を検証中。無料と有料の面、時刻、欠測を分け、公式の順位式・因果と断定しない。一般の公開指標と本人の診断は混同しない。"+JSON.stringify({related,personal,commonStatus:saved?.status||{},participantResearch:saved?.participantResearch||null,archive:comparison?.archive||null,tagLimit})+"\n本人ログインホームは他者への露出ではない。公開記事で取り込んだ原稿は匿名公開範囲のみ。未取得の有料部分は補作せず、区分・価格・境界を変更しない。インプレッション、PV、スキ、回遊、購入、高評価を別指標として扱い、紹介作者の反応一致を直接流入と断定しない。取得できないものは未取得。",origin:refreshFailed?"更新未完了・保存済み観測":input.refreshResearch===true?"共通情報照合・保存済み観測":"保存済み観測",report:null,archive:comparison?.archive||null,prior:comparison?.prior||null,archiveAvailable:comparison?.available===true,rankEvidence,knowledge:saved?.knowledge||library.knowledge,related:[],sourceScope:mode==="published"&&!original?"公開本文未取得・原稿を貼り付けてください":saved?.linked?"本人保存・公開データ":"公開データのみ",original, boundary,tagEvidence:evidence,tagTraffic:saved?.tagTraffic,tagLimit,personal,observedAt:evidence.filter(x=>fold(x.term)===fold(keyword)&&["popular","new","saved"].includes(x.kind)).map(x=>x.at).sort().at(-1)||null};
+  return {keyword,peerFirst:true,peerGrowth,prompt:peerInstruction+"\n\n"+prompt+"\n\n【編集用・保存観測】本文に転載しない。端末の旧順位モデルと保存標本の比較は過去の参考であり、以下の最新検証仮説の検証結果とは分ける。参加者比較は匿名の標本・中央値で、公開区分不明、日付の異なる保存値を含むため順位や因果の確定に使用しない。2026年12月23日の研究仮説：暫定点は (スキ+1)×2^(-max(0,公開後日数-7)/15)。有料側の高評価による補正は×(1+0.15×高評価数)を検証中。無料と有料の面、時刻、欠測を分け、公式の順位式・因果と断定しない。一般の公開指標と本人の診断は混同しない。"+JSON.stringify({related,personal,commonStatus:saved?.status||{},participantResearch:saved?.participantResearch||null,archive,tagLimit})+"\n本人ログインホームは他者への露出ではない。公開記事で取り込んだ原稿は匿名公開範囲のみ。未取得の有料部分は補作せず、区分・価格・境界を変更しない。インプレッション、PV、スキ、回遊、購入、高評価を別指標として扱い、紹介作者の反応一致を直接流入と断定しない。取得できないものは未取得。",origin:recent?"この画面で確認した公開キーワード面":refreshFailed?"更新未完了・保存済み観測":input.refreshResearch===true?"共通情報照合・保存済み観測":"保存済み観測",report:recent?.report||null,archive,prior:null,archiveAvailable:comparison?.available===true,rankEvidence,knowledge:saved?.knowledge||library.knowledge,related:[],sourceScope:mode==="published"&&!original?"公開本文未取得・原稿を貼り付けてください":saved?.linked?"本人保存・公開データ":"公開データのみ",original, boundary,tagEvidence:evidence,tagTraffic:saved?.tagTraffic,tagLimit,personal,observedAt:recent?.at||evidence.filter(x=>fold(x.term)===fold(keyword)&&["popular","new","saved"].includes(x.kind)).map(x=>x.at).sort().at(-1)||null};
  };
  const p=context?.personal?.articleId===article?context.personal:null;
  const records=(p?.metrics||[]).slice().sort((a:any,b:any)=>Date.parse(b.at)-Date.parse(a.at));
  const delta=records.length>=2?[records[0],records[1]]:null;
  const diff=(k:string)=>delta&&typeof delta[0][k]==="number"&&typeof delta[1][k]==="number"?(delta[0][k]-delta[1][k]>=0?"+":"")+String(delta[0][k]-delta[1][k]):"未比較";
-return <><AlgorithmArticleStudio account={account} savedContext library={library} initialArticle={initialArticle} prepare={prepare} sessionToken={token} research={research} contextLoading={loading} promptFirst={new URL(location.href).searchParams.get("studioTask")==="prompt"}/><section className="alab" aria-label="記事メーカーの保存データ"><details className="alab-drawer"><summary>保存データ・研究の設定</summary><small>{status} ／ {context?time(context.at):"未取得"}</small>
+return <><AlgorithmArticleStudio account={account} savedContext library={library} initialArticle={initialArticle} prepare={prepare} readPeers={readPeers} sessionToken={token} research={research} contextLoading={loading} promptFirst={new URL(location.href).searchParams.get("studioTask")==="prompt"}/><section className="alab" aria-label="記事メーカーの保存データ"><details className="alab-drawer"><summary>保存データ・研究の設定</summary><small>{status} ／ {context?time(context.at):"未取得"}</small>
  <label>共通掲載面を確認するキーワード（任意）<input value={topic} maxLength={35} onChange={e=>setTopic(e.target.value)}/></label><div className="alab-tabs"><button disabled={loading} onClick={()=>void refresh(true)}>保存データ・共通情報を更新</button></div>
  
  <label>編集画面のタグ上限（最大30）<input type="number" min={1} max={30} value={tagLimit} onChange={e=>setLimit(Math.max(1,Math.min(30,Number(e.target.value)||30)))}/></label>

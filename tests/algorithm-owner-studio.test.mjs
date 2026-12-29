@@ -113,6 +113,53 @@ test("higher creators guide the working title, tags and proof, keeping private m
  assert.equal(planFor(r,defaultBrief,"draft","読書の原稿","","unknown").tagLine,"");
 });
 
+test("peer-first drafts compare other creators without a self listing or archive, with own traffic as context only",async t=>{
+ const h=await sceneFixture(t);
+ const {planFor,editBrief,Advice}=h.load("src/algorithm-lab-impact.tsx");
+ const {defaultBrief,proof,configure}=h.load("src/algorithm-lab-editor.tsx");
+ const at=new Date().toISOString(),keyword="読書";
+ const group=median=>({n:3,metrics:{titleChars:{n:3,median}}});
+ const peerGrowth={topic:keyword,access:"free",status:"ok",freshness:"current",at,oldestAt:at,pairs:3,top:group(18),control:group(28),
+  tagSample:3,commonTags:[{tag:"読書会",n:3},{tag:"秘密の話",n:3}]};
+ const traffic=term=>({term,at,directArticles:2,directPv:250,directPvPerDay:5,matchedArticles:0});
+ const r={peerFirst:true,keyword,boundary:{intent:"free"},peerGrowth,
+  tagEvidence:[{term:"図書館",kind:"trend",at}],tagTraffic:{status:"ok",at,tags:[traffic("図書館"),traffic("古い実績")]}};
+ const body="読書の時間がない。\n読書会に参加した。\n図書館の古い実績を調べた。";
+ const plan=planFor(r,defaultBrief,"draft",body);
+ assert.equal(plan.tagLine,"#読書 #読書会 #図書館");
+ assert.match(plan.topics[1].reason,/実測スキ増分/);
+ assert.match(plan.topics[2].reason,/直接流入 250PV/);
+ assert.equal(plan.decision.focus,"導入を点検");assert.ok(plan.titles.length>0);
+ const prompt=configure(editBrief(r,plan),defaultBrief,"draft",keyword,null,r);
+ assert.match(prompt,/スキ増分が大きい他者18字/);
+ assert.doesNotMatch(prompt,/本人より前|自記事の位置|タイトルの同条件データ不足|秘密の話|古い実績/);
+ assert.match(proof(body,keyword,r,"固定題名").notes.join(""),/他者3件の中央値は18字/);
+ await h.render(Advice,{r,plan});
+ assert.match(h.w.document.body.textContent,/他者 3組/);
+ assert.doesNotMatch(h.w.document.body.textContent,/自記事|参考記事の実績/);
+ for(const change of [{access:"paid"},{topic:"別の主題"},{pairs:2},{freshness:"historical"}]){
+  const result=planFor({...r,peerGrowth:{...peerGrowth,...change}},defaultBrief,"draft",body);
+  assert.doesNotMatch(result.tagLine,/読書会/);assert.equal(result.titles.length,0);
+ }
+});
+
+test("same-topic peer aggregates still apply when old self-relative samples are present",async t=>{
+ const h=await sceneFixture(t);
+ const {planFor,editBrief}=h.load("src/algorithm-lab-impact.tsx");
+ const {defaultBrief,proof}=h.load("src/algorithm-lab-editor.tsx");
+ const keyword="読書",top={n:5,metrics:{titleChars:{n:4,median:19}}};
+ const stale={keyword,position:2,traits:{n:4,chars:99},tagSample:4,commonTags:[{tag:"過去の例",n:4}]};
+ const archive={keyword,date:"2026-12-20",top,control:top,tagSample:4,commonTags:[{tag:"選書",n:4}]};
+ const r={keyword,peerFirst:true,archive,above:stale,prior:stale};
+ const body="読書の時間\n選書に役立つ過去の例を紹介する。";
+ const plan=planFor(r,defaultBrief,"draft",body);
+ assert.equal(plan.tagLine,"#読書 #選書");assert.ok(plan.titles.length);
+ assert.match(proof(body,keyword,r).notes.join(""),/中央値は19字/);
+ assert.doesNotMatch(editBrief(r,plan),/本人より前|99字|#過去の例/);
+ const unrelated=planFor({...r,archive:{...archive,keyword:"旅行"}},defaultBrief,"draft",body);
+ assert.equal(unrelated.tagLine,"#読書");assert.equal(unrelated.titles.length,0);
+});
+
 test("new drafts open with a different supplied fact and retain the original material",async t=>{
  const h=await sceneFixture(t);
  const {planFor}=h.load("src/algorithm-lab-impact.tsx");

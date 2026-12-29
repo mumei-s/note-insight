@@ -166,3 +166,66 @@ test("anonymous study button copies only its snapshot, with manual fallback",asy
  assert.equal(field.hidden,false);
  assert.equal(field.value.substring(field.selectionStart,field.selectionEnd),body);
 });
+
+test("下書きの不足箇所へ移動し、自記事なしで有料境界・比較語を直して添削できる",async t=>{
+ const h=await sceneFixture(t),doc=h.w.document;
+ const {AlgorithmArticleStudio}=h.load("src/algorithm-article-studio.tsx");
+ const {writeSavedInsightView}=h.load("src/insight-saved-view.ts");
+ const {defaultBrief}=h.load("src/algorithm-lab-editor.tsx");
+ const token="draft-protection";h.w.localStorage.setItem("mumei-insight-access-token",token);
+ const past={compareId:"n000000000002",article:"n000000000002",genre:"note運用",sub:"アルゴリズム",intent:"free",mode:"draft",draftAccess:"paid",draftTitle:"",draft:"公開範囲の文章。",brief:defaultBrief,memo:"",at:Date.now()};
+ writeSavedInsightView("owner-article-inputs-v1",{account:"ss_yr",token},[past],past.at);
+ const calls=[];
+ await h.render(AlgorithmArticleStudio,{library:{...library,articles:[]},sessionToken:token,savedContext:true,contextLoading:true,initialArticle:"",prepare:async b=>{
+  calls.push(b);return {peerFirst:true,prompt:"draft",keyword:"福祉",related:[],report:null,archive:null,sourceScope:"下書き"};
+ }});
+ const btn=name=>[...doc.querySelectorAll("button")].find(x=>x.textContent===name);
+ const field=label=>[...doc.querySelectorAll("label")].find(x=>x.textContent.startsWith(label)).querySelector("textarea,select,input");
+ const put=async(el,s)=>React.act(async()=>{Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),"value").set.call(el,s);el.dispatchEvent(new h.w.Event(el.tagName==="SELECT"?"change":"input",{bubbles:true}));await pause();});
+ assert.doesNotMatch(doc.body.textContent,/基準にする自記事|各面で最初の自記事/);
+ await h.click(btn("下書きを直す"));
+ await h.click(btn("下書きを入力する"));assert.equal(doc.activeElement,field("下書き"));
+ await put(field("保存した入力"),"0");assert.ok(doc.body.textContent.includes("有料部分の直前"));
+ await h.click(btn("有料ラインを入れる位置を確認する"));assert.equal(doc.activeElement,field("下書き"));
+ await put(field("下書き"),"福祉の話。\n【ここから有料】\n限定の原文");
+ await put(field("比較するキーワード"),"不正 な比較語");await h.click(btn("比較語を修正する"));
+ assert.equal(doc.activeElement,field("比較するキーワード"));assert.equal(calls.length,0);
+ await h.click(btn("比較語をクリア"));await put(field("公開区分"),"free");
+ await h.click(btn("有料ラインを維持して有料記事に切り替える"));
+ await h.click(btn("保存分だけで作成（通信を減らす）"));
+ assert.equal(calls.length,1);assert.equal(calls[0].draftAccess,"paid");assert.equal(calls[0].articleId,"");assert.equal(calls[0].compareId,undefined);
+ assert.equal(calls[0].refreshResearch,false);assert.equal(doc.querySelector('[aria-label="編集用の原稿"]').value,"福祉の話。\n【ここから有料】\n限定の原文");
+});
+
+test("テーマだけで比較、公開面を追加確認して原文と匿名集計を保持。初回読込は進行を妨げない",async t=>{
+ const calls=[];let first;
+ const token="fixture-peers",at=new Date().toISOString(),urls=Array.from({length:18},(_,i)=>"https://note.com/peer"+i+"/n/n"+String(i).padStart(12,"0"));
+ const archive={topic:"福祉",kind:"topic",at,surfaces:[{kind:"keyword",status:"ok",at,urls}],articles:urls.map((url,i)=>({url,group:"peer",status:"ok",observedAt:at,metrics:{price:0,titleChars:16+i,tags:["地域支援"]}}))};
+ const h=await sceneFixture(t,{globals:{queueMicrotask},fetch:async (url,init)=>{
+   const b=JSON.parse(init.body);calls.push(b);
+   if(calls.length===1){first=init.signal;return new Promise((_,reject)=>first.addEventListener("abort",()=>reject(Error("stopped"))));}
+   if(b.action==="observe")return Response.json({ok:true,archive});
+   return Response.json({ok:true,account:"ss_yr",linked:true,at,articles:[],entries:[],status:{},personal:null,comparison:{key:"福祉||free",archive:null,available:true,prior:{position:4,commonTags:[{tag:"スキの記録",n:5}],tagSample:5}}});
+ }});
+ h.w.localStorage.setItem("mumei-insight-access-token",token);
+ const {SavedArticleStudio}=h.load("src/algorithm-saved-studio.tsx");
+ await h.render(SavedArticleStudio,{account:"ss_yr",token});
+ const doc=h.w.document,btn=name=>[...doc.querySelectorAll("button")].find(x=>x.textContent===name);
+ const field=label=>[...doc.querySelectorAll("label")].find(x=>x.textContent.startsWith(label)).querySelector("textarea,select,input");
+ const put=async(el,s)=>React.act(async()=>{Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),"value").set.call(el,s);el.dispatchEvent(new h.w.Event(el.tagName==="SELECT"?"change":"input",{bubbles:true}));await pause();});
+ await h.click(btn("下書きを直す"));await h.click(btn("キーワードだけで調べる"));
+ assert.equal(doc.activeElement,field("比較するキーワード"));await put(field("比較するキーワード"),"＃福祉");await put(field("公開区分"),"free");
+ await h.click(btn("同じテーマの他の記事を調べる"));
+ assert.ok(first.aborted);assert.equal(calls.length,2);assert.equal(calls[1].topic,"福祉");assert.equal(calls[1].articleId,"");
+ assert.ok(doc.querySelector('[aria-label="他のクリエイターとの比較"]'));assert.equal(doc.querySelector('[aria-label="編集用の原稿"]'),null);
+ await h.click(btn("他のクリエイターの公開記事を追加確認"));
+ assert.deepEqual(calls[2],{action:"observe",topic:"福祉",focus:"free"});assert.match(doc.body.textContent,/上位側 8本.*比較側 3本/);
+ await h.click(btn("下書きを入力して添削に進む"));assert.equal(doc.activeElement,field("下書き"));
+ const draft="福祉の地域支援とスキの記録について。勝手に送信しない原文。";
+ await put(field("下書き"),draft);await h.click(btn("保存分だけで作成（通信を減らす）"));
+ assert.equal(calls.length,3);assert.equal(doc.querySelector('[aria-label="編集用の原稿"]').value,draft);
+ assert.match(doc.querySelector('[aria-label="タグ候補"]').value,/#地域支援/);
+ assert.doesNotMatch(doc.querySelector('[aria-label="最終プロンプト"]').value,/note\.com\/peer|自記事の位置を確認|本人より前の|#スキの記録/);
+ await h.click(btn("観測して添削する"));
+ assert.equal(calls.length,4);assert.doesNotMatch(JSON.stringify(calls),/勝手に送信|スキの記録|compareId|地域支援/);
+});
