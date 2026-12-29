@@ -27,6 +27,9 @@ const fs=require('fs'),assert=require('node:assert/strict');
  rows.push(row(3005,'other',kind,'2026-12-02T12:00:00Z',null,'other','person'));
  // Tie at cutoff: newest id wins.
  rows[209][4]=rows[210][4];
+ // Deliberate same-signature pair straddles 300-row cutoff; earliest id is baseline dedup winner.
+ rows[209][9]=JSON.stringify({...JSON.parse(rows[209][9]),client_signature:'cutoff-same'});
+ rows[210][9]=JSON.stringify({...JSON.parse(rows[210][9]),client_signature:'cutoff-same'});
  const vals=rows.map((r,i)=>'('+r.map((_,j)=>'$'+(i*r.length+j+1)).join(',')+')').join(',');
  await db.query('insert into insight_notifications values'+vals,rows.flat());
  await db.exec(fs.readFileSync(__dirname+'/baseline.sql','utf8'));
@@ -39,6 +42,10 @@ const fs=require('fs'),assert=require('node:assert/strict');
   }return out;
  }
  async function query(sql,args=[]){return (await db.query(sql,args)).rows}
+ const boundaryWindow=['2026-12-09','2026-12-13'];
+ const boundaryBefore=(await query('select public.insight_notification_analysis_part($1,$2,$3,$4) as result',[['owner'],'example',...boundaryWindow]))[0].result;
+ const winnerRow=await query("select id from insight_notifications where member_id='owner' and meta->>'client_signature'='cutoff-same' order by captured_at desc,id asc limit 1");
+ assert.equal(Number(winnerRow[0].id),210);
  const before=await snapshot(), expected=await query("select id from insight_notifications where member_id='owner' and notification_type='magazine_article_added' and captured_at is not null order by captured_at desc,id desc limit 300");
  await db.exec(fs.readFileSync(__dirname+'/candidate.sql','utf8'));
  assert.deepEqual(await snapshot(),before,'no archived rows');
@@ -52,6 +59,9 @@ const fs=require('fs'),assert=require('node:assert/strict');
  assert.equal(await retire('alias',200),10);
  assert.equal(await retire('edge',200),0);
  assert.deepEqual(await snapshot(),before,'finished analysis equality');
+ assert.equal(Number((await query('select id from insight_notification_internal.magazine_add_retired where signature=\'cutoff-same\''))[0].id),210);
+ assert.equal(Number((await query("select id from insight_notifications where meta->>'client_signature'='cutoff-same'"))[0].id),211);
+ assert.deepEqual(canon((await query('select public.insight_notification_analysis_part($1,$2,$3,$4) as result',[['owner'],'example',...boundaryWindow]))[0].result),canon(boundaryBefore),'four-day boundary exact equality');
  assert.deepEqual(await query("select id from insight_notifications where member_id='owner' and notification_type='magazine_article_added' and captured_at is not null order by captured_at desc,id desc"),expected);
  assert.deepEqual((await query("select id from insight_notifications where id>=3001 order by id")).map(r=>Number(r.id)),[3001,3002,3003,3004,3005]);
  assert.equal(Number((await query('select count(*) c from insight_notification_internal.magazine_add_retired'))[0].c),220);
@@ -88,3 +98,4 @@ const fs=require('fs'),assert=require('node:assert/strict');
  console.log('PASS: 120 metric comparisons (40 scope/window results × 3 stages); 300 cap, exact category/account, 220 retired, batch/restart, invalid limit, tie, null dates, three replay identities plus legacy alternate fingerprint, transient removal, other type/account, new event, permissions, disabled/active batch finalization. Synthetic PGlite only, not concurrency or live deployment.');
  await db.close();
 })().catch(e=>{console.error(e);process.exit(1)});
+
