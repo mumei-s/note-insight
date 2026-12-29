@@ -60,6 +60,60 @@
     // gallery crawling. Explicit reads and result verification remain available.
     const reactive = api.reactive === true;
     const fallbackInterval = 60000;
+    // Same-origin liveness hints carry no job data and never authorize work.
+    // A separate lock elects at most one substitute. Never steal the reader's
+    // lock, touch its checkpoint, or cancel an already leased mutation.
+    let peers, standby=false, hinted=false, lastPeer=Date.now(), lastClaim=0, probe;
+    const trace=event=>api.trace?.(event);
+    function pulse() {
+      try { peers?.postMessage('active'); } catch { /* optional local hint */ }
+    }
+    function openPeers() {
+      if (!reactive || peers || typeof BroadcastChannel!=='function' ||
+          typeof navigator==='undefined' || !navigator.locks) return;
+      try {
+        peers=new BroadcastChannel('insight-owner-receiver-v1');
+        peers.onmessage=({data})=>{
+          if (stopped || suspended) return;
+          if (data==='check' && leader && !standby && Date.now()-lastClaim<120000) pulse();
+          if (data!=='active' || leader && !standby) return;
+          lastPeer=Date.now();
+          probe?.(true);
+          if (standby) {
+            trace('primary-returned');
+            disconnect(); unlock?.(); later(12500);
+          }
+        };
+      } catch { peers=undefined; }
+    }
+    async function hold(backup) {
+      foregroundDrain=false; hinted=false;
+      leader=true; standby=backup; lastClaim=Date.now();
+      if (backup) trace('standby-start');
+      const released=new Promise(resolve=>{unlock=resolve;});
+      void cycle(backup);
+      await released;
+      leader=false; standby=false; unlock=undefined;
+    }
+    async function checkPeer(locks) {
+      const epoch=lifecycle;
+      seeking=true; hinted=false;
+      await locks.request('insight-owner-standby-v1',{ifAvailable:true},async lock=>{
+        if (!lock || suspended || stopped || epoch!==lifecycle) {
+          seeking=false; later(12500); return;
+        }
+        const alive=await new Promise(resolve=>{
+          const deadline=setTimeout(()=>probe?.(false),1500);
+          probe=value=>{clearTimeout(deadline);probe=undefined;resolve(value);};
+          try { peers.postMessage('check'); } catch { probe(true); }
+        });
+        seeking=false;
+        if (suspended || stopped || epoch!==lifecycle) return;
+        if (document.visibilityState==='visible') { wakeAgain=false; wake(); return; }
+        if (alive) { wakeAgain=false; later(12500); return; }
+        await hold(true);
+      });
+    }
     function disconnect() { signal?.stop(); signal = undefined; signalToken = undefined; }
     const closed = () => { if (stopped) throw new Error('同期を終了しました。'); };
     const keyOf = r => r.action + ':' + (r.creator || '') + ':' + (r.page || '') + ':' +
@@ -155,9 +209,9 @@
       for (const task of saved.requests || []) if (task && reads.has(task.action) && (!reactive || !['catalog','articles'].includes(task.action))) enqueue(task);
       for (const [creator,entries] of saved.chains || []) if (!pages.has(creator)) pages.set(creator,new Map(entries));
     }
-    async function ownerToken() {
+    async function ownerToken(receiving=false) {
       closed();
-      const token = await api.token();
+      const token = await api.token(receiving);
       if (!token) throw new Error('連携端末の本人確認を待っています。');
       closed();
       return token;
@@ -386,16 +440,22 @@
       const locks = typeof navigator !== 'undefined' && navigator.locks;
       if (stopped || suspended) return;
       if (seeking) { wakeAgain=true; return; }
-      if (!locks || leader) { foregroundDrain=false; void cycle(); return; }
+      if (!locks || leader) { foregroundDrain=false; hinted=false; void cycle(standby); return; }
+      openPeers();
       seeking = true;
-      void ownerToken().then(()=>locks.request('insight-owner-cloud-device-v1',{ifAvailable:true},async lock => {
+      void ownerToken(true).then(()=>locks.request('insight-owner-cloud-device-v1',{ifAvailable:true},async lock => {
         seeking = false;
         if (stopped || suspended) return;
         if (!lock) {
           // An open note/INSIGHT tab must recover even when a frozen peer cannot
           // release its origin lock or the previous socket missed a wake.
           const visible = document.visibilityState==='visible';
-          if (visible && (foregroundDrain || reactive && Date.now()>=fallbackAt)) {
+          // Use existing lock checks, never an extra periodic poll. A queued
+          // hint gets an immediate local challenge. A lost socket can also
+          // recover after two minutes without a successful primary claim.
+          if (!visible && peers && (hinted || Date.now()-lastPeer>=120000)) {
+            await checkPeer(locks);
+          } else if (visible && (foregroundDrain || reactive && Date.now()>=fallbackAt)) {
             foregroundDrain=false;
             fallbackAt=Date.now()+fallbackInterval;
             await cycle(true);
@@ -408,21 +468,18 @@
           }
           return;
         }
-        foregroundDrain=false;
-        leader = true;
-        const released = new Promise(resolve=>{ unlock = resolve; });
-        void cycle();
-        await released;
-        leader = false; unlock = undefined;
+        await hold(false);
       })).catch(()=>{seeking=false;later(12500);});
     }
     async function cycle(foregroundLeaseOnly=false) {
+      const takingOver=standby;
+      const relinquished=()=>takingOver && !standby;
       if (busy || stopped || suspended) return;
       busy = true; let delay = 6500; const epoch=lifecycle;
       try {
         if (activeJobs.size >= 2) { delay=reactive ? null : 1000; return; }
         if (Date.now()<retryAt) { delay=Math.max(1000,retryAt-Date.now()); return; }
-        const token = await ownerToken();
+        const token = await ownerToken(true);
         if (signalToken && signalToken !== token) disconnect();
         await api.admit?.();
         await flushReceipts();
@@ -430,7 +487,7 @@
         await ready();
         if (!foregroundLeaseOnly && api.prefetch !== false) await loadCheckpoint(token);
         closed();
-        if (suspended || lifecycle!==epoch) return;
+        if (suspended || lifecycle!==epoch || relinquished()) return;
         // The server prioritizes writes. Always reserve the second slot for them.
         const writesOnly=!!(activeJobs.size || warming);
         if (reactive) deferredClaim=writesOnly;
@@ -439,6 +496,8 @@
           if (job) await release(token,{id:job.id,lease:job.lease}).catch(()=>{});
           return;
         }
+        if (leader && !standby) { lastClaim=Date.now(); pulse(); }
+        if (relinquished()) { if(job) await release(token,{id:job.id,lease:job.lease}); return; }
         if (config) {
           if (!signal) { signal=globalThis.InsightOwnerWake?.listen('queued',wake,wake); signalToken=token; }
           signal?.update(config);
@@ -456,7 +515,7 @@
           // A new queued broadcast still wakes immediately; don't issue an
           // empty trailing claim just to rediscover the same queue state.
           delay=reactive && job.queueEmpty===true
-            ? (foregroundLeaseOnly ? fallbackInterval : signal?.connected?.() ? 90000 : 45000)
+            ? (foregroundLeaseOnly && !takingOver ? fallbackInterval : signal?.connected?.() ? 90000 : 45000)
             : reactive && activeJobs.size>=2 ? null : 120;
         }
         else {
@@ -466,10 +525,10 @@
           // An actual push, lost channel, foreground return or job completion
           // interrupts the safety timer. Never slow down background read work.
           const quiet = idle >= 4 && !activeJobs.size && !warming && !pendingReads.size;
-          if (reactive && !activeJobs.size && !warming && !pendingReads.size) {
+          if (reactive && !activeJobs.size && (takingOver || !warming && !pendingReads.size)) {
             // Preserve immediate event-driven wake; idle safety checks are
             // less frequent than before, including before a channel joins.
-            delay = foregroundLeaseOnly ? fallbackInterval : signal?.connected?.() ? 90000 : 45000;
+            delay = foregroundLeaseOnly && !takingOver ? fallbackInterval : signal?.connected?.() ? 90000 : 45000;
           } else if (reactive && activeJobs.size) delay = null; // completion or a real wake releases the next slot
           else if (quiet && signal?.connected?.()) delay = 45000;
           else delay = document.visibilityState === 'hidden' ? Math.min(18000,5000+1000*idle) : Math.min(9500,1800+450*idle);
@@ -502,14 +561,15 @@
       tick();
     }
     function suspend() {
-      if (!suspended) { suspended=true; lifecycle++; }
+      if (!suspended) { suspended=true; lifecycle++; trace('suspend'); }
+      probe?.(true); peers?.close(); peers=undefined; hinted=false;
       foregroundDrain=false; disconnect(); unlock?.(); clearTimeout(timer); clearTimeout(receiptTimer);
       for (const job of controls.values()) job.cancel();
     }
     function resume() {
       if (stopped) return;
       if (suspended) {
-        suspended=false; lastReady=0; fallbackAt=0;
+        suspended=false; lastReady=0; fallbackAt=0; trace('resume');
         for (const job of controls.values()) job.tryRelease();
         void flushReceipts(true);
       }
@@ -528,7 +588,7 @@
     window.addEventListener('online',resume); window.addEventListener('pageshow',resume); window.addEventListener('pagehide',suspend);
     window.addEventListener('focus',resume); document.addEventListener('visibilitychange',visibility);
     document.addEventListener('freeze',suspend); document.addEventListener('resume',resume); later(80);
-    return {wake,stop,observe,deferMagazines,invalidate,canReceive:()=>!stopped && !suspended && Date.now()>=retryAt};
+    return {wake,hint(){hinted=true;wake();},stop,observe,deferMagazines,invalidate,canReceive:()=>!stopped && !suspended && Date.now()>=retryAt};
   }
   function install(api) {
     const gm = typeof GM !== 'undefined' ? GM : {};
@@ -547,6 +607,15 @@
     const jobId = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
     let login = '', fingerprint = '', previous, stopped = false, verifiedHere = false;
     const sessionError = () => Object.assign(new Error('連携端末の本人確認を待っています。'),{code:'NOTE_ACCOUNT_CHANGED'});
+    // Per-tab diagnostics, event names and time only. No URLs, identifiers,
+    // credentials or remote telemetry. Storage failures cannot block work.
+    function trace(event) {
+      try {
+        const key='insight-owner-events-v1';
+        const rows=JSON.parse(sessionStorage.getItem(key)||'[]');
+        sessionStorage.setItem(key,JSON.stringify([...rows.slice(-15),[Date.now(),event]]));
+      } catch { /* optional */ }
+    }
     function response(status,data) {
       if (status < 200 || status >= 300 || !data?.ok)
         throw Object.assign(new Error('INSIGHTの同期を確認できません（'+status+'）。'),{status});
@@ -560,9 +629,24 @@
         return response(r.status,await r.json());
       } finally { clearTimeout(timeout); }
     }
+    // Bound only pre-claim manager calls. If a callback disappears, allow
+    // the normal error backoff to release busy/seeking. No synthetic token,
+    // no timeout around a mutation, and a late reply cannot start a job.
+    async function receiveReply(pending) {
+      if (!pending || typeof pending.then!=='function') return pending;
+      let timer;
+      try {
+        return await Promise.race([pending,new Promise((_,reject)=>{
+          timer=setTimeout(()=>{trace('storage-timeout');reject(new Error('受信の応答待ちがタイムアウトしました。'));},12000);
+        })]);
+      } finally { clearTimeout(timer); }
+    }
     function rpc(token,body) {
       const headers = {'X-Owner-Worker':token};
       if (api.appPage) return appRequest(headers,body);
+      // GM may lose both callbacks and promise settlement. Bound the RPC,
+      // never retry a mutation here. Existing receipt retries keep the lease.
+      let deadline, request;
       return new Promise((resolve,reject) => {
         const finish = r => {
           try {
@@ -571,14 +655,19 @@
           } catch (e) {reject(e);}
         };
         const fail = () => reject(new Error('INSIGHTの同期先に接続できません。'));
-        const request = send({method:'POST',url:endpoint,headers:{'Content-Type':'application/json',...headers},data:JSON.stringify(body),
+        deadline=setTimeout(()=>{
+          trace('rpc-timeout'); fail();
+          try { request?.abort?.(); } catch { /* Already settled locally. */ }
+        },12000);
+        request = send({method:'POST',url:endpoint,headers:{'Content-Type':'application/json',...headers},data:JSON.stringify(body),
           anonymous:true,redirect:'error',timeout:12000,onload:finish,onerror:fail,ontimeout:fail,onabort:fail});
         if (request && typeof request.then === 'function') request.then(r=>{if (r) finish(r);},fail);
-      });
+      }).finally(()=>clearTimeout(deadline));
     }
-    async function token() {
+    async function token(receiving=false) {
       if (stopped) throw sessionError();
-      const saved = await get(slot,null);
+      const read=get(slot,null);
+      const saved = receiving ? await receiveReply(read) : await read;
       if (!api.appPage) { previous = saved?.workerToken; return previous || ''; }
       const active = api.localToken();
       if (!active) throw sessionError();
@@ -618,12 +707,14 @@
     }
     async function admit(continuing = false) {
       if (!api.appPage) return;
-      const marker = await get(presence,0), at = Number(marker?.at ?? marker);
+      const read=get(presence,0);
+      const marker = continuing ? await read : await receiveReply(read), at = Number(marker?.at ?? marker);
       const witnessed = Number.isFinite(at) && at > 0 && at <= Date.now()+2000;
       // A signed-in INSIGHT or a freshly installed extension alone is a controller.
       // Both pieces of evidence live in this installation's private manager store.
       if (!witnessed) {
-        const paired = await get('mumei_insight_notification_sync_token_v2:ss_yr',null);
+        const pairing=get('mumei_insight_notification_sync_token_v2:ss_yr',null);
+        const paired = continuing ? await pairing : await receiveReply(pairing);
         if (typeof paired !== 'string' || !paired.trim()) throw sessionError();
       }
       // Focus is not evidence that the other receiver is alive. Use
@@ -652,7 +743,7 @@
       void Promise.resolve(set(bus,{type,id,at,...hint})).catch(()=>{});
     };
     const announce = id => document.dispatchEvent(new CustomEvent('insight-owner-job-updated',{detail:JSON.stringify({id})}));
-    const engine = start({token,rpc,admit,ready,reactive:true,batchMagazines:api.batchMagazines,completed(id) {
+    const engine = start({token,rpc,admit,ready,trace,reactive:true,batchMagazines:api.batchMagazines,completed(id) {
       if (api.appPage) announce(id);
       emit('done',id);
     },released(id) { emit('ready',id); },async act(request,current,authorize,ownedMagazines,reclaimed) {
@@ -664,10 +755,10 @@
         return Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');
       },
       async loadCheckpoint() {
-        const saved=await get(slot+':progress',null);
+        const saved=await receiveReply(get(slot+':progress',null));
         if (!Array.isArray(saved?.rows)) return saved;
         // The tab that committed a write may not have owned the saved queue.
-        const last=await get(slot+':last-write',0);
+        const last=await receiveReply(get(slot+':last-write',0));
         return {...saved,rows:saved.rows.filter(row=>row?.[1]>last)};
       },
       saveCheckpoint:value=>set(slot+':progress',value),async onUnauthorized() {
@@ -676,7 +767,7 @@
     function jobReady(event) {
       let id; try { id=JSON.parse(event.detail).id; } catch { return; }
       if (!jobId.test(id)) return;
-      emit('ready',id); engine.wake();
+      emit('ready',id); engine.hint();
     }
     const visible = () => { void presenceChanged(document.visibilityState!=='hidden').catch(()=>{}); };
     const inactive = () => { void presenceChanged(false).catch(()=>{}); };
@@ -689,7 +780,7 @@
       if (!remote || !jobId.test(value?.id)) return;
       const native=value.type==='like-saved' && articleKey.test(value.article) && Number.isSafeInteger(value.observedAt);
       if (value.type==='done' || value.type==='like-saved') engine.invalidate(native?{article:value.article}:undefined);
-      if (value.type==='ready') engine.wake();
+      if (value.type==='ready') engine.hint();
       else if (value.type==='done' && api.appPage) announce(value.id);
       else if (value.type==='like-saved' && api.appPage && api.localToken()) {
         // A hint to re-read one saved flag. Never expose the receipt or authorize

@@ -208,6 +208,8 @@ test('paired manager restores only its own recent proof and ignores evidence old
     async function step(){
       const [key,fn]=timers.entries().next().value;
       timers.delete(key);fn();
+      // Let immediate GM replies cancel their deadlines before picking the next timer.
+      await new Promise(resolve=>setImmediate(resolve));
       for(let n=0;n<100&&!timers.size;n++) await new Promise(resolve=>setTimeout(resolve,1));
       assert.ok(timers.size);
       await new Promise(resolve=>setImmediate(resolve));
