@@ -107,14 +107,6 @@ export function observation(q:Row,value:unknown) {
     });
     for(const [m,added] of desired)if(!seen.has(m))changes.push({magazine:m,added,verified:false,pending:true});
     result={changes,...bool(value,'added'),...(value.pending===true?{pending:true}:{})};
-    if(plain(value.timings)) {
-      const timings: Record<string,number> = {};
-      for(const phase of ['preflightMs','mutationMs','confirmationMs']){
-        const ms=value.timings[phase];
-        if(Number.isSafeInteger(ms)&&ms>=0&&ms<=12*60*60*1000)timings[phase]=ms;
-      }
-      if(Object.keys(timings).length)result.timings=timings;
-    }
     if(typeof value.added==='boolean')items['added/'+q.article]=value.added;
     else if(changed)items['added/'+q.article]=changes.some((c:Row)=>c.verified&&c.added)?true:null;
   }else{
@@ -131,6 +123,15 @@ export function observation(q:Row,value:unknown) {
       }
     }
   }
+  // Device-relative phases. Never use timings as evidence of a mutation.
+  if(['magazine-batch','like','unlike'].includes(q.action) && plain(value.timings)) {
+      const timings: Record<string,number> = {};
+      for(const phase of ['preflightMs','mutationMs','confirmationMs']){
+        const ms=value.timings[phase];
+        if(Number.isSafeInteger(ms)&&ms>=0&&ms<=12*60*60*1000)timings[phase]=ms;
+      }
+      if(Object.keys(timings).length)result.timings=timings;
+    }
   return {result,items};
 }
 

@@ -101,7 +101,14 @@ export function OwnerDelivery({token}:{token:string}){
    if(valid())setStatus("設定を確認できませんでした。本人通知を連携したEdgeで、接続と通知の許可を確認してください。");
   }finally{operation.current=null;if(valid())setBusy(false);}
  }
- const running=jobs.filter(x=>x.running).length,waiting=jobs.filter(x=>x.acknowledged&&!x.running&&!x.authRequired).length;
+ const counts=[
+   ["未送信",jobs.filter(x=>x.unsent&&!x.authRequired).length],
+   ["受付確認中",jobs.filter(x=>!x.unsent&&!x.acknowledged&&!x.authRequired).length],
+   ["保留（連携端末待ち）",jobs.filter(x=>x.acknowledged&&!x.running&&!x.authRequired).length],
+   ["処理中",jobs.filter(x=>x.running&&!x.authRequired).length],
+   ["再ログイン",jobs.filter(x=>x.authRequired).length]
+ ] as const;
+ const waiting=counts[2][1];
  return <details className="insight-delivery" onToggle={e=>{if(e.currentTarget.open&&enabled===null)void manage("check");}}>
   <summary>操作の反映状況・端末通知{reviews.length>0 && <strong>　要確認 {reviews.length}件</strong>}{jobs.length?"　"+jobs.length+"件待ち":!reviews.length && recent?"　"+recent:""}</summary>
   {reviews.length>0 && <div className="insight-owner-review">
@@ -119,14 +126,15 @@ export function OwnerDelivery({token}:{token:string}){
     })}
   </div>}
   {reviewMessage&&<p role="status">{reviewMessage}</p>}
-  {jobs.length>0&&<p role="status">連携端末待ち {waiting}件・処理中 {running}件・受付確認中 {jobs.length-waiting-running}件。次の記事に進めます。</p>}
+  {jobs.length>0&&<p role="status">{counts.filter(([,n])=>n>0).map(([label,n])=>label+" "+n+"件").join("・")}。次の記事に進めます。</p>}
   {jobs.some(x=>x.authRequired)&&<p>ログインの再確認が必要です。</p>}
-  {jobs.slice(-6).map(x=><small key={x.jobId}>{verbs[x.action]}　{new Date(x.createdAt).toLocaleTimeString("ja-JP",{timeZone:"Asia/Tokyo"})}　{x.authRequired?"再ログイン":x.running?"処理中":x.acknowledged?"連携端末待ち":"受付確認中"}</small>)}
+  {jobs.slice(-6).map(x=><small key={x.jobId}>{verbs[x.action]}　{new Date(x.createdAt).toLocaleTimeString("ja-JP",{timeZone:"Asia/Tokyo"})}　{x.authRequired?"再ログイン":x.unsent?"未送信":x.running?"処理中":x.acknowledged?"保留（連携端末待ち）":"受付確認中"}</small>)}
   {waiting>0&&paired&&<button onClick={()=>{
     if(Date.now()-last.current<5000)return;
     if(remindOwnerDevice(token)){last.current=Date.now();setStatus("端末へ合図しました。操作の重複送信はありません。");}
   }}>この端末に再通知</button>}
-  {waiting>0&&<p>長く待つ場合は、連携済みのEdgeでINSIGHTを手前に表示してください。操作をやり直す必要はありません。</p>}
+  {counts[0][1]>0&&<p>未送信の操作があります。通信が戻るまでこのタブを閉じずにお待ちください。</p>}
+  {waiting>0&&<p>連携端末で実行できるようになったら再開します。Edgeが休止中なら、連携済みのタブを開くと再開できます。再操作は不要です。</p>}
   {jobs.length>0&&recent&&<small>直近の確認結果　{recent}</small>}
   <p>操作の受付後、約8秒たっても処理が始まらない場合に通知します。通知をタップするとINSIGHTに戻れます。記事や相手の情報は通知に含めません。</p>
   {enabled!==null&&(paired||enabled)&&<button disabled={busy} onClick={()=>void manage(enabled?"off":"on")}>{enabled?"この端末の通知をオフ":"この端末の通知をオン"}</button>}

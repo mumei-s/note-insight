@@ -18,14 +18,18 @@ export function coversLikeRead(request:OwnerRelayRequest,key:string) {
 export type OwnerMagazineChange = { magazine: string; added?: boolean; verified?: boolean; pending?: boolean; error?: string };
 export type OwnerRelayRow = { observedAt?:number; key: string; title: string; added?: boolean; editable?: boolean; publishedAt?: number;
   thumbnail?: string; url?: string; author?: string; excerpt?: string; owner?: boolean | string; owned?: boolean; relation?: string };
-export type OwnerRelayReply = { observedAt?: number; fresh?:boolean; added?: boolean; following?: boolean; liked?: boolean; states?: {key:string; liked?:boolean; added?:boolean; observedAt?:number; fresh?:boolean}[];
+type Phases = Partial<Record<"preflightMs"|"mutationMs"|"confirmationMs",number>>;
+export type OwnerRelayReply = { timings?:Phases; observedAt?: number; fresh?:boolean; added?: boolean; following?: boolean; liked?: boolean; states?: {key:string; liked?:boolean; added?:boolean; observedAt?:number; fresh?:boolean}[];
   magazine?: string; verified?: boolean; pending?: boolean; magazineTitle?: string; articles?: OwnerRelayRow[];
   magazines?: OwnerRelayRow[]; changes?: OwnerMagazineChange[]; hasMore?: boolean; already?: boolean; catalogOnly?: boolean; jobId?: string };
 type DeliveryTiming = {acceptedAt?:string|null; firstClaimedAt?:string|null; lastClaimedAt?:string|null; finishedAt?:string|null; deviceReceivedAt?:string|null; deviceResultAt?:string|null; noteConfirmedAt?:string|null};
-export type OwnerDeliveryTiming = DeliveryTiming & {jobId:string; action:string; receivedAt?:number; receiptAppliedAt:number; cardCommittedAt?:number};
-type Job = { timing?:DeliveryTiming; id: string; status: "queued"|"running"|"done"|"failed"; result?: OwnerRelayReply; error?: string; wake?:unknown };
+export type OwnerDeliveryTiming = DeliveryTiming & Phases & {jobId:string; action:string; receivedAt?:number; receiptAppliedAt:number; cardCommittedAt?:number};
+type Job = { recheckIn?:number; timing?:DeliveryTiming; id: string; status: "queued"|"running"|"done"|"failed"; result?: OwnerRelayReply; error?: string; wake?:unknown };
 export type OwnerSyncDetail = OwnerRelayRequest & {jobId:string; requestedAt?:number; result?:OwnerRelayReply; error?:string};
-type Receipt = { labels?:LocalLabels; id: string; request: OwnerRelayRequest; createdAt: number; running?:boolean; acknowledged?:boolean; authRequired?:boolean };
+type Receipt = { labels?:LocalLabels; id: string; request: OwnerRelayRequest; createdAt: number; running?:boolean; acknowledged?:boolean; authRequired?:boolean; unsent?:boolean };
+// Only an explicit write from this mounted session can be submitted after a
+// confirmed miss. A stored receipt or a storage event never grants that right.
+const interrupted = new WeakMap<Receipt,{body:string; attempts:number}>();
 export class OwnerRelayProblem extends Error {
   constructor(message: string, readonly code = "", readonly reason = "") { super(message); }
 }
@@ -312,7 +316,8 @@ function persist(token: string, receipt:Receipt) {
 }
 export function pendingOwnerRequests(token: string) {
   return ownerSessionActive(token) ? [...receipts(token).values()].map(item => ({...item.request,jobId:item.id,
-    running:item.running===true,createdAt:item.createdAt,acknowledged:item.acknowledged===true,authRequired:item.authRequired===true})) : [];
+    running:item.running===true,createdAt:item.createdAt,acknowledged:item.acknowledged===true,authRequired:item.authRequired===true,
+    unsent:item.unsent===true&&!item.acknowledged})) : [];
 }
 // Keep a small private, per-session diagnostic ring. No history/thumbnail
 // download and no extra requests; only timestamps from authenticated receipts.
@@ -328,6 +333,10 @@ function rememberTiming(token:string, receipt:Receipt, job:Job, receivedAt:numbe
   if(reads.has(receipt.request.action)||!job.timing||!ownerSessionActive(token))return;
   try {
     const row:OwnerDeliveryTiming={jobId:receipt.id,action:receipt.request.action,receivedAt,receiptAppliedAt:Date.now()};
+    for(const key of ["preflightMs","mutationMs","confirmationMs"] as const) {
+      const ms=job.result?.timings?.[key];
+      if(typeof ms==="number" && Number.isSafeInteger(ms) && ms>=0 && ms<=43200000)row[key]=ms;
+    }
     for(const key of ["acceptedAt","firstClaimedAt","lastClaimedAt","finishedAt","deviceReceivedAt","deviceResultAt","noteConfirmedAt"] as const) {
       const value=job.timing[key];
       if(typeof value==="string"&&Number.isFinite(Date.parse(value)))row[key]=value;
@@ -389,12 +398,14 @@ function rememberResult(token:string,receipt:Receipt,job:Job) {
 function settle(receipt:Receipt,job:Job,token:string,announce:boolean):OwnerRelayReply {
   if (job.id !== receipt.id || !["queued","running","done","failed"].includes(job.status))
     throw new Error("INSIGHTの受付番号を確認できませんでした。");
+  interrupted.delete(receipt);
   if (job.status === "queued" || job.status === "running") {
     const current=receipts(token).get(receipt.id);
     if (current && (!current.acknowledged || current.authRequired || !!current.running!==(job.status==="running"))) {
       current.running=job.status==="running";
       current.acknowledged = true;
       delete current.authRequired;
+      delete current.unsent;
       persist(token,current);
     }
     return {pending:true,jobId:job.id};
@@ -441,7 +452,17 @@ async function enqueue(request:OwnerRelayRequest,token:string,signal:AbortSignal
   const previous = [...entries.values()].find(row => signature(row.request) === signatureKey &&
     (request.action!=="status" || row.createdAt>=statusSince));
   // Resending the same id to enqueue also resolves an acknowledgement lost in transit.
-  const receipt = previous || {id:window.crypto.randomUUID(),request,createdAt:Date.now(),labels};
+  const receipt:Receipt = previous || {id:window.crypto.randomUUID(),request,createdAt:Date.now(),labels};
+  const recoverable=!receipt.acknowledged && !receipt.authRequired &&
+    ["like","magazine-batch","add"].includes(request.action);
+  if(recoverable && window.navigator.onLine===false){
+    receipt.unsent=true;
+    interrupted.set(receipt,{body:JSON.stringify(receipt.request),attempts:0});
+    entries.set(receipt.id,receipt);persist(token,receipt);
+    return {pending:true,jobId:receipt.id};
+  }
+  delete receipt.unsent;
+  interrupted.delete(receipt);
   entries.set(receipt.id,receipt); persist(token,receipt);
   // Closing the panel may cancel a read. A write the owner already confirmed
   // keeps its single bounded acknowledgement request and its original ID.
@@ -462,11 +483,13 @@ async function enqueue(request:OwnerRelayRequest,token:string,signal:AbortSignal
   } catch(error) {
     if (previous && error instanceof OwnerRelayProblem && error.code==="AUTH") {
       previous.authRequired=true;persist(token,previous);
-    } else if (error instanceof OwnerRelayProblem && ["400","401","403","AUTH","422"].includes(error.code)) {
+    } else if (error instanceof OwnerRelayProblem && ["400","401","403","AUTH","409","422"].includes(error.code)) {
       if (entries.delete(receipt.id)) {
         reviewResult(token,receipt,{id:receipt.id,status:"failed",error:error.message});
         persist(token,receipt);
       }
+    } else if(recoverable && !receipt.acknowledged && entries.get(receipt.id)===receipt) {
+      interrupted.set(receipt,{body:JSON.stringify(receipt.request),attempts:0});
     }
     throw error;
   } finally { window.dispatchEvent(new Event(wakeEvent)); }
@@ -581,16 +604,22 @@ export function observeOwnerQueue(token:string) {
   let batchSupported=true,lastHint=0;
   const hints=new WeakMap<Receipt,number>();
   const broadcasts=new WeakMap<Receipt,number>();
+  const leaseChecks=new WeakMap<Receipt,number>();
   let lastBroadcast=0;
   function retryHint(group:Receipt[]){
     const now=Date.now();
     if(now-lastBroadcast<3000)return {};
     const waiting=group.filter(r=>{
       const attempts=broadcasts.get(r)||0;
-      return !reads.has(r.request.action)&&r.acknowledged&&!r.running&&attempts<3&&now-r.createdAt>=[3000,15000,60000][attempts];
+      if(reads.has(r.request.action)||!r.acknowledged)return false;
+      if(r.running)return now>=(leaseChecks.get(r)??Infinity);
+      return attempts<3&&now-r.createdAt>=[3000,15000,60000][attempts];
     });
     if(!waiting.length)return {};
-    for(const r of waiting)broadcasts.set(r,(broadcasts.get(r)||0)+1);
+    for(const r of waiting){
+      if(r.running)leaseChecks.delete(r);
+      else broadcasts.set(r,(broadcasts.get(r)||0)+1);
+    }
     lastBroadcast=now;
     return {wakeQueued:true};
   }
@@ -609,7 +638,7 @@ export function observeOwnerQueue(token:string) {
   let subscriptionIdle:ReturnType<typeof setTimeout> | undefined;
   let timer:ReturnType<typeof setTimeout> | undefined;
 
-  function visible() { return !document.hidden && !controller.signal.aborted && ownerSessionActive(token); }
+  function visible() { return !document.hidden && window.navigator.onLine!==false && !controller.signal.aborted && ownerSessionActive(token); }
   function writes() { return [...pending.values()].filter(entry => !entry.authRequired && !reads.has(entry.request.action)); }
   function disconnect() {
     clearTimeout(subscriptionIdle); subscriptionIdle=undefined;
@@ -689,6 +718,30 @@ export function observeOwnerQueue(token:string) {
       notify(receipt,failed);
     }
   }
+  async function missing(receipt:Receipt) {
+    const saved=interrupted.get(receipt);
+    const age=Date.now()-receipt.createdAt;
+    if(!saved || saved.attempts>=2 || age<0 || age>=12*3600000 || receipt.acknowledged || receipt.authRequired ||
+       pending.get(receipt.id)!==receipt || saved.body!==JSON.stringify(receipt.request)) {
+      reportProblem(receipt,new OwnerRelayProblem("","404"));return;
+    }
+    if(!visible())return;
+    // A transport failure alone never triggers a second submission. We must
+    // have a scoped, successful lookup that found no job (or a JOB_NOT_FOUND).
+    saved.attempts++;
+    delete receipt.unsent;
+    persist(token,receipt);
+    try {
+      const job=await send<Job>(token,{op:"enqueue",id:receipt.id,request:receipt.request},controller.signal);
+      if(pending.get(receipt.id)!==receipt)return;
+      const reply=settle(receipt,job,token,true);
+      if(reply.pending && job.wake)wakeConfigs.set(scope,job.wake);
+      if(job.status==="queued")signalDevice(receipt.id);
+    } catch(error) {
+      if(error instanceof OwnerRelayProblem && ["400","AUTH","403","409","422"].includes(error.code)) interrupted.delete(receipt);
+      reportProblem(receipt,error);
+    }
+  }
   async function verify(group:Receipt[],lane:typeof lanes[number]) {
     try {
       let jobs:Job[], wake:unknown;
@@ -705,13 +758,27 @@ export function observeOwnerQueue(token:string) {
       for (const receipt of group) {
         const job=byId.get(receipt.id);
         if (job) {
-          try { settle(receipt,job,token,true); if(job.status==="queued"&&pending.has(receipt.id))nudge(receipt); } catch { /* Terminal failures were reported by settle. */ }
-        } else if (group.length>1) reportProblem(receipt,new OwnerRelayProblem("","404"));
+          leaseChecks.delete(receipt);
+          if(!lane.read && job.status==="running" && typeof job.recheckIn==="number" &&
+              Number.isFinite(job.recheckIn) && job.recheckIn>0 && job.recheckIn<=10000)
+            leaseChecks.set(receipt,Date.now()+job.recheckIn+200);
+          const returned=receipt.running && job.status==="queued";
+          try {
+            settle(receipt,job,token,true);
+            if(returned){
+              broadcasts.delete(receipt);hints.delete(receipt);
+              nextChecks.set(receipt,{at:Date.now(),delay:1500});
+            }
+            if(job.status==="queued"&&pending.has(receipt.id))nudge(receipt);
+          } catch { /* Terminal failures were reported by settle. */ }
+        } else if (group.length>1) await missing(receipt);
       }
     } catch(error) {
       if (group.length>1 && error instanceof OwnerRelayProblem && error.code==="400" && error.reason==="UNKNOWN_OPERATION") {
         batchSupported=false;
         for (const receipt of group) urgent.add(receipt.id);
+      } else if(group.length===1 && error instanceof OwnerRelayProblem && error.code==="404" && error.reason==="JOB_NOT_FOUND") {
+        await missing(group[0]);
       } else {
         for (const receipt of group) reportProblem(receipt,error);
       }
@@ -720,8 +787,12 @@ export function observeOwnerQueue(token:string) {
       if (!controller.signal.aborted) {
         for (const receipt of group) {
           if (!pending.has(receipt.id)) { urgent.delete(receipt.id); continue; }
-          const recentWrite=!lane.read && (receipt.running||Date.now()-receipt.createdAt<12000);
-          const delay=Math.min(recentWrite?1500:10000,nextCheck(receipt).delay*1.5);
+          // The joined socket can interrupt every fallback. Never poll a
+          // stranded running lease at 1.5 s for its entire lifetime.
+          const age=Date.now()-receipt.createdAt;
+          const ceiling=lane.read ? 10000 : age<5000 ? 1500 : age<20000 ? 3000 : 10000;
+          const boundary=leaseChecks.get(receipt);
+          const delay=boundary ? Math.max(1500,boundary-Date.now()) : Math.min(ceiling,nextCheck(receipt).delay*1.5);
           nextChecks.set(receipt,{at:Date.now()+delay,delay});
         }
         syncSubscription(); poll();

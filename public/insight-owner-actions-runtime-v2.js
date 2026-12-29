@@ -44,22 +44,34 @@
     if (!token || localToken() !== token) throw new Error('INSIGHT に ss_yr でログインしてください。');
   }
 
-  async function checkInsightAccount(token) {
+  // Include response-body consumption in the deadline. Some suspended
+  // transports never deliver abort/error after the page becomes runnable.
+  async function within(timeoutMs, read) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10000);
+    let timer;
+    const deadline = new Promise((_,reject) => {
+      timer = setTimeout(() => {
+        reject(Object.assign(new Error('通信がタイムアウトしました。'),{name:'AbortError'}));
+        controller.abort();
+      },timeoutMs);
+    });
+    try { return await Promise.race([read(controller.signal),deadline]); }
+    finally { clearTimeout(timer); }
+  }
+
+  async function checkInsightAccount(token) {
     let response, data;
     try {
-      response = await fetch(sessionEndpoint, {
-        method: 'POST', cache: 'no-store', credentials: 'omit', redirect: 'error',
-        signal: controller.signal,
-        headers: { 'Content-Type': 'application/json', 'X-Insight-Token': token },
-        body: JSON.stringify({ action: 'session' }),
+      [response,data] = await within(10000, async signal => {
+        const r = await fetch(sessionEndpoint, {
+          method: 'POST', cache: 'no-store', credentials: 'omit', redirect: 'error', signal,
+          headers: { 'Content-Type': 'application/json', 'X-Insight-Token': token },
+          body: JSON.stringify({ action: 'session' }),
+        });
+        return [r,await r.json()];
       });
-      data = await response.json();
     } catch {
       throw new Error('INSIGHT のログイン確認に接続できませんでした。');
-    } finally {
-      clearTimeout(timer);
     }
     if (!response.ok || data?.ok !== true || data.application?.status !== 'active' ||
         String(data.application.noteId || '').trim().toLowerCase() !== owner) {
@@ -104,16 +116,17 @@
           catch { throw new Error('noteを再読み込みしてから操作してください。'); }
         }
       }
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-      return fetch(url, { method, headers, body: data, cache: 'no-store', redirect: 'error',
-        credentials: anonymous ? 'omit' : 'same-origin', signal: controller.signal })
-        .then(async response => {
-          if (brief && [401,403,419,429].includes(response.status)) return readNoteResponse(response.status,'',method);
-          return readNoteResponse(response.status,await response.text(),method);
-        })
-        .catch(error => { if (brief && controller.signal.aborted) throw probeTimeout(); throw error; })
-        .finally(() => clearTimeout(timer));
+      return within(timeoutMs,async signal => {
+        const response = await fetch(url, { method, headers, body: data, cache: 'no-store', redirect: 'error',
+          credentials: anonymous ? 'omit' : 'same-origin', signal });
+        if (brief && [401,403,419,429].includes(response.status)) return readNoteResponse(response.status,'',method);
+        return readNoteResponse(response.status,await response.text(),method);
+      }).catch(error => {
+        if (brief && error.name==='AbortError') throw probeTimeout();
+        if (method==='GET' && (error.name==='AbortError' || error.name==='TypeError' || error.status===0 || error.status>=500))
+          throw Object.assign(new Error(error.message),{status:error.status,interruptedRead:true});
+        throw error;
+      });
     }
     const send = typeof GM !== 'undefined' && typeof GM.xmlHttpRequest === 'function'
       ? GM.xmlHttpRequest.bind(GM) : typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : null;
@@ -122,6 +135,7 @@
       let received = false, request, timer;
       function receive(response) {
         if (received) return;
+        if (!response || !Number.isInteger(response.status) || !response.status) return fail();
         received = true; clearTimeout(timer);
         if (response.finalUrl && !response.finalUrl.startsWith('https://note.com/')) {
           return reject(new Error('note の応答先を確認できませんでした。'));
@@ -137,21 +151,16 @@
         reject(!anonymous && method === 'GET' ? firstPartyRequired() : new Error('note に接続できませんでした。'));
       };
       function timeout() {
-        if (!brief) { fail(); return; }
         if (received) return;
-        received = true; clearTimeout(timer); reject(probeTimeout());
-        try { request?.abort?.(); } catch { /* The read already expired. */ }
+        received = true; clearTimeout(timer);
+        reject(brief ? probeTimeout() : method==='GET' && !anonymous ? firstPartyRequired() :
+          Object.assign(new Error('note の応答がタイムアウトしました。'),{name:'AbortError'}));
+        try { request?.abort?.(); } catch { /* already settled locally */ }
       }
-      // Bound a missing manager callback across suspension. For a magazine
-      // mutation use the same ambiguous-response path as a transport failure:
-      // abort the transport, then verify membership without retrying the POST.
-      if (brief || method==='GET' || path.startsWith('/api/v3/magazines/')) {
-        timer=setTimeout(()=>{
-          if (received) return;
-          timeout();
-          if (!brief) try { request?.abort?.(); } catch { /* settled */ }
-        },timeoutMs);
-      }
+      // redirect:'error' can force manager fetch mode, where the Chrome
+      // timeout option is ineffective. Even a lost POST/DELETE callback must
+      // clear pending. Treat the result as unknown and verify by GET only.
+      timer=setTimeout(timeout,timeoutMs);
       try {
         request = send({
           method, url, anonymous, timeout: timeoutMs, redirect: 'error', nocache: true, headers,
@@ -169,13 +178,14 @@
     let json;
     try { json = await note('/api/v2/current_user'); }
     catch (error) {
+      if (abortMagazineRead(error)) resetPermissions();
       if (appPage && (!error.status || [401, 403].includes(error.status))) throw firstPartyRequired();
       throw error;
     }
     const data = json?.data ?? json;
     const user = data?.user ?? data;
     if (String(user?.urlname || user?.url_name || user?.username || '').trim().replace(/^@/, '').toLowerCase() !== owner) {
-      pickerGrants.clear();
+      resetPermissions();
       if (appPage) throw firstPartyRequired();
       throw Object.assign(new Error('note に ss_yr でログインしてください。'),{code:'NOTE_ACCOUNT_CHANGED'});
     }
@@ -310,10 +320,19 @@
     return found;
   }
 
+  // Only the unscoped editable catalog can supply ownership across articles.
+  // Keep its read time even if another part of the lookup stalls.
+  const catalogCandidates = new WeakMap();
   async function baseMagazines() {
     try {
+      const at=Date.now(), session=permissionSession(), generation=permissionGeneration;
       const list = await magazineList('?includes_editable=true');
-      if (list.length) return list;
+      if (list.length) {
+        const keys=new Set(list.filter(row=>row.owned===true && !row.denied).map(row=>row.key));
+        for (const row of list) if (row.denied || row.owned===false) keys.delete(row.key);
+        catalogCandidates.set(list,{keys,at,session,generation});
+        return list;
+      }
     } catch (error) {
       if (error.code === 'NOTE_FIRST_PARTY_REQUIRED' || error.status === 429) throw error;
     }
@@ -359,10 +378,12 @@
       .flatMap(value => [value?.belonging_magazine_keys, value?.belongingMagazineKeys]).filter(Array.isArray);
   }
 
-  async function magazines(key, deviceRead = false, forWrite = false, skipDetail = false, statusRead) {
+  async function magazines(key, deviceRead = false, forWrite = false, skipDetail = false, statusRead, mark) {
+    mark?.('picker');
     try { return await currentMagazines(key); }
     catch (error) {
       if (forWrite && [401,403,419,429].includes(error.status)) throw error;
+      if (forWrite && error.interruptedRead && typeof navigator !== 'undefined' && navigator.onLine===false) throw error;
       if (![404, 410].includes(error.status)) {
         // A manager can reach current_user or likes and still fail this larger
         // article-specific GET (timeout, status 0, unreadable or expired response).
@@ -377,6 +398,7 @@
 
     // Only the read-only status caller supplies this batch. Permissions for
     // writes and their readback always come from their own fresh requests.
+    mark?.('legacy');
     const batch = !forWrite && statusRead;
     const prior = batch && batch.key === key && belongingKeys(batch.detail).length ? batch.detail : null;
     const [base, scoped, detail] = await Promise.allSettled([
@@ -424,7 +446,10 @@
     const rows = [...entries.values()];
     const added = rows.some(row => row.added === true) ? true :
       rows.length > 0 && rows.every(row => row.added === false) && base.status === 'fulfilled' && scoped.status === 'fulfilled' ? false : undefined;
-    return {entries:rows, excluded, authoritative:false, added};
+    const result={entries:rows, excluded, authoritative:false, added};
+    if (base.status==='fulfilled' && catalogCandidates.has(base.value))
+      catalogCandidates.set(result,catalogCandidates.get(base.value));
+    return result;
   }
 
   async function relationship(creator) {
@@ -617,11 +642,11 @@
   async function mutate(request, token, assertCurrent = () => checkSession(token), authorizeWrite = async () => {
     checkSession(token);
     if (isFollow(request.action)) checkFollow();
-  }, deviceRead = false, batchCatalog, reclaimed = false) {
+  }, deviceRead = false, batchCatalog, reclaimed = false, mark) {
     const { action, creator, article, magazine } = request;
     const positive = action === 'like' || action === 'add' || action === 'follow';
     const method = positive ? 'POST' : 'DELETE';
-    let before, path, body, readback;
+    let before, path, body, readback, timedOut=false;
     if (action === 'like' || action === 'unlike') {
       [before] = await Promise.all([liked(article),checkNoteAccount()]);
       path = '/api/v3/notes/' + article + '/likes';
@@ -660,17 +685,20 @@
       return {already:false, likeEvent:{at,creator,name,title:item?.name || item?.title || ''}};
     }
     await assertCurrent();
-    if (before === positive) return { already:true };
+    if (before === positive) { mark?.('already'); return { already:true }; }
     if (typeof before !== 'boolean' && (reclaimed || !positive || isFollow(action))) {
       throw new Error('現在の状態を確認できません。noteで確認してください。');
     }
+    mark?.('authorize');
     await authorizeWrite();
     await checkNoteAccount();
     await assertCurrent();
     try {
       if(likeAction)trackedRequests.add(article);
+      if (action==='add') requireFreshCheck(article,magazine);
       let receipt;
-      try { receipt = await note(path, method, body); }
+      mark?.('send');
+      try { receipt = await note(path, method, body); mark?.('reply'); }
       finally { if(likeAction)trackedRequests.delete(article); }
       if (action === 'like' || action === 'unlike') {
         const record = receipt?.data?.note ?? receipt?.data ?? receipt;
@@ -685,6 +713,9 @@
             firstBoolean(record.is_added, record.isAdded, record.added) === positive) return { already:false };
       }
     } catch (error) {
+      timedOut=error.name==='AbortError';
+      mark?.(timedOut ? 'timeout' : 'interrupted');
+      if (abortMagazineRead(error)) resetPermissions();
       const detail = JSON.stringify(error.detail || '');
       if (appPage && (error.status === 401 || error.status === 419 ||
           ([403, 422].includes(error.status) && /[cx]srf|authenticity[ _-]*token/i.test(detail)))) throw firstPartyRequired();
@@ -699,15 +730,19 @@
       // An interrupted response may follow a committed change. Only read after this point.
     }
     if (batchCatalog) return {already:false,verified:false};
-    for (const delay of [0, 350, 900, 1800]) {
+    mark?.('readback');
+    // The timeout already consumed the normal consistency window.
+    for (const delay of timedOut ? [0] : [0, 350, 900, 1800]) {
       if (delay) await new Promise(resolve => setTimeout(resolve, delay));
       await assertCurrent();
       try {
         const [value] = await Promise.all([readback(),checkNoteAccount()]);
         await assertCurrent();
-        if (value === positive) return changed();
+        if (value === positive) { mark?.('matched'); return changed(); }
       } catch (error) {
-        if (error.code === 'NOTE_ACCOUNT_CHANGED' || error.code === 'NOTE_FIRST_PARTY_REQUIRED' || error.code === 'OWNER_DEVICE_PAUSED') throw error;
+        // No handoff to a new writer just because the read after a possible
+        // commit lost its callback. The device can reconcile pending by GET.
+        if (error.code === 'OWNER_DEVICE_PAUSED') throw error;
         break;
       }
     }
@@ -716,12 +751,34 @@
 
   // Cache only edit permissions. Membership must come from a fresh read of the
   // selected article or a matching write receipt, even on a repeated selection.
-  const pickerGrants = new Map();
+  const pickerGrants = new Map(), needsCheck = new Set();
+  // A previous attempt or positive picker can only disable the shortcut.
+  // Neither one proves the current membership or authorizes a write.
+  function requireFreshCheck(article,magazine) {
+    const key=article+'/'+magazine;
+    needsCheck.delete(key); needsCheck.add(key);
+    if (needsCheck.size>256) needsCheck.delete(needsCheck.values().next().value);
+  }
+  let ownerCatalog, permissionGeneration=0;
+  const permissionSession=()=>appPage ? localToken() : owner;
+  function resetPermissions() {
+    pickerGrants.clear(); needsCheck.clear(); ownerCatalog=undefined; permissionGeneration++;
+  }
+  function rememberCatalog(source) {
+    const candidate=catalogCandidates.get(source);
+    if (candidate && candidate.session && candidate.session===permissionSession() &&
+        candidate.generation===permissionGeneration && (!ownerCatalog || candidate.at>=ownerCatalog.at))
+      ownerCatalog=candidate;
+  }
   function rememberPickerGrants(article,list) {
-    if (!list.authoritative) return;
-    const keys = new Set(list.entries.filter(row=>row.editable!==false && !list.excluded.has(row.key)).map(row=>row.key));
+    rememberCatalog(list);
+    if (!list.authoritative) for (const row of list.entries) if (row.added===true) requireFreshCheck(article,row.key);
+    if (list.excluded.size) for (const key of list.excluded) ownerCatalog?.keys.delete(key);
+    if (!list.authoritative && !list.excluded.size) return;
+    const keys = list.authoritative ?
+      new Set(list.entries.filter(row=>row.editable!==false && !list.excluded.has(row.key)).map(row=>row.key)) : null;
     pickerGrants.delete(article);
-    pickerGrants.set(article,{keys,at:Date.now(),session:appPage ? localToken() : owner});
+    pickerGrants.set(article,{keys,excluded:list.excluded,at:Date.now(),session:permissionSession()});
     if (pickerGrants.size>24) pickerGrants.delete(pickerGrants.keys().next().value);
   }
   function abortMagazineRead(error) {
@@ -743,29 +800,37 @@
     }
     return present ? keys : null;
   }
-  async function initialBatchPicker(article,changes,ownedMagazines,reclaimed=false) {
+  async function initialBatchPicker(article,changes,ownedMagazines,reclaimed=false,mark) {
     // A previously leased write can already have changed note. Absence in the
     // lightweight detail response is not proof of non-membership.
-    if (reclaimed) return magazines(article,true,true,true);
-    const session=appPage ? localToken() : owner;
+    if (reclaimed) return magazines(article,true,true,true,undefined,mark);
+    const session=permissionSession();
     const exact=pickerGrants.get(article);
-    const recent=exact && exact.session===session && Date.now()-exact.at<60000;
+    const fresh=g=>g && session && g.session===session && Date.now()>=g.at && Date.now()-g.at<60000;
+    const recent=fresh(exact);
     // A scoped picker takes precedence over any catalog. For a new article,
     // only additions to the verified owner's own magazines may reuse ownership.
     // The claim carries selected keys from the server's authenticated catalog.
-    const allowed=recent ? changes.every(c=>exact.keys.has(c.magazine)) :
-      Array.isArray(ownedMagazines) && changes.every(c=>c.added && ownedMagazines.includes(c.magazine));
+    const single=changes.length===1 && changes[0].added && fresh(ownerCatalog) &&
+      ownerCatalog.keys.has(changes[0].magazine);
+    const allowed=recent && exact.keys ? changes.every(c=>exact.keys.has(c.magazine)) :
+      !(recent && changes.some(c=>exact.excluded.has(c.magazine))) &&
+      (single || Array.isArray(ownedMagazines) && changes.every(c=>c.added && ownedMagazines.includes(c.magazine)));
+    const repeat=changes.some(c=>c.added && needsCheck.has(article+'/'+c.magazine));
     let timedOut=false;
     if (allowed) {
       let members;
+      mark?.('article');
       try { members=await positiveMemberships(article); }
       catch(error) { if (abortMagazineRead(error)) throw error; timedOut=error.code==='MEMBERSHIP_PROBE_TIMEOUT'; }
-      if (members && changes.every(c=>c.added || members.has(c.magazine))) {
+      if (members && changes.every(c=>members.has(c.magazine) || c.added && !needsCheck.has(article+'/'+c.magazine))) {
         return {entries:changes.map(c=>({key:c.magazine,added:members.has(c.magazine) ? true : undefined})),excluded:new Set()};
       }
     }
-    const initial=await magazines(article,true,true,timedOut);
-    return timedOut ? {...initial,skipDetail:true} : initial;
+    const initial=await magazines(article,true,true,timedOut || repeat,undefined,mark);
+    if (repeat) initial.recheck=true;
+    if (timedOut) initial.skipDetail=true;
+    return initial;
   }
   async function readBatchConfirmation(article) {
     try { return await currentMagazines(article); }
@@ -778,25 +843,26 @@
     }
   }
 
-  async function batchMagazines(request,token,current,authorize,ownedMagazines,reclaimed=false) {
+  async function batchMagazines(request,token,current,authorize,ownedMagazines,reclaimed=false,mark) {
     const article = validate(request.article,articlePattern), changes = request.changes;
     if (!Array.isArray(changes) || !changes.length || changes.some(c=>!magazinePattern.test(c?.magazine) ||
         typeof c.added !== 'boolean') || new Set(changes.map(c=>c.magazine)).size !== changes.length)
       throw new Error('選択したマガジンを確認できません。');
     const started=Date.now();
-    const [initial] = await Promise.all([initialBatchPicker(article,changes,ownedMagazines,reclaimed),checkNoteAccount()]);
+    const [initial] = await Promise.all([initialBatchPicker(article,changes,ownedMagazines,reclaimed,mark),checkNoteAccount()]);
+    mark?.('prepared');
     await current();
     rememberPickerGrants(article,initial);
     const prepared=Date.now(), applied=[];
     let halt=false;
     for (const c of changes) {
-      await current();
+      if (applied.length) await current();
       const q={action:c.added?'add':'remove',article,magazine:c.magazine};
       try {
-        const result=await oncePerTarget(pending,q,token,()=>mutate(q,token,current,authorize,true,initial,reclaimed));
+        const result=await oncePerTarget(pending,q,token,()=>mutate(q,token,current,authorize,true,initial,reclaimed || initial.recheck,mark));
         applied.push({...c,verified:result.verified!==false});
       } catch(error) {
-        if (error.code==='OWNER_DEVICE_PAUSED') throw error;
+        if (error.code==='OWNER_DEVICE_PAUSED' || !applied.length && error.interruptedRead) throw error;
         if (!applied.length && ['NOTE_ACCOUNT_CHANGED','NOTE_FIRST_PARTY_REQUIRED'].includes(error.code)) throw error;
         applied.push({...c,verified:false,error:String(error.message || '反映を確認できません。').slice(0,180)});
         if (abortMagazineRead(error)) {
@@ -808,6 +874,7 @@
     }
     const submitted=Date.now();
     const outstanding=()=>applied.filter(c=>!c.verified && !c.error && !c.pending);
+    if (!halt && outstanding().length) mark?.('readback');
     let added;
     // Additions can be positively verified together on the exact article without
     // downloading the entire picker again. Mixed operations use one shared picker.
@@ -863,7 +930,7 @@
     return promise;
   }
 
-  async function act(request, token, assertCurrent = () => checkSession(token), authorizeWrite, deviceSession, ownedMagazines, reclaimed=false) {
+  async function act(request, token, assertCurrent = () => checkSession(token), authorizeWrite, deviceSession, ownedMagazines, reclaimed=false,mark) {
     const { action } = request;
     if (!writes.has(action) && !['ping', 'articles', 'magazines', 'status'].includes(action) && !(deviceSession && ['catalog','magazine-batch'].includes(action))) throw new Error('操作を確認できません。');
     if (action === 'articles' || isFollow(action)) validate(request.creator, creatorPattern);
@@ -887,21 +954,24 @@
       if (!request.creator && !request.articles?.length) throw new Error('操作対象を確認できません。');
     }
     await assertCurrent();
-    if (!['articles','like','unlike','magazine-batch'].includes(action)) await checkNoteAccount();
-    await assertCurrent();
+    if (!['articles','like','unlike','magazine-batch'].includes(action)) {
+      await checkNoteAccount();
+      await assertCurrent();
+    }
     if (action === 'ping') return { owner: true };
-    if (action === 'magazine-batch') return batchMagazines(request,token,assertCurrent,authorizeWrite,ownedMagazines,reclaimed);
+    if (action === 'magazine-batch') return batchMagazines(request,token,assertCurrent,authorizeWrite,ownedMagazines,reclaimed,mark);
     if (action === 'status') return readStatus(request, assertCurrent, deviceSession);
     if (action === 'catalog') {
       const rows = new Map();
-      for (const item of await baseMagazines()) {
+      const catalog=await baseMagazines();
+      for (const item of catalog) {
         if (item.denied) continue;
         const row = rows.get(item.key) || {key:item.key,title:item.title || item.key};
         if (item.thumbnail) row.thumbnail = item.thumbnail;
         if (typeof item.owned === 'boolean') row.owned = item.owned;
         rows.set(item.key,row);
       }
-      await assertCurrent(); return {magazines:[...rows.values()]};
+      await assertCurrent(); rememberCatalog(catalog); return {magazines:[...rows.values()]};
     }
     if (action === 'articles' || action === 'magazines') {
       let result;
@@ -915,13 +985,50 @@
       return result;
     }
     // Multiple cards for the same person/article share one in-flight mutation.
-    return oncePerTarget(pending, request, token, () => mutate(request, token, assertCurrent, authorizeWrite,!!deviceSession,undefined,reclaimed));
+    return oncePerTarget(pending, request, token, () => mutate(request, token, assertCurrent, authorizeWrite,!!deviceSession,undefined,reclaimed,mark));
   }
 
-  let device;
+  let device, localSequence=0;
+  async function deviceAction(request,current,authorize,ownedMagazines,reclaimed) {
+    const run = mark => act(request,'owner-device',current,authorize,device,ownedMagazines,reclaimed,mark);
+    if (!writes.has(request.action) && request.action!=='magazine-batch') return run();
+    // Tab-local, bounded diagnostics. No article, job, account, URL or token.
+    const seq=++localSequence;
+    const started=Date.now();
+    let sent,settled;
+    function mark(stage) {
+      const at=Date.now();
+      if (stage==='send') sent=at;
+      if (stage==='reply' || stage==='timeout' || stage==='interrupted') settled=at;
+      try {
+        const key='insight-owner-note-events-v1';
+        const rows=JSON.parse(sessionStorage[key] || '[]');
+        sessionStorage[key]=JSON.stringify([...rows.slice(-63),[at,seq,request.action,stage]]);
+      } catch { /* diagnostics must never block a job */ }
+    }
+    mark(reclaimed?'reclaim':'start');
+    try {
+      const result=await run(mark);
+      mark(result?.verified===false || result?.changes?.some(c=>!c.verified) ? 'pending' : 'verified');
+      // The observed intervals include browser suspension and transport.
+      // A shared/no-op result has no independent write interval.
+      if (['like','unlike'].includes(request.action) && sent>=started && settled>=sent && Date.now()>=settled)
+        return {...result,timings:{preflightMs:sent-started,mutationMs:settled-sent,confirmationMs:Date.now()-settled}};
+      return result;
+    } catch(error) {
+      mark('stopped');
+      // A disconnected read has made no change. Release the original job
+      // under its lease and let the receiver back off until it can resume.
+      if (abortMagazineRead(error)) resetPermissions();
+      if (sent===undefined && error.interruptedRead) {
+        throw Object.assign(new Error('通信の回復を待っています。'),{code:'OWNER_DEVICE_PAUSED',retryable:true});
+      }
+      throw error;
+    }
+  }
   if (appPage || ordinaryNote) device = globalThis.InsightOwnerDevice?.install?.({
     appPage, localToken, checkInsightAccount, checkNoteAccount, batchMagazines:true,
-    act:(request,current,authorize,ownedMagazines,reclaimed) => act(request,'owner-device',current,authorize,device,ownedMagazines,reclaimed)
+    act:deviceAction, resetPermissions
   });
   if (ordinaryNote) {
     globalThis.InsightOwnerSession?.listen(channel,{act});

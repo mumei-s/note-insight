@@ -14,22 +14,39 @@
     const hydrated = new Map(), freshness = 300000;
     let checkpointScope = '', hydrationEpoch = 0;
     const activeJobs = new Map(), controls = new Map(), receipts = new Map();
-    let lifecycle = 0, receiptTimer=0, deferredClaim=false;
+    let lifecycle = 0, receiptTimer=0, deferredClaim=false, retryReceipts=false;
     // A writes-only claim cannot consume a queued status check. Keep the
     // wake until a full claim, even if the older lease saw an empty queue.
     function drainDeferred() {
       if (deferredClaim && !activeJobs.size && !warming) wake();
     }
     const paused = () => Object.assign(new Error('連携端末が休止しました。'),{code:'OWNER_DEVICE_PAUSED'});
-    // A release is fenced by the original lease. It never creates a new job.
-    async function release(token,claim) {
-      try {
-        await api.rpc(token,{op:'release',...claim});
-        api.released?.(claim.id);
-      } catch (error) {
-        if (error?.status!==409) throw error;
-      }
+    const accountChanged = () => Object.assign(new Error('連携端末の接続が変わりました。'),{code:'NOTE_ACCOUNT_CHANGED'});
+    // Keep only the original, fenced receipt. A dropped release must not leave
+    // an otherwise runnable job waiting until expiry after the network returns.
+    async function receipt(token,body,completed=false,defer=false) {
+      const key=body.id+':'+body.lease;
+      if (receipts.has(key)) return false;
+      const entry={token,createdAt:Date.now(),sending:false,nextAt:0,attempts:0,async send() {
+        if (entry.sending) return false;
+        entry.sending=true; entry.attempts++;
+        try {
+          await api.rpc(token,body);
+          receipts.delete(key);
+          if (body.op==='release') api.released?.(body.id);
+          else if (completed) api.completed?.(body.id);
+          return true;
+        } catch(error) {
+          if ([409,401,403,400].includes(error?.status)) receipts.delete(key);
+          else entry.nextAt=Date.now()+15000;
+          return false;
+        } finally { entry.sending=false; scheduleReceiptRetry(); }
+      }};
+      receipts.set(key,entry);
+      if (defer) { entry.nextAt=Date.now()+15000; scheduleReceiptRetry(); return false; }
+      return entry.send();
     }
+    const release=(token,claim)=>receipt(token,{op:'release',...claim});
     function retire(id,lease,drain=true) {
       if (activeJobs.get(id)===lease) {
         activeJobs.delete(id); controls.delete(id); if(drain) wake(); else drainDeferred();
@@ -37,14 +54,17 @@
     }
     // A completed note response is never converted into an error receipt just
     // because the receipt transport failed. Retry the exact same fenced finish.
-    async function flushReceipts(force=false) {
+    async function flushReceipts(force=false,token) {
       if (!receipts.size || stopped || suspended) return;
-      const token=await Promise.resolve(api.token()).catch(()=>'');
-      for (const [id,entry] of receipts) {
-        if (!token || token!==entry.token) { receipts.delete(id); continue; }
+      token ||= await Promise.resolve(api.token()).catch(()=>'');
+      // A temporarily unavailable token is not a sign-out. Keep the receipt
+      // for the next normal wake, without starting a retry timer loop.
+      if (!token || stopped || suspended) return;
+      for (const [key,entry] of receipts) {
+        if (token!==entry.token || Date.now()-entry.createdAt>90000) { receipts.delete(key); continue; }
         if (entry.sending || !force && (entry.attempts>=2 || Date.now()<entry.nextAt)) continue;
         await entry.send();
-        if (receipts.has(id)) break;
+        if (receipts.has(key)) break;
       }
       scheduleReceiptRetry();
     }
@@ -64,6 +84,9 @@
     // A separate lock elects at most one substitute. Never steal the reader's
     // lock, touch its checkpoint, or cancel an already leased mutation.
     let peers, standby=false, hinted=false, lastPeer=Date.now(), lastClaim=0, probe;
+    const canReceive=()=>!stopped && !suspended && Date.now()>=retryAt &&
+      (typeof navigator==='undefined' || !navigator.locks || leader) &&
+      (signal?.connected?.() || !!lastClaim && Date.now()-lastClaim<12000);
     const trace=event=>api.trace?.(event);
     function pulse() {
       try { peers?.postMessage('active'); } catch { /* optional local hint */ }
@@ -75,7 +98,7 @@
         peers=new BroadcastChannel('insight-owner-receiver-v1');
         peers.onmessage=({data})=>{
           if (stopped || suspended) return;
-          if (data==='check' && leader && !standby && Date.now()-lastClaim<120000) pulse();
+          if (data==='check' && leader && !standby && canReceive()) pulse();
           if (data!=='active' || leader && !standby) return;
           lastPeer=Date.now();
           probe?.(true);
@@ -88,18 +111,20 @@
     }
     async function hold(backup) {
       foregroundDrain=false; hinted=false;
-      leader=true; standby=backup; lastClaim=Date.now();
+      leader=true; standby=backup; lastClaim=0;
       if (backup) trace('standby-start');
-      const released=new Promise(resolve=>{unlock=resolve;});
+      const released=new Promise(resolve=>{unlock=()=>{
+        leader=false; standby=false; unlock=undefined; resolve();
+      };});
       void cycle(backup);
       await released;
-      leader=false; standby=false; unlock=undefined;
     }
     async function checkPeer(locks) {
       const epoch=lifecycle;
       seeking=true; hinted=false;
       await locks.request('insight-owner-standby-v1',{ifAvailable:true},async lock=>{
-        if (!lock || suspended || stopped || epoch!==lifecycle) {
+        if (suspended || stopped || epoch!==lifecycle) return;
+        if (!lock) {
           seeking=false; later(12500); return;
         }
         const alive=await new Promise(resolve=>{
@@ -107,14 +132,17 @@
           probe=value=>{clearTimeout(deadline);probe=undefined;resolve(value);};
           try { peers.postMessage('check'); } catch { probe(true); }
         });
-        seeking=false;
         if (suspended || stopped || epoch!==lifecycle) return;
+        seeking=false;
         if (document.visibilityState==='visible') { wakeAgain=false; wake(); return; }
         if (alive) { wakeAgain=false; later(12500); return; }
         await hold(true);
       });
     }
-    function disconnect() { signal?.stop(); signal = undefined; signalToken = undefined; }
+    function disconnect() {
+      try { signal?.stop(); } catch { /* Wake transport is optional. */ }
+      signal = undefined; signalToken = undefined;
+    }
     const closed = () => { if (stopped) throw new Error('同期を終了しました。'); };
     const keyOf = r => r.action + ':' + (r.creator || '') + ':' + (r.page || '') + ':' +
       (r.article || '') + ':' + (r.articles || []).join(',') + ':' + (r.fields || []).join(',');
@@ -174,7 +202,7 @@
     function checkpoint() {
       if (!api.saveCheckpoint || !warmIdentity) return;
       // A restored tab can still have its old queue in memory after losing the lock.
-      if (!leader && typeof navigator !== 'undefined' && navigator.locks) return;
+      if (standby || !leader && typeof navigator !== 'undefined' && navigator.locks) return;
       // A missing first-page boundary makes a restart look like an entirely
       // new archive. Keep it even after browsing many other galleries.
       const selected = [...pages].filter(([creator])=>creator!=='ss_yr').slice(-16);
@@ -188,8 +216,10 @@
       // actual read so a failed upload can retry without another call to note.
       const savedAt=Date.now();
       const rows=checkpointScope ? [...hydrated].filter(([,at])=>fresh(at,savedAt)) : [];
-      void Promise.resolve(api.saveCheckpoint({at:warmedAt,savedAt,requests:[...pendingReads.values()].map(task=>task.request),chains,
-        ...(checkpointScope?{scope:checkpointScope,rows}:{})})).catch(()=>{});
+      const saved={at:warmedAt,savedAt,requests:[...pendingReads.values()].map(task=>task.request),chains,
+        ...(checkpointScope?{scope:checkpointScope,rows}:{})};
+      try { void Promise.resolve(api.saveCheckpoint(saved)).catch(()=>{}); }
+      catch { /* Manager failures must not strand a lease before work begins. */ }
     }
     async function loadCheckpoint(token) {
       if (warmIdentity === token) return;
@@ -212,7 +242,7 @@
     async function ownerToken(receiving=false) {
       closed();
       const token = await api.token(receiving);
-      if (!token) throw new Error('連携端末の本人確認を待っています。');
+      if (!token) throw accountChanged();
       closed();
       return token;
     }
@@ -264,11 +294,11 @@
         else if (request.creator) enqueue({action:'status',creator:request.creator},true);
       }
     }
-    async function work(token, job, foregroundLeaseOnly) {
+    async function work(token, job, foregroundLeaseOnly, claimSent) {
       const {id,lease,request} = job;
       if (writes.has(request?.action) || ['status','magazines'].includes(request?.action)) invalidate(request,true);
       const claim = {id,lease};
-      let touched = Date.now(), active = true, lost = false, renewing, cancelled = false, authorized = false;
+      let touched = claimSent, active = true, lost = false, renewing, cancelled = false, authorized = false;
       let releasing, heartbeat;
       const releaseOnce = () => releasing ||= release(token,claim).catch(error=>{releasing=undefined;throw error;});
       function lostLease() {
@@ -281,9 +311,9 @@
       }
       async function current() {
         ensureActive();
-        if (token !== await ownerToken()) throw new Error('連携端末の接続が変わりました。');
+        if (token !== await ownerToken()) throw accountChanged();
         ensureActive();
-        if (Date.now()-touched >= 20000) await renew();
+        if (Date.now()-touched >= 20000 || Date.now()<touched) await renew();
         ensureActive();
       }
       async function renew() {
@@ -294,12 +324,21 @@
         if (!renewing) renewing = Promise.resolve(api.rpc(token,{op:'renew',...claim}))
           .then(() => {
             touched=sent;
-            if (Date.now()-sent>=90000) throw paused();
-          },error => { lostLease(); throw error; }).finally(() => { renewing = null; });
+            if (Date.now()-sent>=20000 || Date.now()<sent) throw paused();
+          },error => {
+            if ([409,401,403].includes(error?.status)) { lostLease(); throw error; }
+            // No reply is not proof of a competing lease. Refuse any further
+            // writes and give back this lease once a possible POST has settled.
+            retryAt=Date.now()+15000;
+            cancelled=true; clearInterval(heartbeat); tryRelease();
+            throw paused();
+          }).finally(() => { renewing = null; });
         return renewing;
       }
       async function authorize() {
-        await current(); await renew(); ensureActive();
+        ensureActive();
+        if (token !== await ownerToken()) throw accountChanged();
+        ensureActive(); await renew(); ensureActive();
         authorized=true;
       }
       // Stop future writes synchronously. Before the first authorization it
@@ -313,24 +352,7 @@
         cancelled=true; clearInterval(heartbeat); tryRelease();
       },tryRelease});
       heartbeat = setInterval(() => { if (active && !cancelled) void renew().catch(()=>{}); },25000);
-      async function finish(body) {
-        const entry={token,sending:false,nextAt:0,attempts:0,confirmed:false,async send() {
-          if(entry.sending) return;
-          entry.sending=true; entry.attempts++;
-          try {
-            await api.rpc(token,body);
-            if(receipts.get(id)===entry) receipts.delete(id); entry.confirmed=true;
-            if (writes.has(request.action)) api.completed?.(id);
-          } catch(error) {
-            if(error?.status===409 || error?.status===401 || error?.status===403) { if(receipts.get(id)===entry) receipts.delete(id); }
-            else entry.nextAt=Date.now()+15000;
-            // Preserve the actual receipt for a later lifecycle/network wake.
-          } finally { entry.sending=false; scheduleReceiptRetry(); }
-        }};
-        receipts.set(id,entry);
-        await entry.send();
-        return entry.confirmed;
-      }
+      const finish=(body,defer)=>receipt(token,body,writes.has(request.action),defer);
       const seenAt = iso();
       try {
         if (!reads.has(request?.action) && !writes.has(request?.action)) throw new Error('操作を確認できません。');
@@ -365,9 +387,15 @@
         // If act() returned a result, it is safe to send that exact receipt
         // even during pagehide/freeze. The server still checks lease and owner.
         if (lost) return;
-        if (!stopped && token !== await api.token()) { await releaseOnce().catch(()=>{}); return; }
         if (!authorized && cancelled) { await releaseOnce().catch(()=>{}); return; }
-        const confirmed=await finish({op:'finish',...claim,result,observedAt:seenAt,...(noteResultAt?{noteResultAt}:{})});
+        const body={op:'finish',...claim,result,observedAt:seenAt,...(noteResultAt?{noteResultAt}:{})};
+        if (!stopped) {
+          let worker;
+          try { worker=await api.token(); }
+          catch { await finish(body,true); return; }
+          if (token!==worker) { await releaseOnce(); return; }
+        }
+        const confirmed=await finish(body);
         if (!confirmed || cancelled || stopped || suspended) return;
         if (reads.has(request.action)) {
           if (!foregroundLeaseOnly && request.action === 'articles') await observe(request,result,seenAt,token,true);
@@ -377,12 +405,14 @@
         if (cancelled || error?.code==='OWNER_DEVICE_PAUSED') {
           // act has now settled: there is no further note request from this
           // lease. A reclaimed write must reconcile actual membership first.
+          if (error?.retryable && !cancelled) retryAt=Date.now()+15000;
           await releaseOnce().catch(()=>{});
           retire(id,lease);
         } else if (error?.code === 'NOTE_FIRST_PARTY_REQUIRED' || error?.code === 'NOTE_ACCOUNT_CHANGED') {
           lastReady = 0;
           retryAt = Date.now()+15000;
           await releaseOnce();
+          retire(id,lease);
         } else {
           await finish({op:'finish',...claim,error:String(error?.message || '操作結果を確認できません。').slice(0,250)});
         }
@@ -442,8 +472,10 @@
       if (seeking) { wakeAgain=true; return; }
       if (!locks || leader) { foregroundDrain=false; hinted=false; void cycle(standby); return; }
       openPeers();
+      const epoch=lifecycle;
       seeking = true;
-      void ownerToken(true).then(()=>locks.request('insight-owner-cloud-device-v1',{ifAvailable:true},async lock => {
+      void ownerToken(true).then(()=>epoch===lifecycle && locks.request('insight-owner-cloud-device-v1',{ifAvailable:true},async lock => {
+        if (epoch!==lifecycle) return;
         seeking = false;
         if (stopped || suspended) return;
         if (!lock) {
@@ -469,7 +501,7 @@
           return;
         }
         await hold(false);
-      })).catch(()=>{seeking=false;later(12500);});
+      })).catch(()=>{if (epoch===lifecycle) {seeking=false;later(12500);}});
     }
     async function cycle(foregroundLeaseOnly=false) {
       const takingOver=standby;
@@ -480,36 +512,54 @@
         if (activeJobs.size >= 2) { delay=reactive ? null : 1000; return; }
         if (Date.now()<retryAt) { delay=Math.max(1000,retryAt-Date.now()); return; }
         const token = await ownerToken(true);
+        if (lifecycle!==epoch || suspended || stopped || relinquished()) return;
         if (signalToken && signalToken !== token) disconnect();
+        const force=retryReceipts; retryReceipts=false;
+        await flushReceipts(force,token);
+        if (lifecycle!==epoch || suspended || stopped || relinquished()) return;
         await api.admit?.();
-        await flushReceipts();
-        if (lifecycle!==epoch || suspended || stopped) return;
+        if (lifecycle!==epoch || suspended || stopped || relinquished()) return;
         await ready();
+        if (lifecycle!==epoch || suspended || stopped || relinquished()) return;
         if (!foregroundLeaseOnly && api.prefetch !== false) await loadCheckpoint(token);
         closed();
         if (suspended || lifecycle!==epoch || relinquished()) return;
         // The server prioritizes writes. Always reserve the second slot for them.
         const writesOnly=!!(activeJobs.size || warming);
-        if (reactive) deferredClaim=writesOnly;
+        const coalesced=reactive && wakeAgain;
+        if (reactive) {
+          deferredClaim=writesOnly;
+          // All hints delivered before dispatch are covered by this claim.
+          // A later event still schedules a trailing pass.
+          wakeAgain=false;
+        }
+        const claimSent=Date.now();
         const {job,wake:config} = await api.rpc(token,{op:'claim',...(writesOnly?{writesOnly:true}:{})});
         if (stopped || suspended || lifecycle!==epoch) {
           if (job) await release(token,{id:job.id,lease:job.lease}).catch(()=>{});
           return;
         }
-        if (leader && !standby) { lastClaim=Date.now(); pulse(); }
         if (relinquished()) { if(job) await release(token,{id:job.id,lease:job.lease}); return; }
-        if (config) {
-          if (!signal) { signal=globalThis.InsightOwnerWake?.listen('queued',wake,wake); signalToken=token; }
-          signal?.update(config);
-        } else if (signal) disconnect();
+        lastClaim=Date.now();
+        if (leader && !standby) pulse();
+        // A failing optional WebSocket must not strand a lease already granted.
+        try {
+          if (config) {
+            if (!signal) { signal=globalThis.InsightOwnerWake?.listen('queued',hint,wake); signalToken=token; }
+            signal?.update(config);
+          } else if (signal) disconnect();
+        } catch { disconnect(); }
         if (job && activeJobs.get(job.id)!==job.lease) {
+          if (reactive && job.queueEmpty===true) deferredClaim=false;
           idle=0; activeJobs.set(job.id,job.lease);
           if (writes.has(job.request?.action)) writeGeneration++;
-          void work(token,job,foregroundLeaseOnly).catch(()=>{}).finally(()=>{
+          void work(token,job,foregroundLeaseOnly,claimSent).catch(()=>{}).finally(()=>{
             retire(job.id,job.lease,!reactive || job.queueEmpty!==true || pendingReads.size>0);
           });
-          // Drain an available second slot directly when background timers may be suspended.
-          if (job.queueEmpty!==true && (document.visibilityState==='hidden' || foregroundLeaseOnly) && activeJobs.size<2) wakeAgain=true;
+          // A second queued write can use the spare slot immediately. Don't
+          // delay a coalesced second hint behind a throttled background timer.
+          if (job.queueEmpty!==true && activeJobs.size<2 &&
+              (coalesced || document.visibilityState==='hidden' || foregroundLeaseOnly)) wakeAgain=true;
           if (job.queueEmpty!==true && foregroundLeaseOnly && document.visibilityState==='visible') foregroundDrain=true;
           // The claim transaction already saw that no other job was pending.
           // A new queued broadcast still wakes immediately; don't issue an
@@ -534,20 +584,27 @@
           else delay = document.visibilityState === 'hidden' ? Math.min(18000,5000+1000*idle) : Math.min(9500,1800+450*idle);
         }
       } catch (error) {
+        if (epoch!==lifecycle || relinquished()) return;
         if (error?.status === 401 && typeof api.onUnauthorized === 'function') await Promise.resolve(api.onUnauthorized()).catch(()=>{});
+        if (epoch!==lifecycle || relinquished()) return;
         disconnect(); unlock?.();
-        lastReady = 0; delay = error?.code==='NOTE_RECEIVER_ACTIVE' ? fallbackInterval : 15000;
+        // If the claim response vanished we have no lease ID. Align the
+        // existing safety check with initial expiry, not another polling loop.
+        lastReady=0;
+        delay=error?.code==='NOTE_RECEIVER_ACTIVE' ? fallbackInterval : error?.code==='OWNER_CLAIM_TIMEOUT' ? 35500 : 15000;
       } finally {
-        busy = false;
-        if (wakeAgain) { wakeAgain = false; wake(); }
-        else if (delay!==null) later(delay);
+        if (epoch===lifecycle) {
+          busy = false;
+          if (wakeAgain) { wakeAgain = false; wake(); }
+          else if (delay!==null) later(delay);
+        }
       }
     }
+    function hint() { hinted=true; wake(); }
     function wake() {
       if (stopped) return;
       if (suspended) {
         wakeAgain=true;
-        if (document.visibilityState==='visible') resume();
         return;
       }
       idle=0;
@@ -561,16 +618,27 @@
       tick();
     }
     function suspend() {
-      if (!suspended) { suspended=true; lifecycle++; trace('suspend'); }
+      if (!suspended) { suspended=true; lifecycle++; seeking=busy=false; trace('suspend'); }
       probe?.(true); peers?.close(); peers=undefined; hinted=false;
       foregroundDrain=false; disconnect(); unlock?.(); clearTimeout(timer); clearTimeout(receiptTimer);
       for (const job of controls.values()) job.cancel();
     }
-    function resume() {
+    function resume(event) {
       if (stopped) return;
+      if (event?.type==='online') {
+        if (suspended) return;
+        retryAt=0;
+        retryReceipts=true;
+      }
       if (suspended) {
         suspended=false; lastReady=0; fallbackAt=0; trace('resume');
         for (const job of controls.values()) job.tryRelease();
+        retryReceipts=true;
+      }
+      // A different tab may own the lock now. A receipt is still ours to
+      // deliver and must not wait for us to become a receiver again.
+      if (retryReceipts && receipts.size && !leader && typeof navigator!=='undefined' && navigator.locks) {
+        retryReceipts=false;
         void flushReceipts(true);
       }
       wakeAgain=false; wake();
@@ -588,7 +656,7 @@
     window.addEventListener('online',resume); window.addEventListener('pageshow',resume); window.addEventListener('pagehide',suspend);
     window.addEventListener('focus',resume); document.addEventListener('visibilitychange',visibility);
     document.addEventListener('freeze',suspend); document.addEventListener('resume',resume); later(80);
-    return {wake,hint(){hinted=true;wake();},stop,observe,deferMagazines,invalidate,canReceive:()=>!stopped && !suspended && Date.now()>=retryAt};
+    return {wake,hint,stop,observe,deferMagazines,invalidate,canReceive};
   }
   function install(api) {
     const gm = typeof GM !== 'undefined' ? GM : {};
@@ -621,24 +689,43 @@
         throw Object.assign(new Error('INSIGHTの同期を確認できません（'+status+'）。'),{status});
       return data;
     }
+    const claimTimeout=()=>Object.assign(new Error('操作の受信を確認できません。'),{code:'OWNER_CLAIM_TIMEOUT'});
     async function appRequest(headers,body) {
-      const controller = new AbortController(), timeout = setTimeout(()=>controller.abort(),12000);
+      const controller = new AbortController();
+      let timeout;
+      const deadline = new Promise((_,reject)=>{
+        timeout=setTimeout(()=>{
+          reject(body.op==='claim' ? claimTimeout() : new Error('同期の応答がタイムアウトしました。'));
+          controller.abort();
+        },12000);
+      });
       try {
-        const r = await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body),
-          signal:controller.signal,cache:'no-store',credentials:'omit',redirect:'error'});
-        return response(r.status,await r.json());
+        const data=JSON.stringify(body);
+        // Small final acknowledgements may outlive a closing document. Do
+        // not use keepalive for claims, note mutations or large read results.
+        const keepalive=document.visibilityState==='hidden' &&
+          (body.op==='release'||body.op==='finish') && data.length<8000;
+        const pending=fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json',...headers},body:data,keepalive,
+          signal:controller.signal,cache:'no-store',credentials:'omit',redirect:'error'})
+          .then(async r=>response(r.status,await r.json()));
+        return await Promise.race([pending,deadline]);
       } finally { clearTimeout(timeout); }
     }
-    // Bound only pre-claim manager calls. If a callback disappears, allow
-    // the normal error backoff to release busy/seeking. No synthetic token,
-    // no timeout around a mutation, and a late reply cannot start a job.
-    async function receiveReply(pending) {
-      if (!pending || typeof pending.then!=='function') return pending;
+    // A missing manager reply can also block current()/authorize() or finish
+    // after claim. Expire only these storage operations, never the note write.
+    async function receiveReply(read) {
       let timer;
       try {
+        const pending=read();
+        if (!pending || typeof pending.then!=='function') return pending;
         return await Promise.race([pending,new Promise((_,reject)=>{
-          timer=setTimeout(()=>{trace('storage-timeout');reject(new Error('受信の応答待ちがタイムアウトしました。'));},12000);
+          timer=setTimeout(()=>{
+            trace('storage-timeout');
+            reject(new Error('受信の応答待ちがタイムアウトしました。'));
+          },12000);
         })]);
+      } catch {
+        throw Object.assign(new Error('連携端末の保存データを確認できません。'),{code:'OWNER_DEVICE_PAUSED',retryable:true});
       } finally { clearTimeout(timer); }
     }
     function rpc(token,body) {
@@ -646,29 +733,54 @@
       if (api.appPage) return appRequest(headers,body);
       // GM may lose both callbacks and promise settlement. Bound the RPC,
       // never retry a mutation here. Existing receipt retries keep the lease.
-      let deadline, request;
+      let deadline, request, settled=false, abandonedAt;
       return new Promise((resolve,reject) => {
         const finish = r => {
+          if (settled && !abandonedAt) return;
           try {
             if (r.finalUrl && r.finalUrl !== endpoint) throw new Error('同期先を確認できません。');
-            resolve(response(r.status,JSON.parse(r.responseText || '{}')));
-          } catch (e) {reject(e);}
+            const data=response(r.status,JSON.parse(r.responseText || '{}'));
+            if (!settled) { settled=true; resolve(data); return; }
+            // A timed-out callback must never run the job. If the manager
+            // finally reports a live grant, return that exact lease once.
+            const {id,lease}=data.job || {};
+            if (Date.now()-abandonedAt<35000 && jobId.test(id) && typeof lease==='string') {
+              abandonedAt=undefined;
+              void rpc(token,{op:'release',id,lease}).then(()=>{
+                if (!stopped) { emit('ready',id); engine.hint(); }
+              }).catch(()=>{});
+            }
+          } catch (e) {settled=true;reject(e);}
         };
-        const fail = () => reject(new Error('INSIGHTの同期先に接続できません。'));
+        const fail = () => {
+          if (settled) return;
+          settled=true; reject(new Error('INSIGHTの同期先に接続できません。'));
+        };
+        const expired=()=>{
+          if (settled) return;
+          trace('rpc-timeout');
+          if (body.op==='claim') { abandonedAt=Date.now(); settled=true; reject(claimTimeout()); }
+          else fail();
+        };
         deadline=setTimeout(()=>{
-          trace('rpc-timeout'); fail();
+          expired();
           try { request?.abort?.(); } catch { /* Already settled locally. */ }
         },12000);
         request = send({method:'POST',url:endpoint,headers:{'Content-Type':'application/json',...headers},data:JSON.stringify(body),
-          anonymous:true,redirect:'error',timeout:12000,onload:finish,onerror:fail,ontimeout:fail,onabort:fail});
+          anonymous:true,redirect:'error',timeout:12000,onload:finish,onerror:fail,ontimeout:expired,onabort:fail});
         if (request && typeof request.then === 'function') request.then(r=>{if (r) finish(r);},fail);
       }).finally(()=>clearTimeout(deadline));
     }
-    async function token(receiving=false) {
+    function worker(value) {
+      if (previous && previous!==value) api.resetPermissions?.();
+      previous=value;
+      return value || '';
+    }
+    async function token() {
       if (stopped) throw sessionError();
-      const read=get(slot,null);
-      const saved = receiving ? await receiveReply(read) : await read;
-      if (!api.appPage) { previous = saved?.workerToken; return previous || ''; }
+      const saved=await receiveReply(()=>get(slot,null));
+      if (stopped) throw sessionError();
+      if (!api.appPage) return worker(saved?.workerToken);
       const active = api.localToken();
       if (!active) throw sessionError();
       if (active !== login) {
@@ -678,13 +790,13 @@
         fingerprint = Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');
       }
       if (saved?.session === fingerprint && typeof saved.workerToken === 'string') {
-        previous = saved.workerToken; return previous;
+        return worker(saved.workerToken);
       }
       await api.checkInsightAccount(active);
       const result = await appRequest({'X-Insight-Token':active},{op:'pair'});
       if (api.localToken() !== active || typeof result.workerToken !== 'string' || !result.workerToken) throw sessionError();
-      await set(slot,{session:fingerprint,workerToken:result.workerToken});
-      previous = result.workerToken; return previous;
+      await receiveReply(()=>set(slot,{session:fingerprint,workerToken:result.workerToken}));
+      return worker(result.workerToken);
     }
     let probePending, probeCache;
     function probeNote(marker) {
@@ -707,14 +819,12 @@
     }
     async function admit(continuing = false) {
       if (!api.appPage) return;
-      const read=get(presence,0);
-      const marker = continuing ? await read : await receiveReply(read), at = Number(marker?.at ?? marker);
+      const marker=await receiveReply(()=>get(presence,0)), at = Number(marker?.at ?? marker);
       const witnessed = Number.isFinite(at) && at > 0 && at <= Date.now()+2000;
       // A signed-in INSIGHT or a freshly installed extension alone is a controller.
       // Both pieces of evidence live in this installation's private manager store.
       if (!witnessed) {
-        const pairing=get('mumei_insight_notification_sync_token_v2:ss_yr',null);
-        const paired = continuing ? await pairing : await receiveReply(pairing);
+        const paired=await receiveReply(()=>get('mumei_insight_notification_sync_token_v2:ss_yr',null));
         if (typeof paired !== 'string' || !paired.trim()) throw sessionError();
       }
       // Focus is not evidence that the other receiver is alive. Use
@@ -727,10 +837,10 @@
     async function presenceChanged(visible) {
       if (api.appPage || !verifiedHere) return;
       if (!visible) {
-        const marker=await get(presence,null);
+        const marker=await receiveReply(()=>get(presence,null));
         if (marker?.visible && marker.tab!==tabId && marker.at>Date.now()-65000) return;
       }
-      await set(presence,{at:Date.now(),visible,tab:tabId});
+      await receiveReply(()=>set(presence,{at:Date.now(),visible,tab:tabId}));
     }
     async function ready() {
       await api.checkNoteAccount();
@@ -755,14 +865,14 @@
         return Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');
       },
       async loadCheckpoint() {
-        const saved=await receiveReply(get(slot+':progress',null));
+        const saved=await receiveReply(()=>get(slot+':progress',null));
         if (!Array.isArray(saved?.rows)) return saved;
         // The tab that committed a write may not have owned the saved queue.
-        const last=await receiveReply(get(slot+':last-write',0));
+        const last=await receiveReply(()=>get(slot+':last-write',0));
         return {...saved,rows:saved.rows.filter(row=>row?.[1]>last)};
       },
       saveCheckpoint:value=>set(slot+':progress',value),async onUnauthorized() {
-      if ((await get(slot,null))?.workerToken === previous) await set(slot,null);
+      if ((await receiveReply(()=>get(slot,null)))?.workerToken === previous) await receiveReply(()=>set(slot,null));
     }});
     function jobReady(event) {
       let id; try { id=JSON.parse(event.detail).id; } catch { return; }

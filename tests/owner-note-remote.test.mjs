@@ -523,3 +523,56 @@ test("one owner login recovers only missing destinations, even after the old ses
   await h.recoverOwnerReviews(token);
   assert.equal(h.calls.length,2);
 });
+
+test("offline submission waits for a scoped miss and resumes once with the original ID",async t=>{
+  let online=false,accepted=false;
+  const h=await fixture(t,b=>{
+    if(b.op==="enqueue"){
+      assert.equal(accepted,false);accepted=true;
+      return ok({id:b.id,status:"queued"});
+    }
+    assert.equal(b.op,"job");
+    if(!accepted)return Response.json({ok:false,error:"JOB_NOT_FOUND"},{status:404});
+    return ok({id:b.id,status:"done",result:{verified:true,already:false}});
+  });
+  Object.defineProperty(h.w.navigator,"onLine",{get:()=>online});
+  const stop=h.observeOwnerQueue(token);t.after(stop);
+  const r=await h.callOwnerRelay("like",{article},token,h.signal);
+  assert.equal(h.calls.length,0);
+  assert.equal(h.pendingOwnerRequests(token)[0].unsent,true);
+  online=true;
+  for(const event of ["online","focus","pageshow"])h.w.dispatchEvent(new h.w.Event(event));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(h.calls.map(q=>q.op),["job","enqueue"]);
+  assert.ok(h.calls.every(q=>q.id===r.jobId));
+  const q=h.pendingOwnerRequests(token)[0];assert.equal(q.unsent,false);assert.equal(q.acknowledged,true);
+  h.w.document.dispatchEvent(new h.w.CustomEvent("insight-owner-job-updated",{detail:JSON.stringify({id:q.jobId})}));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(h.pendingOwnerRequests(token).length,0);
+  assert.deepEqual(h.calls.map(q=>q.op),["job","enqueue","job"]);
+});
+
+test("lost acknowledgement is reconciled without replaying an accepted write or trusting a stored receipt",async t=>{
+  const h=await fixture(t,b=>{
+    if(b.op==="enqueue")throw Error("ack lost");
+    return ok({id:b.id,status:"done",result:{already:true,verified:true}});
+  });
+  await assert.rejects(h.callOwnerRelay("like",{article},token,h.signal),/ack lost/);
+  const stop=h.observeOwnerQueue(token);t.after(stop);
+  h.w.dispatchEvent(new h.w.Event("online"));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(h.calls.map(q=>q.op),["enqueue","job"]);
+  assert.equal(h.pendingOwnerRequests(token).length,0);
+  assert.equal(h.calls[0].id,h.calls[1].id);
+});
+
+test("unacknowledged stored data cannot create a new job in another tab",async t=>{
+  const h=await fixture(t,()=>Response.json({ok:false,error:"JOB_NOT_FOUND"},{status:404}));
+  const scope=h.load("src/insight-saved-view.ts").savedInsightViewKey("owner-relay-receipts",{account:"ss_yr",token});
+  const id=h.w.crypto.randomUUID();
+  h.w.localStorage.setItem(scope+":"+id,JSON.stringify({id,createdAt:Date.now(),unsent:true,request:{action:"like",article}}));
+  const stop=h.observeOwnerQueue(token);t.after(stop);
+  h.w.dispatchEvent(new h.w.Event("online"));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(h.calls.map(q=>q.op),["job"]);
+});

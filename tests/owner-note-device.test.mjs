@@ -1,3 +1,5 @@
+import './owner-device-recovery.mjs';
+import './owner-runtime-recovery.mjs';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFileSync} from 'node:fs';

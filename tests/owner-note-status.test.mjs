@@ -23,7 +23,7 @@ async function fixture(t) {
   async function view(items, visible=true) {
     await flush(()=>observer.notify(items.map(key=>({target:h.w.document.querySelector('[data-owner-status-key="'+key+'"]'),isIntersecting:visible}))));
   }
-  return {calls,flush,view,w:h.w,status:()=>status,render:(token,creator='writer')=>h.render(Screen,{token,creator})};
+  return {calls,flush,view,w:h.w,load:h.load,status:()=>status,render:(token,creator='writer')=>h.render(Screen,{token,creator})};
 }
 
 test('status reads only visible articles in bounded serial batches and preserves unknown values',async t=>{
@@ -66,6 +66,9 @@ test('liked-only receipts keep known membership and do not refetch missing membe
 
 test('verified writes take precedence over a delayed read, field by field',async t=>{
   const h=await fixture(t);
+  const account=h.load('src/insight-account-store.ts');
+  h.w.localStorage.setItem(account.INSIGHT_TOKEN_KEY,'owner-ok');
+  h.w.localStorage.setItem(account.ACTIVE_ACCOUNT_KEY,'ss_yr');
   await h.render('owner-ok');
   await h.view([keys[0]]);
   await h.flush(()=>h.status().setFollowing(true));
@@ -100,4 +103,16 @@ test("an uncertain magazine write rechecks membership without extinguishing a co
   assert.equal(h.status().articles[keys[0]].liked,true);
   await h.flush(()=>h.calls[1].resolve({states:[{key:keys[0],added:false}]}));
   assert.deepEqual({...h.status().articles[keys[0]]},{liked:true,added:false});
+});
+
+test('after account switch a late like cannot replace the visible status',async t=>{
+  const h=await fixture(t);
+  const account=h.load('src/insight-account-store.ts');
+  h.w.localStorage.setItem(account.INSIGHT_TOKEN_KEY,'owner-ok');
+  h.w.localStorage.setItem(account.ACTIVE_ACCOUNT_KEY,'ss_yr');
+  await h.render('owner-ok','');await h.view([keys[0]]);
+  await h.flush(()=>h.calls[0].resolve({states:[{key:keys[0],liked:false}]}));
+  h.w.localStorage.setItem(account.ACTIVE_ACCOUNT_KEY,'other');
+  await h.flush(()=>h.status().setArticle(keys[0],{liked:true}));
+  assert.equal(h.status().articles[keys[0]].liked,false);
 });

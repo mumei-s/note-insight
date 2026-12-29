@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.29.8",
-  "notificationVersion": "3.6.107",
+  "appVersion": "2026.12.29.9",
+  "notificationVersion": "3.6.108",
   "dashboardVersion": "1.8.3",
   "releasedAt": "2026-12-29",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "記事メーカーで他者の掲載メモと保存した比較を照合。選定根拠付きの候補を選び、1行1タグでコピーできます。",
+  "note": "連携端末の受信と通信復帰時の引き継ぎを改善。処理の保留と反映済みを区別します。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",

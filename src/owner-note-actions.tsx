@@ -597,6 +597,7 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,requestCatal
     const entry=waiting.get(key);
     if (!entry) return "";
     if (entry.job.authRequired) return "ログイン再確認";
+    if (entry.job.unsent) return "未送信";
     if (late(entry.job.createdAt)) return entry.job.running?"反映未確認・処理中":"反映未確認・端末待ち";
     if (!entry.job.acknowledged && !batchOp.busy) return "受付確認中";
     return (entry.added ? "追加" : "解除") + (entry.job.acknowledged ? "・同期中" : "・送信中");
@@ -631,11 +632,11 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,requestCatal
   },[confirmedIds,token,batchPending,batchAuth,needsReview,listOpen,showMagazineLamp,added]);
   const likePending = !!likeRequest;
   const likeLate = !!likeRequest && late(likeRequest.createdAt);
-  const likeSync = likeRequest?.action==="like" && !likeRequest.authRequired && (likeRequest.acknowledged || op.busy);
+  const likeSync = likeRequest?.action==="like" && !likeRequest.authRequired && (likeRequest.acknowledged || likeRequest.unsent || op.busy);
   const likeText = likeLate ? "スキ未確認" : "スキ";
-  const likePhase = likeLate ? (likeRequest?.running?"処理中":"端末待ち") : likeRequest?.acknowledged ? "同期中" : "送信中";
+  const likePhase = likeRequest?.unsent ? "未送信" : likeLate ? (likeRequest?.running?"処理中":"端末待ち") : likeRequest?.acknowledged ? "同期中" : "送信中";
   const batchText = batchLate ? "未確認" : adding && removing ? "変更" : adding ? "追加" : "解除";
-  const batchPhase = batches.some(job=>!job.acknowledged) ? (batchOp.busy?"送信中":"受付確認中") :
+  const batchPhase = batches.some(job=>job.unsent) ? "未送信" : batches.some(job=>!job.acknowledged) ? (batchOp.busy?"送信中":"受付確認中") :
     batchLate ? (batches.some(job=>job.running)?"処理中":"端末待ち") : "同期中";
   const statusRequest = pending.find(job=>coversLikeRead(job,row.key) && job.createdAt>=status.lastReturn(row.key));
   // A status read never consumes a tap intended for a like. The device applies
@@ -643,7 +644,7 @@ function ArticleCard({ row, token, status,cache,catalog,catalogBusy,requestCatal
   const unknownLike=!returnCheck && typeof liked!=="boolean" && !likePending && !checkLike && likeReview?.state!=="unknown";
   const readingLike=lookup.busy || returnCheck==="checking" || liked==="loading" && !statusRequest && !returnCheck && !likePending;
   const receipt=likeRequest || (typeof liked!=="boolean" ? statusRequest : undefined);
-  const label=receipt?.authRequired ? "要再ログイン" : receipt?.running ? "確認中" :
+  const label=receipt?.authRequired ? "要再ログイン" : receipt?.unsent ? "未送信" : receipt?.running ? "確認中" :
     receipt?.acknowledged ? "連携端末待ち" : receipt ? "受付確認中" :
     liked===true ? "スキ済み" : liked===false ? "未スキ" : readingLike ? "確認中" : "未確認";
   const likeState=<span className="insight-like-state" role="status">{label}</span>;

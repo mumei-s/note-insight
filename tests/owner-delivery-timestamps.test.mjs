@@ -17,3 +17,17 @@ test('device timing is attached to the existing receipt and local diagnostic rin
  assert.match(server,/finishedAt:j\.finished_at,\.\.\.\(j\.result\?\.deliveryTiming\|\|\{\}\)/);
  assert.match(get('src/owner-note-remote.ts'),/"finishedAt","deviceReceivedAt","deviceResultAt","noteConfirmedAt"/);
 });
+
+test('only expired running leases are claimable; timing never discloses lease or owner',async()=>{
+ const projection=server.slice(server.indexOf('function view('),server.indexOf('function canonical('));
+ const {view}=await import('data:text/javascript;base64,'+Buffer.from(stripTypeScriptTypes(projection+'\nexport {view};')).toString('base64'));
+ const now=Date.now(),time=n=>new Date(now+n).toISOString();
+ const row={id:'fixture',status:'running',created_at:time(-30000),expires_at:time(60000),lease_until:time(5000),lease_owner:'private',lease:'token'};
+ const live=view(row);
+ assert.equal(live.status,'running');
+ assert.ok(live.recheckIn>0&&live.recheckIn<=5000);
+ assert.deepEqual(view({...row,lease_until:time(-10)}),{id:'fixture',status:'queued'});
+ assert.equal(view({...row,expires_at:time(-100)}).status,'failed');
+ assert.equal(JSON.stringify(live).includes('private'),false);
+ assert.equal(JSON.stringify(live).includes('token'),false);
+});

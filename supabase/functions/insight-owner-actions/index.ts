@@ -17,7 +17,7 @@ function announce(work:Promise<void>) {
   if (typeof EdgeRuntime !== 'undefined') EdgeRuntime.waitUntil(work);
 }
 const deviceTable='insight_owner_action_devices',jobTable='insight_owner_action_jobs',snapTable='insight_owner_action_snapshots';
-const receiptFields='id,status,result,error,expires_at,finished_at,created_at,first_claimed_at,last_claimed_at';
+const receiptFields='id,status,result,error,expires_at,lease_until,finished_at,created_at,first_claimed_at,last_claimed_at';
 const jobFields=`${receiptFields},request` as const;
 const batchFields=`${receiptFields},action:request->>action` as const;
 type Row=Record<string,any>;
@@ -286,6 +286,17 @@ async function archive(q:Row) {
 }
 function view(j:Row){if(['queued','running'].includes(j.status)&&Date.parse(j.expires_at)<=Date.now())
   return {id:j.id,status:'failed',error:'操作の有効期限が切れました。'};
+  // A running row with an expired lease is claimable. Expose it to the
+  // existing bounded queued-wake path. Only the DB can give out a new lease.
+  // No owner/lease identifier is ever returned to a controller.
+  if(j.status==='running'){
+    const now=Date.now(),remaining=Date.parse(j.lease_until)-now;
+    if(remaining<=0)return {id:j.id,status:'queued'};
+    // Align a long wait's next fallback with the current lease boundary.
+    // The duration is advisory. The server checks the lease again on wake.
+    if(remaining<=10000 && now-Date.parse(j.created_at)>=20000)
+      return {id:j.id,status:'running',recheckIn:remaining};
+  }
   // A queued write can finish long after submission. A late status read,
   // however, must keep its original request time rather than delivery time.
   const at=Date.parse(j.finished_at);
@@ -297,7 +308,11 @@ function view(j:Row){if(['queued','running'].includes(j.status)&&Date.parse(j.ex
   const timing=action && (action==='magazines'||!reads.has(action)) && (j.status==='done'||j.status==='failed')
     ? {acceptedAt:j.created_at,firstClaimedAt:j.first_claimed_at,lastClaimedAt:j.last_claimed_at,finishedAt:j.finished_at,...(j.result?.deliveryTiming||{})}
     : undefined;
-  return {id:j.id,status:j.status,...(result!==null?{result}:{}),...(j.error?{error:j.error}:{}),...(timing?{timing}:{})};}
+  // Keep the validated receipt in storage, but send the device timestamps
+  // only once. All versions of the observer consume the top-level timing.
+  const payload=timing && result?.deliveryTiming ? {...result} : result;
+  if(payload!==result)delete payload.deliveryTiming;
+  return {id:j.id,status:j.status,...(payload!==null?{result:payload}:{}),...(j.error?{error:j.error}:{}),...(timing?{timing}:{})};}
 function canonical(value:unknown):string {
   if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';
   if(value&&typeof value==='object')return '{'+Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>JSON.stringify(k)+':'+canonical(v)).join(',')+'}';
