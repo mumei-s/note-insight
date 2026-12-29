@@ -104,3 +104,41 @@ test('an old executing bundle still prompts despite a confirmed update click',as
   runningApp(release.appVersion);
   assert.deepEqual(actions(),[]);
 });
+
+for(const scenario of ['old','current','wrong-build','offline','blocked','member','editor','stale-navigation','logout-in-flight','extension']){
+ test('owner update guard '+scenario, async t=>{
+  const next='2026.12.29.6',version=scenario==='current'?next:'2026.12.29.5';
+  const dom=new JSDOM('<html><head><script type="module" src="/note-insight/assets/index-old.js"></script></head><body><section class="miv5-owner-hero"></section><div class="minf-inbox-check"></div></body></html>',
+    {url:home+'?insightMode=notifications&insightTab=notifications#dashboard',runScripts:'outside-only',pretendToBeVisual:true});
+  const w=dom.window;t.after(()=>w.close());
+  const nav=[],requests=[];
+  w.document.documentElement.setAttribute('data-mumei-insight-live-app-version',version);
+  if(scenario==='extension')w.document.documentElement.setAttribute('data-mumei-notification-live-version','3.6.106');
+  if(scenario==='offline')Object.defineProperty(w.navigator,'onLine',{value:false});
+  if(scenario==='blocked')Object.defineProperty(w,'sessionStorage',{get(){throw Error('disabled');}});
+  w.localStorage.setItem('mumei-insight-active-account-v3',scenario==='member'?'other':'ss_yr');
+  w.localStorage.setItem('mumei-insight-access-token','private-fixture');
+  if(scenario==='stale-navigation')w.sessionStorage.setItem('mumei-insight-owner-upgrade-v1',next);
+  w.fetch=async(url,options)=>{
+    const u=new URL(url);requests.push(u);
+    assert.equal(options.cache,'no-store');
+    if(u.pathname.endsWith('insight-release.json'))return Response.json({...release,appVersion:next});
+    if(scenario==='logout-in-flight')w.localStorage.removeItem('mumei-insight-access-token');
+    return new Response('<meta name="insight-build" content="'+(scenario==='wrong-build'?version:next)+'"><script type="module" src="/note-insight/assets/index-next.js"></script>');
+  };
+  w.captureUrl=v=>nav.push(v);w.eval(helper);
+  w.eval(banner.replace('location.replace(url.href);\n      } finally','window.captureUrl(url.href);\n      } finally'));
+  if(scenario==='editor')w.document.dispatchEvent(new w.Event('input'));
+  await new Promise(resolve=>setImmediate(resolve));
+  w.dispatchEvent(new w.Event('mumei-insight-app-ready'));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(nav.length,scenario==='old'?1:0);
+  if(nav.length){
+    const target=new URL(nav[0]);assert.equal(target.origin+target.pathname,home+'index.html');
+    assert.equal(target.searchParams.get('insightAppVersion'),next);
+    assert.equal(target.searchParams.get('insightTab'),'notifications');
+    assert.ok(!nav[0].includes('private-fixture'));assert.equal(requests.length,2);
+  }
+  assert.equal(w.localStorage.getItem('mumei-insight-access-token'),scenario==='logout-in-flight'?null:'private-fixture');
+ });
+}

@@ -167,6 +167,71 @@
     document.body.prepend(box);
   }
 
+  // A saved login and version badge alone cannot authorize a navigation.
+  // Wait for the verified owner shell, avoid edit sessions and use only a
+  // same-origin, freshly built entry. Never clear cookies, tokens or caches.
+  const upgradeKey='mumei-insight-owner-upgrade-v1';
+  let upgrading=false, edited=false, observed=false;
+  document.addEventListener('input',()=>{edited=true;},{capture:true,once:true});
+  function eligible(target) {
+    const root=document.documentElement;
+    const helper=window.MumeiInsightUpdateReturn;
+    const running=helper?.version(root.getAttribute('data-mumei-insight-live-app-version')) ||
+      helper?.version(document.querySelector('.miv5-owner-hero .miv5-creator-brand small')?.textContent?.replace(/^v/,''));
+    return target && running && helper.compare(running,target)<0 &&
+      document.visibilityState==='visible' && window.navigator.onLine!==false &&
+      !edited && !document.querySelector('dialog[open],input:focus,textarea:focus,[contenteditable=true]:focus') &&
+      ['#dashboard','#owner-insight'].includes(location.hash) &&
+      !helper.live('notification') && root.getAttribute('data-insight-owner-device')!=='1' &&
+      localStorage.getItem('mumei-insight-active-account-v3')==='ss_yr' &&
+      localStorage.getItem('mumei-insight-explicit-logout:ss_yr')!=='1' &&
+      localStorage.getItem('mumei-insight-access-token') &&
+      sessionStorage.getItem(upgradeKey)!==target &&
+      new URLSearchParams(location.search).get('insightAppVersion')!==target &&
+      document.querySelector('.miv5-owner-hero') &&
+      document.querySelector('.minf-inbox-check,.miv5-owner-notice-primary');
+  }
+  async function upgradeOwner(target) {
+    if (upgrading || !target) return;
+    try {
+      if (!eligible(target)) return;
+      const helper=window.MumeiInsightUpdateReturn;
+      const receipt=localStorage.getItem('mumei-insight-access-token');
+      const route=()=>{
+        const current=new URL(location.href);
+        current.searchParams.delete('insightMode');current.searchParams.delete('insightTab');
+        return current.href;
+      };
+      const before=route();
+      const inbox=!!document.querySelector('.minf-inbox-check');
+      const mode=history.state?.insightMode;
+      if (!inbox && mode && mode!=='normal') return;
+      const url=new URL(helper.capture(inbox?{mode:'notifications',tab:'notifications'}:{}));
+      if(url.origin!==location.origin)return;
+      url.pathname=new URL('index.html',baseUrl).pathname;
+      url.searchParams.set('insightAppVersion',target);
+      upgrading=true;
+      const abort=new AbortController(), timer=window.setTimeout(()=>abort.abort(),12000);
+      try {
+        const response=await fetch(url.href,{cache:'no-store',redirect:'error',signal:abort.signal});
+        if(!response.ok)return;
+        const html=await response.text();
+        const next=new DOMParser().parseFromString(html,'text/html');
+        const entry=next.querySelector('script[type=module][src]')?.getAttribute('src');
+        if(next.querySelector('meta[name=insight-build]')?.content!==target ||
+           !entry || !/^\/note-insight\/assets\/index-[\w-]+\.js$/.test(entry) ||
+           document.querySelector('script[type=module][src]')?.getAttribute('src')===entry)return;
+        if(before!==route() || (!inbox && history.state?.insightMode && history.state.insightMode!=='normal') || published?.appVersion!==target || !eligible(target) ||
+           receipt!==localStorage.getItem('mumei-insight-access-token') ||
+           inbox!==!!document.querySelector('.minf-inbox-check'))return;
+        sessionStorage.setItem(upgradeKey,target);
+        if(inbox)sessionStorage.setItem(upgradeKey+':inbox',target);
+        if(sessionStorage.getItem(upgradeKey)===target)location.replace(url.href);
+      } finally { window.clearTimeout(timer); }
+    } catch { /* Keep the working page and manual update button. */ }
+    finally { upgrading=false; }
+  }
+
   function paint() {
     if (!published) return;
     const fp = fingerprint(published);
@@ -192,6 +257,21 @@
     const appNeedsUpdate = actualApp && targetApp
       ? helper.compare(actualApp, targetApp) < 0
       : published.appVersion !== confirmed.split('|')[0];
+    if (targetApp && (!actualApp || helper.compare(actualApp,targetApp)<0)) {
+      void upgradeOwner(targetApp);
+      // Identity may arrive after the entry script. Observe mounting only,
+      // without polling or triggering another manifest request.
+      if (!observed && !document.querySelector('.miv5-owner-hero') &&
+          typeof MutationObserver==='function' && location.hash==='#dashboard') {
+        observed=true;
+        const observer=new MutationObserver(()=>{
+          if(!document.querySelector('.miv5-owner-hero'))return;
+          observer.disconnect(); void upgradeOwner(targetApp);
+        });
+        observer.observe(document.body,{subtree:true,childList:true});
+        window.setTimeout(()=>observer.disconnect(),12000);
+      }
+    }
     const showApp = Boolean(published.appVersion && appNeedsUpdate && published.appVersion !== hidden.split('|')[0]);
     const running = helper?.live('notification');
     const target = helper?.version(published.notificationVersion);
