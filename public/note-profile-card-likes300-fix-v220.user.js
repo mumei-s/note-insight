@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      3.0.2.9
+// @version      3.0.2.10
 // @description  ZIP専用貼付版。作成済み画像、原文のコード化、画像リンク・キャプション、カード、再開・削除に対応。
 // @match        https://editor.note.com/*
 // @noframes
@@ -915,7 +915,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='3.0.2.9';
+const VERSION='3.0.2.10';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -3536,6 +3536,19 @@ async function readPreparedArchive(file,{cardsOnly=false}={}){
  }
  return{rows,files,id:archiveId};
 }
+// Switching ZIPs is a metadata-only operation. Existing article blocks become
+// the next batch's baseline, even when the previous checkpoint was interrupted.
+function confirmPreparedZipSwitch(view,previous,forceConfirm=false){
+ const before=view.state.doc;
+ let uploading=false;
+ before.descendants(node=>{if(node.type?.name==='imageUploading')uploading=true});
+ if(uploading)throw new Error('画像のアップロード中です。完了・停止後にZIPを選び直してください');
+ if(previous&&(forceConfirm||!canBeginTagBatch(previous)||previous.clearSavePending||previous.appendCardDeleteSavePending)){
+  if(!page.confirm('前回の貼り付け記録を終了して、新しいZIPを追加します。\n今ある画像・紹介文・区切り線・カード・本文は一切削除しません。\n以後の再開と今回分削除は新しいZIPが対象です。前回の未貼付分は自動再開しません。\n追加しますか？'))return false;
+ }
+ if(stopRequested||view!==findView()||!view.state.doc.eq(before))throw new Error('本文が変わりました。貼る位置を選び直してください');
+ return true;
+}
 async function importPreparedArchive(file,anchor){
  if(actionBlocked())return;
  busy=true;stopRequested=false;update();
@@ -3565,10 +3578,10 @@ async function importPreparedArchive(file,anchor){
    }
   }
   if(clearedPlan||emptyGoldenRecovery||previous?.preparedArchive!==batch.id){
-   if(!clearedPlan&&!emptyGoldenRecovery&&(!canBeginTagBatch(previous)||previous?.clearSavePending||previous?.appendCardDeleteSavePending))
-    throw new Error('前回の記録があります。手動で削除・保存済みなら「＋ 全削除」→「貼り付け記録だけ初期化」を押してください。');
    const existing=new Set(imageNodes(view).map(hit=>norm(hit.node.attrs?.link)));
    if(batch.rows.some(row=>existing.has(row.url)))throw new Error('同じ記事の画像が本文にあります');
+   if(!confirmPreparedZipSwitch(view,(clearedPlan||emptyGoldenRecovery)?null:previous))return;
+   if(articleKey!==editorArticleKey()||!view.state.doc.eq(anchor.doc))throw new Error('本文が変わりました。貼る位置を選び直してください');
    leaveContestMode();
    writeRun({version:VERSION,articleKey,createdAt:Date.now(),preparedArchive:batch.id,rows:batch.rows,count:batch.rows.length,
     items:[],cardKeys:[],coreImageRun:true,appendTagBatch:true,textInsertion:true,stage:'images_building',imageAnchorPos:anchor.pos,
@@ -6045,10 +6058,12 @@ async function createCardsAtTap({resume=false,magazineSource=null,clickedAnchor=
     if(previous.clearSavePending)throw new Error('カード削除後の下書き保存を先に確認してください');
     if(previous.rows?.length!==batch.rows.length||batch.rows.some((row,i)=>previous.rows[i]?.url!==row.url||previous.rows[i]?.key!==row.key))throw new Error('保存済みZIPの対象が一致しません');
    }else{
-    if(previous&&(!previous.awaitingInsertion||previous.clearSavePending||previous.pendingCard||previous.pendingImage||previous.pendingCoreDivider)||Object.values(trackedContentCount(view)).some(Boolean))throw new Error('既存の貼付記録があります。以前の作業を確認してから実行してください。本文は変更していません');
     const existing=embedNodes(view);
     const existingKeys=new Set(existing.map(hit=>{const raw=cardUrl(hit);return noteKey(raw)||String(raw||'').match(/^https:\/\/note\.com\/embed\/notes\/(n[a-f0-9]{12})(?:[/?#]|$)/i)?.[1]}).filter(Boolean));
     if(batch.rows.some(row=>existingKeys.has(row.key)||existing.some(hit=>genuineCard(hit,row.url))))throw new Error('対象と同じカードが既に本文にあります。元のカードは保持します');
+    if(!confirmPreparedZipSwitch(view,previous))return;
+    if(articleKey!==editorArticleKey()||!view.state.doc.eq(priorDoc))throw new Error('編集画面が変わったためカードを貼らずに停止しました');
+    leaveContestMode();
     const now=Date.now();
     writeRun({version:VERSION,articleKey,items:[],cardKeys:[],sectionHeadings:[],rows:batch.rows,
      dividerBaselineRecorded:true,contentBaselineNodes:originalTextBlocks(view),cardBaselineKeys:existing.map(cardKey).filter(Boolean),
@@ -6955,7 +6970,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='3.0.2.9';
+const VERSION='3.0.2.10';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
