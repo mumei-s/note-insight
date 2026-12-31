@@ -502,6 +502,7 @@ function completeRead(request:OwnerRelayRequest, data:OwnerRelayReply) {
     data.states?.some(row=>row.key===key && fields.every(field=>typeof row[field]==="boolean")));
 }
 const refreshed = new Map<string,number>();
+const pendingPickers = new Map<string,number>();
 // The creator gallery asks only for already recorded states here. It must not
 // start a note-side magazine scan just because an article is on screen.
 export async function readSavedOwnerArticleStatus(args:object,token:string,signal:AbortSignal) {
@@ -550,10 +551,24 @@ export async function readOwnerSnapshot(action:string,args:object,token:string,s
     if (!active && requestedAt-(refreshed.get(scopedKey)||0)>60000) {
       refreshed.set(scopedKey,requestedAt);
       if (refreshed.size>1024) refreshed.delete(refreshed.keys().next().value!);
-      void enqueue(request,token,signal).then(result=>{
+      const refresh=()=>enqueue(request,token,signal).then(result=>{
         if (!result.jobId && !signal.aborted && ownerSessionActive(token))
           notify({id:"",createdAt:requestedAt,request},{id:"",status:"done",result});
       }).catch(()=>{});
+      // A batch claim invalidates a running picker for this article. When
+      // saved destinations are already selectable, give the click priority.
+      // A read queued behind the batch sees its final, fenced membership.
+      if (action==="magazines" && data.result.catalogOnly &&
+          data.result.magazines?.some(row=>row.editable!==false)) {
+        const timer=window.setTimeout(()=>{
+          if(pendingPickers.get(scopedKey)!==timer)return;
+          pendingPickers.delete(scopedKey);
+          if(signal.aborted || !ownerSessionActive(token) || refreshed.get(scopedKey)!==requestedAt)return;
+          if([...receipts(token).values()].some(row=>signature(row.request)===signatureKey))return;
+          return refresh();
+        },9000);
+        pendingPickers.set(scopedKey,timer);
+      } else void refresh();
     }
   }
   // Do not turn an old saved status into a live device observation. A mixed
@@ -576,6 +591,11 @@ export function reconcileDeviceLike(token:string,article:string,liked:boolean,at
 }
 export async function requestOwnerRefresh(action:"articles"|"magazines"|"status",args:object,token:string,signal:AbortSignal,statusSince=0) {
   const request={...args,action};
+  if(action==="magazines"){
+    const key=scopeKey(token)+":"+signature(request);
+    window.clearTimeout(pendingPickers.get(key));
+    pendingPickers.delete(key);
+  }
   if(action==="status" || action==="magazines") {
     const active=[...receipts(token).values()].find(row=>row.acknowledged && !row.authRequired &&
       (action!=="status" || row.createdAt>=statusSince) && signature(row.request)===signature(request));

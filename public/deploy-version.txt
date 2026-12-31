@@ -1,4 +1,5 @@
-INSIGHT 2026.12.29.9 / notification 3.6.108 / dashboard 1.8.3 / DM 1.4.23
+INSIGHT 2027.01.01.1 / notification 3.6.109 / dashboard 1.8.3 / DM 1.4.23
+Prioritize selected magazine changes and retire stale receiver connections.
 Recover interrupted owner actions using the original ID and report delivery separately from verification.
 Choose relevant tags with source-specific peer evidence, private placement notes and a short editable shortlist. No automatic observation or article changes.
 Compare independent creators without a self reference and provide actionable drafting validation and optional public peer checks.

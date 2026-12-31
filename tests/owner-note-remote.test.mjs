@@ -576,3 +576,29 @@ test("unacknowledged stored data cannot create a new job in another tab",async t
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(h.calls.map(q=>q.op),["job"]);
 });
+
+test("saved catalog opens immediately but a two-magazine write gets ahead of speculative reading",async t=>{
+  const h=await fixture(t,r=>r.op==="read"?ok({result:{catalogOnly:true,magazines:[{key:magazine,owned:true,title:"A"},{key:"mcccccccccccc",title:"B"}]}}):ok({id:r.id,status:"queued"}));
+  const timers=[],real=h.w.setTimeout;
+  h.w.setTimeout=(fn,ms,...args)=>ms===9000?timers.push(fn):real(fn,ms,...args);
+  const list=await h.callOwnerRelay("magazines",{article},token,h.signal);
+  assert.equal(list.magazines.length,2);
+  assert.equal(h.calls.length,1,"no competing lease when the saved choices are shown");
+  const changes=list.magazines.map(m=>({magazine:m.key,added:true}));
+  await h.callOwnerRelay("magazine-batch",{article,changes},token,h.signal);
+  assert.equal(timers.length,1);
+  await timers[0]();
+  assert.deepEqual(h.calls.filter(x=>x.op==="enqueue").map(x=>x.request.action),["magazine-batch","magazines"]);
+});
+for(const mode of ["manual","logout","abort","idle"])test("catalog refresh remains bounded: "+mode,async t=>{
+  const h=await fixture(t,r=>r.op==="read"?ok({result:{catalogOnly:true,magazines:[{key:magazine,title:"A"}]}}):ok({id:r.id,status:"queued"}));
+  const timers=[],real=h.w.setTimeout,controller=new AbortController();
+  h.w.setTimeout=(fn,ms,...args)=>ms===9000?timers.push(fn):real(fn,ms,...args);
+  await h.callOwnerRelay("magazines",{article},token,controller.signal);
+  if(mode==="manual")await h.requestOwnerRefresh("magazines",{article},token,h.signal);
+  if(mode==="logout")h.w.localStorage.removeItem(h.keys.INSIGHT_TOKEN_KEY);
+  if(mode==="abort")controller.abort();
+  assert.equal(timers.length,1);
+  await timers[0]();
+  assert.equal(h.calls.filter(x=>x.op==="enqueue").length,["manual","idle"].includes(mode)?1:0);
+});

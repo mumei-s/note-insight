@@ -1,12 +1,12 @@
 {
-  "appVersion": "2026.12.29.9",
-  "notificationVersion": "3.6.108",
+  "appVersion": "2027.01.01.1",
+  "notificationVersion": "3.6.109",
   "dashboardVersion": "1.8.3",
-  "releasedAt": "2026-12-29",
+  "releasedAt": "2027-01-01",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "連携端末の受信と通信復帰時の引き継ぎを改善。処理の保留と反映済みを区別します。",
+  "note": "マガジン一覧と追加の競合を減らし、応答の途絶えた受信接続の引き継ぎを改善しました。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",

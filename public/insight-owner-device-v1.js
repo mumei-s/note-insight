@@ -348,7 +348,15 @@
       const tryRelease = () => {
         if (cancelled && !authorized && !lost && active) void releaseOnce().then(()=>retire(id,lease)).catch(()=>{});
       };
-      controls.set(id,{cancel() {
+      controls.set(id,{supersedePicker(article) {
+        // A successful claim of an overlapping magazine write atomically
+        // requeues this read in insight_owner_action_claim. Its old GET can
+        // still resolve, but must not hold a slot or send a stale receipt.
+        if (request.action!=='magazines' || request.article!==article ||
+            activeJobs.get(id)!==lease || lost || cancelled) return;
+        lost=true; clearInterval(heartbeat);
+        retire(id,lease,false);
+      },cancel() {
         cancelled=true; clearInterval(heartbeat); tryRelease();
       },tryRelease});
       heartbeat = setInterval(() => { if (active && !cancelled) void renew().catch(()=>{}); },25000);
@@ -395,6 +403,7 @@
           catch { await finish(body,true); return; }
           if (token!==worker) { await releaseOnce(); return; }
         }
+        if (lost) return;
         const confirmed=await finish(body);
         if (!confirmed || cancelled || stopped || suspended) return;
         if (reads.has(request.action)) {
@@ -553,6 +562,8 @@
           if (reactive && job.queueEmpty===true) deferredClaim=false;
           idle=0; activeJobs.set(job.id,job.lease);
           if (writes.has(job.request?.action)) writeGeneration++;
+          if (['magazine-batch','add','remove'].includes(job.request?.action) && articleKey.test(job.request.article))
+            for (const control of controls.values()) control.supersedePicker(job.request.article);
           void work(token,job,foregroundLeaseOnly,claimSent).catch(()=>{}).finally(()=>{
             retire(job.id,job.lease,!reactive || job.queueEmpty!==true || pendingReads.size>0);
           });

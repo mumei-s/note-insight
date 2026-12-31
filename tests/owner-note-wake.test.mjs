@@ -38,7 +38,7 @@ function fixture() {
     setTimeout:(fn,delay)=>schedule(fn,delay,false),setInterval:(fn,delay)=>schedule(fn,delay,true),
     clearTimeout:key=>timers.delete(key),clearInterval:key=>timers.delete(key)});
   vm.runInContext(script,world);
-  return {listen:world.InsightOwnerWake.listen,sockets,tick,timers};
+  return {listen:world.InsightOwnerWake.listen,sockets,tick,timers,park(ms){now+=ms;}};
 }
 test('only the joined opaque topic can hint; payloads never become application operations',()=>{
   const h=fixture(),calls=[];
@@ -142,4 +142,26 @@ test('the worker sees live join status and reconnects without waiting for idle f
   h.sockets[0].onclose();assert.equal(sub.connected(),false);assert.equal(losses,1);
   h.tick(1000);h.sockets[1].join();assert.equal(sub.connected(),true);
   sub.stop();assert.equal(sub.connected(),false);assert.equal(losses,1);
+});
+
+test("a joined socket with parked callbacks cannot veto takeover after the Android gap",()=>{
+  const h=fixture();let wakes=0;
+  const sub=h.listen("queued",()=>wakes++);
+  sub.update(config);h.sockets[0].join();
+  h.park(435852);
+  assert.equal(sub.connected(),false);
+  sub.update(config);sub.update(config);
+  assert.equal(h.sockets.length,2);assert.equal(h.sockets[0].closed,true);
+  h.sockets[1].join();assert.equal(wakes,2);
+  sub.stop();
+});
+test("normal heartbeat replies keep the original receiver without additional wake calls",()=>{
+  const h=fixture();let wakes=0;
+  const sub=h.listen("queued",()=>wakes++);
+  sub.update(config);const ws=h.sockets[0];ws.join();
+  for(let i=0;i<18;i++){
+    h.tick(25000);ws.frame({topic:"phoenix",event:"phx_reply",ref:ws.sent.at(-1).ref,payload:{status:"ok"}});
+    sub.update(config);assert.equal(sub.connected(),true);
+  }
+  assert.equal(h.sockets.length,1);assert.equal(wakes,1);assert.equal(ws.sent.length,19);sub.stop();
 });

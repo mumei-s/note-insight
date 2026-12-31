@@ -465,3 +465,27 @@ test('a delayed renew reply cannot authorize a magazine write after lease expiry
   await h.step();
   assert.equal(mutations,0);assert.deepEqual(posts,['claim','renew','release','claim']);
 });
+
+for(const overlap of [true,false])test('batch retires only the picker already revoked by SQL, overlap='+overlap,async t=>{
+  let resolvePicker,resolveBatch;
+  const picker=new Promise(r=>resolvePicker=r),batch=new Promise(r=>resolveBatch=r);
+  const h=fixture(t,{jobs:[{id:'read',lease:'old',request:{action:'magazines',article}}],api:{
+    reactive:true,prefetch:false,batchMagazines:true,async act(q,current,authorize){
+      if(q.action==='magazines'){await picker;await current();return {magazines:[]};}
+      await authorize();
+      if(q.action==='magazine-batch')await batch;
+      return {verified:true};
+    }
+  }});
+  await h.step();
+  h.queue.push({id:'batch',lease:'new',request:{action:'magazine-batch',article:overlap?article:'nbbbbbbbbbbbb',changes:[{magazine:magazines[0],added:true}]}});
+  h.engine.hint();await h.flush();
+  h.queue.push({id:'like',lease:'independent',request:{action:'like',article}});
+  h.engine.hint();await h.flush();
+  const finishes=id=>h.posts.filter(p=>p.op==='finish'&&p.id===id).length;
+  assert.equal(finishes('like'),Number(overlap));
+  resolvePicker();await h.flush();resolveBatch();await h.flush();
+  assert.equal(finishes('read'),Number(!overlap));
+  assert.equal(finishes('batch'),1);assert.equal(finishes('like'),1);
+  assert.equal(h.posts.filter(p=>p.op==='release').length,0);
+});

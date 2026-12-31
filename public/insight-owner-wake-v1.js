@@ -13,7 +13,11 @@
     catch { return false; }
   }
   function listen(event, callback, onLost) {
-    let connected = false;
+    let connected = false, lastReply = 0;
+    // Background suspension can park both the heartbeat and close callback.
+    // Never grant a queued receiver indefinite priority on a stale join.
+    const stale = () => event==='queued' && connected &&
+      (Date.now()<lastReply || Date.now()-lastReply>=90000 || socket?.readyState>=2);
     let config, socket, retry, heartbeat, deadline, deferred;
     let failures = 0, stopped = false, lastHint = -Infinity;
     function disconnect() {
@@ -75,13 +79,14 @@
         let frame;
         try { frame = JSON.parse(data); } catch { return; }
         if (frame?.topic === 'phoenix' && frame.event === 'phx_reply' && frame.ref === heartbeatRef) {
+          if (heartbeatRef && frame.payload?.status==='ok') lastReply=Date.now();
           heartbeatRef = undefined; return;
         }
         if (frame?.topic !== channel) return;
         if (frame.event === 'phx_error' || frame.event === 'phx_close') { reconnect(); return; }
         if (!joined && frame.event === 'phx_reply' && joinRef && frame.ref === joinRef) {
           if (frame.payload?.status !== 'ok') { reconnect(); return; }
-          clearTimeout(deadline); joined = true; connected = true; failures = 0;
+          clearTimeout(deadline); joined = true; connected = true; lastReply=Date.now(); failures = 0;
           heartbeat = setInterval(() => {
             if (heartbeatRef) { reconnect(); return; }
             try { heartbeatRef = send('phoenix','heartbeat',{}); } catch { reconnect(); }
@@ -89,15 +94,15 @@
           // Catch up after reconnect without delaying the next real broadcast.
           lastHint = -Infinity;
           callback();
-        } else if (joined && frame.event === 'broadcast' && frame.payload?.event === event) hint();
+        } else if (joined && frame.event === 'broadcast' && frame.payload?.event === event) { lastReply=Date.now(); hint(); }
       };
     }
     return {
-      connected: () => connected && !stopped,
+      connected: () => connected && !stopped && !stale(),
       update(value) {
         if (stopped || !['queued','settled'].includes(event) || typeof callback !== 'function') return;
         const valid = value && typeof value.topic === 'string' && topicPattern.test(value.topic) && publicKey(value.apiKey);
-        if (valid && config?.topic === value.topic && config.apiKey === value.apiKey) return;
+        if (valid && config?.topic === value.topic && config.apiKey === value.apiKey && !stale()) return;
         disconnect(); failures = 0; lastHint = -Infinity;
         config = valid ? {topic:value.topic,apiKey:value.apiKey} : undefined;
         if (config) connect();
