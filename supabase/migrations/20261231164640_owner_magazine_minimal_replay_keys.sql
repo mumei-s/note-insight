@@ -1,0 +1,6 @@
+CREATE TABLE IF NOT EXISTS insight_notification_internal.owner_magazine_retired_keys(fingerprint_hash bytea PRIMARY KEY,notice_hash bytea,signature_hash bytea);
+ALTER TABLE insight_notification_internal.owner_magazine_retired_keys ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON insight_notification_internal.owner_magazine_retired_keys FROM public,anon,authenticated;
+CREATE INDEX IF NOT EXISTS owner_magazine_retired_notice_hash ON insight_notification_internal.owner_magazine_retired_keys(notice_hash) WHERE notice_hash IS NOT NULL;
+CREATE INDEX IF NOT EXISTS owner_magazine_retired_signature_hash ON insight_notification_internal.owner_magazine_retired_keys(signature_hash) WHERE signature_hash IS NOT NULL;
+INSERT INTO insight_notification_internal.owner_magazine_retired_keys SELECT extensions.digest(fingerprint,'sha256'),CASE WHEN notice_identity ~ '^notice:[0-9]+$' THEN extensions.digest(notice_identity,'sha256') END,CASE WHEN dedup_key<>id::text THEN extensions.digest(dedup_key,'sha256') END FROM insight_notification_internal.owner_magazine_retention WHERE retired_at IS NOT NULL AND verified_at IS NOT NULL AND eligible ON CONFLICT DO NOTHING;
