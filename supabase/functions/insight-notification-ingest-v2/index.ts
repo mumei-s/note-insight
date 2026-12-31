@@ -197,6 +197,7 @@ Deno.serve(async(req)=>{
     if(!suppliedNoteId||suppliedNoteId!==who.noteId)return out({ok:false,error:"NOTIFICATION_ACCOUNT_MISMATCH",expectedNoteId:who.noteId},409);
     const incoming=Array.isArray(body?.notifications)?body.notifications.slice(0,1000):[];
     let inserted=0,updated=0,blocked=0,skipped=0,deduped=0;
+    let ownerMagazineInserted=false;
     const sources=new Set<string>(),confirmedClientSignatures:string[]=[];
     for(const item of incoming){
       const meta=item?.meta&&typeof item.meta==="object"?item.meta:{},source=String(meta?.source||""),clientSignature=String(meta?.client_signature||"");
@@ -235,15 +236,31 @@ Deno.serve(async(req)=>{
           if(readError)throw readError;if(!fresh)throw new Error("NOTIFICATION_CHANGED_RETRY");current=fresh;
         }
         if(!saved)throw new Error("NOTIFICATION_CHANGED_RETRY");updated++;
+        if(who.memberId==="owner"&&who.noteId==="ss_yr"&&type==="magazine_article_added"&&preferred.notification_type!=="magazine_article_added")ownerMagazineInserted=true;
         // Duplicate rows remain intact. Read-time deduplication handles presentation;
         // saving a recapture must never delete an existing history record.
       }else{
-        const{error:insertError}=await db.from("insight_notifications").insert(row);if(insertError)throw insertError;inserted++;
+        if(who.memberId==="owner"&&who.noteId==="ss_yr"&&type==="magazine_article_added"){
+          // The archive replay guard can acknowledge an already-retired notice without re-inserting it.
+          const{data:wrote,error:insertError}=await db.from("insight_notifications").insert(row).select("id");
+          if(insertError)throw insertError;
+          if(wrote?.length){inserted++;ownerMagazineInserted=true}else deduped++;
+        }else{const{error:insertError}=await db.from("insight_notifications").insert(row);if(insertError)throw insertError;inserted++;}
       }
       if(clientSignature)confirmedClientSignatures.push(clientSignature);
     }
     const confirmed=[...new Set(confirmedClientSignatures)];
-    await db.from("insight_notification_sync_runs").insert({member_id:who.memberId,inserted_count:confirmed.length,received_count:incoming.length,source:"browser-notification-stable-v3-confirmed"});
+    const syncResult=await db.from("insight_notification_sync_runs").insert({member_id:who.memberId,inserted_count:confirmed.length,received_count:incoming.length,source:"browser-notification-stable-v3-confirmed"});
+    // Only a real new ss_yr magazine notice can trigger bounded post-save retention.
+    // Analysis and reversible archive verification occur in the service-only RPC before deletion.
+    if(ownerMagazineInserted&&!syncResult.error){
+      const retain=async()=>{try{
+        const{error}=await db.rpc("insight_owner_magazine_retention_after_sync");
+        if(error)console.warn("OWNER_MAGAZINE_RETENTION_PENDING",error.code||"RPC");
+      }catch{console.warn("OWNER_MAGAZINE_RETENTION_PENDING")}};
+      const runtime=(globalThis as typeof globalThis & {EdgeRuntime?:{waitUntil:(job:Promise<void>)=>void}}).EdgeRuntime;
+      if(runtime?.waitUntil)runtime.waitUntil(retain());else await retain();
+    }
     const result={ok:true,ingestedAt:new Date().toISOString(),classifierVersion:"action-v28-context",noteId:who.noteId,memberId:who.memberId,received:incoming.length,accepted:incoming.length-blocked-skipped,inserted,updated,deduped,blocked,skipped,sources:[...sources],confirmed:confirmed.length,confirmedClientSignatures:confirmed};
     if(incoming.length>0&&blocked===incoming.length)return out({...result,ok:false,error:"NOTIFICATION_SOURCE_BLOCKED"},422);
     return out(result);
