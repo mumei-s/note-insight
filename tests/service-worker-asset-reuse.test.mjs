@@ -148,3 +148,20 @@ test("empty device hint is generic, never forwards a payload and only focuses an
  handlers.get("notificationclick")({notification,waitUntil});await wait;
  assert.deepEqual(events,["focus",scope+"#dashboard"]);
 });
+
+test("a closed or discarded client cannot swallow the owner's notification tap",async()=>{
+ for(const mode of ['discarded','closed','second','enumeration']){
+  const handlers=new Map(),events=[];
+  const stale={url:scope,visibilityState:'visible',focus:async()=>{throw Error('discarded');}};
+  const live={url:scope+'index.html',focus:async()=>events.push("focused"),postMessage:m=>events.push(m.type)};
+  const self={registration:{scope},clients:{matchAll:async()=>{
+   if(mode==='enumeration')throw Error('unavailable');
+   return mode==='closed'?[]:mode==='second'?[stale,live]:[stale];
+  },openWindow:async url=>events.push(url)},addEventListener:(k,f)=>handlers.set(k,f)};
+  vm.runInNewContext(source,{URL,Response,self});
+  let wait;
+  handlers.get("notificationclick")({notification:{tag:"insight-owner-action-waiting-v1",close(){}},waitUntil:p=>{wait=p;}});
+  await wait;
+  assert.deepEqual(events,mode==='second'?['focused','insight-owner-action-waiting-v1']:[scope+'#dashboard']);
+ }
+});

@@ -105,19 +105,27 @@ self.addEventListener("push",event=>{
  if(event.data)return;
  event.waitUntil(Promise.all([
   self.registration.showNotification("INSIGHT",{
-   body:"連携端末での処理を待っています。タップして確認できます。",
+   body:"操作が待機中です。タップでINSIGHTを開いて受信を再開できます。",
    icon:new URL("favicon.svg",SCOPE).href,tag:actionAlert,renotify:false
   }),
-  appWindows().then(windows=>windows.forEach(c=>c.postMessage({type:actionAlert}))).catch(()=>{})
+  appWindows().then(windows=>windows.forEach(c=>{
+   try { c.postMessage({type:actionAlert}); } catch { /* A closed tab cannot block the next client. */ }
+  })).catch(()=>{})
  ]));
 });
 self.addEventListener("notificationclick",event=>{
  if(event.notification?.tag!==actionAlert)return;
  event.notification.close();
  event.waitUntil((async()=>{
-  const windows=await appWindows();
-  const win=windows.find(c=>c.visibilityState==="visible")||windows[0];
-  if(win){await win.focus();win.postMessage({type:actionAlert});return;}
+  // Only the user gesture may foreground a client. A discarded tab can
+  // disappear between matchAll and focus, so try another before opening.
+  const windows=await appWindows().catch(()=>[]);
+  const visible=windows.filter(c=>c.visibilityState==="visible");
+  for(const win of [...visible,...windows.filter(c=>c.visibilityState!=="visible")]){
+   try { await win.focus(); } catch { continue; }
+   try { win.postMessage({type:actionAlert}); } catch { /* focus already resumes the page */ }
+   return;
+  }
   await self.clients.openWindow(new URL("./#dashboard",SCOPE).href);
  })());
 });
