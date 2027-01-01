@@ -14,7 +14,7 @@ if (typeof document !== "undefined" && typeof window !== "undefined" && document
   window.dispatchEvent(new Event("mumei-insight-app-ready"));
 }
 
-export const CURRENT_NOTIFICATION_VERSION = "3.6.110";
+export const CURRENT_NOTIFICATION_VERSION = "3.6.111";
 export const CURRENT_DASHBOARD_VERSION = "1.8.3";
 export const CURRENT_DM_VERSION = "1.4.23";
 export const NOTIFICATION_VERSION_STORAGE_KEY = "mumei-notification-tool-version";

@@ -97,3 +97,10 @@ test('同じパネルの定期確認と補助要素の移動は一覧と保存�
  f.panel.insertAdjacentHTML('afterbegin',nativeRow('new'));await until(()=>f.measure.networkRuns===2);
  assert.equal(f.measure.scans,before+1);
 });
+
+test('安定IDを失った通知と同じ内容のIDなし行が追加された場合も見逃さない',async t=>{
+ const f=fixture(t,nativeRow(1));await until(()=>f.measure.networkRuns===1);await wait(180);
+ const row=f.panel.firstElementChild;row.removeAttribute('data-notice-id');await until(()=>f.measure.networkRuns===2);
+ const before=f.measure.networkRuns;f.panel.append(row.cloneNode(true));await until(()=>f.measure.networkRuns===before+1);
+ await wait(220);assert.equal(f.measure.networkRuns,before+1);
+});

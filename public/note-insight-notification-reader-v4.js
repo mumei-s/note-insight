@@ -2,7 +2,7 @@
 'use strict';
 if(location.hostname!=='note.com')return;
 if(window.__mumeiNotificationReaderV4Loaded)return;window.__mumeiNotificationReaderV4Loaded=true;
-const VERSION='3.6.39',PROTOCOL='3.6.4';
+const VERSION='3.6.40',PROTOCOL='3.6.4';
 const featureOn=()=>window.__mumeiNotificationFeatureV1?.isEnabled?.()!==false;
 const MAX_NOTICES=300;
 const INGEST='https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-notification-ingest-v2';
@@ -170,7 +170,8 @@ function watchNoticeKeys(panel,initial){
  // unchanged prefix followed only by older tail rows is native pagination,
  // not a new head. Keep observing those identities without rereading page 1.
  // Prepends, changes to existing bodies and incomplete reads still recheck.
- const olderTail=autoComplete&&!pendingCapture&&!scanning&&!traversalPending&&observedNoticeOrder.length>0&&keys.length>observedNoticeOrder.length&&observedNoticeOrder.every((key,index)=>keys[index]===key);
+ // An ID-less repeated key cannot prove it is simply an older native page.
+ const olderTail=autoComplete&&!pendingCapture&&!scanning&&!traversalPending&&observedNoticeOrder.length>0&&keys.length>observedNoticeOrder.length&&observedNoticeOrder.every((key,index)=>keys[index]===key)&&!keys.slice(observedNoticeOrder.length).some(key=>key.startsWith('|')&&observedNoticeKeys.has(key));
  for(const [key,count] of counts)observedNoticeKeys.set(key,Math.max(count,observedNoticeKeys.get(key)||0));
  observedNoticeOrder=keys;
  while(observedNoticeKeys.size>1200)observedNoticeKeys.delete(observedNoticeKeys.keys().next().value);
