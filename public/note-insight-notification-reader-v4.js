@@ -2,7 +2,7 @@
 'use strict';
 if(location.hostname!=='note.com')return;
 if(window.__mumeiNotificationReaderV4Loaded)return;window.__mumeiNotificationReaderV4Loaded=true;
-const VERSION='3.6.38',PROTOCOL='3.6.4';
+const VERSION='3.6.39',PROTOCOL='3.6.4';
 const featureOn=()=>window.__mumeiNotificationFeatureV1?.isEnabled?.()!==false;
 const MAX_NOTICES=300;
 const INGEST='https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-notification-ingest-v2';
@@ -31,23 +31,24 @@ function rows(root){if(!root?.querySelectorAll)return[];const exact=[...root.que
  const out=[];for(const el of root.querySelectorAll('li,[role="listitem"],a[href]')){if(!rowish(el))continue;if(out.some(x=>x.contains(el)))continue;for(let i=out.length-1;i>=0;i--)if(el.contains(out[i]))out.splice(i,1);out.push(el)}return out;
 }
 function tabLabel(el){return clean(el?.textContent||el?.getAttribute?.('aria-label')||el?.getAttribute?.('title')||'')}
-function noticeTabs(root){if(!root?.querySelectorAll)return false;let notice=false,news=false,n=0;for(const el of root.querySelectorAll('button,a,[role="tab"],[role="button"]')){if(n++>160)break;if(!shown(el))continue;const t=tabLabel(el);if(/^通知(?:\s*\d+)?$/u.test(t))notice=true;else if(/^お知らせ(?:\s*\d+)?$/u.test(t))news=true;if(notice&&news)return true}return false}
+function noticeTabs(root){if(!root?.querySelectorAll)return false;let notice=false,news=false,n=0;for(const el of root.querySelectorAll('button,a,[role="tab"],[role="button"]')){if(n++>160)break;const t=tabLabel(el);if(!/^(?:通知|お知らせ)(?:\s*\d+)?$/u.test(t)||!shown(el))continue;if(/^通知(?:\s*\d+)?$/u.test(t))notice=true;else if(/^お知らせ(?:\s*\d+)?$/u.test(t))news=true;if(notice&&news)return true}return false}
 function noticeLikeRows(root){if(!root?.querySelectorAll)return 0;let n=0,seen=new Set();const candidates=[...root.querySelectorAll(ITEM),...root.querySelectorAll('li,[role="listitem"],a[href]')];for(const el of candidates){if(seen.has(el)||!panelEvidence(el))continue;seen.add(el);const t=clean(el.textContent);if(t.length<3||t.length>4000)continue;if(TIME_RE.test(t)){if(++n>=1)return n}}return n}
 function directPanel(){
  const marked=document.querySelector(SHELL);if(marked&&shown(marked)&&marked!==document.body&&marked!==document.documentElement)return marked;
- const exact=[...document.querySelectorAll('.m-navbarNoticeItem,[data-testid="notification-item"],[data-testid="notice-item"],[class*="navbarNoticeItem"],[class*="notificationItem" i],[class*="noticeItem" i]')].filter(panelEvidence);
- for(const item of exact){
+ if(autoPanel?.isConnected&&observedRevision===nativeRevision&&shown(autoPanel))return autoPanel;
+ const exact=[...document.querySelectorAll('.m-navbarNoticeItem,[data-testid="notification-item"],[data-testid="notice-item"],[class*="navbarNoticeItem"],[class*="notificationItem" i],[class*="noticeItem" i]')];
+ for(const item of exact){if(!panelEvidence(item))continue;
   let p=item.parentElement,d=0,best=null;
   while(p&&p!==document.body&&p!==document.documentElement&&d++<12){
    if(!shown(p)){p=p.parentElement;continue}
    const named=p.matches('[role="dialog"],[role="menu"],[popover],.m-navbarNotice,[class*="notificationList" i],[class*="noticeList" i]');
-   if(noticeTabs(p)||named)best=p;
+   if(named||noticeTabs(p))best=p;
    if(best&&noticeLikeRows(best)>=1)return best;
    const r=p.getBoundingClientRect();if(r.width>0&&r.height>0&&r.height>innerHeight*1.3)break;
    p=p.parentElement
   }
  }
- const controls=[...document.querySelectorAll('button,a,[role="tab"],[role="button"]')].filter(shown);
+ const controls=[...document.querySelectorAll('button,a,[role="tab"],[role="button"]')].filter(el=>/^(?:通知|お知らせ)(?:\s*\d+)?$/u.test(tabLabel(el))&&shown(el));
  const ns=controls.filter(el=>/^通知(?:\s*\d+)?$/u.test(tabLabel(el))),os=controls.filter(el=>/^お知らせ(?:\s*\d+)?$/u.test(tabLabel(el)));
  for(const n of ns)for(const o of os){
   let p=n.parentElement,d=0;
@@ -148,10 +149,10 @@ async function scan(opts={}){
  }
  finally{scanning=false;if(userPaused&&lastProgress.state!=='error')health('一時停止しました','done',{...lastProgress,state:'done',scanning:false,stopping:true});else if(pendingCapture&&!stop)scheduleAuto(80)}
 }
-let autoTimer=0,autoDueAt=0,autoPanel=null,pausedPanel=null,lastAutoAt=0,panelMissingAt=0,lastIdleProbe=0;
+let autoTimer=0,autoDueAt=0,autoPanel=null,pausedPanel=null,lastAutoAt=0,panelMissingAt=0,lastIdleProbe=Date.now(),nativeRevision=0,observedRevision=-1;
 const observedNoticeKeys=new Map();
 let observedNoticeOrder=[];
-function resetNoticeKeys(){observedNoticeKeys.clear();observedNoticeOrder=[]}
+function resetNoticeKeys(){observedNoticeKeys.clear();observedNoticeOrder=[];observedRevision=-1}
 function noticeKeys(panel){
  const eligible=el=>panelEvidence(el)&&!el.closest('[data-mumei-notification-controls],#mumei-notification-filter-continuation-v4,#mumei-v3-saved-boundary-v3223,[data-mumei-checkpoint]');
  let candidates=[...panel.querySelectorAll(ITEM)].filter(eligible);
@@ -202,7 +203,6 @@ function scheduleAuto(delay=150){
   if(!featureOn()){pauseCapture();return}
   if(userPaused)return;
   const panel=isDmRoute()?null:findPanel();
-  window.__mumeiV3Checkpoint325?.mark?.();
   if(!panel){
    if(autoPanel){if(!panelMissingAt)panelMissingAt=Date.now();const wait=500-(Date.now()-panelMissingAt);if(wait>0){scheduleAuto(wait);return}}
    if(scanning){stop=true;window.__mumeiNotificationNetwork3300?.stop?.()}autoPanel=null;pausedPanel=null;panelMissingAt=0;resetNoticeKeys();if(!scanning)stop=false;return
@@ -221,7 +221,7 @@ function scheduleAuto(delay=150){
   // cannot hammer a rate-limited endpoint. Terminal errors may be cleared here:
   // the user can have switched note accounts or repaired pairing while away.
   if(opening){stop=false;pausedPanel=null;if(!Number.isFinite(retryAt)){retryAt=0;retryFailures=0}autoComplete=false;lastAutoAt=0;resetNoticeKeys()}
-  watchNoticeKeys(panel,opening);autoPanel=panel;
+  if(opening||autoPanel!==panel||observedRevision!==nativeRevision){watchNoticeKeys(panel,opening);observedRevision=nativeRevision;window.__mumeiV3Checkpoint325?.mark?.()}autoPanel=panel;
   if(scanning||document.visibilityState==='hidden')return;
   if(stop){pausedPanel=panel;return}
   if(pausedPanel===panel)return;
@@ -237,6 +237,7 @@ const NOTICE_SURFACE=SHELL+',.m-navbarNotice,.m-navbarNoticeItem,[class*="navbar
 function noticeMutation(record){
  const target=record.target instanceof Element?record.target:record.target.parentElement;
  if(target?.closest?.(OWNED_NOTICE))return false;
+ if(record.type==='childList'){const nodes=[...record.addedNodes,...record.removedNodes];if(nodes.length&&nodes.every(node=>node instanceof Element&&node.matches(OWNED_NOTICE)))return false}
  if(autoPanel&&(!autoPanel.isConnected||target&&autoPanel.contains(target)))return true;
  if(target?.closest?.(NOTICE_SURFACE))return true;
  if(record.type==='characterData')return false;
@@ -250,21 +251,21 @@ function observe(){
  if(!document.documentElement){document.addEventListener('DOMContentLoaded',observe,{once:true});return}
  new MutationObserver(records=>{
   if(typeof document==='undefined'||!document.documentElement||document.visibilityState==='hidden'||/^\/messages\/rooms(?:\/|$)/i.test(location.pathname))return;
-  if(records.some(noticeMutation))scheduleAuto(150);
- }).observe(document.documentElement,{subtree:true,childList:true,characterData:true})
+  if(records.some(noticeMutation)){nativeRevision++;scheduleAuto(150)}
+ }).observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['href','datetime','data-notice-id','data-notification-id']})
 }observe();
 // Native notification additions wake the reader immediately; a light fallback
 // checks unknown layouts every 30 seconds instead of scanning all note pages.
 const poll=setInterval(()=>{
  if(document.visibilityState==='hidden'||/^\/messages\/rooms(?:\/|$)/i.test(location.pathname))return;
  const now=Date.now(),active=Boolean(autoPanel&&autoPanel.isConnected)||Boolean(document.querySelector(SHELL))||/^\/notifications(?:\/|$)/i.test(location.pathname);
- if(active||now-lastIdleProbe>=30000){lastIdleProbe=now;scheduleAuto(200)}
+ if(now-lastIdleProbe>=30000){lastIdleProbe=now;if(!autoPanel?.matches(SHELL))nativeRevision++;scheduleAuto(200)}else if(active)scheduleAuto(200)
 },5000);
 window.addEventListener('pagehide',()=>{clearTimeout(autoTimer);autoTimer=0;autoDueAt=0;window.__mumeiNotificationNetwork3300?.stop?.()});
 function resumeForeground(){
  if(document.visibilityState==='hidden')return;
  if(backgroundPaused){
-  backgroundPaused=false;
+  backgroundPaused=false;nativeRevision++;
   // Browser suspension is temporary; an explicit user pause remains in force.
   // The same DOM panel can survive an app switch, so it needs a fresh delta
   // even when note has not yet rendered its newest rows.
@@ -282,3 +283,4 @@ window.addEventListener('mumei-notification-feature-changed',e=>{
 });
 window.__mumeiNotificationReaderV4={version:VERSION,pause:pauseReading,resume:resumeReading,isPaused:()=>userPaused,scan,scheduleAuto,rowData,visibleRows:()=>rows(findPanel()),findPanel,directPanel,isDmRoute};
 })();
+

@@ -84,3 +84,16 @@ test('pagehideで中断した取得が復帰後に終了しても、保存済み
  Object.defineProperty(f.w.document,'visibilityState',{value:'visible',configurable:true});f.w.dispatchEvent(new f.w.Event('pageshow'));await wait(30);assert.equal(f.measure.networkRuns,1,'do not overlap the saving flight');
  finish({partial:true,historyComplete:false});await until(()=>f.measure.networkRuns===2,'finish the suspended flight, then continue its saved cursor');await wait(180);assert.equal(f.measure.networkRuns,2);
 });
+
+
+test('同じパネルの定期確認と補助要素の移動は一覧と保存境界を読み直さない',async t=>{
+ const f=fixture(t,Array.from({length:120},(_,i)=>nativeRow(i)).join(''));
+ let marks=0;f.w.__mumeiV3Checkpoint325={mark(){marks++}};
+ await until(()=>f.measure.networkRuns===1);await wait(180);
+ const before=f.measure.scans,markBefore=marks;
+ for(let i=0;i<4;i++){f.w.__mumeiNotificationReaderV4.scheduleAuto(0);await wait(45)}
+ const helper=f.w.document.createElement('div');helper.id='mumei-notification-filter-continuation-v4';f.panel.append(helper);helper.remove();await wait(240);
+ assert.equal(f.measure.scans,before);assert.equal(marks,markBefore);assert.equal(f.measure.networkRuns,1);
+ f.panel.insertAdjacentHTML('afterbegin',nativeRow('new'));await until(()=>f.measure.networkRuns===2);
+ assert.equal(f.measure.scans,before+1);
+});
