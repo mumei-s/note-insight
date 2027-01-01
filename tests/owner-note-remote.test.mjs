@@ -602,3 +602,27 @@ for(const mode of ["manual","logout","abort","idle"])test("catalog refresh remai
   await timers[0]();
   assert.equal(h.calls.filter(x=>x.op==="enqueue").length,["manual","idle"].includes(mode)?1:0);
 });
+
+test("one authenticated push lookup across concurrent hidden receivers, no polling or submission",async t=>{
+  const id="deadbeef-ffff-4111-8000-123456789abc";
+  const h=await fixture(t,r=>{assert.equal(r.op,"push-wake");return ok({ready:id})});
+  const sw=new h.w.EventTarget(),controller={},received=[];
+  Object.assign(sw,{controller,getRegistration:async()=>({pushManager:{getSubscription:async()=>({endpoint:"https://fcm.googleapis.com/fake"})}})});
+  let held=false;
+  Object.defineProperties(h.w.navigator,{serviceWorker:{value:sw},locks:{value:{async request(key,options,cb){
+    assert.ok(options.ifAvailable);assert.ok(!key.includes(token));
+    if(held)return cb(null);
+    held=true;try{return await cb({});}finally{held=false;}
+  }}}});
+  Object.defineProperty(h.w.document,"visibilityState",{value:"hidden"});
+  h.w.document.documentElement.setAttribute("data-insight-owner-device","1");
+  h.w.document.addEventListener("insight-owner-job-ready",e=>received.push(JSON.parse(e.detail).id));
+  const stop=[h.observeOwnerQueue(token),h.observeOwnerQueue(token)];
+  const push=source=>sw.dispatchEvent(Object.assign(new h.w.Event("message"),{source,data:{type:"insight-owner-action-waiting-v1"}}));
+  push({});assert.equal(h.calls.length,0);
+  push(controller);push(controller);
+  await new Promise(resolve=>setImmediate(resolve));
+  stop.forEach(dispose=>dispose());
+  assert.deepEqual(h.calls.map(c=>c.op),["push-wake"]);
+  assert.deepEqual(received,[id]);
+});

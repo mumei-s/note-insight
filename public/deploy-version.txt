@@ -1,4 +1,5 @@
-INSIGHT 2027.01.01.1 / notification 3.6.109 / dashboard 1.8.3 / DM 1.4.23
+INSIGHT 2027.01.01.2 / notification 3.6.109 / dashboard 1.8.3 / DM 1.4.23
+Surface opt-in alerts for pending owner writes and recover notification taps after client discard.
 Prioritize selected magazine changes and retire stale receiver connections.
 Recover interrupted owner actions using the original ID and report delivery separately from verification.
 Choose relevant tags with source-specific peer evidence, private placement notes and a short editable shortlist. No automatic observation or article changes.

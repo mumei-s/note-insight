@@ -1,12 +1,12 @@
 {
-  "appVersion": "2027.01.01.1",
+  "appVersion": "2027.01.01.2",
   "notificationVersion": "3.6.109",
   "dashboardVersion": "1.8.3",
   "releasedAt": "2027-01-01",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "マガジン一覧と追加の競合を減らし、応答の途絶えた受信接続の引き継ぎを改善しました。",
+  "note": "連携端末で操作待ちの通知を設定できるよう、登録場所とタップ時の復帰を改善しました。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",

@@ -868,9 +868,17 @@ export function observeOwnerQueue(token:string) {
       const reg=await window.navigator.serviceWorker.getRegistration();
       const sub=await reg?.pushManager?.getSubscription();
       if(!sub||controller.signal.aborted||!ownerSessionActive(token))return;
-      const {ready}=await send<{ready?:string}>(token,{op:"push-wake",endpoint:sub.endpoint},controller.signal);
-      guard(token,controller.signal);
-      if(ready&&/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(ready))signalDevice(ready);
+      const lookup=async()=>{
+        const {ready}=await send<{ready?:string}>(token,{op:"push-wake",endpoint:sub.endpoint},controller.signal);
+        guard(token,controller.signal);
+        if(ready&&/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(ready))signalDevice(ready);
+      };
+      // The worker notifies every client. Coalesce concurrent lookups only
+      // within this login. A parked tab cannot hold the next alert's lock.
+      const locks=window.navigator.locks;
+      if(locks?.request)await locks.request("insight-push:"+scope+":"+Math.floor(remoteHintAt/5000),
+        {ifAvailable:true},async lock=>{if(lock)await lookup();});
+      else await lookup();
     }catch{/* An optional wake cannot modify or replay an owner operation. */}
   }
   function onPush(event:MessageEvent){

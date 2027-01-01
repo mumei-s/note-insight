@@ -26,8 +26,44 @@ export function OwnerDelivery({token}:{token:string}){
    setReviewMessage(!match?"反映を確認しました。":match.state==="different"?"未反映です。記事を開いて操作を確認してください。":"状態を確認できませんでした。");
  }
  const [busy,setBusy]=useState(false),[enabled,setEnabled]=useState<boolean|null>(null);
- const [paired,setPaired]=useState(false);
  const operation=useRef<AbortController|null>(null),last=useRef(0);
+ const [paired,setPaired]=useState(false);
+ const [offer,setOffer]=useState(false);
+ const [blocked,setBlocked]=useState(false);
+ // Local checks only. Neither permission nor a server registration is
+ // requested on mount, login, focus or a late userscript injection.
+ useEffect(()=>{
+  let disposed=false,revision=0;
+  const root=document.documentElement;
+  async function inspect(){
+   const id=++revision;
+   const local=root.getAttribute("data-insight-owner-device")==="1"&&ownerSessionActive(token);
+   setPaired(local);
+   if(!local||!capable()){setOffer(false);return;}
+   const permission=window.Notification.permission;
+   setBlocked(permission==="denied");
+   if(permission!=="granted"){
+    setEnabled(false);setOffer(true);return;
+   }
+   try{
+    const reg=await window.navigator.serviceWorker.getRegistration();
+    const sub=await reg?.pushManager?.getSubscription();
+    if(!disposed&&!operation.current&&id===revision&&ownerSessionActive(token)){
+     setOffer(!sub);
+     if(sub)setEnabled(previous=>previous===false?null:previous);
+     if(!sub)setEnabled(false);
+    }
+   }catch{/* Explicit settings remain available. */}
+  }
+  const changed=()=>{if(!operation.current)void inspect();};
+  const observer=new MutationObserver(changed);
+  observer.observe(root,{attributes:true,attributeFilter:["data-insight-owner-device"]});
+  window.navigator.serviceWorker?.addEventListener?.("controllerchange",changed);
+  window.addEventListener("focus",changed);
+  changed();
+  return()=>{disposed=true;observer.disconnect();window.removeEventListener("focus",changed);
+   window.navigator.serviceWorker?.removeEventListener?.("controllerchange",changed);};
+ },[token]);
  useEffect(()=>{
   function refresh(){setJobs(queued(token));}
   function complete(e:Event){
@@ -70,12 +106,15 @@ export function OwnerDelivery({token}:{token:string}){
   const api=(op:"push-key"|"push-enable"|"push-disable"|"push-status",sub?:PushSubscription)=>ownerPush(token,op,sub?.endpoint,c.signal);
   let created:PushSubscription|null=null;
   try{
-   if(action==="on"&&(await Notification.requestPermission())!=="granted"){setStatus("通知は許可されていません。");return;}
+   if(action==="on"&&window.Notification.permission!=="granted"&&(await window.Notification.requestPermission())!=="granted"){
+    if(valid()){setBlocked(String(window.Notification.permission)==="denied");setStatus("通知は許可されていません。");}return;
+   }
+   if(!valid())return;
    const reg=await window.navigator.serviceWorker.getRegistration();
    if(!reg?.active||!reg.pushManager||!valid())throw Error("START");
    let sub=await reg.pushManager.getSubscription();
    if(action==="check"){
-    const on=sub&&Notification.permission==="granted"?(await api("push-status",sub)).enabled===true:false;
+    const on=sub&&window.Notification.permission==="granted"?(await api("push-status",sub)).enabled===true:false;
     if(valid()){setEnabled(on);setStatus(on?"この端末への通知は有効です。":local?"この端末の通知はオフです。":"通知の設定は、本人通知を連携したEdgeで開いてください。");}
     return;
    }
@@ -85,8 +124,9 @@ export function OwnerDelivery({token}:{token:string}){
      await api("push-disable",sub);
      if(valid())await sub.unsubscribe().catch(()=>false);
     }
-    if(valid()){setEnabled(false);setStatus("端末への通知を停止しました。");}return;
+    if(valid()){setEnabled(false);setOffer(true);setStatus("端末への通知を停止しました。");}return;
    }
+   if(!valid()||document.documentElement.getAttribute("data-insight-owner-device")!=="1")throw Error("START");
    const bytes=keyBytes((await api("push-key")).publicKey||"");
    if(!valid())return;
    if(sub){
@@ -95,7 +135,7 @@ export function OwnerDelivery({token}:{token:string}){
    }else sub=created=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:bytes});
    if(!valid()){if(created)await created.unsubscribe();return;}
    await api("push-enable",sub);
-   if(valid()){setEnabled(true);setStatus("処理が始まらないとき、この端末に通知します。");}
+   if(valid()){setEnabled(true);setOffer(false);setStatus("この端末の通知を登録しました。");}
   }catch{
    if(created)await created.unsubscribe().catch(()=>false);
    if(valid())setStatus("設定を確認できませんでした。本人通知を連携したEdgeで、接続と通知の許可を確認してください。");
@@ -109,8 +149,16 @@ export function OwnerDelivery({token}:{token:string}){
    ["再ログイン",jobs.filter(x=>x.authRequired).length]
  ] as const;
  const waiting=counts[2][1];
- return <details className="insight-delivery" onToggle={e=>{if(e.currentTarget.open&&enabled===null)void manage("check");}}>
-  <summary>操作の反映状況・端末通知{reviews.length>0 && <strong>　要確認 {reviews.length}件</strong>}{jobs.length?"　"+jobs.length+"件待ち":!reviews.length && recent?"　"+recent:""}</summary>
+ const setup=paired&&offer&&capable()&&ownerSessionActive(token);
+ return <>
+ {setup&&<div className="insight-delivery insight-push-offer">
+  <strong>操作待ちの通知はオフです</strong>
+  <p>{blocked?"ブラウザのサイト設定でINSIGHTの通知を許可してください。":"タブを閉じた後も、スキやマガジンの処理が始まらないときに通知します。休止中はタップでINSIGHTに戻れます。"}</p>
+  {!blocked&&<button type="button" disabled={busy} onClick={()=>void manage("on")}>この端末の通知をオン</button>}
+  <small role="status">{busy?"確認中…":status}</small>
+ </div>}
+ <details className="insight-delivery" onToggle={e=>{if(e.currentTarget.open&&enabled===null)void manage("check");}}>
+  <summary>操作の反映状況・端末通知{enabled===true?"　通知登録済み":paired&&!offer&&enabled===null?"　登録を確認":""}{reviews.length>0 && <strong>　要確認 {reviews.length}件</strong>}{jobs.length?"　"+jobs.length+"件待ち":!reviews.length && recent?"　"+recent:""}</summary>
   {reviews.length>0 && <div className="insight-owner-review">
     {reviews.slice().reverse().map(r=>{
       const read=receipts.find(j=>r.magazine ? j.action==="magazines" && j.article===r.article :
@@ -136,9 +184,9 @@ export function OwnerDelivery({token}:{token:string}){
   {counts[0][1]>0&&<p>未送信の操作があります。通信が戻るまでこのタブを閉じずにお待ちください。</p>}
   {waiting>0&&<p>連携端末で実行できるようになったら再開します。Edgeが休止中なら、連携済みのタブを開くと再開できます。再操作は不要です。</p>}
   {jobs.length>0&&recent&&<small>直近の確認結果　{recent}</small>}
-  <p>操作の受付後、約8秒たっても処理が始まらない場合に通知します。通知をタップするとINSIGHTに戻れます。記事や相手の情報は通知に含めません。</p>
-  {enabled!==null&&(paired||enabled)&&<button disabled={busy} onClick={()=>void manage(enabled?"off":"on")}>{enabled?"この端末の通知をオフ":"この端末の通知をオン"}</button>}
-  <small role="status">{busy?"確認中…":status}</small>
+  <p>登録後、書き込みが約8秒以上待機すると通知します。同じ端末への通知は2分に1回までです。状態確認だけでは通知しません。休止中や終了時は通知をタップしてください。記事名や相手の情報は通知に含めません。</p>
+  {!setup&&enabled!==null&&(paired||enabled)&&<button type="button" disabled={busy} onClick={()=>void manage(enabled?"off":"on")}>{enabled?"この端末の通知をオフ":"この端末の通知をオン"}</button>}
+  {!setup&&<small role="status">{busy?"確認中…":status}</small>}
   {!busy&&enabled===null&&capable()&&<button onClick={()=>void manage("check")}>設定を再確認</button>}
- </details>;
+ </details></>;
 }
