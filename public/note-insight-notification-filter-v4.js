@@ -2,12 +2,13 @@
 'use strict';
 if(location.hostname!=='note.com')return;
 if(window.__mumeiNotificationFilterV4Loaded)return;window.__mumeiNotificationFilterV4Loaded=true;
-const VERSION='4.2.23';
+const VERSION='4.2.24';
 const featureOn=()=>window.__mumeiNotificationFeatureV1?.isEnabled?.()!==false;
 const EVT='mumei-insight-filter-refresh-v2939';
 const LEGACY='mumei-muted-v2933';
 const OWN='mumei-muted-v2939';
-const EDGE='data-mumei-filter-page-edge',edgeState=new WeakMap(),nativeDisplay=new WeakMap(),classificationCache=new WeakMap(),ownAttributeValues=new WeakMap();
+const EDGE='data-mumei-filter-page-edge',edgeState=new WeakMap(),nativeDisplay=new WeakMap(),ownAttributeValues=new WeakMap();
+let classificationCache=new WeakMap(),latestRows=[],latestRevision=-1;
 const FORCE='data-mumei-v2939-force-visible';
 const FIL='mumei_insight_magazine_filter_enabled_v3:';
 const GRP='mumei_insight_notification_groups_v1:';
@@ -26,8 +27,8 @@ let profileJob=null;const profileAttempt=new Map(),profileQueue=new Map(),profil
 function canHydrate(id,who){const attempt=profileAttempt.get(profileKey(id,who));return!attempt||attempt.count<2&&attempt.manualReady&&!attempt.pending}
 function hydrateProfiles(id,ids,profiles,recheck=[]){
  profilePlans.set(id,(profilePlans.get(id)||0)+1);
- const wanted=new Set(ids),force=new Set(recheck);for(const[k,item]of profileQueue)if(item.id===id&&!wanted.has(item.who))profileQueue.delete(k);
- for(const who of ids){const resolved=profiles.some(p=>p.id===who&&p.name&&clean(p.name).replace(/^@/,'').toLowerCase()!==who);if((!resolved||force.has(who))&&canHydrate(id,who))profileQueue.set(profileKey(id,who),{id,who})}
+ const wanted=new Set(ids),force=new Set(recheck),resolvedIds=new Set(profiles.filter(p=>p.name&&clean(p.name).replace(/^@/,'').toLowerCase()!==p.id).map(p=>p.id));for(const[k,item]of profileQueue)if(item.id===id&&!wanted.has(item.who))profileQueue.delete(k);
+ for(const who of ids){const resolved=resolvedIds.has(who);if((!resolved||force.has(who))&&canHydrate(id,who))profileQueue.set(profileKey(id,who),{id,who})}
  flushProfiles();
 }
 async function fetchProfile(who){
@@ -63,7 +64,7 @@ function listenAccount(id){if(listened.has(id))return;const listen=modern()&&GM.
 async function account(){if(accountId)return{id:accountId};if(accountJob)return accountJob;const activeRoot=root;const job=(async()=>{try{const r=await fetch('/api/v2/current_user',{credentials:'include',cache:'no-store'});if(!r.ok)return null;const j=await r.json(),u=(j.data??j).user||(j.data??j),id=String(u.urlname||u.url_name||u.username||'').toLowerCase();if(!/^[a-z0-9_-]+$/.test(id)||root!==activeRoot||accountJob!==job)return null;accountId=id;listenAccount(id);return{id}}catch{return null}})();accountJob=job;try{return await job}finally{if(accountJob===job)accountJob=null}}
 function installStyle(){if(document.getElementById(STYLE))return;const s=document.createElement('style');s.id=STYLE;s.textContent=`.${LEGACY}[${FORCE}="1"]{display:var(--mumei-v2939-display,block)!important}.${OWN}{display:none!important}.${OWN}[${EDGE}="1"]{opacity:0!important;pointer-events:none!important;overflow-anchor:none}#mumei-notification-filter-continuation-v4{overflow-anchor:none}[data-mumei-filter-scroll-guard="1"]{overscroll-behavior-y:contain}`;document.documentElement.append(s)}
 function shown(el){if(!el?.isConnected||!el.getBoundingClientRect)return false;for(let p=el;p;p=p.parentElement){const s=getComputedStyle(p);if(p.hidden||p.getAttribute('aria-hidden')==='true'||s.display==='none'||s.visibility==='hidden')return false}const r=el.getBoundingClientRect();return r.width>0&&r.height>0}
-function exact(v){return[...document.querySelectorAll('button,a,[role="tab"],[role="button"],div,span')].find(el=>shown(el)&&clean(el.textContent)===v)||null}
+function exact(v){return[...document.querySelectorAll('button,a,[role="tab"],[role="button"],div,span')].find(el=>clean(el.textContent)===v&&shown(el))||null}
 function commonShell(a,b){if(!a||!b)return null;let p=a;for(let i=0;i<10&&p&&p!==document.body;i++,p=p.parentElement){if(p.contains(b)&&shown(p)){const r=p.getBoundingClientRect();if(r.width>180&&r.height>0&&rows(p).length)return p}}return null}
 function shell(){const native=window.__mumeiNotificationReaderV4?.findPanel?.();return native&&shown(native)?native:commonShell(exact('通知'),exact('お知らせ'))}
 function fallbackRow(el){const t=clean(el.textContent),dated=!el.matches('a[href]')||el.querySelector('time[datetime]')||/(?:たった今|昨日|\d+\s*(?:秒|分|時間|日|週|か月|ヶ月|月|年)前|\d{1,2}月\d{1,2}日)/u.test(t);return t.length>5&&t.length<4000&&Boolean(leadName(t))&&Boolean(dated)}
@@ -84,7 +85,7 @@ function collectionTree(r,xs){
 }
 function collection(el,xs){return collectionTree(el,xs.filter(child=>child!==el&&el.contains(child))).collections.has(el)}
 function rows(r){const{ordered,collections}=collectionTree(r,candidates(r)),single=ordered.filter(el=>!collections.has(el)),members=new Set(single);return single.filter(el=>{for(let parent=el.parentElement;parent&&parent!==r;parent=parent.parentElement)if(members.has(parent))return false;return true})}
-function restoreCollections(){for(const el of document.querySelectorAll('.'+OWN))if(collection(el,candidates(el)))setHidden(el,false)}
+function restoreCollections(){for(const el of document.querySelectorAll('.'+OWN))if(!classificationCache.has(el)&&collection(el,candidates(el)))setHidden(el,false)}
 function creatorIdFromUrl(v){try{const u=new URL(String(v||''),location.href),p=u.pathname.split('/').filter(Boolean);if(u.protocol!=='https:'||u.hostname!=='note.com'||u.username||u.password||u.port||p.length!==1)return'';const id=(p[0]||'').toLowerCase();return/^[a-z0-9_-]+$/.test(id)&&!['settings','sitesettings','membership'].includes(id)?id:''}catch{return''}}
 function creatorLinks(el){return[...el.querySelectorAll('a[href]')].map(a=>({id:creatorIdFromUrl(a.getAttribute('href')),txt:clean(a.textContent),node:a})).filter(x=>x.id)}
 function leadName(t){const m=clean(t).match(/^(.{1,180}?)\s*さん\s*(?:他\s*\d[\d,]*\s*名\s*)?(?:が|の|から|より|に)/u);return m?.[1]?.trim()||''}
@@ -143,14 +144,14 @@ function magazineAction(t){
  }
  return ended&&!quotes.length&&/^.+に(?:新しい)?記事を(?:\d+本)?追加しました$/u.test(action)||truncated();
 }
-async function state(force=false){if(!force&&cache&&Date.now()-cacheAt<3000)return cache;const rev=revision,a=await account();if(!a)return null;const enabled=Boolean(await get(key(FIL,a.id),false)),gs=await get(key(GRP,a.id),[]);let ids=[];if(Array.isArray(gs)&&gs.length)ids=[...new Set(gs.filter(g=>g?.enabled!==false).flatMap(g=>Array.isArray(g?.ids)?g.ids:[]).map(x=>String(x).toLowerCase()).filter(x=>/^[a-z0-9_-]+$/.test(x)))];else{const raw=await get(key(MUT,a.id),[]);ids=[...new Set((Array.isArray(raw)?raw:[]).map(x=>String(x).toLowerCase()).filter(x=>/^[a-z0-9_-]+$/.test(x)))]}const ps=await get(key(PROFILE,a.id),[]),profiles=(Array.isArray(ps)?ps:[]).filter(p=>p?.id&&ids.includes(String(p.id).toLowerCase())).map(p=>({id:String(p.id).toLowerCase(),name:clean(p.name)}));if(rev!==revision||a.id!==accountId)return null;cache={enabled,ids:new Set(ids),profiles};cacheAt=Date.now();return cache}
+async function state(force=false){if(!force&&cache&&Date.now()-cacheAt<3000)return cache;const rev=revision,a=await account();if(!a)return null;const enabled=Boolean(await get(key(FIL,a.id),false)),gs=await get(key(GRP,a.id),[]);let ids=[];if(Array.isArray(gs)&&gs.length)ids=[...new Set(gs.filter(g=>g?.enabled!==false).flatMap(g=>Array.isArray(g?.ids)?g.ids:[]).map(x=>String(x).toLowerCase()).filter(x=>/^[a-z0-9_-]+$/.test(x)))];else{const raw=await get(key(MUT,a.id),[]);ids=[...new Set((Array.isArray(raw)?raw:[]).map(x=>String(x).toLowerCase()).filter(x=>/^[a-z0-9_-]+$/.test(x)))]}const idSet=new Set(ids),ps=await get(key(PROFILE,a.id),[]),profiles=(Array.isArray(ps)?ps:[]).filter(p=>p?.id&&idSet.has(String(p.id).toLowerCase())).map(p=>({id:String(p.id).toLowerCase(),name:clean(p.name)}));if(rev!==revision||a.id!==accountId)return null;const names=new Map();for(const p of profiles){const n=norm(p.name);if(n&&!names.has(n))names.set(n,p)}cache={enabled,ids:idSet,profiles,names,prefixes:new Map()};cache.fingerprint=classificationState(cache);cacheAt=Date.now();return cache}
 function startsText(el,node){const before=document.createRange();before.selectNodeContents(el);before.setEndBefore(node);return!clean(before.toString())}
 function leadId(el,lead,st){const links=creatorLinks(el);
  // Multiple named actors are one native notice. Only a creator link at the
  // start of its text proves the leading identity; preview links do not.
  const summary=clean(el.textContent);for(const link of links){if(!link.txt||!startsText(el,link.node))continue;if(nameMatch(lead,link.txt)||summary.startsWith(link.txt)&&/^さん\s*(?:、|，|,|と)/u.test(clean(summary.slice(link.txt.length))))return link.id}
  const avatars=[...el.querySelectorAll('a[href]')].filter(a=>!clean(a.textContent)&&a.querySelector('img')&&startsText(el,a)),avatarIds=avatars.map(a=>creatorIdFromUrl(a.getAttribute('href')));if(avatarIds.length&&avatarIds.every(Boolean)&&new Set(avatarIds).size===1)return avatarIds[0];
- const prof=st.profiles.find(p=>p.name&&nameMatch(lead,p.name));return prof?.id||''}
+ const n=norm(lead);if(!/[.…⋯]$/u.test(clean(lead)))return st.names.get(n)?.id||'';if(!st.prefixes.has(n))st.prefixes.set(n,st.profiles.find(p=>p.name&&nameMatch(lead,p.name))?.id||'');return st.prefixes.get(n)}
 function profileIdsForRows(st,list){
  const unresolved=list.filter(el=>classificationCache.get(el)?.needsProfile);if(!st.enabled||!unresolved.length)return{ids:[],recheck:[]};
  const resolved=new Set(st.profiles.filter(p=>p.name&&clean(p.name).replace(/^@/,'').toLowerCase()!==p.id).map(p=>p.id)),missing=[...st.ids].filter(id=>!resolved.has(id)&&canHydrate(accountId,id)),wanted=new Set(),recheck=new Set();
@@ -163,7 +164,7 @@ function profileIdsForRows(st,list){
 function rememberOwnAttributes(el){ownAttributeValues.set(el,{style:el.getAttribute('style'),'aria-hidden':el.getAttribute('aria-hidden')})}
 function forceVisible(el,on){if(!el)return;if(on){if(!el.style.getPropertyValue('--mumei-v2939-display'))el.style.setProperty('--mumei-v2939-display',el.tagName==='LI'?'list-item':'block');if(el.getAttribute(FORCE)!=='1')el.setAttribute(FORCE,'1')}else if(el.hasAttribute(FORCE))el.removeAttribute(FORCE);rememberOwnAttributes(el)}
 function pageEdge(el,on){if(!el)return;if(on){if(!edgeState.has(el)){edgeState.set(el,{aria:el.getAttribute('aria-hidden'),inert:el.hasAttribute('inert'),display:el.style.getPropertyValue('display'),priority:el.style.getPropertyPriority('display')});el.style.setProperty('display',nativeDisplay.get(el)||(el.tagName==='LI'?'list-item':'block'),'important')}if(el.getAttribute(EDGE)!=='1')el.setAttribute(EDGE,'1');if(el.getAttribute('aria-hidden')!=='true')el.setAttribute('aria-hidden','true');if(!el.hasAttribute('inert'))el.setAttribute('inert','')}else{const old=edgeState.get(el);if(el.hasAttribute(EDGE))el.removeAttribute(EDGE);if(old){old.aria===null?el.removeAttribute('aria-hidden'):el.setAttribute('aria-hidden',old.aria);if(!old.inert)el.removeAttribute('inert');old.display?el.style.setProperty('display',old.display,old.priority):el.style.removeProperty('display');edgeState.delete(el)}}rememberOwnAttributes(el)}
-function setHidden(el,want){if(!el)return;if(!el.classList.contains(OWN)){const display=getComputedStyle(el).display;if(display!=='none')nativeDisplay.set(el,display)}if(!want)pageEdge(el,false);forceVisible(el,!want);if(el.classList.contains(OWN)!==Boolean(want))el.classList.toggle(OWN,Boolean(want))}
+function setHidden(el,want){if(!el)return;const hidden=el.classList.contains(OWN);if(hidden===Boolean(want)&&(want?!el.hasAttribute(FORCE):el.getAttribute(FORCE)==='1'&&!el.hasAttribute(EDGE)))return;if(!hidden){const display=getComputedStyle(el).display;if(display!=='none')nativeDisplay.set(el,display)}if(!want)pageEdge(el,false);forceVisible(el,!want);if(el.classList.contains(OWN)!==Boolean(want))el.classList.toggle(OWN,Boolean(want))}
 // A native fixed/minimum-width notice panel can exceed a narrow layout viewport.
 // Repair only that verified surface after measuring real overflow. Pinch zoom's
 // smaller visualViewport must not reflow the notification content.
@@ -226,7 +227,7 @@ function positionNativeEnd(surface,last){
 }
 function advanceContinuation(){
  if(!featureOn()||!root||!shown(root)||!continuation?.isConnected||continuationAttempt)return;
- const list=rows(root),last=list.at(-1),surface=retainedSurface(list)||scrollSurface(root,list)||scrollFallback?.el;if(!surface||!last)return;
+ const list=latestRevision===domRevision&&latestRows.at(-1)?.isConnected?latestRows:rows(root),last=list.at(-1),surface=retainedSurface(list)||scrollSurface(root,list)||scrollFallback?.el;if(!surface||!last)return;
  const current=continuation,attempt={last,text:last.textContent,total:list.length};continuationAttempt=attempt;current.querySelector('span').textContent='noteの追加読み込みを待っています…';current.querySelector('button').disabled=true;
  // A short inner list may acquire overflow only because of our runway. Keep
  // note's original scroll root, and reveal the native target through inner clips.
@@ -256,7 +257,7 @@ function continueFilteredPage(st,list,surface){
  const last=list.at(-1),parent=last?.parentElement;if(!parent)return;
  if(!continuation?.isConnected||continuation.parentElement!==parent){clearContinuation();continuation=document.createElement(/^(UL|OL)$/.test(parent.tagName)?'li':'div');continuation.id='mumei-notification-filter-continuation-v4';continuation.style.cssText='box-sizing:border-box;display:block;padding:24px 16px;color:inherit;font:600 13px/1.7 system-ui;list-style:none';continuation.innerHTML='<span role="status"></span><button type="button" style="display:block;margin-top:12px;min-height:36px;padding:4px 16px;border:1px solid #496a80;border-radius:6px;background:#102534;color:#e9f8ff;font:700 12px system-ui">続きへ</button>';continuation.querySelector('button').onclick=e=>{e.preventDefault();e.stopPropagation();advanceContinuation()};parent.insertBefore(continuation,last)}
  if(continuation.nextElementSibling!==last)parent.insertBefore(continuation,last);
- const viewport=Math.min(innerHeight,surface?.clientHeight||innerHeight),visibleHeight=list.filter(el=>!el.classList.contains(OWN)).reduce((sum,el)=>sum+el.getBoundingClientRect().height,0),height=Math.max(allHidden?160:96,viewport+NATIVE_LOAD_MARGIN+96-visibleHeight)+'px';
+ const viewport=Math.min(innerHeight,surface?.clientHeight||innerHeight);let visibleHeight=0;for(const el of list){if(!el.classList.contains(OWN))visibleHeight+=el.getBoundingClientRect().height;if(visibleHeight>=innerHeight+NATIVE_LOAD_MARGIN+96)break}const height=Math.max(allHidden?160:96,viewport+NATIVE_LOAD_MARGIN+96-visibleHeight)+'px';
  if(!continuationAttempt&&continuation.style.minHeight!==height)continuation.style.minHeight=height;
  surface=provideScroll(parent,surface);continuationSurface=surface;
  nativeScrollGuard(surface,list);
@@ -277,7 +278,7 @@ function continueFilteredPage(st,list,surface){
 let lastResult=null;
 function clearResult(){if(lastResult===null)return;lastResult=null;window.dispatchEvent(new CustomEvent('mumei-notification-filter-status',{detail:null}))}
 function reportResult(st,list){const result={version:VERSION,enabled:st.enabled,registered:st.ids.size,total:list.length,hidden:list.filter(el=>el.classList.contains(OWN)).length,magazineAdd:list.filter(el=>classificationCache.get(el)?.isMagazine).length,unresolved:list.filter(el=>classificationCache.get(el)?.needsProfile).length};if(JSON.stringify(result)===JSON.stringify(lastResult))return;lastResult=result;window.dispatchEvent(new CustomEvent('mumei-notification-filter-status',{detail:result}))}
-function classificationState(st){return JSON.stringify([revision,st.enabled,[...st.ids].sort(),st.profiles.map(p=>[p.id,p.name]).sort((a,b)=>a[0].localeCompare(b[0]))])}
+function classificationState(st){return st.fingerprint||JSON.stringify([revision,st.enabled,[...st.ids].sort(),st.profiles.map(p=>[p.id,p.name]).sort((a,b)=>a[0].localeCompare(b[0]))])}
 // A comment's own target ID outranks a notice ID: note may deliver the same
 // comment in two notification records. Never use a mere article URL as an ID.
 // If the native record has no identity, suppress only an exact visual echo
@@ -322,17 +323,17 @@ function duplicateKey(el,text,knownMagazine){
  return target&&avatars.length>=2&&date?JSON.stringify([commentLike?'grouped-comment-like':'grouped-article-like',commentLike?target.href:target.pathname,text,avatars,date]):'';
 }
 function classifyRow(el,st,fingerprint){
- const text=clean(el.textContent),markup=el.innerHTML,href=el.getAttribute('href'),nativeId=el.getAttribute('data-notification-id')||el.getAttribute('data-notice-id')||'',cached=classificationCache.get(el);
- if(cached&&cached.text===text&&cached.markup===markup&&cached.href===href&&cached.nativeId===nativeId&&cached.fingerprint===fingerprint)return cached.hide;
+ const cached=classificationCache.get(el);if(cached&&cached.fingerprint===fingerprint)return cached.hide;
+ const text=clean(el.textContent);
  const lead=leadName(text);let hide=false,needsProfile=false,isMagazine=false;
  if(st.enabled&&st.ids.size&&lead){isMagazine=magazineNoise(magazineActionText(el));if(isMagazine){const id=leadId(el,lead,st);hide=Boolean(id&&st.ids.has(id));needsProfile=!id}}
  const profileCandidates=needsProfile?[...new Set(creatorLinks(el).filter(link=>!link.txt&&link.node.querySelector('img')&&startsText(el,link.node)&&st.ids.has(link.id)).map(link=>link.id))]:[];
- classificationCache.set(el,{text,markup,href,nativeId,fingerprint,hide,needsProfile,isMagazine,profileCandidates,duplicateKey:st.enabled&&!hide?duplicateKey(el,text,st.ids.size&&lead?isMagazine:undefined):''});return hide;
+ classificationCache.set(el,{fingerprint,hide,needsProfile,isMagazine,profileCandidates,duplicateKey:st.enabled&&!hide?duplicateKey(el,text,st.ids.size&&lead?isMagazine:undefined):''});return hide;
 }
 function viewportAnchor(surface,list,includeUnclassified=false){
  if(!surface?.isConnected||continuationAttempt)return null;
  const viewport=nativeViewport(surface);
- for(const el of list){if(!includeUnclassified&&!classificationCache.has(el)||el.classList.contains(OWN)||!shown(el))continue;const rect=el.getBoundingClientRect();if(rect.height>0&&rect.bottom>viewport.top&&rect.top<viewport.bottom)return{surface,el,top:rect.top-viewport.top}}
+ for(const el of list){if(!includeUnclassified&&!classificationCache.has(el)||el.classList.contains(OWN))continue;const rect=el.getBoundingClientRect();if(rect.height>0&&rect.bottom>viewport.top&&rect.top<viewport.bottom&&shown(el))return{surface,el,top:rect.top-viewport.top}}
  return null;
 }
 function restoreViewportAnchor(anchor){
@@ -341,14 +342,14 @@ function restoreViewportAnchor(anchor){
  const shift=rect.top-nativeViewport(anchor.surface).top-anchor.top;
  if(Math.abs(shift)>.5)anchor.surface.scrollTop=Math.max(0,anchor.surface.scrollTop+shift);
 }
-async function refresh(forceState=false){if(!document.documentElement)return;const activeRun=++run;if(!featureOn()){attach(null);clearHides();return}restoreCollections();if(isDmRoute()){attach(null);return}installStyle();const candidate=shell(),filteredRoot=Boolean(root?.isConnected&&root.querySelector?.('.'+OWN)),candidateRows=candidate?rows(candidate):[],candidateHasRows=Boolean(candidateRows.length),r=filteredRoot&&!candidateHasRows?root:candidate&&shown(candidate)?candidate:filteredRoot?root:null;attach(r);if(!r)return;const rev=revision,generation=domRevision;let st;try{st=await state(forceState)}catch{st=null}if(!featureOn()){clearHides();return}if(activeRun!==run||rev!==revision||root!==r)return;if(!shown(r)){clearContinuation();clearResult();return;}if(!st){clearResult();if(retries++<2)schedule(400*retries,true);return}retries=0;const list=r===candidate&&generation===domRevision?candidateRows:rows(r);repairNativeLayout(r,list);const surface=retainedSurface(list)||scrollSurface(r,list),anchor=continuation?.isConnected?viewportAnchor(surface,list):null,fingerprint=classificationState(st);const seen=new Set();for(const el of list){const hide=classifyRow(el,st,fingerprint),identity=classificationCache.get(el)?.duplicateKey,duplicate=Boolean(identity&&seen.has(identity));if(identity)seen.add(identity);setHidden(el,hide||duplicate)}for(const el of r.querySelectorAll(`.${LEGACY}`)){if(!el.classList.contains(OWN))forceVisible(el,true)}continueFilteredPage(st,list,surface);restoreViewportAnchor(anchor);reportResult(st,list);const profiles=profileIdsForRows(st,list);hydrateProfiles(accountId,profiles.ids,st.profiles,profiles.recheck);return true}
+async function refresh(forceState=false){if(!document.documentElement)return;const activeRun=++run;if(!featureOn()){attach(null);clearHides();return}restoreCollections();if(isDmRoute()){attach(null);return}installStyle();const candidate=shell(),filteredRoot=Boolean(root?.isConnected&&root.querySelector?.('.'+OWN)),candidateRows=candidate?rows(candidate):[],candidateHasRows=Boolean(candidateRows.length),r=filteredRoot&&!candidateHasRows?root:candidate&&shown(candidate)?candidate:filteredRoot?root:null;attach(r);if(!r)return;const rev=revision,generation=domRevision;let st;try{st=await state(forceState)}catch{st=null}if(!featureOn()){clearHides();return}if(activeRun!==run||rev!==revision||root!==r)return;if(!shown(r)){clearContinuation();clearResult();return;}if(!st){clearResult();if(retries++<2)schedule(400*retries,true);return}retries=0;const list=r===candidate&&generation===domRevision?candidateRows:rows(r);latestRows=list;latestRevision=domRevision;repairNativeLayout(r,list);const surface=retainedSurface(list)||scrollSurface(r,list),anchor=continuation?.isConnected?viewportAnchor(surface,list):null,fingerprint=classificationState(st);const seen=new Set();for(const el of list){const hide=classifyRow(el,st,fingerprint),identity=classificationCache.get(el)?.duplicateKey,duplicate=Boolean(identity&&seen.has(identity));if(identity)seen.add(identity);setHidden(el,hide||duplicate)}for(const el of r.querySelectorAll(`.${LEGACY}`)){if(!el.classList.contains(OWN))forceVisible(el,true)}continueFilteredPage(st,list,surface);restoreViewportAnchor(anchor);reportResult(st,list);const profiles=profileIdsForRows(st,list);hydrateProfiles(accountId,profiles.ids,st.profiles,profiles.recheck);return true}
 // Coalesce events without postponing forever while note appends incoming rows.
 function schedule(ms=50,force=false){pendingForce=pendingForce||force;if(timer)return;timer=setTimeout(()=>{timer=0;const forced=pendingForce;pendingForce=false;void refresh(forced)},ms)}
 function nativeClass(v){return String(v||'').split(/\s+/).filter(x=>x&&x!==OWN).sort().join(' ')}
 function owned(el){return Boolean(el?.closest?.('[id^="mumei-"],[id^="miv5-"]'))}
 function changed(m){if(owned(m.target.nodeType===1?m.target:m.target.parentElement))return false;if(m.type==='childList'){const nodes=[...m.addedNodes,...m.removedNodes];if(nodes.length&&nodes.every(node=>owned(node.nodeType===1?node:node.parentElement)))return false}if(m.type==='attributes'){const own=ownAttributeValues.get(m.target);if(own&&Object.hasOwn(own,m.attributeName)&&own[m.attributeName]===m.target.getAttribute(m.attributeName))return false;if(m.attributeName==='class')return nativeClass(m.oldValue)!==nativeClass(m.target.getAttribute('class'))||!m.target.classList.contains(OWN)&&String(m.oldValue||'').split(/\s+/).includes(OWN)}return true}
 function releaseScrollGuard(r){if(!r||r.getAttribute('data-mumei-filter-scroll-guard')!=='1')return;r.removeAttribute('data-mumei-filter-scroll-guard')}
-function attach(r){if(root===r)return;clearNativeLayout();const previous=root,sameSurface=Boolean(previous?.isConnected&&r?.isConnected&&(previous.contains(r)||r.contains(previous)));obs?.disconnect();obs=null;if(root){if(!sameSurface){clearContinuation();for(const el of root.querySelectorAll(`.${OWN}`))setHidden(el,false)}releaseScrollGuard(root)}root=r;if(!sameSurface){clearResult();if(accountId)hydrateProfiles(accountId,[],[]);accountId='';accountJob=null}retries=0;invalidate();if(!r)return;watchedPanel=r;r.setAttribute('data-mumei-filter-scroll-guard','1');obs=new MutationObserver(ms=>{if(ms.some(changed)){domRevision++;schedule(50)}});obs.observe(r,{childList:true,characterData:true,attributes:true,attributeFilter:['href','class','src','datetime','data-notification-id','data-notice-id'],attributeOldValue:true,subtree:true})}
+function attach(r){if(root===r)return;clearNativeLayout();const previous=root,sameSurface=Boolean(previous?.isConnected&&r?.isConnected&&(previous.contains(r)||r.contains(previous)));obs?.disconnect();obs=null;if(root){if(!sameSurface){clearContinuation();for(const el of root.querySelectorAll(`.${OWN}`))setHidden(el,false)}releaseScrollGuard(root)}root=r;latestRows=[];latestRevision=-1;classificationCache=new WeakMap();if(!sameSurface){clearResult();if(accountId)hydrateProfiles(accountId,[],[]);accountId='';accountJob=null}retries=0;invalidate();if(!r)return;watchedPanel=r;r.setAttribute('data-mumei-filter-scroll-guard','1');obs=new MutationObserver(ms=>{let dirty=false;for(const m of ms){if(!changed(m))continue;dirty=true;for(let el=m.target.nodeType===1?m.target:m.target.parentElement;el&&el!==r;el=el.parentElement)classificationCache.delete(el);if(m.type==='childList')for(const node of m.addedNodes){if(node.nodeType!==1)continue;classificationCache.delete(node);for(const el of node.querySelectorAll(ITEM+','+FALLBACK_ITEM))classificationCache.delete(el)}}if(dirty){domRevision++;schedule(50)}});obs.observe(r,{childList:true,characterData:true,attributes:true,attributeFilter:['href','class','src','datetime','data-notification-id','data-notice-id'],attributeOldValue:true,subtree:true})}
 // Native touch and wheel gestures must reach note's actual scroll ancestor.
 // A panel can be nested inside that ancestor or use the document viewport.
 // Filtered pages may collapse while the native sentinel stays intersecting.
@@ -357,7 +358,7 @@ function attach(r){if(root===r)return;clearNativeLayout();const previous=root,sa
 let gestureFrame=0,touchY=null,touchContinued=false;
 function continueFromGesture(target){
  if(gestureFrame||!continuation?.isConnected||continuationAttempt||!root||!shown(root)||!root.contains(target)&&!continuationSurface?.contains(target))return;
- gestureFrame=requestAnimationFrame(()=>{gestureFrame=0;if(!continuation?.isConnected||continuationAttempt||!featureOn()||!root||!shown(root))return;const list=rows(root),surface=retainedSurface(list)||scrollSurface(root,list)||scrollFallback?.el;if(!surface)return;const max=Math.max(0,surface.scrollHeight-(surface.clientHeight||innerHeight));const edge=continuation.getBoundingClientRect(),viewport=nativeViewport(surface);if(max>1&&(surface.scrollTop>=max-48||edge.top>=viewport.top&&edge.top<=viewport.bottom-48&&edge.bottom<=viewport.bottom+NATIVE_LOAD_MARGIN)){touchContinued=true;advanceContinuation()}});
+ gestureFrame=requestAnimationFrame(()=>{gestureFrame=0;if(!continuation?.isConnected||continuationAttempt||!featureOn()||!root||!shown(root))return;const surface=continuationSurface?.isConnected?continuationSurface:scrollFallback?.el;if(!surface)return;const max=Math.max(0,surface.scrollHeight-(surface.clientHeight||innerHeight));const edge=continuation.getBoundingClientRect(),viewport=nativeViewport(surface);if(max>1&&(surface.scrollTop>=max-48||edge.top>=viewport.top&&edge.top<=viewport.bottom-48&&edge.bottom<=viewport.bottom+NATIVE_LOAD_MARGIN)){touchContinued=true;advanceContinuation()}});
 }
 document.addEventListener('wheel',event=>{if(event.deltaY>0)continueFromGesture(event.target)},{passive:true,capture:true});
 document.addEventListener('touchstart',event=>{touchY=event.touches?.length===1?event.touches[0].clientY:null;touchContinued=false},{passive:true,capture:true});
@@ -387,3 +388,4 @@ function start(){
 }
 start();
 })();
+

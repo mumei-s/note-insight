@@ -48,3 +48,14 @@ test('avatarのhref変更と登録ID変更は、キャッシュした候補を�
  const f=fixture(t,{count:1,unresolved:true,profileReply:id=>id==='known_0'?'現在の架空の人物':'別の架空の人物'});await f.settle();f.w.document.querySelector('#n0 a').href='/known_0';await until(()=>f.w.document.getElementById('n0').classList.contains('mumei-muted-v2939'),'changed candidate current name matches');assert.equal(f.measure.profileRequests,1);assert.equal(f.urls.at(-1),'/api/v2/creators/known_0');
  const g=fixture(t,{count:1,unresolved:true,ids:['actor'],profileReply:id=>id==='known_0'?'現在の架空の人物':'別の架空の人物'});await g.settle();g.w.document.querySelector('#n0 a').href='/known_0';await g.api.refresh(true);assert.equal(g.measure.profileRequests,0,'未登録IDを読み込まない');g.values.set(GRP,[{enabled:true,ids:['known_0']}]);g.values.set(PRO,[{id:'known_0',name:'古い既知名'}]);await g.api.refresh(true);await until(()=>g.w.document.getElementById('n0').classList.contains('mumei-muted-v2939'),'new registered candidate is used');assert.equal(g.measure.profileRequests,1);assert.equal(g.urls.at(-1),'/api/v2/creators/known_0');
 });
+
+
+test('登録1500人・通知300件でもスクロール中に一覧や設定を読み直さない',async t=>{
+ const ids=['actor',...Array.from({length:1499},(_,i)=>'known_'+i)];
+ const f=fixture(t,{count:300,ids});await f.settle();
+ const surface=f.panel;Object.defineProperties(surface,{clientHeight:{get:()=>420},scrollHeight:{get:()=>6000}});surface.scrollTop=180;
+ const runway=f.w.document.getElementById('mumei-notification-filter-continuation-v4');
+ if(runway)runway.getBoundingClientRect=()=>({top:5000,bottom:5200,height:200,width:360});
+ for(let i=0;i<12;i++){surface.dispatchEvent(new f.w.WheelEvent('wheel',{deltaY:20,bubbles:true}));await pause(18)}
+ assert.equal(f.measure.rowScans,0,'スクロール途中は候補一覧を走査しない');assert.equal(f.measure.gmReads,0);assert.equal(f.measure.requests,0);
+});
