@@ -1,12 +1,12 @@
 {
-  "appVersion": "2027.01.01.4",
-  "notificationVersion": "3.6.111",
+  "appVersion": "2027.01.01.5",
+  "notificationVersion": "3.6.112",
   "dashboardVersion": "1.8.3",
   "releasedAt": "2027-01-01",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "通知のフィルター処理とスクロール、再読込の抑制、戻る時の通知パネル復元を改善しました。",
+  "note": "記事から戻る際、note側の画面履歴が上書きされた場合も通知と閲覧位置を復元するよう改善しました。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",
@@ -14,4 +14,5 @@
   },
   "dmLabel": "DM同期"
 }
+
 

@@ -262,3 +262,97 @@ test('ベルを開いたままDMとトップへの画面移動をした場合も
   assert.equal(f.clicks(),1);
  }
 });
+
+
+test('noteのルーターが出発元のhistory.stateを上書きしても実際のBackで復帰する',async t=>{
+ const f=fixture(t);f.mount();f.scroll().scrollTop=630;
+ f.click('article');f.w.history.replaceState({router:{key:'native-replaced'}},'', '/');
+ f.w.history.pushState({article:true},'', '/creator/n/n123abc');f.w.document.querySelector('#shell').remove();
+ await wait(180);f.w.history.back();
+ await until(()=>f.scroll()?.scrollTop===630,'Back recovers the verified tab-local departure after router state replacement');
+ assert.equal(f.w.history.state.router.key,'native-replaced');assert.equal(f.clicks(),1);
+});
+
+test('リンクを直接押さない委譲された通知行タップも記事到着を確認してBackで復帰する',async t=>{
+ const f=fixture(t);f.mount();f.scroll().scrollTop=510;
+ const row=f.w.document.querySelector('#article').parentElement;row.id='row';row.classList.add('m-navbarNoticeItem');
+ f.click('row');assert.equal(f.w.history.state[ENTRY],undefined,'ordinary row taps do not mark a history entry prematurely');
+ f.w.history.pushState({article:true},'', '/creator/n/n123abc');f.w.document.querySelector('#shell').remove();
+ await wait(180);f.w.history.back();await until(()=>f.scroll()?.scrollTop===510);
+ assert.equal(f.clicks(),1);
+});
+
+test('別Documentの記事で出発を確認した後、履歴マーカーを失ったブラウザーBackも復帰する',async t=>{
+ const first=fixture(t);first.mount();first.scroll().scrollTop=740;first.click('article');
+ const copy=(a,b)=>{for(let i=0;i<a.sessionStorage.length;i++){const k=a.sessionStorage.key(i);b.sessionStorage.setItem(k,a.sessionStorage.getItem(k))}};
+ const article=fixture(t,{url:'https://note.com/creator/n/n123abc',load:false});copy(first.w,article.w);article.evaluate();
+ const f=fixture(t,{load:false,state:{router:{key:'after-reload'}}});copy(article.w,f.w);
+ f.w.performance.getEntriesByType=type=>type==='navigation'?[{type:'back_forward'}]:[];
+ f.evaluate();await until(()=>f.scroll()?.scrollTop===740);assert.equal(f.clicks(),1);
+});
+
+test('noteの戻るコントロールがpushStateでトップに戻す時もベルを復帰する',async t=>{
+ const f=fixture(t);f.mount();f.scroll().scrollTop=560;f.click('article');
+ f.w.history.pushState({article:true},'', '/creator/n/n123abc');f.w.document.querySelector('#shell').remove();await wait(180);
+ const back=f.w.document.createElement('button');back.id='note-back';back.setAttribute('aria-label','戻る');
+ f.w.document.querySelector('main').append(back);back.addEventListener('click',()=>f.w.history.pushState({router:{key:'new-top'}},'', '/'));
+ f.click('note-back');await until(()=>f.scroll()?.scrollTop===560);assert.equal(f.clicks(),1);
+});
+
+test('記事の後に同じURLへ通常移動しただけでは自動的にベルを開かない',async t=>{
+ const f=fixture(t);f.mount();f.click('article');
+ f.w.history.pushState({article:true},'', '/creator/n/n123abc');f.w.document.querySelector('#shell').remove();await wait(180);
+ f.w.history.pushState({router:{key:'normal-top'}},'', '/');f.w.dispatchEvent(new f.w.PageTransitionEvent('pageshow',{persisted:false}));
+ await wait(400);assert.equal(f.clicks(),0);assert.equal(f.panel(),null);
+});
+
+test('モバイルの文字なし公式通知リンクを本文中の別の通知ボタンより優先する',async t=>{
+ const first=fixture(t);first.mount();first.scroll().scrollTop=510;first.click('article');
+ const f=fixture(t,{load:false,state:first.w.history.state,records:first.w.sessionStorage.getItem(STORAGE)});
+ const bell=f.w.document.createElement('a');bell.href='/notifications';bell.innerHTML='<svg></svg>';
+ f.w.document.querySelector('#bell').replaceWith(bell);
+ const decoy=f.w.document.createElement('button');decoy.setAttribute('aria-label','通知設定');f.w.document.querySelector('main').append(decoy);
+ let clicks=0,wrong=0;bell.addEventListener('click',e=>{e.preventDefault();clicks++;f.mount()});decoy.addEventListener('click',()=>wrong++);
+ f.evaluate();await until(()=>f.scroll()?.scrollTop===510);assert.equal(clicks,1);assert.equal(wrong,0);
+});
+
+test('EdgeのNavigation APIの元entry keyでhistory.stateのない戻りを検証し、別entryを拒否する',async t=>{
+ for(const same of [true,false]){
+  const f=fixture(t,{load:false}),nav=new f.w.EventTarget();
+  Object.defineProperty(f.w,'navigation',{value:nav});nav.currentEntry={key:'source-key',url:f.w.location.href};
+  const change=(path,key,type)=>{
+   const from=nav.currentEntry;f.w.history.replaceState({router:{key}},'',path);nav.currentEntry={key,url:f.w.location.href};
+   const e=new f.w.Event('currententrychange');Object.defineProperties(e,{from:{value:from},navigationType:{value:type}});nav.dispatchEvent(e);
+  };
+  f.evaluate();f.mount();f.scroll().scrollTop=480;f.click('article');
+  change('/creator/n/n123abc','article-key','push');f.w.document.querySelector('#shell').remove();
+  change('/',same?'source-key':'unrelated-key','traverse');await wait(420);
+  assert.equal(f.clicks(),same?1:0);if(same)assert.equal(f.scroll()?.scrollTop,480);
+ }
+});
+
+test('Androidのタッチタップでclickが配信されなくても復帰し、スワイプでは目印を作らない',async t=>{
+ const f=fixture(t);f.mount();f.scroll().scrollTop=530;
+ const target=f.w.document.querySelector('#article');
+ const pointer=(type,y)=>{const e=new f.w.MouseEvent(type,{bubbles:true,button:0,clientX:20,clientY:y});Object.defineProperties(e,{pointerType:{value:'touch'},isPrimary:{value:true},pointerId:{value:1}});target.dispatchEvent(e)};
+ pointer('pointerdown',200);pointer('pointermove',130);pointer('pointerup',130);
+ assert.equal(f.w.history.state[ENTRY],undefined,'a vertical swipe never saves a navigation marker');
+ pointer('pointerdown',200);pointer('pointerup',201);const marker=f.w.history.state[ENTRY];assert.equal(typeof marker,'string');
+ f.click('article');assert.equal(f.w.history.state[ENTRY],marker,'the later compatibility click does not checkpoint twice');
+ f.w.history.replaceState({router:{key:'replaced'}},'','/');f.w.history.pushState({article:true},'', '/creator/n/n123abc');f.w.document.querySelector('#shell').remove();
+ await wait(180);f.w.history.back();await until(()=>f.scroll()?.scrollTop===530);assert.equal(f.clicks(),1);
+});
+
+test('Androidの公式通知リンクがSPAで通知専用画面へ遷移する場合もホームとの往復を起こさず位置を復元する',async t=>{
+ const first=fixture(t);first.mount();first.scroll().scrollTop=505;first.click('article');
+ const f=fixture(t,{load:false,state:first.w.history.state,records:first.w.sessionStorage.getItem(STORAGE)});
+ const bell=f.w.document.createElement('a');bell.href='/notifications';f.w.document.querySelector('#bell').replaceWith(bell);
+ const nav=new f.w.EventTarget();Object.defineProperty(f.w,'navigation',{value:nav});
+ nav.currentEntry={key:'source',url:f.w.location.href};let clicks=0;
+ bell.addEventListener('click',e=>{
+  e.preventDefault();clicks++;const from=nav.currentEntry;f.w.history.pushState({native:true},'', '/notifications');nav.currentEntry={key:'notifications',url:f.w.location.href};
+  const change=new f.w.Event('currententrychange');Object.defineProperties(change,{from:{value:from},navigationType:{value:'push'}});nav.dispatchEvent(change);f.mount();
+ });
+ f.evaluate();await until(()=>f.scroll()?.scrollTop===505,'native mobile notification page has the restored scroll');
+ assert.equal(f.w.location.pathname,'/notifications');assert.equal(clicks,1);
+});
