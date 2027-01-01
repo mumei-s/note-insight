@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         無名S note 極薄サムネイル
 // @namespace    https://github.com/mumei-s/note-insight/likes300-fix
-// @version      3.0.2.11
+// @version      3.0.2.12
 // @description  ZIP専用貼付版。作成済み画像、原文のコード化、画像リンク・キャプション、カード、再開・削除に対応。
 // @match        https://editor.note.com/*
 // @noframes
@@ -655,18 +655,25 @@ function compose(row,note={},profile={},requested=readOptions()){
  return{...base,...shown,status:selectedText?'available':'unavailable',text:selectedText?shown.text:'',source:{kind:selected.content==='opening'?'note-opening':selected.content==='summary'&&synopsis?.text?'note-public-synopsis':available.kind,field:sourceField,...noteSource(note)}};
 }
 function safeKaTexText(value){
- // U+203C expands to a math-mode-only macro in KaTeX, including inside \text{}.
- // Preserve the intended punctuation in text mode, including emoji variants.
- return String(value??'').replace(/\u203c[\ufe0e\ufe0f]?/gu,'！！');
+ // NFC keeps ordinary Japanese voiced kana and composed Latin letters intact.
+ // Decorative combining accents (e.g. ◌̥ or ⋈͙) can throw "Unknown accent"
+ // inside KaTeX \text{}, making the entire profile show up as literal code.
+ // Remove remaining combining diacritics only after composition; ordinary
+ // Japanese text, emoji, and normal punctuation remain untouched.
+ return String(value??'').normalize('NFC')
+  .replace(/\u203c[\ufe0e\ufe0f]?/gu,'！！')
+  .replace(/[\u2028\u2029]/gu,'\n')
+  .replace(/[\u0300-\u036f]/gu,'');
 }
 function safePreparedFormula(value){
  const text=String(value??'');
- if(!text.includes('\u203c'))return text;
+ const safe=safeKaTexText(text);
+ if(safe===text)return text;
  const size=text.startsWith('$$')&&text.endsWith('$$')?2:text.startsWith('$')&&text.endsWith('$')?1:0;
  const inner=size?text.slice(size,-size):text;
  const body=inner.startsWith('{')&&inner.endsWith('}')?inner.slice(1,-1):inner;
  if(!/^\\(?:tiny|scriptsize)(?:\\color\{#[0-9a-fA-F]{6}\})?\\boxed\{\\begin\{array\}\{l\}\\text\{/.test(body)||!body.endsWith('\\end{array}}'))return text;
- return safeKaTexText(text);
+ return safe;
 }
 function tex(value){
  // NFC Unicode is valid in KaTeX \text. \char breaks the note equation parser.
@@ -918,7 +925,7 @@ root.__MUMEI_PROFILE_CARD_GALLERY__={version:VERSION,parseCreatorsCsv,validatePa
 'use strict';
 const page=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 if(location.hostname!=='editor.note.com')return;
-const VERSION='3.0.2.11';
+const VERSION='3.0.2.12';
 if(page.__MUMEI_PROFILE_CARD_CORE_VERSION__===VERSION)return;
 page.__MUMEI_PROFILE_CARD_CORE_VERSION__=VERSION;
 page.__MUMEI_PROFILE_CARD_PASTER_V1__=true;
@@ -7046,7 +7053,7 @@ if(location.hostname!=='editor.note.com')return;
 if(page.__MUMEI_LIKE300_FIX_V280__)return;
 page.__MUMEI_LIKE300_FIX_V280__=true;
 
-const VERSION='3.0.2.11';
+const VERSION='3.0.2.12';
 const PANEL='mumei-profile-card-paster-v1';
 const STATUS='mumei-profile-card-paster-status-v1';
 const contentApi=page.__MUMEI_PROFILE_CARD_CONTENT__;
