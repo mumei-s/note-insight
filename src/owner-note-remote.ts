@@ -26,7 +26,7 @@ type DeliveryTiming = {acceptedAt?:string|null; firstClaimedAt?:string|null; las
 export type OwnerDeliveryTiming = DeliveryTiming & Phases & {jobId:string; action:string; receivedAt?:number; receiptAppliedAt:number; cardCommittedAt?:number};
 type Job = { recheckIn?:number; timing?:DeliveryTiming; id: string; status: "queued"|"running"|"done"|"failed"; result?: OwnerRelayReply; error?: string; wake?:unknown };
 export type OwnerSyncDetail = OwnerRelayRequest & {jobId:string; requestedAt?:number; result?:OwnerRelayReply; error?:string};
-type Receipt = { labels?:LocalLabels; id: string; request: OwnerRelayRequest; createdAt: number; running?:boolean; acknowledged?:boolean; authRequired?:boolean; unsent?:boolean };
+type Receipt = { statusHinted?:boolean; labels?:LocalLabels; id: string; request: OwnerRelayRequest; createdAt: number; running?:boolean; acknowledged?:boolean; authRequired?:boolean; unsent?:boolean };
 // Only an explicit write from this mounted session can be submitted after a
 // confirmed miss. A stored receipt or a storage event never grants that right.
 const interrupted = new WeakMap<Receipt,{body:string; attempts:number}>();
@@ -440,9 +440,9 @@ function signalDevice(id:string) {
   document.dispatchEvent(new CustomEvent("insight-owner-job-ready",{detail:JSON.stringify({id})}));
 }
 // Re-notify the locally installed worker only. Never submit a second operation.
-export function remindOwnerDevice(token:string) {
+export function remindOwnerDevice(token:string,statusOnly=false) {
   if(!ownerSessionActive(token))return false;
-  const receipt=[...receipts(token).values()].find(r=>r.acknowledged&&!r.running&&!r.authRequired&&!reads.has(r.request.action));
+  const receipt=[...receipts(token).values()].find(r=>r.acknowledged&&!r.running&&!r.authRequired&&(statusOnly?r.request.action==='status':!reads.has(r.request.action)));
   if(!receipt)return false;
   signalDevice(receipt.id);return true;
 }
@@ -625,7 +625,20 @@ export function observeOwnerQueue(token:string) {
   const hints=new WeakMap<Receipt,number>();
   const broadcasts=new WeakMap<Receipt,number>();
   const leaseChecks=new WeakMap<Receipt,number>();
-  let lastBroadcast=0;
+  let lastBroadcast=0, lastStatusHint=0;
+  // Recover a lost initial realtime hint on an already due status lookup.
+  // The batch endpoint checks session and queued state before broadcasting.
+  // No push, timer, new job or additional receipt request.
+  function statusHint(group:Receipt[]) {
+    const now=Date.now();
+    if(!batchSupported || now-lastStatusHint<60000 || now-lastBroadcast<3000 ||
+       !group.every(r=>r.request.action==="status" && r.acknowledged && !r.running &&
+         !r.unsent && !r.authRequired && !r.statusHinted && now-r.createdAt>=15000) ||
+       writes().length)return false;
+    lastStatusHint=now;
+    for(const r of group){r.statusHinted=true;persist(token,r);}
+    return true;
+  }
   function retryHint(group:Receipt[]){
     const now=Date.now();
     if(now-lastBroadcast<3000)return {};
@@ -765,11 +778,12 @@ export function observeOwnerQueue(token:string) {
   async function verify(group:Receipt[],lane:typeof lanes[number]) {
     try {
       let jobs:Job[], wake:unknown;
-      if (group.length===1) {
+      const recover=lane.read && statusHint(group);
+      if (group.length===1 && !recover) {
         const job=await send<Job>(token,{op:"job",id:group[0].id,...retryHint(group)},controller.signal);
         jobs=[job];wake=job.wake;
       } else {
-        const reply=await send<{jobs:Job[];wake?:unknown}>(token,{op:"jobs",ids:group.map(r=>r.id),...retryHint(group)},controller.signal);
+        const reply=await send<{jobs:Job[];wake?:unknown}>(token,{op:"jobs",ids:group.map(r=>r.id),...(recover?{wakeQueued:true}:retryHint(group))},controller.signal);
         if (!Array.isArray(reply.jobs)) throw new Error("受付一覧を確認できませんでした。");
         jobs=reply.jobs;wake=reply.wake;
       }

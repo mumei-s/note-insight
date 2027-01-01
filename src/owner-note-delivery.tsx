@@ -2,7 +2,15 @@ import {useEffect,useRef,useState} from "react";
 import {recoverOwnerReviews,ownerReceiptEvent,ownerSessionActive,ownerSyncEvent,pendingOwnerRequests,ownerReviews,checkOwnerReview,type OwnerReview,remindOwnerDevice,ownerPush,type OwnerSyncDetail} from "./owner-note-remote";
 
 const verbs:Record<string,string>={like:"スキ",unlike:"スキ取消",add:"マガジン追加",remove:"マガジン解除","magazine-batch":"マガジン",follow:"フォロー",unfollow:"フォロー解除"};
-const queued=(token:string)=>pendingOwnerRequests(token).filter(x=>Object.hasOwn(verbs,x.action));
+const queued=(token:string)=>pendingOwnerRequests(token).filter(x=>Object.hasOwn(verbs,x.action)||x.action==="status");
+function lastReceiverEvent(){
+ try{
+  const names:Record<string,string>={"suspend":"ページ中断","resume":"ページ復帰","rpc-timeout":"通信応答なし","storage-timeout":"端末内の応答なし","standby-start":"受信担当の引き継ぎ開始","primary-returned":"元の受信担当が復帰"};
+  const [at,event]=JSON.parse(sessionStorage.getItem("insight-owner-events-v1")||"[]").at(-1);
+  if(Number.isFinite(at)&&Object.hasOwn(names,event))return names[event]+"（"+new Date(at).toLocaleString("ja-JP",{timeZone:"Asia/Tokyo"})+" JST）";
+ }catch{/* Optional local trace only. */}
+ return "";
+}
 function verified(d:OwnerSyncDetail){
  if(!d.result||d.error||d.result.pending||d.result.verified===false)return false;
  if(d.action==="magazine-batch")return !!d.changes?.length&&d.changes.every(x=>d.result?.changes?.some(y=>x.magazine===y.magazine&&y.verified===true&&!y.pending&&!y.error&&y.added===x.added));
@@ -16,7 +24,10 @@ function keyBytes(key:string){
  return bytes;
 }
 export function OwnerDelivery({token}:{token:string}){
- const [jobs,setJobs]=useState(()=>queued(token)),[recent,setRecent]=useState(""),[status,setStatus]=useState("");
+ const [all,setJobs]=useState(()=>queued(token)),[recent,setRecent]=useState(""),[status,setStatus]=useState("");
+ const jobs=all.filter(x=>x.action!=="status"),checks=all.filter(x=>x.action==="status");
+ const waitingChecks=checks.filter(x=>x.acknowledged&&!x.running&&!x.authRequired);
+ const [eventLabel,setEventLabel]=useState(""),[hint,setHint]=useState("");
  const [checking,setChecking]=useState(""), [reviewMessage,setReviewMessage]=useState("");
  const reviews=ownerReviews(token), receipts=reviews.length ? pendingOwnerRequests(token) : [];
  const verifying=useRef(new Map<string,OwnerReview>());
@@ -65,7 +76,7 @@ export function OwnerDelivery({token}:{token:string}){
    window.navigator.serviceWorker?.removeEventListener?.("controllerchange",changed);};
  },[token]);
  useEffect(()=>{
-  function refresh(){setJobs(queued(token));}
+  function refresh(){setJobs(queued(token));setHint("");}
   function complete(e:Event){
    const d=(e as CustomEvent<OwnerSyncDetail>).detail;
    if(!ownerSessionActive(token)||!d)return;
@@ -157,8 +168,22 @@ export function OwnerDelivery({token}:{token:string}){
   {!blocked&&<button type="button" disabled={busy} onClick={()=>void manage("on")}>この端末の通知をオン</button>}
   <small role="status">{busy?"確認中…":status}</small>
  </div>}
- <details className="insight-delivery" onToggle={e=>{if(e.currentTarget.open&&enabled===null)void manage("check");}}>
+ {checks.length>0&&<div className="insight-delivery">
+  <strong>このタブの状態確認　{checks.length}件</strong>
+  {checks.slice(-4).map(x=><small key={x.jobId}>{new Date(x.createdAt).toLocaleTimeString("ja-JP",{timeZone:"Asia/Tokyo"})} JST　{x.authRequired?"再ログイン":x.unsent?"未送信":x.running?"処理中":x.acknowledged?"連携端末待ち":"受付確認中"}</small>)}
+  {waitingChecks.length>0&&<>
+   <p>状態確認だけでは通知は届きません。連携済みのスマホかPCでINSIGHTが受信すると進みます。</p>
+   {paired&&<button type="button" onClick={()=>{
+     if(Date.now()-last.current<5000||document.documentElement.getAttribute("data-insight-owner-device")!=="1")return;
+     if(remindOwnerDevice(token,true)){last.current=Date.now();setHint("この端末に合図しました。受信結果を待っています。");}
+   }}>この端末で状態確認の受信を再開</button>}
+   {hint&&<small role="status">{hint}</small>}
+  </>}
+ </div>}
+ <details className="insight-delivery" onToggle={e=>{if(e.currentTarget.open)setEventLabel(lastReceiverEvent());if(e.currentTarget.open&&enabled===null)void manage("check");}}>
   <summary>操作の反映状況・端末通知{enabled===true?"　通知登録済み":paired&&!offer&&enabled===null?"　登録を確認":""}{reviews.length>0 && <strong>　要確認 {reviews.length}件</strong>}{jobs.length?"　"+jobs.length+"件待ち":!reviews.length && recent?"　"+recent:""}</summary>
+  <p>{paired?"このタブで本人通知を検出しました。接続の継続は未確認です。":"このタブで本人通知を検出できません。連携済みのブラウザでINSIGHTを開いてください。"} ここには他の端末や外部からの依頼は表示されない場合があります。</p>
+  {paired&&eventLabel&&<small>このタブの直近の診断記録　{eventLabel}</small>}
   {reviews.length>0 && <div className="insight-owner-review">
     {reviews.slice().reverse().map(r=>{
       const read=receipts.find(j=>r.magazine ? j.action==="magazines" && j.article===r.article :
