@@ -2,7 +2,7 @@
 'use strict';
 if(location.hostname!=='note.com')return;
 if(window.__mumeiNotificationReturnV1Loaded)return;window.__mumeiNotificationReturnV1Loaded=true;
-const VERSION='1.3.4',RETURN='mumei_insight_return_bell_tab_v2',ENTRY='__mumeiNotificationReturnV2',MAX_AGE=6*60*60*1000;
+const VERSION='1.3.5',RETURN='mumei_insight_return_bell_tab_v2',ENTRY='__mumeiNotificationReturnV2',MAX_AGE=6*60*60*1000;
 const featureOn=()=>window.__mumeiNotificationFeatureV1?.isEnabled?.()!==false;
 const dm=()=>/^\/messages\/rooms(?:\/|$)/i.test(location.pathname);
 const query=()=>new URLSearchParams(location.search);
@@ -13,7 +13,7 @@ function reveal(){const root=document.documentElement;if(!root||!cloakStyle)retu
 function shown(el){if(!(el instanceof Element))return false;const r=el.getBoundingClientRect();if(r.width<=0||r.height<=0)return false;for(let p=el;p;p=p.parentElement){const style=getComputedStyle(p);if(p.hidden||p.getAttribute('aria-hidden')==='true'||style.display==='none'||style.visibility==='hidden')return false}return true}
 const clean=v=>String(v||'').replace(/\s+/g,' ').trim();
 function exactTabsOpen(){
- const visible=[...document.querySelectorAll('button,a,[role="tab"],[role="button"],div,span')].filter(shown);
+ const visible=[...document.querySelectorAll('button,a,[role="tab"],[role="button"],div,span')].filter(el=>/^(?:通知|お知らせ)(?:\s*\d+)?$/u.test(clean(el.textContent))&&shown(el));
  const notices=visible.filter(el=>/^通知(?:\s*\d+)?$/u.test(clean(el.textContent)));
  const news=visible.filter(el=>/^お知らせ(?:\s*\d+)?$/u.test(clean(el.textContent)));
  if(!notices.length||!news.length)return false;
@@ -77,9 +77,9 @@ function positionRows(panel){
 function anchorAt(node,rows){
  const rect=node.getBoundingClientRect(),top=rect.top+node.clientTop,bottom=Math.min(rect.bottom||top+node.clientHeight,window.innerHeight);
  for(const row of rows){
-  if(!node.contains(row)||!shown(row))continue;
+  if(!node.contains(row))continue;
   const r=row.getBoundingClientRect();
-  if(r.height>0&&r.bottom>top&&r.top<bottom){const key=rowKey(row);if(key)return{...key,offset:r.top-top}}
+  if(r.height>0&&r.bottom>top&&r.top<bottom&&shown(row)){const key=rowKey(row);if(key)return{...key,offset:r.top-top}}
  }
  return null
 }
@@ -127,14 +127,16 @@ function writeRecords(records){try{sessionStorage.setItem(RETURN,JSON.stringify(
 function currentRecord(){const id=history.state&&typeof history.state==='object'?history.state[ENTRY]:null;return typeof id==='string'?readRecords().find(r=>r.id===id&&r.source===location.href)||null:null}
 function forget(){const record=currentRecord();if(!record)return;const state={...history.state};delete state[ENTRY];try{history.replaceState(state,'',location.href)}catch{}writeRecords(readRecords().filter(r=>r.id!==record.id))}
 function articleUrl(link){try{const url=new URL(link.href,location.href);return url.origin===location.origin&&/^\/(?:[^/]+\/)?n\/n[a-z0-9]+\/?$/i.test(url.pathname)?url:null}catch{return null}}
-function scrollNodes(panel){const nodes=[];const add=el=>{if(el&&shown(el)&&(el.scrollTop>0||el.scrollHeight>el.clientHeight&&/auto|scroll/.test(getComputedStyle(el).overflowY))&&!nodes.includes(el))nodes.push(el)};add(panel);for(let p=panel?.parentElement;p&&p!==document.body;p=p.parentElement)add(p);if(panel)for(const el of [...panel.querySelectorAll('*')].slice(0,500))add(el);return nodes}
+function scrollNodes(panel){const nodes=[];const add=el=>{if(el&&(el.scrollTop>0||el.scrollHeight>el.clientHeight&&/auto|scroll/.test(getComputedStyle(el).overflowY))&&shown(el)&&!nodes.includes(el))nodes.push(el)};add(panel);for(let p=panel?.parentElement;p&&p!==document.body;p=p.parentElement)add(p);if(panel)for(const el of [...panel.querySelectorAll('*')].slice(0,500))add(el);return nodes}
 function pathFor(panel,node){if(node===panel)return[];if(panel.contains(node)){const path=[];for(let p=node;p&&p!==panel;p=p.parentElement)path.unshift([...p.parentElement.children].indexOf(p));return path}let steps=0;for(let p=panel;p;p=p.parentElement){if(p===node)return[-steps];steps++}return null}
 function nodeAt(panel,path){if(!Array.isArray(path)||path.length>24)return null;let node=panel;if(path[0]<0){for(let i=0;i<-path[0]&&node;i++)node=node.parentElement;return node}for(const index of path){if(!Number.isInteger(index)||index<0)return null;node=node?.children[index]}return node||null}
+function topOrDm(link){if(!link||link.hasAttribute('download')||link.target&&!/^_self$/i.test(link.target))return false;try{const u=new URL(link.href,location.href);return u.origin===location.origin&&u.pathname!==location.pathname&&(/^\/$/.test(u.pathname)||/^\/messages(?:\/|$)/i.test(u.pathname))}catch{return false}}
+function noticeDestination(link,panel){if(articleUrl(link))return true;const row=link.closest(NATIVE_ROW+','+NATIVE_ID);if(!row||!panel.contains(row))return false;try{const u=new URL(link.href,location.href);return u.origin===location.origin&&u.pathname!==location.pathname&&/^\/(?:[a-z0-9_-]+(?:\/(?:m\/m[a-z0-9_-]+|membership(?:\/[^/]+)*))?|m\/m[a-z0-9_-]+)\/?$/i.test(u.pathname)&&!/^\/(?:notifications|settings|sitesettings|messages|login|signup|search|explore)\/?$/i.test(u.pathname)}catch{return false}}
 function remember(event){
  if(!featureOn()||ownClick||event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
  const target=event.target instanceof Element?event.target:event.target?.parentElement,link=target?.closest('a[href]');
- if(!link||link.hasAttribute('download')||link.target&&!/^_self$/i.test(link.target)||!articleUrl(link))return;
- const panel=noticePanel();if(!panel?.contains(link))return;
+ if(!link||link.hasAttribute('download')||link.target&&!/^_self$/i.test(link.target) )return;
+ const panel=noticePanel();if(!panel||!(panel.contains(link)&&noticeDestination(link,panel)||topOrDm(link)))return;
  // A source entry marker survives both SPA Back and full-document Back. Keep
  // the breadcrumb tab-local; GM storage would also reopen other tabs' bells.
  const old=history.state;if(old!==null&&(typeof old!=='object'||Array.isArray(old)))return;
@@ -150,7 +152,7 @@ function restore(){
  const record=currentRecord(),explicit=wants(),key=(record?.id||'explicit')+'|'+location.href;if(timer&&key===activeKey)return;
  cancel();if(!featureOn()||dm()||!record&&!explicit)return;activeKey=key;
  const handoff=!record&&explicit?consumeHandoff():null;
- const source=location.href,epoch=run,started=Date.now(),positioned=new WeakSet();let clicked=false,settled=0;
+ const source=location.href,epoch=run,started=Date.now(),positioned=new WeakSet();let clicks=0,nextClickAt=0,settled=0;
  const finish=()=>{if(explicit)cleanFlags();window.__mumeiNotificationReturnDone=true;reveal();window.dispatchEvent(new CustomEvent('mumei-notification-return-opened',{detail:{version:VERSION}}))};
  const step=()=>{
   timer=0;if(epoch!==run||location.href!==source||dm()){cancel();return}
@@ -161,7 +163,7 @@ function restore(){
    // Never keep forcing a position after the reader starts interacting.
    if(!ready)settled=0;
    if(ready&&++settled>=3||Date.now()-started>=14400){finish();return}
-  }else if(!clicked)clicked=clickBell();
+  }else if(clicks<3&&Date.now()>=nextClickAt){if(clickBell()){clicks++;nextClickAt=Date.now()+1200}}
   if(Date.now()-started>=14400){reveal();return}
   timer=setTimeout(step,120)
  };
@@ -169,7 +171,7 @@ function restore(){
 }
 window.addEventListener('click',remember,true);
 // Tab-local position for ordinary navigation, separate from automatic history Back.
-window.addEventListener('scroll',event=>{if(positionTimer||manualTimer||timer)return;const node=event.target;if(!(node instanceof Element))return;const panel=noticePanel();if(!panel||!panel.contains(node)&&!node.contains(panel))return;positionTimer=setTimeout(()=>{positionTimer=0;savePosition()},100)},{capture:true,passive:true});
+window.addEventListener('scroll',event=>{if(manualTimer||timer)return;const node=event.target;if(!(node instanceof Element))return;if(positionTimer){clearTimeout(positionTimer);positionTimer=setTimeout(()=>{positionTimer=0;savePosition()},120);return}const panel=noticePanel();if(!panel||!panel.contains(node)&&!node.contains(panel))return;positionTimer=setTimeout(()=>{positionTimer=0;savePosition()},120)},{capture:true,passive:true});
 window.addEventListener('click',event=>{
  if(ownClick||!featureOn()||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
  const target=event.target instanceof Element?event.target:null,link=target?.closest('a[href]'),bell=notificationBellElement(),panel=noticePanel();
@@ -182,7 +184,7 @@ window.addEventListener('click',event=>{
  if(panel)savePosition()
 },{capture:true});
 window.addEventListener('pagehide',()=>{clearTimeout(positionTimer);positionTimer=0;savePosition();clearTimeout(manualTimer);manualTimer=0});
-function interaction(event){if(ownClick)return;if(event.type!=='click'){clearTimeout(manualTimer);manualTimer=0}cancel();if(event.type==='wheel'||event.type==='keydown'&&event.key!=='Escape'||!currentRecord())return;const panel=noticePanel(),target=event.target instanceof Element?event.target:null;if(panel&&(event.key==='Escape'||target&&!panel.contains(target)&&!target.closest('[id^="mumei-"],[data-mumei-notification-controls]'))){savePosition();forget()}}
+function interaction(event){if(ownClick)return;if(event.type!=='click'){clearTimeout(manualTimer);manualTimer=0}cancel();if(event.type==='wheel'||event.type==='keydown'&&event.key!=='Escape'||!currentRecord())return;const panel=noticePanel(),target=event.target instanceof Element?event.target:null;if(panel&&(event.key==='Escape'||target&&!panel.contains(target)&&!topOrDm(target.closest('a[href]'))&&!target.closest('[id^="mumei-"],[data-mumei-notification-controls]'))){savePosition();forget()}}
 for(const type of ['pointerdown','touchstart','wheel','keydown','click'])window.addEventListener(type,interaction,{capture:true,passive:true});
 window.addEventListener('mumei-notification-feature-changed',()=>{if(!featureOn()){cancel();clearPosition();forget()}});
 window.addEventListener('popstate',restore);
@@ -191,3 +193,4 @@ window.addEventListener('pagehide',cancel);
 cloak();
 if(location.pathname==='/notifications')location.replace(location.origin+'/?mumei_filter_return=bell');else restore();
 })();
+

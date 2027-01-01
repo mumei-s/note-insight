@@ -1,12 +1,12 @@
 {
-  "appVersion": "2027.01.01.3",
-  "notificationVersion": "3.6.109",
+  "appVersion": "2027.01.01.4",
+  "notificationVersion": "3.6.110",
   "dashboardVersion": "1.8.3",
   "releasedAt": "2027-01-01",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "このタブの状態確認の待ち状況を表示し、受信の合図を逃したときの復旧を改善しました。",
+  "note": "通知のフィルター処理とスクロール、再読込の抑制、戻る時の通知パネル復元を改善しました。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",
@@ -14,3 +14,4 @@
   },
   "dmLabel": "DM同期"
 }
+

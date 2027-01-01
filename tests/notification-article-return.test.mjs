@@ -226,3 +226,39 @@ test('Back does not settle on a pixel offset before the saved notification mount
  await until(()=>f.panel());await wait(520);paint(f,690);
  await until(()=>f.scroll()?.scrollTop===670,'a late native row overrides the fallback scroll');
 });
+
+
+test('通知行からプロフィールとマガジンに移動してBackすると閲覧位置へ戻る',async t=>{
+ const f=fixture(t);f.mount();f.scroll().scrollTop=460;
+ const row=f.w.document.getElementById('profile').parentElement;row.classList.add('m-navbarNoticeItem');
+ f.click('profile');const marked=f.w.history.state;assert.equal(typeof marked[ENTRY],'string');
+ f.navigate('/creator');f.w.document.querySelector('#shell').remove();f.back(marked);
+ await until(()=>f.scroll()?.scrollTop===460);await wait(300);
+ const profile=f.w.document.getElementById('profile');profile.parentElement.classList.add('m-navbarNoticeItem');profile.href='/creator/m/m123abc';
+ f.click('profile');const magazine=f.w.history.state;assert.equal(typeof magazine[ENTRY],'string');
+ f.navigate('/creator/m/m123abc');f.w.document.querySelector('#shell').remove();f.back(magazine);
+ await until(()=>f.scroll()?.scrollTop===460);assert.equal(f.clicks(),2);
+});
+
+test('最初のベル操作がhydration前に無視されても、有限の再確認で復帰する',async t=>{
+ const first=fixture(t);first.mount();first.scroll().scrollTop=490;first.click('article');
+ const f=fixture(t,{load:false,state:first.w.history.state,records:first.w.sessionStorage.getItem(STORAGE)});
+ const bell=f.w.document.getElementById('bell');let attempts=0;
+ bell.addEventListener('click',event=>{if(++attempts===1)event.stopImmediatePropagation()},{capture:true});
+ f.evaluate();
+ await wait(1700);
+ assert.equal(attempts,2);assert.equal(f.scroll()?.scrollTop,490);assert.equal(f.w.__mumeiNotificationReturnDone,true);
+});
+
+test('ベルを開いたままDMとトップへの画面移動をした場合もBackで通知へ戻る',async t=>{
+ for(const path of ['/messages/rooms/fixture','/']){
+  const f=fixture(t,{url:'https://note.com/creator/n/n123abc'});f.mount();f.scroll().scrollTop=570;
+  const a=f.w.document.createElement('a');a.id='nav';a.href=path;a.textContent=path==='/'?'トップ':'DM';f.w.document.querySelector('header').append(a);
+  f.click('nav');const marked=f.w.history.state;assert.equal(typeof marked[ENTRY],'string','top/DM navigation keeps source marker');
+  f.w.history.pushState({other:true},'',path);f.w.document.querySelector('#shell').remove();await wait(80);
+  assert.equal(f.clicks(),0,'never open the bell in the destination screen');
+  f.w.history.back();
+  await until(()=>f.scroll()?.scrollTop===570,'Back restores the bell at the original scroll offset');
+  assert.equal(f.clicks(),1);
+ }
+});
