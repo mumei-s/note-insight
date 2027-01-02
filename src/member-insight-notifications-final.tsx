@@ -1,3 +1,4 @@
+import { HistoryPager } from "./insight-history-pager";
 import { knownInsightRows, restoreInsightRows, watchInsightReturn } from "./insight-page-delta";
 import { OwnerNoteActions } from "./owner-note-actions";
 import { MemberInsightOutgoingComments } from "./member-insight-outgoing-comments";
@@ -114,7 +115,9 @@ function mergePersonalFresh(previous:Row[],incoming:Row[],now=Date.now()){
     if(!id||!Number.isFinite(at)||at>now+60000)continue;
     found.set(id,row);
   }
-  return [...found.values()].sort((a,b)=>personalFreshAt(b)-personalFreshAt(a)||notificationBoardOrder(a,b)).slice(0,PERSONAL_NOTICE_CACHE);
+  let joins=0;
+  return [...found.values()].sort((a,b)=>personalFreshAt(b)-personalFreshAt(a)||notificationBoardOrder(a,b))
+    .filter(row=>displayType(row)!=="magazine_join"||++joins<=300).slice(0,PERSONAL_NOTICE_CACHE);
 }
 function personalNoticeIcon(row:Row){
   try{
@@ -822,7 +825,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   const readerLabel=readerMode==="full"||readerMode==="window"?"取得範囲の保存完了":readerMode==="delta"?"差分完了":readerMode==="partial"?"途中保存":readerMode==="error"?"読取エラー":readerStatus?.historyComplete?"全履歴確認済み":"端末状態 未確認";
   const readerClass=readerMode==="error"?"error":readerMode==="partial"?"partial":readerMode==="full"||readerMode==="delta"?"done":"idle";
   const serverLabel=syncAt?"サーバー反映済み":"サーバー反映 未確認";
-  const pageControls=()=>pages>1?<nav className="minf-pager" aria-label="本人通知のページ送り"><button disabled={page<=1||loading} onClick={()=>void load(page-1,kind,false,selectedDay)}>← 前</button><label><span>ページ</span><select value={page} disabled={loading} onChange={e=>void load(Number(e.target.value),kind,false,selectedDay)}>{Array.from({length:pages},(_,i)=><option key={i+1} value={i+1}>{i+1} / {pages}</option>)}</select></label><button disabled={page>=pages||loading} onClick={()=>void load(page+1,kind,false,selectedDay)}>次 →</button>{loading?<small role="status">ページを読み込み中…</small>:null}</nav>:null;
+  const pageControls=()=> <HistoryPager className="minf-pager" choices label="本人通知のページ送り" page={page} pages={pages} total={total} busy={loading} onPage={p=>void load(p,kind,false,selectedDay)}/>;
   if(visibleOwner!==selectionKey)return <section id="minf-notifications" className="minf" aria-busy="true"><p className="minf-empty">通知を読み込み中…</p></section>;
   return <section id="minf-notifications" className={ownerInbox?"minf minf-owner-inbox":"minf"} aria-busy={!ownerInbox&&(loading||checking)}>
     <header className="minf-head"><div>{!ownerNoticeLayout&&<small>PRIVATE NOTIFICATION HISTORY</small>}<h2>本人通知</h2>{!ownerNoticeLayout&&<p>保存済み通知を即表示。分類・日付・精度確認は1パネルにまとめています。</p>}{ownerInbox&&<button type="button" className="minf-history-category" aria-haspopup="dialog" aria-expanded={categoryDialogOpen} onClick={()=>setCategoryDialogOpen(true)}>分類：{LABEL[kind]||"すべて"} ▾</button>}</div><div className="minf-actions"><button ref={historyToggle} type="button" className="minf-history-toggle" aria-expanded={historyOpen} onClick={() => {if(historyOpen)closeHistory();else{historyJump.current=ownerInbox;setHistoryOpen(true)}}}>{historyOpen ? "履歴を閉じる" : "履歴を開く"}</button><button type="button" disabled={ownerInbox&&inboxStatus.checking} onClick={()=>void manualNotificationRefresh()}>{(!ownerInbox||historyOpen&&page===1)&&pendingRows?`新着・変更 ${pendingRows}件を表示`:"今すぐ更新"}</button>{!ownerNoticeLayout&&<a className="minf-note" href="https://note.com/">🔔 note通知</a>}</div></header>
@@ -866,11 +869,8 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
         </details></li>
       })}
       </ol>
-      <nav className="minf-personal-pages" aria-label="保存済み本人通知のページ">
-        {personalPages>1&&<button type="button" disabled={shownPersonalPage<=1} onClick={()=>turnPersonalPage(shownPersonalPage-1)}>← 前へ</button>}
-        <span>{personalRows.length?personalStart+1:0}〜{Math.min(personalRows.length,personalStart+PERSONAL_NOTICE_PAGE)}件 / 保存分 {personalRows.length}件</span>
-        {personalPages>1&&<button type="button" disabled={shownPersonalPage>=personalPages} onClick={()=>turnPersonalPage(shownPersonalPage+1)}>次へ →</button>}
-      </nav>
+      <div className="minf-personal-pages"><span>{personalRows.length?personalStart+1:0}〜{Math.min(personalRows.length,personalStart+PERSONAL_NOTICE_PAGE)}件 / 保存分 {personalRows.length}件</span>
+      <HistoryPager label="保存済み本人通知のページ" page={shownPersonalPage} pages={personalPages} onPage={turnPersonalPage}/></div>
     </details>}
     {ownerNoticeLayout?<details className="minf-detail minf-owner-tools">
       <summary>コメント保存・履歴ツール <span>開く ▾</span></summary>
@@ -962,7 +962,7 @@ function OwnerMagazineArchive({account,token}:{account:string;token:string}){
   });
   if(phase==="pending")setActionError("");
  };
- const paging=()=>month&&total>0?<nav className="minf-pager" aria-label="圧縮履歴のページ送り"><button type="button" disabled={busy||page<=1} onClick={()=>setPage(page-1)}>← 前</button><span>{page} / {max}ページ</span><button type="button" disabled={busy||page>=max} onClick={()=>setPage(page+1)}>次 →</button></nav>:null;
+ const paging=()=>month&&total>0?<HistoryPager className="minf-pager" label="圧縮履歴のページ送り" page={page} pages={max} total={total} busy={busy} onPage={setPage}/>:null;
  return <details className="minf-detail" onToggle={e=>setOpen(e.currentTarget.open)}>
    <summary>月別の圧縮履歴 <span>マガジン記事追加のみ</span></summary>
    {open&&<div className="minf-detail-body" aria-busy={busy}>
@@ -983,4 +983,5 @@ function OwnerMagazineArchive({account,token}:{account:string;token:string}){
    </div>}
  </details>;
 }
+
 

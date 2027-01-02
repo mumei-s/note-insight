@@ -1,4 +1,5 @@
 import { OwnerNoteActions } from "./owner-note-actions";
+import { HistoryPager } from "./insight-history-pager";
 import { useEffect, useRef, useState } from "react";
 import { INSIGHT_TOKEN_KEY } from "./insight-account-store";
 import { notificationInstallerHref } from "./insight-update-return";
@@ -8,6 +9,7 @@ import "./member-insight-outgoing-comments.css";
 
 const API = "https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/";
 const PAGE_SIZE = 20;
+const MAX_PAGE = 1000; // Bound enforced by insight_own_comment_history_page.
 const SAVED_KIND = "outgoing-comments";
 const id = (value: unknown): value is string => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 const record = (value: unknown): value is Record<string, any> => Boolean(value && typeof value === "object" && !Array.isArray(value));
@@ -201,6 +203,7 @@ function OutgoingArchiveSession({ account, token, revision }: { account: string;
   const [checked, setChecked] = useState(false), [permission, setPermission] = useState<Permission | null>(null);
   const rejected = useRef(false);
   const page = useRef(1), alive = useRef(true), listFlight = useRef<AbortController | null>(null);
+  const [total, setTotal] = useState<number | null>(null), [draftPage, setDraftPage] = useState("1");
   const detailFlights = useRef(new Map<string, AbortController>()), attemptedDetails = useRef(new Set<string>());
   const [detailBusy, setDetailBusy] = useState<Record<string, boolean>>({}), [detailErrors, setDetailErrors] = useState<Record<string, string>>({});
   const priorRevision = useRef(revision);
@@ -219,6 +222,7 @@ function OutgoingArchiveSession({ account, token, revision }: { account: string;
 
   function save(next: Snapshot) {
     snapshotRef.current = next; setSnapshot(next);
+    if (page.current !== 1) return; // Never persist another page as the first-page offline copy.
     const rows = next.rows.slice(0, PAGE_SIZE), keys = new Set(rows.map(rowKey));
     writeSavedInsightView(SAVED_KIND, { account, token }, { rows, details: Object.fromEntries(Object.entries(next.details).filter(([key]) => keys.has(key))), hasMore: next.hasMore || next.rows.length > PAGE_SIZE });
   }
@@ -234,7 +238,7 @@ function OutgoingArchiveSession({ account, token, revision }: { account: string;
   function failed(error: unknown) {
     if (record(error) && [401, 403].includes(error.status)) {
       rejected.current = true; listFlight.current?.abort(); for (const controller of detailFlights.current.values()) controller.abort();
-      setBusy(false); setDetailBusy({});
+      setBusy(false); setDetailBusy({}); setTotal(null);
       removeSavedInsightView(SAVED_KIND, { account, token });
       snapshotRef.current = { rows: [], details: {}, hasMore: false }; setSnapshot(snapshotRef.current); setPermission(null);
       const message = "ログイン状態を確認できませんでした。INSIGHTにログインし直してください。";
@@ -242,18 +246,42 @@ function OutgoingArchiveSession({ account, token, revision }: { account: string;
     }
     return "履歴を確認できませんでした。保存済みの内容は保持しています。";
   }
-  async function loadList(nextPage: number) {
+  async function loadList(nextPage: number, mode: "jump" | "append" | "last" = "jump") {
     if (!active() || listFlight.current) return;
+    if (!Number.isSafeInteger(nextPage) || nextPage < 1 || nextPage > MAX_PAGE) return;
     const requestedRevision = currentRevision.current;
     const controller = new AbortController(); listFlight.current = controller; setBusy(true); setError("");
     try {
-      const payload = await request("insight-outgoing-comment-history", { action: "list", page: nextPage, pageSize: PAGE_SIZE }, controller.signal);
+      const read = async (n: number) => {
+        const result = await request("insight-outgoing-comment-history", { action: "list", page: n, pageSize: PAGE_SIZE, ...(n === 1 ? { includeTotal: true } : {}) }, controller.signal);
+        if (result.page !== n || result.pageSize !== PAGE_SIZE || typeof result.hasMore !== "boolean" || !Array.isArray(result.rows) || result.rows.length > PAGE_SIZE) throw new Error("ARCHIVE_RESPONSE_INVALID");
+        return result;
+      };
+      let payload = await read(nextPage);
+      // Old endpoints return only hasMore. Locate the last page by bounded probes
+      // on an explicit tap only, retaining just the selected page's previews.
+      if (mode === "last") {
+        let low = page.current + 1, high = MAX_PAGE;
+        while (payload.hasMore || !payload.rows.length) {
+          if (payload.hasMore) low = nextPage + 1;
+          else high = nextPage - 1;
+          if (low > high) throw new Error("ARCHIVE_PAGE_RANGE");
+          nextPage = payload.hasMore ? Math.min(high, nextPage * 2) : Math.floor((low + high) / 2);
+          payload = await read(nextPage);
+        }
+      }
       if (listFlight.current !== controller) return;
+      if (nextPage > 1 && !payload.rows.length) { setError("指定ページに履歴がありません。"); return; }
       if (!Array.isArray(payload.rows) || payload.rows.length > PAGE_SIZE || typeof payload.hasMore !== "boolean" || !record(payload.permission) || typeof payload.permission.enabled !== "boolean" || !Number.isSafeInteger(payload.permission.activeDeviceCount) || payload.permission.activeDeviceCount < 0) throw new Error("ARCHIVE_RESPONSE_INVALID");
       const rows = payload.rows.map((row: unknown) => parseRow(row));
       if (rows.some((row: ArchiveRow | null) => !row || !ownedRow(row, account))) throw new Error("ARCHIVE_ROW_INVALID");
-      const merged = new Map((nextPage > 1 ? snapshotRef.current.rows : []).map(row => [rowKey(row), row]));
+      const merged = new Map((mode === "append" ? snapshotRef.current.rows : []).map(row => [rowKey(row), row]));
       for (const row of rows as ArchiveRow[]) merged.set(rowKey(row), row);
+      const known = nextPage === 1 ? payload.total : total;
+      const end = (nextPage - 1) * PAGE_SIZE + rows.length;
+      const confirmed = Number.isSafeInteger(known) && known <= MAX_PAGE * PAGE_SIZE && (payload.hasMore ? known > end : known === end);
+      setTotal(confirmed ? known : !payload.hasMore && mode !== "append" ? end : null);
+      setDraftPage(String(nextPage));
       page.current = nextPage; save({ rows: [...merged.values()], details: snapshotRef.current.details, hasMore: payload.hasMore });
       if (nextPage === 1) verifiedRevision.current = requestedRevision;
       setPermission(payload.permission); setChecked(true);
@@ -316,9 +344,20 @@ function OutgoingArchiveSession({ account, token, revision }: { account: string;
             {detailErrors[key] ? <p role="alert">{detailErrors[key]}</p> : null}
           </details>;
         })}</div> : checked && !busy ? <p>保存済みの自分のコメントはまだありません。保存されていない投稿や返信がないことを示すものではありません。</p> : busy ? <p role="status">自分のコメント履歴を確認中…</p> : null}
-        {snapshot.hasMore ? <button type="button" disabled={busy} onClick={() => void loadList(page.current + 1)}>続きの履歴を表示</button> : null}
+        {total !== null ? <HistoryPager page={page.current} pages={Math.ceil(total / PAGE_SIZE)} total={total} busy={busy} label="自分のコメント履歴のページ送り" onPage={p => void loadList(p)} />
+          : (snapshot.hasMore || page.current > 1) && checked && !rejected.current ? <nav className="insight-history-pager" aria-label="自分のコメント履歴のページ送り">
+            <button type="button" disabled={busy || page.current <= 1} onClick={() => void loadList(1)}>最初</button>
+            <button type="button" disabled={busy || page.current <= 1} onClick={() => void loadList(page.current - 1)}>← 前</button>
+            <form className="insight-history-jump" onSubmit={event => { event.preventDefault(); if (/^\d+$/.test(draftPage) && Number(draftPage) !== page.current) void loadList(Number(draftPage)); }}>
+              <input type="text" inputMode="numeric" aria-label="ページ番号" value={draftPage} disabled={busy} onChange={e => setDraftPage(e.target.value)} />
+              <button type="submit" disabled={busy || !/^\d+$/.test(draftPage) || Number(draftPage) < 1 || Number(draftPage) === page.current || Number(draftPage) > MAX_PAGE}>移動</button>
+            </form>
+            <button type="button" disabled={busy || !snapshot.hasMore || page.current >= MAX_PAGE} onClick={() => void loadList(page.current + 1, "append")}>続きの履歴を表示</button>
+            <button type="button" disabled={busy || !snapshot.hasMore || page.current >= MAX_PAGE} onClick={() => void loadList(page.current + 1, "last")}>最後</button>
+          </nav> : null}
       </>}
       <button type="button" onClick={() => { const panel = historyPanel.current; if (panel) { panel.open = false; panel.querySelector("summary")?.focus(); } }}>コメント履歴を閉じる</button>
     </div>
   </details></>;
 }
+
