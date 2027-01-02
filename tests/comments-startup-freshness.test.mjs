@@ -22,6 +22,7 @@ async function fixture(t,{snapshot=null,stored=null,storedToken="token-a",fetch,
  const Component=h.load(process.env.COMMENTS_REPRO_SOURCE||'src/member-insight-comments-final.tsx').MemberInsightCommentsFinal;
  return{...h,Component,writes,reads,savedView:()=>copies.readSavedInsightView('comments-default',{account:'account_a',token:'token-a'}),start:props=>h.render(Component,{noteId:'account_a',...props}),body:()=>h.w.document.querySelector('.micf')?.textContent||''};
 }
+const pageButton=(h,label="次 →")=>[...h.w.document.querySelectorAll('.micf-pager button')].find(b=>b.textContent===label);
 
 test('起動時は前回保存本文を確認中として表示し、最新本文と♡へアイコン待ちなしで置換する',async t=>{
  let deliver,iconCalls=0;
@@ -84,23 +85,23 @@ test('同じ起動の履歴は時間経過だけで読み直さず、明示更�
  await settle(deliver);assert.match(h.body(),/更新後のコメント/);
 });
 
-test('起動は500件だけ確認し、続きの操作で次ページを読み保存コピーは500件に制限する',async t=>{
+test('起動は100件だけ確認し、続きの操作で次ページを読み保存コピーは100件に制限する',async t=>{
  const events=Array.from({length:620},(_,i)=>event('c'+i,'履歴'+i,{occurred_at:new Date(Date.parse('2026-10-08T09:00:00Z')-i*1000).toISOString()})),calls=[];
  let page2;
  const h=await fixture(t,{fetch:async(url,init)=>{
   if(String(url).includes('creator-icons'))return new Promise(()=>{});
   const body=JSON.parse(init.body);calls.push(body);
-  if(body.page===2)return new Promise(resolve=>{page2=()=>resolve(response(events.slice(500),620))});
+  if(body.page===7)return new Promise(resolve=>{page2=()=>resolve(response(events.slice(600),620))});
   return response(events.slice(0,body.pageSize),620);
  }});
  await h.start();await settle();assert.match(h.body(),/履歴0/);assert.match(h.body(),/620件/);
- assert.deepEqual(calls.map(x=>[x.page,x.pageSize]),[[1,500]]);assert.equal(h.savedView().value.rows.length,500);
- for(let i=0;i<5;i++)await h.click(h.w.document.querySelector('.micf-more button'));
- assert.deepEqual(calls.map(x=>x.page),[1,2]);await settle(page2);
- await h.click(h.w.document.querySelector('.micf-more button'));
- assert.equal(h.w.document.querySelectorAll('.micf-event-list article').length,620);assert.match(h.body(),/履歴619/);
- assert.equal(h.savedView().value.rows.length,500);assert.equal(h.savedView().value.total,620);
- assert.equal(h.writes.at(-1).value.rows.length,500,'legacy fallbackも全本文を複製しない');
+ assert.deepEqual(calls.map(x=>[x.page,x.pageSize]),[[1,100]]);assert.equal(h.savedView().value.rows.length,100);
+ await h.click(pageButton(h,'最後'));
+ assert.deepEqual(calls.map(x=>x.page),[1,7]);await settle(page2);
+ assert.match(h.w.document.querySelector('.micf-pager').textContent,/7 \/ 7/);
+ assert.equal(h.w.document.querySelectorAll('.micf-event-list article').length,20);assert.match(h.body(),/履歴619/);
+ assert.equal(h.savedView().value.rows.length,100);assert.equal(h.savedView().value.total,620);
+ assert.equal(h.writes.length,0,'部分ページで全履歴の保存コピーを上書きしない');
 });
 
 test('対応状況フィルター・会話詳細・最後の返信への♡照合を維持する',async t=>{
@@ -140,7 +141,7 @@ test('新規行が古い日時へ追加された場合は差分件数の不足�
  await h.start();await settle();
  assert.match(h.body(),/過去へ追加されたコメント/);
  assert.equal(h.writes.at(-1).value.rows.length,2);
- assert.ok(calls.some(call=>call.pageSize===500&&!call.dateFrom),'差分で欠けた古い行は最新全件から回収する');
+ assert.ok(calls.some(call=>call.pageSize===100&&!call.dateFrom),'差分で欠けた古い行は最新全件から回収する');
 });
 
 test('削除と追加が同件数でも古い行を残さず現在の全件へ置き換える',async t=>{
@@ -170,7 +171,7 @@ test('件数が同じでも最新50件の外にある本文と♡の更新を保
  await h.start();await settle();
  assert.match(h.body(),/過去の本文も更新済み/);assert.doesNotMatch(h.body(),/保存本文79/);
  assert.equal(h.writes.at(-1).value.rows.find(row=>row.comment_key==='c79').is_creator_liked,true);
- assert.ok(calls.some(call=>call.pageSize===500),'50件probeの件数一致だけで全件を確認済みにしない');
+ assert.ok(calls.some(call=>call.pageSize===100),'50件probeの件数一致だけで全件を確認済みにしない');
 });
 
 test('HTTP200の壊れた一覧を0件成功として保存せず前回履歴と取得失敗を残す',async t=>{
@@ -197,7 +198,7 @@ test('保存先の行を先に表示し、note取得後は同件数の古い本�
  assert.equal([...h.w.document.querySelectorAll('.micf-tools button')].find(button=>button.textContent.includes('noteから')).disabled,true);
  await settle(deliverRefresh);
  assert.match(h.body(),/noteで編集された過去本文/);assert.doesNotMatch(h.body(),/保存先本文79/);
- assert.ok(requests.some(request=>request.updated&&request.pageSize===500&&!request.dateFrom),'取得後は最新50件だけでなく全件を読み直す');
+ assert.ok(requests.some(request=>request.updated&&request.pageSize===100&&!request.dateFrom),'取得後は最新50件だけでなく全件を読み直す');
  assert.equal(h.writes.at(-1).value.rows.length,80);
  assert.equal(h.writes.at(-1).value.rows.at(-1).is_creator_liked,true);
 });
@@ -296,7 +297,7 @@ test('続きのページが欠けた時は全履歴成功とせず不完全な�
  const rows=Array.from({length:500},(_,i)=>event('c'+i,'途中までのコメント'+i,{actor_image_url:'https://images.test/peer.png'}));
  const h=await fixture(t,{fetch:async(_url,init)=>{const body=JSON.parse(init.body);return response(body.page===1?rows.slice(0,body.pageSize):[],620)}});
  await h.start();await settle();
- for(let i=0;i<5;i++)await h.click(h.w.document.querySelector(".micf-more button"));
+ await h.click(pageButton(h));
  assert.match(h.body(),/途中までのコメント0/);assert.match(h.body(),/COMMENT_HISTORY_INCOMPLETE/);
  assert.doesNotMatch(h.body(),/保存先の全履歴 読込完了/);assert.equal(h.writes.length,0);
 });
@@ -309,11 +310,11 @@ test('本文を返さない401でも保存履歴やDB代替を認証の代わり
  assert.equal(fallbackCalls,0);assert.equal(h.writes.length,0);
 });
 
-test('620件中の先頭500件を確認した直後の戻りで追加通信しない',async t=>{
+test('620件中の先頭100件を確認した直後の戻りで追加通信しない',async t=>{
  const rows=Array.from({length:620},(_,i)=>event('c'+i,'保持した本文'+i,{occurred_at:new Date(Date.parse('2026-10-08T09:00:00Z')-i*1000).toISOString(),actor_image_url:'https://images.test/peer.png'})),calls=[];
  let collections=0;
  const h=await fixture(t,{fetch:async(_url,init)=>{const body=JSON.parse(init.body);calls.push(body);return response(rows.slice((body.page-1)*body.pageSize,body.page*body.pageSize),620)},refreshFetch:async()=>{collections++;return Response.json({ok:true,paused:true,reason:'maintenance'})}});
- await h.start();await settle();assert.equal(h.savedView().value.rows.length,500);
+ await h.start();await settle();assert.equal(h.savedView().value.rows.length,100);
  const before={reads:calls.length,collections,writes:h.writes.length};
  await h.render(()=>null,{});await h.start();await settle();
  assert.equal(calls.length,before.reads);assert.equal(collections,before.collections);assert.equal(h.writes.length,before.writes);
@@ -346,22 +347,22 @@ test('明示した更新では現在の表示範囲だけ再確認し、表示�
  const rows=Array.from({length:620},(_,i)=>event('c'+i,'保存本文'+i,{occurred_at:new Date(Date.parse('2026-10-08T09:00:00Z')-i*1000).toISOString(),actor_image_url:'https://images.test/peer.png'})),current=rows.filter(row=>row.comment_key!=='c618').map(row=>row.comment_key==='c619'?{...row,body:'最新の末尾本文'}:row),calls=[];
  const h=await fixture(t,{globals:{Date:Clock},fetch:async(_url,init)=>{
   const body=JSON.parse(init.body),source=updating?current:rows;calls.push({...body,updating});
-  if(updating&&body.page===2)return new Promise(resolve=>{deliverPage2=()=>resolve(response(current.slice(500),619))});
+  if(updating&&body.page===7)return new Promise(resolve=>{deliverPage2=()=>resolve(response(current.slice(600),619))});
   return response(source.slice((body.page-1)*body.pageSize,body.page*body.pageSize),source.length);
  }});
- await h.start();await settle();for(let i=0;i<6;i++)await h.click(h.w.document.querySelector('.micf-more button'));
+ await h.start();await settle();await h.click(pageButton(h,'最後'));
  assert.match(h.body(),/保存本文619/);
  await h.render(()=>null,{});now+=61000;updating=true;await h.start({revision:1});await settle();
- assert.match(h.body(),/保存本文619/,'表示中の末尾は更新途中で消さない');assert.equal(h.w.document.querySelector('.micf-head strong').textContent,'619件');
+ assert.match(h.body(),/保存本文619/,'表示中の末尾は更新途中で消さない');assert.equal(h.w.document.querySelector('.micf-head strong').textContent,'620件');
  await settle(deliverPage2);assert.match(h.body(),/最新の末尾本文/);assert.doesNotMatch(h.body(),/保存本文618/);
- assert.deepEqual(calls.filter(x=>x.updating).map(x=>x.page),[1,2]);assert.equal(h.savedView().value.rows.length,500);
+ assert.deepEqual(calls.filter(x=>x.updating).map(x=>x.page),[7]);assert.equal(h.savedView().value.rows.length,100);
 });
 
 test('自動note確認が変更なしなら最初の表示ページをもう一度取得しない',async t=>{
  let deliverRefresh;
  const calls=[],rows=Array.from({length:620},(_,i)=>event('c'+i,'履歴'+i,{actor_image_url:'https://images.test/peer.png'}));
  const h=await fixture(t,{fetch:async(_url,init)=>{const body=JSON.parse(init.body);calls.push(body);return response(rows.slice((body.page-1)*body.pageSize,body.page*body.pageSize),620)},refreshFetch:async()=>new Promise(resolve=>{deliverRefresh=()=>resolve(Response.json({ok:true,articles:3,changedComments:0,unchangedComments:620,failedArticles:0}))})});
- await h.start();await settle();const before=calls.length;assert.equal(h.savedView().value.rows.length,500);
+ await h.start();await settle();const before=calls.length;assert.equal(h.savedView().value.rows.length,100);
  await settle(deliverRefresh);assert.equal(calls.length,before);assert.match(h.body(),/履歴0/);
 });
 
@@ -384,12 +385,12 @@ test('本人切替は以前の表示条件を混ぜず新scopeの最新確認を
 });
 
 
-test('4,464件の通常起動は先頭500件だけを取得し全履歴確認済みと表示しない',async t=>{
- const calls=[],rows=Array.from({length:500},(_,i)=>event('c'+i,'通常表示'+i,{actor_image_url:'https://images.test/peer.png'}));
+test('4,464件の通常起動は先頭100件だけを取得し全履歴確認済みと表示しない',async t=>{
+ const calls=[],rows=Array.from({length:100},(_,i)=>event('c'+i,'通常表示'+i,{actor_image_url:'https://images.test/peer.png'}));
  // This test verifies a successful saved-page read, not a paused note collector.
  const h=await fixture(t,{fetch:async(_url,init)=>{calls.push(JSON.parse(init.body));return response(rows,4464)},refreshFetch:async()=>Response.json({ok:true,skipped:true,reason:"recent"})});
- await h.start();await settle();assert.deepEqual(calls.map(p=>[p.page,p.pageSize]),[[1,500]]);
- assert.equal(h.savedView().value.rows.length,500);assert.equal(h.savedView().value.total,4464);
+ await h.start();await settle();assert.deepEqual(calls.map(p=>[p.page,p.pageSize]),[[1,100]]);
+ assert.equal(h.savedView().value.rows.length,100);assert.equal(h.savedView().value.total,4464);
  assert.doesNotMatch(h.body(),/全履歴 保存済み|保存先の全履歴を確認しました/);
  assert.match(h.body(),/表示分を確認しました/);
 });
@@ -401,7 +402,7 @@ test('新しいdocumentでも同じtokenの前回表示分を同期表示し現�
  const second=await fixture(t,{fetch:async(_url,init)=>{calls.push(JSON.parse(init.body));return new Promise(resolve=>{deliver=()=>resolve(response([event('c1','今回確認した本文',{is_creator_liked:true,actor_image_url:'https://images.test/peer.png'})]))})}});
  for(const [key,value]of entries)second.w.localStorage.setItem(key,value);
  await second.start();assert.match(second.body(),/前回起動の本文/);assert.match(second.body(),/前回保存分を表示・最新確認中/);
- assert.deepEqual(calls.map(p=>[p.page,p.pageSize]),[[1,500]]);
+ assert.deepEqual(calls.map(p=>[p.page,p.pageSize]),[[1,100]]);
  await settle(deliver);assert.match(second.body(),/今回確認した本文/);assert.doesNotMatch(second.body(),/前回起動の本文|前回保存分を表示/);
 });
 
@@ -525,34 +526,34 @@ test('保存分を表示した後の401は本文と表示コピーを除き再�
  await settle(deliver);assert.doesNotMatch(h.body(),/失効後に見せない本文/);assert.match(h.body(),/HTTP_401/);assert.equal(h.savedView(),null);
 });
 
-test('全体検索の明示時だけ古いページまで確認し検索途中は暫定と示す',async t=>{
+test('全体検索も一致したページだけ取得し、検索確認中の表示を維持する',async t=>{
  const rows=Array.from({length:620},(_,i)=>event('c'+i,i===619?'末尾にある検索語':'通常本文'+i,{actor_image_url:'https://images.test/peer.png'})),calls=[];
  let deliver;
- const h=await fixture(t,{fetch:async(_url,init)=>{const body=JSON.parse(init.body);calls.push(body);if(body.page===2)return new Promise(resolve=>{deliver=()=>resolve(response(rows.slice(500),620))});return response(rows.slice(0,500),620)}});
+ const h=await fixture(t,{fetch:async(_url,init)=>{const body=JSON.parse(init.body);calls.push(body);if(body.query==='検索語')return new Promise(resolve=>{deliver=()=>resolve(Response.json({ok:true,appliedQuery:body.query,rows:rows.slice(-1),total:1}))});return response(rows.slice(0,100),620)}});
  await h.start();assert.equal(calls.length,1);await h.change(h.w.document.querySelector('.micf-tools input[placeholder]'),'検索語');await h.click([...h.w.document.querySelectorAll('.micf-tools button')].find(x=>x.textContent==='検索'));await settle();
- assert.deepEqual(calls.map(p=>p.page),[1,1,2]);assert.match(h.body(),/全履歴を検索中/);assert.match(h.body(),/検索中（暫定）/);assert.doesNotMatch(h.body(),/この条件のコメント履歴はありません/);
+ assert.deepEqual(calls.map(p=>p.page),[1,1]);assert.match(h.body(),/全履歴を検索中/);assert.match(h.body(),/検索中（暫定）/);assert.doesNotMatch(h.body(),/この条件のコメント履歴はありません/);
  await settle(deliver);assert.match(h.body(),/末尾にある検索語/);assert.match(h.body(),/全履歴の検索完了/);assert.equal(h.w.document.querySelector('.micf-head strong').textContent,'1件');
 });
 
-test('対応状況の一覧も先頭100件だけ取得し続きを押した分だけ追加する',async t=>{
+test('対応状況の一覧も先頭100件だけ取得し次のページへ直接移動する',async t=>{
  const roots=Array.from({length:250},(_,i)=>({root_key:'r'+i,root_body:'未返信会話'+i,status:'unreplied',actor_image_url:'https://images.test/peer.png'})),calls=[];
  const h=await fixture(t,{fetch:async(_url,init)=>{const body=JSON.parse(init.body);calls.push(body);return body.action==='comments_filtered'?response(roots.slice((body.page-1)*100,body.page*100),250):response([])}});
  await h.start();await h.click([...h.w.document.querySelectorAll('.micf-tabs button')].find(x=>x.textContent==='未返信'));await settle();
  assert.deepEqual(calls.filter(p=>p.action==='comments_filtered').map(p=>[p.page,p.pageSize]),[[1,100]]);assert.equal(h.w.document.querySelectorAll('.micf-thread-list details').length,100);
- await h.click(h.w.document.querySelector('.micf-more button'));assert.deepEqual(calls.filter(p=>p.action==='comments_filtered').map(p=>p.page),[1,2]);
+ await h.click(pageButton(h));assert.deepEqual(calls.filter(p=>p.action==='comments_filtered').map(p=>p.page),[1,2]);
  assert.match(h.body(),/250件/);assert.doesNotMatch(h.body(),/全履歴 保存済み/);
 });
 
 test('続き取得中に確認済みの別フィルターへ移動しても続きボタンが固まらない',async t=>{
- const events=Array.from({length:500},(_,i)=>event('c'+i,'全コメント'+i,{actor_image_url:'https://images.test/peer.png'})),roots=Array.from({length:250},(_,i)=>({root_key:'r'+i,root_body:'未返信'+i,status:'unreplied',actor_image_url:'https://images.test/peer.png'})),calls=[];
+ const events=Array.from({length:100},(_,i)=>event('c'+i,'全コメント'+i,{actor_image_url:'https://images.test/peer.png'})),roots=Array.from({length:250},(_,i)=>({root_key:'r'+i,root_body:'未返信'+i,status:'unreplied',actor_image_url:'https://images.test/peer.png'})),calls=[];
  let deliver;
  const h=await fixture(t,{fetch:async(_url,init)=>{const p=JSON.parse(init.body);calls.push(p);if(p.action==='comments_filtered')return response(roots.slice((p.page-1)*100,p.page*100),250);if(p.page===2)return new Promise(resolve=>{deliver=()=>resolve(response([event('late','中断された続き')],620))});return response(events,620)}});
  const tab=name=>[...h.w.document.querySelectorAll('.micf-tabs button')].find(x=>x.textContent===name);
  await h.start();await h.click(tab('未返信'));await h.click(tab('すべて（全コメント）'));
- for(let i=0;i<5;i++)await h.click(h.w.document.querySelector('.micf-more button'));
- await h.click(tab('未返信'));assert.equal(h.w.document.querySelector('.micf-more button').disabled,false);
- await h.click(h.w.document.querySelector('.micf-more button'));assert.deepEqual(calls.filter(p=>p.action==='comments_filtered').map(p=>p.page),[1,2]);
- await settle(deliver);assert.doesNotMatch(h.body(),/中断された続き/);assert.match(h.body(),/未返信0/);
+ await h.click(pageButton(h));
+ await h.click(tab('未返信'));assert.equal(pageButton(h).disabled,false);
+ await h.click(pageButton(h));assert.deepEqual(calls.filter(p=>p.action==='comments_filtered').map(p=>p.page),[1,2]);
+ await settle(deliver);assert.doesNotMatch(h.body(),/中断された続き/);assert.match(h.body(),/未返信100/);
 });
 
 test('壊れた保存行は描画せず最新確認を行う',async t=>{
@@ -561,11 +562,11 @@ test('壊れた保存行は描画せず最新確認を行う',async t=>{
 });
 
 
-test('全体検索の途中ページが失敗した時は部分結果を検索0件の確定として扱わない',async t=>{
- const rows=Array.from({length:500},(_,i)=>event('c'+i,'先頭本文'+i,{actor_image_url:'https://images.test/peer.png'}));
+test('古いサーバーが全体検索の条件を適用しなかった時は誤った行や0件を表示しない',async t=>{
+ const rows=Array.from({length:100},(_,i)=>event('c'+i,'先頭本文'+i,{actor_image_url:'https://images.test/peer.png'}));
  const h=await fixture(t,{fetch:async(_url,init)=>{const p=JSON.parse(init.body);if(p.page===2)throw new Error('offline');return response(rows,620)}});
  await h.start();await h.change(h.w.document.querySelector('.micf-tools input[placeholder]'),'未取得の検索語');await h.click([...h.w.document.querySelectorAll('.micf-tools button')].find(x=>x.textContent==='検索'));await settle();
- assert.match(h.body(),/全履歴の検索を完了できませんでした/);assert.match(h.body(),/検索中（暫定）/);assert.doesNotMatch(h.body(),/この条件のコメント履歴はありません/);
+ assert.match(h.body(),/全履歴の検索を完了できませんでした/);assert.match(h.body(),/検索未確認/);assert.doesNotMatch(h.body(),/この条件のコメント履歴はありません|先頭本文/);
 });
 
 test('遅れて復元したtoken scoped保存表示を追加通信なしで表示し最新応答を優先する',async t=>{
@@ -609,30 +610,30 @@ async function settledHistoryCounts(h){
  return historyCounts(h);
 }
 
-test('保存先4,604件を読み込み500件・画面表示120件と区別し、表示を増やしても再取得しない',async t=>{
- const calls=[],rows=countRows(500),h=await countFixture(t,{fetch:async(_url,init)=>{calls.push(JSON.parse(init.body));return response(rows,4604)}});
+test('保存先4,604件を読み込み・画面表示100件と区別し、ページ指定の入力では取得しない',async t=>{
+ const calls=[],rows=countRows(100),h=await countFixture(t,{fetch:async(_url,init)=>{calls.push(JSON.parse(init.body));return response(rows,4604)}});
  await h.start();await settle();let counts=await settledHistoryCounts(h);
- assert.equal(counts.label,'保存先');assert.equal(counts.stored,'4,604件');assert.match(counts.loaded,/読み込み済み\s*500件/);assert.match(counts.visible,/表示中\s*120件/);assert.ok(counts.summary.classList.contains('done'));
- assert.equal(h.w.document.querySelectorAll('.micf-event-list article').length,120);assert.deepEqual(calls.map(p=>[p.page,p.pageSize]),[[1,500]]);
- assert.doesNotMatch(h.w.document.querySelector('.micf-head p').textContent,/全部表示/);assert.match(h.w.document.querySelector('.micf-head p').textContent,/必要な分だけ/);
- await h.click(h.w.document.querySelector('.micf-more button'));counts=historyCounts(h);
- assert.equal(counts.stored,'4,604件');assert.match(counts.loaded,/読み込み済み\s*500件/);assert.match(counts.visible,/表示中\s*240件/);assert.equal(calls.length,1);
- assert.equal(h.savedView().value.rows.length,500);assert.equal(h.savedView().value.total,4604);
+ assert.equal(counts.label,'保存先');assert.equal(counts.stored,'4,604件');assert.match(counts.loaded,/読み込み済み\s*100件/);assert.match(counts.visible,/表示中\s*100件/);assert.ok(counts.summary.classList.contains('done'));
+ assert.equal(h.w.document.querySelectorAll('.micf-event-list article').length,100);assert.deepEqual(calls.map(p=>[p.page,p.pageSize]),[[1,100]]);
+ assert.doesNotMatch(h.w.document.querySelector('.micf-head p').textContent,/全部表示/);assert.match(h.w.document.querySelector('.micf-head p').textContent,/必要なページだけ/);
+ await h.change(h.w.document.querySelector('.micf-pager input'),'8');counts=historyCounts(h);
+ assert.equal(counts.stored,'4,604件');assert.match(counts.loaded,/読み込み済み\s*100件/);assert.match(counts.visible,/表示中\s*100件/);assert.equal(calls.length,1);
+ assert.equal(h.savedView().value.rows.length,100);assert.equal(h.savedView().value.total,4604);
 });
 
-test('必要な続き500件だけを読み込み、戻った後も保存先総数・表示位置・取得済み本文を維持する',async t=>{
+test('必要な続き100件だけを読み込み、戻った後も保存先総数・表示位置・取得済み本文を維持する',async t=>{
  const calls=[],rows=countRows(1000),h=await countFixture(t,{fetch:async(_url,init)=>{const p=JSON.parse(init.body);calls.push(p);return response(rows.slice((p.page-1)*p.pageSize,p.page*p.pageSize),4604)}});
  await h.start();await settle();
- for(let i=0;i<4;i++)await h.click(h.w.document.querySelector('.micf-more button'));
- assert.equal(calls.length,1);assert.match(historyCounts(h).visible,/表示中\s*500件/);
- await h.click(h.w.document.querySelector('.micf-more button'));await settle();let counts=await settledHistoryCounts(h);
- assert.deepEqual(calls.map(p=>[p.page,p.pageSize]),[[1,500],[2,500]]);assert.equal(counts.stored,'4,604件');assert.match(counts.loaded,/読み込み済み\s*1,000件/);assert.match(counts.visible,/表示中\s*500件/);
+ await settledHistoryCounts(h);
+ assert.equal(calls.length,1);assert.match(historyCounts(h).visible,/表示中\s*100件/);
+ await h.click(pageButton(h));await settle();let counts=await settledHistoryCounts(h);
+ assert.deepEqual(calls.map(p=>[p.page,p.pageSize]),[[1,100],[2,100]]);assert.equal(counts.stored,'4,604件');assert.match(counts.loaded,/読み込み済み\s*100件/);assert.match(counts.visible,/表示中\s*100件/);
  const before={calls:calls.length,writes:h.writes.length,savedAt:h.savedView().savedAt};
  await h.render(()=>null,{});await h.start();await settle();counts=historyCounts(h);
  assert.equal(calls.length,before.calls);assert.equal(h.writes.length,before.writes);assert.equal(h.savedView().savedAt,before.savedAt);
- assert.equal(counts.label,'保存先');assert.equal(counts.stored,'4,604件');assert.match(counts.loaded,/読み込み済み\s*1,000件/);assert.match(counts.visible,/表示中\s*500件/);
- await h.click(h.w.document.querySelector('.micf-more button'));counts=historyCounts(h);assert.match(counts.visible,/表示中\s*620件/);assert.equal(calls.length,before.calls);
- assert.equal(h.savedView().value.rows.length,500);assert.equal(h.savedView().value.total,4604,'表示コピーの500件上限で保存先総数を切り下げない');
+ assert.equal(counts.label,'保存先');assert.equal(counts.stored,'4,604件');assert.match(counts.loaded,/読み込み済み\s*100件/);assert.match(counts.visible,/表示中\s*100件/);
+ await h.click(pageButton(h,'最初'));counts=historyCounts(h);assert.match(counts.visible,/表示中\s*100件/);assert.equal(calls.length,before.calls);assert.match(h.body(),/件数確認の本文0/);
+ assert.equal(h.savedView().value.rows.length,100);assert.equal(h.savedView().value.total,4604,'表示コピーの100件上限で保存先総数を切り下げない');
 });
 
 test('前回の500件コピーと総数4,604件は最新確認前も通信失敗後も前回確認と明示する',async t=>{
@@ -641,18 +642,18 @@ test('前回の500件コピーと総数4,604件は最新確認前も通信失敗
  await h.start();assert.match(h.body(),/前回保存分を表示・最新確認中/);assert.equal(h.w.document.querySelector('.micf-head strong').textContent,'4,604件');assert.equal(h.w.document.querySelector('.micf-load-state.done'),null);
  await settle(fail);const counts=await settledHistoryCounts(h);
  assert.equal(counts.label,'前回確認');assert.equal(counts.stored,'4,604件');assert.equal(counts.summary.classList.contains('done'),false);assert.match(h.body(),/最新未確認/);
- assert.match(counts.loaded,/読み込み済み\s*500件/);assert.match(counts.visible,/表示中\s*120件/);
- assert.deepEqual(calls.map(p=>[p.page,p.pageSize]),[[1,500]]);assert.equal(h.savedView().savedAt,1);assert.equal(h.writes.length,0);
+ assert.match(counts.loaded,/読み込み済み\s*100件/);assert.match(counts.visible,/表示中\s*100件/);
+ assert.deepEqual(calls.map(p=>[p.page,p.pageSize]),[[1,100]]);assert.equal(h.savedView().savedAt,1);assert.equal(h.writes.length,0);
 });
 
-test('次ページの失敗は保存総数や取得済み500件を減らさず、完了した保存確認に見せない',async t=>{
- const rows=countRows(500),calls=[],h=await countFixture(t,{fetch:async(_url,init)=>{const p=JSON.parse(init.body);calls.push(p);return p.page===2?Response.json({ok:false,error:'PAGE_OFFLINE'},{status:503}):response(rows,4604)}});
+test('次ページの失敗は保存総数や取得済み100件を減らさず、完了した保存確認に見せない',async t=>{
+ const rows=countRows(100),calls=[],h=await countFixture(t,{fetch:async(_url,init)=>{const p=JSON.parse(init.body);calls.push(p);return p.page===2?Response.json({ok:false,error:'PAGE_OFFLINE'},{status:503}):response(rows,4604)}});
  await h.start();await settle();const before=h.savedView();
- for(let i=0;i<5;i++)await h.click(h.w.document.querySelector('.micf-more button'));
+ await h.click(pageButton(h));
  await settle();const counts=await settledHistoryCounts(h);
- assert.equal(counts.label,'前回確認');assert.equal(counts.stored,'4,604件');assert.match(counts.loaded,/読み込み済み\s*500件/);assert.match(counts.visible,/表示中\s*500件/);assert.equal(counts.summary.classList.contains('done'),false);
+ assert.equal(counts.label,'前回確認');assert.equal(counts.stored,'4,604件');assert.match(counts.loaded,/読み込み済み\s*100件/);assert.match(counts.visible,/表示中\s*100件/);assert.equal(counts.summary.classList.contains('done'),false);
  assert.match(h.w.document.querySelector('.micf-error').textContent,/PAGE_OFFLINE/);assert.deepEqual(calls.map(p=>p.page),[1,2]);
- assert.equal(h.savedView().savedAt,before.savedAt);assert.equal(h.savedView().value.total,4604);assert.equal(h.savedView().value.rows.length,500);assert.equal(h.writes.length,0);
+ assert.equal(h.savedView().savedAt,before.savedAt);assert.equal(h.savedView().value.total,4604);assert.equal(h.savedView().value.rows.length,100);assert.equal(h.writes.length,0);
 });
 
 test('保存件数を確認できない初回の通信失敗を、保存先0件の成功に置き換えない',async t=>{
@@ -681,4 +682,37 @@ test('本人コメントは表示時に一度取得し、巡回の状態確認�
  const click=[...h.w.document.querySelectorAll('button')].find(e=>e.textContent==='今すぐ更新');
  assert.ok(click);await h.click(click);await settle();
  assert.deepEqual(actions,['refresh','refresh']);assert.match(h.body(),/従来保存済みの履歴/);
+});
+
+for(const account of ['account_a','ss_yr'])test(account+' 名前等で検索し、最後のページに直接移動しても条件と表示位置を保持',async t=>{
+ const calls=[];
+ const h=await fixture(t,{fetch:async(_url,init)=>{
+  const body=JSON.parse(init.body);calls.push([body.query,body.page]);
+  const total=body.query?402:808,start=(body.page-1)*body.pageSize;
+  const rows=Array.from({length:Math.min(body.pageSize,total-start)},(_,i)=>event('r'+(start+i),'結果 '+(start+i),{article_title:'一致したタイトル',actor_image_url:'https://images.test/peer.png'}));
+  return Response.json({ok:true,appliedQuery:body.query||'',rows,total,page:body.page});
+ }});
+ await h.start({noteId:account});await settle();
+ await h.change(h.w.document.querySelector('.micf-tools input[placeholder]'),' タイトル ');
+ await h.click([...h.w.document.querySelectorAll('.micf-tools button')].find(b=>b.textContent==='検索'));await settle();
+ await h.click(pageButton(h,'最後'));await settle();
+ assert.deepEqual(calls,[[undefined,1],['タイトル',1],['タイトル',5]]);
+ assert.equal(h.w.document.querySelectorAll('.micf-event-list article').length,2);
+ assert.match(h.body(),/結果 401/);assert.match(h.body(),/402件/);
+ await h.render(()=>null);await h.start({noteId:account});await settle();
+ assert.equal(calls.length,3);assert.match(h.body(),/結果 401/);
+ await h.click(pageButton(h,'最初'));await settle();assert.equal(calls.length,3);
+ assert.equal(h.w.document.querySelectorAll('.micf-event-list article').length,100);
+});
+
+test('保存先の件数が減った場合は現在の最終ページに補正し、そのページを再利用する',async t=>{
+ const calls=[];
+ const h=await fixture(t,{fetch:async(_url,init)=>{
+  const p=JSON.parse(init.body);calls.push(p.page);
+  const total=calls.length===1?951:608,start=(p.page-1)*p.pageSize;
+  return response(Array.from({length:Math.max(0,Math.min(100,total-start))},(_,i)=>event('r'+(start+i),'表示 '+(start+i),{actor_image_url:'https://images.test/peer.png'})),total);
+ }});
+ await h.start();await settle();await h.click(pageButton(h,'最後'));await settle();
+ assert.deepEqual(calls,[1,10,7]);assert.match(h.body(),/表示 607/);assert.equal(pageButton(h,'最後').disabled,true);
+ await h.render(()=>null);await h.start();await settle();assert.deepEqual(calls,[1,10,7]);assert.match(h.body(),/表示 607/);
 });

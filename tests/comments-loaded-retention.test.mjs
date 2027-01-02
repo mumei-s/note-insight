@@ -26,31 +26,34 @@ async function fixture(t,{stored=null}={}){
  const C=h.load('src/member-insight-comments-final.tsx').MemberInsightCommentsFinal;
  return{...h,calls,waiting,legacyWrites,replace:rows=>{sourceRows=rows},clock:()=>{now+=61000},hold:page=>{mode='hold';failPage=page},success:()=>{mode='success'},deny:()=>{mode='deny'},collections:()=>collectionReads,
   start:props=>h.render(C,{noteId:'account_a',...props}),text:()=>h.w.document.body.textContent,
-  more:()=>h.w.document.querySelector('.micf-more button'),saved:()=>copies.readSavedInsightView('comments-default',{account:'account_a',token:'token-a'})};
+  more:(label='次 →')=>[...h.w.document.querySelectorAll('.micf-pager button')].find(b=>b.textContent===label),saved:()=>copies.readSavedInsightView('comments-default',{account:'account_a',token:'token-a'})};
 }
-async function load1000(h){await h.start();await settle();for(let i=0;i<10;i++)await h.click(h.more());await settle();assert.equal(h.w.document.querySelectorAll('.micf-event-list article').length,1000);assert.match(h.text(),/架空コメント本文999/)}
-
-// These cases deliberately use the same document's verified pages. A persisted
-// offline display remains bounded and does not authorize skipping a new read.
-test('コメント1000件の確認後は61秒経過して戻っても本文・収集を読み直さない',async t=>{
+async function jump(h,page){
+ await h.change(h.w.document.querySelector('.micf-pager input'),String(page));
+ await h.click(h.more('移動'));await settle();
+}
+async function load1000(h){await h.start();await settle();await jump(h,10);assert.equal(h.w.document.querySelectorAll('.micf-event-list article').length,100);assert.match(h.text(),/架空コメント本文999/)}
+test('コメント10ページ目へ直接飛び、61秒経過して戻っても本文・収集を読み直さない',async t=>{
  const h=await fixture(t);await load1000(h);const before={calls:h.calls.length,collections:h.collections(),saved:JSON.stringify(h.saved())};
  await h.render(()=>null);h.clock();await h.start();await settle();
- assert.equal(h.calls.length,before.calls);assert.equal(h.collections(),before.collections);assert.equal(JSON.stringify(h.saved()),before.saved,'表示復元で確認時刻を進めない');
- assert.equal(h.w.document.querySelectorAll('.micf-event-list article').length,1000);assert.match(h.text(),/架空コメント本文999/);assert.equal(h.more().disabled,false);assert.deepEqual(h.calls.map(c=>c.body.page),[1,2]);
+ assert.equal(h.calls.length,before.calls);assert.equal(h.collections(),before.collections);assert.equal(JSON.stringify(h.saved()),before.saved);
+ assert.equal(h.w.document.querySelectorAll('.micf-event-list article').length,100);assert.match(h.text(),/架空コメント本文999/);assert.equal(h.more().disabled,false);assert.deepEqual(h.calls.map(c=>c.body.page),[1,10]);
 });
 
-for(const failPage of [1,2])test(`明示再確認の${failPage}ページ失敗でも取得済み1000件と次ページ位置を保持する`,async t=>{
- const h=await fixture(t);await load1000(h);const stored=JSON.stringify(h.saved());await h.render(()=>null);h.clock();h.hold(failPage);await h.start({revision:1});await settle();
- assert.equal(h.w.document.querySelectorAll('.micf-event-list article').length,1000);assert.match(h.text(),/架空コメント本文999/);
- assert.equal(h.waiting.length,1);await settle(()=>h.waiting.shift().resolve(Response.json({ok:false,error:'TEMPORARILY_OFFLINE'},{status:500})));
- assert.equal(h.w.document.querySelectorAll('.micf-event-list article').length,1000);assert.match(h.text(),/架空コメント本文999/);assert.match(h.text(),/TEMPORARILY_OFFLINE/);assert.equal(h.more().disabled,false);
+for(const failPage of [1,10])test('明示再確認の'+failPage+'ページ失敗でも検証済みページとページ番号を保持する',async t=>{
+ const h=await fixture(t);await load1000(h);if(failPage===1)await h.click(h.more('最初'));
+ const stored=JSON.stringify(h.saved());await h.render(()=>null);h.clock();h.hold(failPage);await h.start({revision:1});await settle();
+ const body='架空コメント本文'+(failPage*100-1);
+ assert.ok(h.text().includes(body));assert.equal(h.waiting.length,1);
+ await settle(()=>h.waiting.shift().resolve(Response.json({ok:false,error:'TEMPORARILY_OFFLINE'},{status:500})));
+ assert.ok(h.text().includes(body));assert.match(h.text(),/TEMPORARILY_OFFLINE/);assert.equal(h.more().disabled,false);
  assert.equal(JSON.stringify(h.saved()),stored,'失敗した再確認は保存済み本文・確認時刻を書き換えない');
- h.success();await h.click(h.more());await settle();assert.equal(h.calls.at(-1).body.page,3,'保持済み2ページの次を取得する');
- for(let i=0;i<2;i++)if(h.more())await h.click(h.more());await settle();assert.match(h.text(),/架空コメント本文1199/);assert.equal(h.saved().value.rows.length,500,'永続表示コピーの上限は維持');
+ h.success();await h.click(h.more());await settle();assert.equal(h.calls.at(-1).body.page,failPage+1);
+ await h.click(h.more('最後'));await settle();assert.match(h.text(),/架空コメント本文1199/);assert.equal(h.saved().value.rows.length,100);
 });
 
-test('別documentの500件コピーは即表示するが、確認済み1000件として扱わず取得する',async t=>{
- const first=await fixture(t);await load1000(first);const stored=first.saved();assert.equal(stored.value.rows.length,500);
+test('別documentの先頭ページは即表示するが、確認済みとして扱わず取得する',async t=>{
+ const first=await fixture(t);await load1000(first);const stored=first.saved();assert.equal(stored.value.rows.length,100);
  const second=await fixture(t,{stored});second.hold(1);await second.start();await settle();assert.equal(second.calls.length,1);assert.equal(second.calls[0].body.page,1);
  assert.match(second.text(),/前回保存分を表示・最新確認中/);assert.doesNotMatch(second.text(),/架空コメント本文999/);
  await settle(()=>second.waiting.shift().resolve(Response.json({ok:false,error:'OFFLINE'},{status:500})));assert.equal(second.more().disabled,true,'未確認の永続コピーから続き取得を始めない');
@@ -61,10 +64,10 @@ test('明示再確認で認証拒否されたら同tokenの履歴を表示復帰
  const before=h.calls.length;await h.render(()=>null);await h.start();await settle();assert.equal(h.calls.length,before+1,'拒否済みscopeの以前の検証結果は再利用しない');assert.doesNotMatch(h.text(),/架空コメント本文999|架空コメント本文0/);
 });
 
-test('再確認中のtoken切替後は古い1000件と遅い応答を新アカウントへ混ぜない',async t=>{
- const h=await fixture(t);await load1000(h);h.hold(1);await h.start({revision:1});await settle();const old=h.waiting.shift();
+test('再確認中のtoken切替後は古いページと遅い応答を新アカウントへ混ぜない',async t=>{
+ const h=await fixture(t);await load1000(h);h.hold(10);await h.start({revision:1});await settle();const old=h.waiting.shift();h.hold(1);
  h.w.localStorage.setItem(tokenKey,'token-b');await h.start({noteId:'account_b',revision:1});await settle();assert.doesNotMatch(h.text(),/架空コメント本文999/);
- await settle(()=>old.resolve(response(events.slice(0,500))));assert.doesNotMatch(h.text(),/架空コメント本文999|架空コメント本文0/);
+ await settle(()=>old.resolve(response(events.slice(900,1000))));assert.doesNotMatch(h.text(),/架空コメント本文999|架空コメント本文0/);
  const newer=h.waiting.shift();await settle(()=>newer.resolve(response([{...events[0],comment_key:'other',body:'切替後だけの架空本文'}],1)));assert.match(h.text(),/切替後だけの架空本文/);assert.doesNotMatch(h.text(),/架空コメント本文999/);
 });
 
@@ -116,14 +119,14 @@ test('コメント取得で実データが変わったら以前見た別条件�
  const before=calls.length;await h.click(tab('すべて（全コメント）'));await h.click(tab('未返信'));await settle();assert.equal(calls.length,before,'再確認済みになった条件を戻るだけでは再取得しない');
 });
 
-test('再確認失敗後に続きを取得しても、古い前半まで最新確認済みに昇格させない',async t=>{
- const h=await fixture(t);await load1000(h);const copy=JSON.stringify(h.saved()),current=events.map((row,i)=>i===0?{...row,body:'現在確認された修正本文'}:row);
- h.replace(current);h.hold(2);h.clock();await h.start({revision:1});await settle();assert.match(h.text(),/現在確認された修正本文/,'成功した先頭ページは確認途中に表示');
+test('再確認失敗後に他ページを取得してもそのページを最新確認済みに昇格させない',async t=>{
+ const h=await fixture(t);await load1000(h);const copy=JSON.stringify(h.saved()),current=events.map((row,i)=>i===999?{...row,body:'現在確認された修正本文'}:row);
+ h.replace(current);h.hold(10);h.clock();await h.start({revision:1});await settle();
  await settle(()=>h.waiting.shift().resolve(Response.json({ok:false,error:'RECHECK_FAILED'},{status:500})));assert.doesNotMatch(h.text(),/現在確認された修正本文/);assert.match(h.text(),/架空コメント本文999/);
- h.success();await h.click(h.more());await settle();assert.equal(h.calls.at(-1).body.page,3);assert.equal(JSON.stringify(h.saved()),copy,'続きだけの成功で未再確認の前半の保存時刻を進めない');assert.equal(h.legacyWrites.length,0,'混在した全件を全履歴確認済みsnapshotとして保存しない');assert.match(h.text(),/RECHECK_FAILED/);
- const before=h.calls.length;await h.render(()=>null);h.hold(1);await h.start({revision:1});await settle();assert.equal(h.calls.length,before+1,'失敗した実更新の照合を表示復帰キャッシュで迂回しない');assert.match(h.text(),/架空コメント本文999/);
- await settle(()=>h.waiting.shift().resolve(response(current.slice(0,500))));assert.match(h.text(),/現在確認された修正本文/);assert.deepEqual(h.calls.slice(before).map(call=>call.body.page),[1,2,3],'読み込み済み範囲すべての再確認後に証明を更新');
- const final=h.calls.length;await h.render(()=>null);await h.start({revision:1});await settle();assert.equal(h.calls.length,final,'再確認の成功後は同じページを読み直さない');
+ h.success();await h.click(h.more());await settle();assert.equal(h.calls.at(-1).body.page,11);assert.equal(JSON.stringify(h.saved()),copy);assert.equal(h.legacyWrites.length,0);
+ const before=h.calls.length;h.hold(10);await h.click(h.more('← 前'));await settle();assert.equal(h.calls.length,before+1);assert.match(h.text(),/架空コメント本文999/);
+ await settle(()=>h.waiting.shift().resolve(response(current.slice(900,1000))));assert.match(h.text(),/現在確認された修正本文/);assert.deepEqual(h.calls.slice(before).map(call=>call.body.page),[10]);
+ const final=h.calls.length;await h.render(()=>null);await h.start({revision:1});await settle();assert.equal(h.calls.length,final);
 });
 
 test('認証拒否後は保留中の記事一覧と収集結果を後着させても表示・保存しない',async t=>{
@@ -161,3 +164,4 @@ test('同じ会話の保留中の開き直しを一つにまとめ、失敗時�
  await settle(()=>details.dispatchEvent(new h.w.Event('toggle')));assert.equal(calls.filter(call=>call.action==='comment_thread').length,2);await settle(()=>waiting.shift()(response([{...events[0],body:'確認済みの架空会話本文'}],1)));assert.match(h.w.document.body.textContent,/確認済みの架空会話本文/);
  await settle(()=>details.dispatchEvent(new h.w.Event('toggle')));assert.equal(calls.filter(call=>call.action==='comment_thread').length,2,'確認済みの本文は再取得しない');
 });
+
