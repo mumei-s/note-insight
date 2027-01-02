@@ -19,7 +19,7 @@ async function fixture(t, initialRows) {
   const intervals = []; w.setInterval = (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; }; w.clearInterval = () => {};
   let hold = false, finish;
   const dependencies = {
-    react: React, 'react/jsx-runtime': jsx, './member-insight-dm.css': {},
+    react: React, 'react/jsx-runtime': jsx, './member-insight-dm.css': {}, './insight-history-pager.css': {},
     './owner-note-actions': { OwnerNoteActions: () => null },
     './creator-avatar': { CreatorAvatar: () => React.createElement('span', { className: 'midm-avatar' }) },
     './insight-account-store': { INSIGHT_TOKEN_KEY: 'fixture-token', currentStoredInsightAccount: () => ({ noteId: 'tester' }) },
@@ -36,11 +36,16 @@ async function fixture(t, initialRows) {
     }
     return Response.json(body.action === 'people' ? { ok: true, rows: [{ person_key: 'person-a', peer_name: '相手A', peer_note_id: 'person_a' }] } : { ok: true, paired: true, messages: initialRows.length, readerStatus: [] });
   };
-  const source = ts.transpileModule(readFileSync('src/member-insight-dm.tsx', 'utf8'), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
-  }).outputText;
-  const exports = {};
-  vm.runInNewContext(source, { exports, require: name => dependencies[name], window: w, document: w.document, location: w.location, localStorage: w.localStorage, fetch, AbortController, console });
+  function load(file) {
+    const source = ts.transpileModule(readFileSync(file, 'utf8'), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+    }).outputText;
+    const exports = {};
+    vm.runInNewContext(source, { exports, require: name => dependencies[name], window: w, document: w.document, location: w.location, localStorage: w.localStorage, fetch, AbortController, console });
+    return exports;
+  }
+  dependencies['./insight-history-pager'] = load('src/insight-history-pager.tsx');
+  const exports = load('src/member-insight-dm.tsx');
   const root = createRoot(w.document.getElementById('root'));
   t.after(async () => { await React.act(async () => root.unmount()); w.close(); });
   await React.act(async () => { root.render(React.createElement(exports.MemberInsightDm)); await pause(); });
@@ -59,3 +64,4 @@ for (const rows of [[], [{ message_key: 'saved-a', body: '保存済みの本文'
   assert.match(view.textContent, /新しく保存した本文/);
   assert.equal(h.w.localStorage.getItem('fixture-token'), 'fixture-session');
 });
+

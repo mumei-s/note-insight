@@ -62,6 +62,59 @@ function savedVersion(summary:Row,readerSave:number|null){
   const reader=(summary.readerStatus||[]).filter((status:Row)=>Number(status.saved)>0).map((status:Row)=>[status.threadKey,status.checked_at,status.saved,status.stored]).sort((a:any[],b:any[])=>String(a[0]).localeCompare(String(b[0])));
   return JSON.stringify([summary.messages,summary.threads??null,savedAt,bodyRun,reader,readerSave||0]);
 }
+const DM_SEARCH_SIZE=50;
+type DmSearchResult={query:string;page:number;total:number;rows:Row[]};
+function DmBodySearch({account,token,person,people,active,onDenied,children}:{account:string;token:string;person?:Row;people:Row[];active:boolean;onDenied:(e:unknown)=>boolean;children:React.ReactNode}){
+  const [draft,setDraft]=useState(""),[result,setResult]=useState<DmSearchResult|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
+  const flight=useRef<AbortController|null>(null);
+  const cancel=()=>{flight.current?.abort();flight.current=null};
+  const clear=()=>{cancel();setDraft("");setError("");setResult(null);setBusy(false)};
+  useEffect(()=>{
+    const stop=()=>{if(document.visibilityState!=="visible"||!active){cancel();setBusy(false)}};
+    stop();document.addEventListener("visibilitychange",stop);
+    return()=>{cancel();document.removeEventListener("visibilitychange",stop)};
+  },[active]);
+  const byRoom=useMemo(()=>{
+    const names=new Map<string,string>();
+    if(result&&!person)for(const p of people)for(const key of p.thread_keys||[])names.set(key,p.peer_name||p.peer_note_id);
+    return names;
+  },[result,person,people]);
+  async function search(query:string,page:number){
+    if(!query){clear();return}
+    if(!active||flight.current||document.visibilityState!=="visible")return;
+    if(query.includes("*")){setError("検索語には * を使えません。");return}
+    const controller=new AbortController();flight.current=controller;setBusy(true);setError("");
+    const valid=()=>flight.current===controller&&!controller.signal.aborted&&token===localStorage.getItem(INSIGHT_TOKEN_KEY)&&String(currentStoredInsightAccount()?.noteId||"").toLowerCase()===account;
+    try{
+      const x=await feed("search_messages",{query,page,pageSize:DM_SEARCH_SIZE,...(person?{personKey:person.person_key}:{})},controller.signal,token);
+      if(!valid())return;
+      if(x.noteId!==account||x.appliedQuery!==query||x.personKey!==(person?.person_key||null)||x.page!==page||x.pageSize!==DM_SEARCH_SIZE||
+        !Number.isSafeInteger(x.total)||x.total<0||!Array.isArray(x.rows)||x.rows.length!==Math.min(DM_SEARCH_SIZE,Math.max(0,x.total-(page-1)*DM_SEARCH_SIZE))||
+        x.rows.some((r:Row)=>!r||!String(r.message_key||r.id||"")||typeof r.body!=="string"))throw new Error("DM_SEARCH_INVALID");
+      if(page>1&&!x.rows.length){setError("検索件数が変わりました。もう一度検索してください。");return}
+      setResult({query,page,total:x.total,rows:x.rows});
+    }catch(e){if(valid()&&!onDenied(e))setError("DM本文を検索できませんでした。もう一度検索してください。")}
+    finally{if(flight.current===controller){flight.current=null;setBusy(false)}}
+  }
+  const pager=result?<HistoryPager page={result.page} pages={Math.ceil(result.total/DM_SEARCH_SIZE)} label="DM検索結果のページ送り" busy={busy} onPage={p=>void search(result.query,p)}/>:null;
+  const label=person?"この相手とのDM本文":"すべてのDM本文";
+  return <>
+    <form className="insight-history-search" role="search" aria-label={label} onSubmit={e=>{e.preventDefault();void search(draft.trim(),1)}}>
+      <input type="search" autoComplete="off" aria-label={label} placeholder={label} value={draft} maxLength={100} onChange={e=>{if(!e.target.value)clear();else setDraft(e.target.value)}}/>
+      <button type="submit" disabled={busy||!draft.trim()}>本文を検索</button>
+      {(result||error||busy)&&<button type="button" onClick={clear}>検索解除</button>}
+    </form>
+    {busy&&<p role="status">DMを検索中…</p>}{error&&<p role="alert">{error}</p>}
+    {result?<div className="midm-search-results">
+      <p role="status">「{result.query}」に一致するDM {result.total.toLocaleString("ja-JP")}件</p>
+      {pager}
+      {result.rows.map(row=><article className={"midm-message "+(row.direction||"unknown")} key={row.message_key||row.id}>
+        <small>{person?.peer_name||byRoom.get(row.thread_key)||"DM相手"} · {row.direction==="outbound"?"あなた":row.sender_name||"相手"} · {fmt(row.sent_at||row.captured_at)}</small><p>{row.body}</p>
+      </article>)}
+      {pager}
+    </div>:children}
+  </>;
+}
 export function MemberInsightDm({revision=0,active=true}:{revision?:number;active?:boolean}){
   const token=localStorage.getItem(INSIGHT_TOKEN_KEY)||"",accountNoteId=String(currentStoredInsightAccount()?.noteId||"").toLowerCase();
   const saved=useMemo(()=>readSavedDmView(accountNoteId,token),[accountNoteId,token]),initial=saved?.value;
@@ -80,7 +133,10 @@ export function MemberInsightDm({revision=0,active=true}:{revision?:number;activ
   const pageScope=JSON.stringify([accountNoteId,token,revision]);
   if(messagePageScope.current!==pageScope){messagePageScope.current=pageScope;messagePages.current.clear()}
   const lateRestore=useRef<{allowed:boolean;revision:number;summary:Row|null;people:Row[]|null;messages:boolean}>({allowed:!initial,revision,summary:null,people:null,messages:false}),hydratedSelection=useRef("");
-  const {items:shownPeople,pager:peoplePager}=useHistorySlice(people,50,pageScope);
+  const [peopleQuery,setPeopleQuery]=useState("");
+  const normalizedName=peopleQuery.normalize("NFKC").trim().toLowerCase().replace(/^@/,"");
+  const matchedPeople=useMemo(()=>!normalizedName?people:people.filter(p=>[p.peer_name,p.peer_note_id,p.peer_url,p.person_key?.replace(/^note:/,"")].some(v=>String(v||"").normalize("NFKC").toLowerCase().includes(normalizedName))),[people,normalizedName]);
+  const {items:shownPeople,pager:peoplePager}=useHistorySlice(matchedPeople,50,JSON.stringify([pageScope,normalizedName]));
   const[historyRestored,setHistoryRestored]=useState(Boolean(initial?.selected));
   const historyPanel = useRef<HTMLDetailsElement>(null);
   function closeHistory() {
@@ -106,7 +162,7 @@ export function MemberInsightDm({revision=0,active=true}:{revision?:number;activ
     lateRestore.current={allowed:!initial&&activeRef.current,revision,summary:null,people:null,messages:false};hydratedSelection.current="";setHistoryRestored(Boolean(initial?.selected));
     pauseReads();accountRequest.current=token;accountIdRequest.current=accountNoteId;messageView.current=initial?.selected?`${token}|${initial.selected.person_key}`:"";verifiedMessageView.current=messageView.current;
     listVerified.current=null;listRevision.current=revision;messageVerified.current=null;summaryVersion.current="";readerSave.current=null;pairVerified.current=0;summaryVerified.current=0;
-    setViewToken(token);setViewAccount(accountNoteId);setSummary(initial?.summary||null);setSummaryReadState("checking");setPeople(initial?.people||[]);setPeopleVerified(Boolean(initial));setSelected(initial?.selected||null);setMessages(initial?.messages||[]);setMessageOwner(initial?.messageOwner||"");setMessageTotal(initial?.messageTotal||0);setMessagePage(initial?.messagePage||1);requestedPageRef.current=1;setPreviousList(Boolean(initial));setPreviousMessages(Boolean(initial?.selected));setSavedAt(saved?.savedAt||0);setLoading(!initial);setReader(null);setPairState(null);setNotice("");setError("");setMessageReadError("");setBusy(false);
+    setPeopleQuery("");setViewToken(token);setViewAccount(accountNoteId);setSummary(initial?.summary||null);setSummaryReadState("checking");setPeople(initial?.people||[]);setPeopleVerified(Boolean(initial));setSelected(initial?.selected||null);setMessages(initial?.messages||[]);setMessageOwner(initial?.messageOwner||"");setMessageTotal(initial?.messageTotal||0);setMessagePage(initial?.messagePage||1);requestedPageRef.current=1;setPreviousList(Boolean(initial));setPreviousMessages(Boolean(initial?.selected));setSavedAt(saved?.savedAt||0);setLoading(!initial);setReader(null);setPairState(null);setNotice("");setError("");setMessageReadError("");setBusy(false);
   },[token,accountNoteId]);
   // A bounded IndexedDB startup retry can reveal a copy after this scene mounts.
   // Restore only missing display fields; live reads and user navigation own the view.
@@ -315,13 +371,21 @@ export function MemberInsightDm({revision=0,active=true}:{revision?:number;activ
     {loading&&!people.length?<p className="midm-empty">DM履歴を読み込み中…</p>:!peopleVerified?<p className="midm-empty">保存先のDM相手一覧を確認できませんでした。</p>:<details ref={historyPanel} className="midm-history-panel" open={historyRestored} onToggle={event => { if (event.target === event.currentTarget) setHistoryRestored(event.currentTarget.open); }}>
       <summary><span>DM履歴</span><b>{Number(people.length||0).toLocaleString()}人</b><small>{historyRestored ? "タップして閉じる" : "タップして開く"}</small></summary>
       <div className={"midm-layout "+(selected?"is-person":"is-list")}>
-        {!selected?<aside className="midm-threads"><HistoryPager {...peoplePager} label="DM相手のページ送り"/>{shownPeople.map(r=><div key={r.person_key} className="midm-thread-row"><button type="button" className="midm-thread-open" onClick={()=>{const previous=Array.from(messagePages.current.values()).reverse().find(item=>item.key===`${token}|${r.person_key}`);messageRequest.current++;requestedPageRef.current=previous?.page||1;setMessagePage(previous?.page||1);setMessages([]);setSelected(r)}}><span><b>{r.peer_name||r.peer_note_id||"DM相手"}</b><small>{Number(r.room_count||1)>1?String(r.room_count)+"ルーム統合 · ":""}{fmt(r.last_message_at)}</small></span></button><span className="midm-thread-icon"><OwnerNoteActions creator={[r.peer_url,r.peer_note_id]} creatorName={r.peer_name}><Avatar row={r}/></OwnerNoteActions></span></div>)}<HistoryPager {...peoplePager} label="DM相手のページ送り"/></aside>:null}
+        {!selected?<DmBodySearch key={pageScope} account={accountNoteId} token={token} people={people} active={active} onDenied={discardDeniedView}>
+          <form className="insight-history-search" role="search" aria-label="DM相手の名前・ID" onSubmit={e=>e.preventDefault()}>
+            <input type="search" aria-label="DM相手の名前・ID" placeholder="DM相手の名前・ID" autoComplete="off" value={peopleQuery} onChange={e=>setPeopleQuery(e.target.value)}/>
+            {peopleQuery&&<button type="button" onClick={()=>setPeopleQuery("")}>解除</button>}
+          </form>
+          {normalizedName&&!matchedPeople.length&&<p role="status">該当するDM相手はいません。</p>}
+          <aside className="midm-threads"><HistoryPager {...peoplePager} label="DM相手のページ送り"/>{shownPeople.map(r=><div key={r.person_key} className="midm-thread-row"><button type="button" className="midm-thread-open" onClick={()=>{const previous=Array.from(messagePages.current.values()).reverse().find(item=>item.key===`${token}|${r.person_key}`);messageRequest.current++;requestedPageRef.current=previous?.page||1;setMessagePage(previous?.page||1);setMessages([]);setSelected(r)}}><span><b>{r.peer_name||r.peer_note_id||"DM相手"}</b><small>{Number(r.room_count||1)>1?String(r.room_count)+"ルーム統合 · ":""}{fmt(r.last_message_at)}</small></span></button><span className="midm-thread-icon"><OwnerNoteActions creator={[r.peer_url,r.peer_note_id]} creatorName={r.peer_name}><Avatar row={r}/></OwnerNoteActions></span></div>)}<HistoryPager {...peoplePager} label="DM相手のページ送り"/></aside></DmBodySearch>:null}
         {selected?<div className="midm-person-view">
           <div className="midm-conversation-nav"><button type="button" className="midm-back-list" aria-label="会話を閉じてDM履歴一覧へ" onClick={()=>{setSelected(null);setMessages([])}}>← DM履歴一覧</button>
             <button className="midm-history-close" type="button" onClick={closeHistory}>DM履歴を閉じる</button></div>
-          <div className="midm-messages"><div className="midm-room-head"><OwnerNoteActions creator={[selected.peer_url,selected.peer_note_id]} creatorName={selected.peer_name}><Avatar row={selected}/></OwnerNoteActions><div><b>{selected.peer_name||selected.peer_note_id||"DM相手"}</b>{selected.peer_url?<a href={selected.peer_url} target="_blank" rel="noreferrer">プロフィール ↗</a>:null}<small>{Number(selected.room_count||1)>1?String(selected.room_count)+"ルームを1人分として統合":"この人とのDM履歴"}</small></div></div>{visibleMessages.length?messageElements:<p className="midm-empty">{messagesLoading?"DM本文を読み込み中…":messageReadError?"保存先のDM本文を確認できませんでした。":"この人との保存済みDMはありません。"}</p>}
+          <div className="midm-messages"><div className="midm-room-head"><OwnerNoteActions creator={[selected.peer_url,selected.peer_note_id]} creatorName={selected.peer_name}><Avatar row={selected}/></OwnerNoteActions><div><b>{selected.peer_name||selected.peer_note_id||"DM相手"}</b>{selected.peer_url?<a href={selected.peer_url} target="_blank" rel="noreferrer">プロフィール ↗</a>:null}<small>{Number(selected.room_count||1)>1?String(selected.room_count)+"ルームを1人分として統合":"この人とのDM履歴"}</small></div></div>
+          <DmBodySearch key={JSON.stringify([pageScope,selected.person_key])} account={accountNoteId} token={token} people={people} person={selected} active={active} onDenied={discardDeniedView}>
+          {visibleMessages.length?messageElements:<p className="midm-empty">{messagesLoading?"DM本文を読み込み中…":messageReadError?"保存先のDM本文を確認できませんでした。":"この人との保存済みDMはありません。"}</p>}
           {messageReadError?<button type="button" disabled={messagesLoading} onClick={()=>void loadMessages(selected,false,true)}>DM本文を再確認</button>:null}
-          <HistoryPager className="midm-message-pages" previous="新しいDM" next="過去のDM" label="DM履歴のページ送り" page={messagePage} pages={Math.ceil(messageTotal/MESSAGE_PAGE_SIZE)} total={messageTotal} busy={messagesLoading} onPage={p=>void loadMessages(selected,false,false,p,true)}/></div>
+          <HistoryPager className="midm-message-pages" previous="新しいDM" next="過去のDM" label="DM履歴のページ送り" page={messagePage} pages={Math.ceil(messageTotal/MESSAGE_PAGE_SIZE)} total={messageTotal} busy={messagesLoading} onPage={p=>void loadMessages(selected,false,false,p,true)}/></DmBodySearch></div>
         </div>:null}
       </div>
       <button className="midm-history-close" type="button" onClick={closeHistory}>DM履歴を閉じる</button>
