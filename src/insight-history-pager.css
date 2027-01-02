@@ -7,3 +7,9 @@ nav.insight-history-pager button{cursor:pointer}
 nav.insight-history-pager button:disabled{cursor:default;opacity:.45}
 nav.insight-history-pager span,nav.insight-history-pager small{white-space:nowrap;font-size:12px;font-variant-numeric:tabular-nums}
 .minf .minf-personal-pages:has(.insight-history-pager){flex-wrap:wrap;justify-content:center}
+form.insight-history-search{display:flex;align-items:center;gap:5px;min-width:0;width:100%;box-sizing:border-box;margin:7px 0;padding:0;border:0}
+form.insight-history-search input,form.insight-history-search button{min-width:0;box-sizing:border-box;font:inherit;border:1px solid #476075;background:#0e1b28;color:#eef8ff;border-radius:9px;min-height:38px;padding:5px 9px}
+form.insight-history-search input{flex:1;width:0;font-size:16px}
+form.insight-history-search input::placeholder{color:#b3c7da;font-size:13px}
+form.insight-history-search button{width:auto;font-size:13px;white-space:nowrap;cursor:pointer}
+form.insight-history-search button:disabled{opacity:.55}
