@@ -1,12 +1,12 @@
 {
-  "appVersion": "2027.01.01.5",
+  "appVersion": "2027.01.02.1",
   "notificationVersion": "3.6.112",
   "dashboardVersion": "1.8.3",
-  "releasedAt": "2027-01-01",
+  "releasedAt": "2027-01-02",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "記事から戻る際、note側の画面履歴が上書きされた場合も通知と閲覧位置を復元するよう改善しました。",
+  "note": "各履歴でページ番号を指定し、最初・最後へ移動できます。通常コメントは検索結果も100件ずつ読み込みます。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",
@@ -14,5 +14,3 @@
   },
   "dmLabel": "DM同期"
 }
-
-
