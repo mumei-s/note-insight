@@ -1,8 +1,9 @@
+import {HistoryPager} from "./insight-history-pager";
 import {OwnerDelivery} from "./owner-note-delivery";
 import {OwnerNoteActions} from "./owner-note-actions";
 import {CreatorAvatar} from "./creator-avatar";
 import {MemberInsightOwnLikes} from "./member-insight-own-likes";
-import {noticeGroups,noticeInfo} from "../supabase/functions/insight-owner-history/history";
+import {noticeGroups,noticeInfo,SIZE} from "../supabase/functions/insight-owner-history/history";
 import {useEffect,useRef,useState,type ReactNode} from "react";
 import {EXPLICIT_LOGOUT_KEY_PREFIX,INSIGHT_TOKEN_KEY,currentStoredInsightAccount} from "./insight-account-store";
 import {readSavedInsightView,writeSavedInsightView,removeSavedInsightView} from "./insight-saved-view";
@@ -16,16 +17,16 @@ const names={comments:"コメント",notifications:"本人通知",dm:"DM",social
 type Kind=keyof typeof names;
 type Filter={group?:string;subtype?:string;kind:Kind;from:string;to:string;query:string};
 type Cursor={at:string;skip:number}|null;
-type Search=Filter&{cursor:Cursor};
+type Search=Filter&{cursor:Cursor;page?:number;anchor?:string};
 type Row={actor?:string;icon?:string;code?:string;occurred?:string;target?:string;at:string;title:string;detail:string;url:string};
-type Page={filter:Search;rows:Row[];at:number;readStartedAt?:number;next:Cursor};
+type Page={filter:Search;rows:Row[];at:number;readStartedAt?:number;next:Cursor;total?:number;anchor?:string};
 const empty:Filter={kind:"notifications",from:"",to:"",query:""};
 const format=new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"});
 const time=(v:string|number)=>Number.isFinite(new Date(v).getTime())?format.format(new Date(v)):"日時不明";
 const jst=(days=0)=>new Date(Date.now()+32400000+days*86400000).toISOString().slice(0,10);
 const current=(token:string)=>!!token&&localStorage.getItem(INSIGHT_TOKEN_KEY)===token&&currentStoredInsightAccount()?.noteId?.toLowerCase()==="ss_yr"&&localStorage.getItem(EXPLICIT_LOGOUT_KEY_PREFIX+"ss_yr")!=="1";
 const desc=(f:Filter)=>[names[f.kind],groupName(f),f.from===f.to?(f.from||"全期間"):(f.from||"最初")+" 〜 "+(f.to||"最新"),f.query].filter(Boolean).join(" ・ ");
-const same=(a:Search,b:Search)=>a.kind===b.kind&&(a.group||"")===(b.group||"")&&(a.subtype||"")===(b.subtype||"")&&a.from===b.from&&a.to===b.to&&a.query===b.query&&a.cursor?.at===b.cursor?.at&&a.cursor?.skip===b.cursor?.skip;
+const same=(a:Search,b:Search)=>(a.page||1)===(b.page||1)&&a.anchor===b.anchor&&a.kind===b.kind&&(a.group||"")===(b.group||"")&&(a.subtype||"")===(b.subtype||"")&&a.from===b.from&&a.to===b.to&&a.query===b.query&&a.cursor?.at===b.cursor?.at&&a.cursor?.skip===b.cursor?.skip;
 const validRows=(v:unknown):v is Row[]=>Array.isArray(v)&&v.length<=40&&v.every(r=>r&&typeof r.title==="string"&&typeof r.detail==="string"&&typeof r.at==="string"&&typeof r.url==="string");
 type Destination="algorithm"|"studio"|"prompt"|"dashboard";
 const imagesKey="insight-owner-light-images-v2";
@@ -165,7 +166,7 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
  useEffect(()=>{
   const resume=()=>{
    const job=retry.current;
-   if(!job||controller.current||!current(token)||!same(job.filter,{...filter,cursor:job.filter.cursor}))return;
+   if(!job||controller.current||!current(token)||!same(job.filter,{...filter,cursor:job.filter.cursor,page:job.filter.page,anchor:job.filter.anchor}))return;
    retry.current=null;
    void search(job.filter,job.stack,{resumed:true});
   };
@@ -181,7 +182,7 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
   };
   const refresh=()=>{
    const v=bellView.current,p=v.result,stamp=bellSaveAt.current;
-   if(!current(token)||document.visibilityState!=="visible"||controller.current||!p||p.filter.cursor||
+   if(!current(token)||document.visibilityState!=="visible"||controller.current||!p||p.filter.cursor||(p.filter.page||1)>1||
       p.filter.kind!=="notifications"||!same(p.filter,{...v.filter,cursor:null})||
       !shouldRecheckConfirmedSave(stamp,p.readStartedAt??p.at,bellAppliedAt.current))return;
    bellAppliedAt.current=stamp;
@@ -211,19 +212,26 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
   const c=new AbortController();
   controller.current?.abort();controller.current=c;
   const valid=()=>current(token)&&controller.current===c&&!c.signal.aborted;
-  setFilter(f);setError("");
+  // Keep numbered-page state out of the editable filters. Every new search starts on page one.
+  const {cursor:_,page:pageNumber,anchor:__,...criteria}=f;
+  setFilter(criteria);setError("");
   if(!background){setResult(null);setBack(stack);}
   setBusy(true);
   const readStartedAt=Date.now();
   try{
-   const r=await fetchInsightResource(API,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify(f),cache:"no-store",signal:c.signal},15000);
+   const r=await fetchInsightResource(API,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify(f.cursor?f:{...f,page:pageNumber||1}),cache:"no-store",signal:c.signal},15000);
    if(!valid())return;
    if(r.status===401||r.status===403){removeSavedInsightView(KEY,scope);setCopies([]);setResult(null);onDenied();return;}
    if(r.status===400)throw Error("日付と検索語を確認してください。＊は使えません。");
    const b=await r.json().catch(()=>null);
    if(!r.ok||b?.ok!==true||!validRows(b.rows))throw Error();
    if(!valid())return;
-   const page:Page={filter:f,at:Date.now(),readStartedAt,rows:b.rows,next:b.next};
+   const numbered=b.page!=null||b.pageSize!=null||b.total!=null;
+   if(numbered&&(b.page!==(pageNumber||1)||b.pageSize!==SIZE||!Number.isSafeInteger(b.total)||b.total<0||
+      b.rows.length!==Math.min(SIZE,Math.max(0,b.total-(b.page-1)*SIZE))))throw Error();
+   if(!numbered&&(pageNumber||1)>1)throw Error();
+   const page:Page={filter:f,at:Date.now(),readStartedAt,rows:b.rows,next:b.next,
+      ...(numbered?{total:b.total,anchor:typeof b.anchor==="string"?b.anchor:undefined}:{})};
    const next=[page,...copies.filter(p=>!same(p.filter,f))].slice(0,8);
    setResult(page);setBack(stack);setCopies(next);
    // Limit display copies only. No change to the server archive.
@@ -245,6 +253,9 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
  function page(f:Search,stack:Search[]){
   top.current?.scrollIntoView?.({block:"start"});void search(f,stack);
  }
+ const paging=()=>result&&result.total!==undefined?
+  <HistoryPager label="詳細履歴のページ送り" page={result.filter.page||1} pages={Math.ceil(result.total/SIZE)}
+   busy={busy} total={result.total} onPage={n=>page({...result.filter,cursor:null,page:n,anchor:n>1?result.anchor:undefined},[])}/>:null;
  const capture=["notifications","undated","dashboard"].includes(filter.kind);
  return <div className="ow-history" ref={top}>
   <form onSubmit={e=>{e.preventDefault();void search({...filter,cursor:null});}}>
@@ -273,10 +284,11 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
     <button type="button" disabled={busy} onClick={()=>void search(result.filter,back)}>再確認</button>
     <div className="ow-result-times"><small>{busy?"保存先を確認中":"保存先を確認 "+time(result.at)}</small>{result.filter.kind==="notifications"&&result.rows[0]&&<small>先頭の記録：{time(result.rows[0].at)}</small>}</div>
    </div>
+   {paging()}
    {!result.rows.length&&<p>この条件で通常の履歴に保存された記録はありません。</p>}
    <PageContent key={JSON.stringify(result.filter)} page={result} token={token} images={images}/>
-   <div className="ow-row">{back.length>0?<button disabled={busy} onClick={()=>page(back[back.length-1],back.slice(0,-1))}>新しいページ</button>:result.filter.cursor?<button disabled={busy} onClick={()=>page({...result.filter,cursor:null},[])}>最初のページ</button>:null}
-   {result.next&&<button disabled={busy} onClick={()=>page({...result.filter,cursor:result.next},[...back,result.filter])}>さらに過去へ</button>}</div>
+   {result.total!==undefined?paging():<div className="ow-row">{back.length>0?<button disabled={busy} onClick={()=>page(back[back.length-1],back.slice(0,-1))}>新しいページ</button>:result.filter.cursor?<button disabled={busy} onClick={()=>page({...result.filter,cursor:null},[])}>最初のページ</button>:null}
+   {result.next&&<button disabled={busy} onClick={()=>page({...result.filter,cursor:result.next},[...back,result.filter])}>さらに過去へ</button>}</div>}
   </>}
  </div>;
 }
@@ -316,6 +328,9 @@ export function OwnerWorkspace({token,open,activeItem="likes",analysisEntry,noti
     .owner-panel-shell:has(>.ow)>.miv5-unified-slot,.owner-panel-shell:has(>.ow)>.miv5-final-slot{min-width:0;max-width:100%;box-sizing:border-box;padding:0 6px 6px}
     .ow nav button:first-child,.ow nav button:hover{background:#15303d;border-color:#42616c}
     .ow nav button[aria-pressed="true"],.ow nav button[aria-expanded="true"],.ow header button[aria-pressed="true"]{background:#104d48;border-color:#60c5b1;box-shadow:inset 0 0 0 1px #60c5b155}
+    .ow .ow-history nav.insight-history-pager{display:flex;gap:4px}
+    .ow .ow-history .insight-history-jump{display:flex;gap:4px;padding:0;border:none;margin:0}
+    .ow .insight-history-pager button{padding:5px 7px;font-size:13px;min-height:36px;text-align:center}
     .ow .ow-existing-nav{margin-top:7px;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
     .ow .ow-existing-nav button{text-align:center;padding:5px 2px;min-height:34px;font-size:12px}
     @media(min-width:720px){.ow .ow-existing-nav{grid-template-columns:repeat(5,minmax(0,1fr))}}
@@ -349,3 +364,4 @@ export function OwnerWorkspace({token,open,activeItem="likes",analysisEntry,noti
   <footer className="ow-display-options"><button type="button" onClick={toggle}>従来表示に戻す</button></footer>
  </section>;
 }
+

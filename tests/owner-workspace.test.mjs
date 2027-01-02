@@ -205,3 +205,22 @@ test("custom date search only mounts explicitly and closing it drops its results
  assert.ok(h.doc.querySelector(".ow-existing-nav"));
  assert.equal(calls,1);
 });
+
+
+test("owner detailed search jumps directly to last, keeps the range, and resets new searches",async t=>{
+ const calls=[],anchor="2026-12-17T09:00:00.000003Z";
+ const h=await setup(t,async(_url,init)=>{
+  const b=JSON.parse(init.body);calls.push(b);
+  const rows=Array.from({length:b.page===101?1:40},(_,i)=>({at:anchor,title:"page-"+b.page+"-"+i,detail:"本文",url:""}));
+  return Response.json({ok:true,rows,page:b.page,pageSize:40,anchor,total:4001,next:null});
+ });
+ await h.mount();await h.click(h.btn("履歴"));await h.click(h.btn("本人通知などを期間指定"));
+ await h.change(h.doc.querySelector('input[type="search"]'),"テスト");
+ await h.click(h.btn("7日"));await h.click(h.btn("最後"));
+ assert.deepEqual(calls.map(c=>c.page),[1,101]);
+ assert.equal(calls[1].query,"テスト");assert.equal(calls[1].from,calls[0].from);
+ assert.equal(calls[1].anchor,anchor);assert.equal(calls[1].cursor,null);
+ assert.match(h.doc.querySelector(".ow-event").textContent,/page-101-0/);
+ await h.click(h.btn("検索"));
+ assert.equal(calls.at(-1).page,1);assert.equal(calls.at(-1).anchor,undefined);
+});

@@ -6,12 +6,12 @@ import ts from 'typescript';
 const dir='supabase/functions/insight-owner-history/';
 const compile=file=>ts.transpileModule(readFileSync(dir+file+'.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
 const lib={};vm.runInNewContext(compile('history'),{Error,exports:lib});
-function api({note_id="ss_yr",status="active",revoked_at=null,expires_at="2099-12-12",dbError=false,rows=[],byTable={}}={}){
+function api({note_id="ss_yr",status="active",revoked_at=null,expires_at="2099-12-12",dbError=false,rows=[],byTable={},count=null}={}){
  let handler;const trace=[];
  const db={from(table){
    const result=table==="insight_member_sessions"?{application_id:"a",expires_at,revoked_at}:table==="insight_access_applications"?{id:"a",note_id,status}:table==="insight_public_articles"?[]:byTable[table]||rows;
    trace.push([table]);
-   const chain=new Proxy({}, {get:(_,method)=>method==="then"?(resolve)=>resolve({data:result,error:dbError}):(...args)=>{trace.push([method,...args]);return chain;}});
+   const chain=new Proxy({}, {get:(_,method)=>method==="then"?(resolve)=>resolve({data:result,error:dbError,count}):(...args)=>{trace.push([method,...args]);return chain;}});
    return chain;
  }};
  vm.runInNewContext(compile('index'),{Error,crypto,TextEncoder,Response,require:x=>x.startsWith('npm:')?{createClient:()=>db}:lib,exports:{},Deno:{env:{get:()=>''},serve:f=>handler=f}});
@@ -82,4 +82,23 @@ test('newest owner likes keep bell evidence separate, bounded, and deduplicated'
  const previous=await (await post({kind:'likes',cursor:{at:old,skip:1}})).json();
  assert.equal(previous.bellLikes,undefined);
  assert.ok(!trace.slice(before).some(x=>x[0]==='insight_notifications'));
+});
+
+
+test("numbered owner history scopes the count and jumps to the requested range in one read",async()=>{
+ const anchor="2026-12-28T09:34:30.010212Z";
+ const {post,trace}=api({rows:[{captured_at:anchor,raw_text:"test"}],count:4001});
+ const reply=await post({kind:"notifications",group:"money",subtype:"tip",page:101,anchor,cursor:null,member_id:"injected"});
+ assert.equal(reply.status,200);
+ const value=await reply.json();
+ assert.deepEqual([value.page,value.pageSize,value.total,value.anchor,value.rows.length],[101,40,4001,anchor,1]);
+ assert.equal(trace.filter(([key])=>key==="insight_notifications").length,1);
+ assert.ok(trace.some(([op,field,opts])=>op==="select"&&field.includes("captured_at")&&opts?.count==="exact"));
+ assert.ok(trace.some(([op,field,at])=>op==="lte"&&field==="captured_at"&&at===anchor));
+ assert.ok(trace.some(([op,f,v])=>op==="eq"&&f==="notification_type"&&v==="tip"));
+ assert.ok(trace.some(([op,offset,last])=>op==="range"&&offset===4000&&last===4039));
+ assert.doesNotMatch(JSON.stringify(trace),/injected/);
+ for(const params of [{page:0},{page:1.5},{page:"1"},{page:1,anchor},{page:2,anchor:"bad"},{page:2,cursor:{at:anchor,skip:1}}]){
+  assert.equal((await api().post({kind:"dm",...params})).status,400);
+ }
 });

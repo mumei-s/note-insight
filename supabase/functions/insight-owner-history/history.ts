@@ -21,7 +21,7 @@ const iconUrl=(x:unknown)=>typeof x==="string"&&x.length<=700&&/^https:\/\/asset
 // Fixed projections only. No member identifier, field name or order from the client.
 const sources = {
  likes:["insight_public_likes","liked_at","article_key,liker_key","actor_name,actor_url,actor_image_url","actor_name,actor_url,article_key"],
- comments:["insight_public_comments","occurred_at","article_key,comment_key","actor_name,actor_url,actor_image_url,body","actor_name,body,article_key"],
+ comments:["insight_public_comments","occurred_at","article_key,comment_key","actor_name,actor_url,actor_image_url,body","actor_name,actor_url,body,article_key"],
  notifications:["insight_notifications","captured_at","id","actor_name,actor_url,actor_image_url,raw_text,target_title,target_url,notification_type,occurred_at","actor_name,raw_text,target_title"],
  social:["insight_relation_events","detected_at","id","actor_name,actor_url,actor_image_url,direction,event_type,change_count","actor_name,actor_url,event_type"],
  articles:["insight_public_articles","publish_at","article_key","title,url,like_count,comment_count","title,article_key"],
@@ -69,12 +69,15 @@ export async function historyPage(db:any,application:string,body:any){
  const [table,time,ties,fields,search]=sources[kind];
  const from=day(body.from),to=day(body.to),q=String(body.query||"").normalize("NFKC").trim();
  if((from!==null&&to!==null&&from>to)||q.length>80||/[\p{Cc}]/u.test(q))throw Error("RANGE");
- const cursor=body.cursor;
+ const cursor=body.cursor,numbered=body.page!=null,number=numbered?body.page:1;
+ if(numbered&&(!Number.isSafeInteger(number)||number<1||number>Math.floor(2147483647/SIZE)||cursor!=null))throw Error("RANGE");
+ const anchor=body.anchor;
+ if(anchor!=null&&(!numbered||number===1||typeof anchor!=="string"||!/^\d{4}-\d\d-\d\dT[\d:.]+(Z|[+-]\d\d:\d\d)$/.test(anchor)||!Number.isFinite(Date.parse(anchor))))throw Error("RANGE");
  // Keep the original microseconds. Skip only the already-seen records tied
  // at the boundary; a new row above the cursor cannot shift an older page.
  if(cursor!=null&&(!Number.isSafeInteger(cursor.skip)||cursor.skip<1||cursor.skip>1000000||
   typeof cursor.at!=="string"||!/^\d{4}-\d\d-\d\dT[\d:.]+(Z|[+-]\d\d:\d\d)$/.test(cursor.at)||!Number.isFinite(Date.parse(cursor.at))))throw Error("RANGE");
- let query=db.from(table).select([time,ties,fields].join(","));
+ let query=db.from(table).select([time,ties,fields].join(","),numbered?{count:"exact"}:undefined);
  query=kind==="notifications"?query.in("member_id",["owner",application]):query.eq("member_id","owner");
  if(body.group||body.subtype){
   if(kind!=="notifications"||typeof body.group!=="string"||!Object.hasOwn(noticeGroups,body.group))throw Error("RANGE");
@@ -92,6 +95,7 @@ export async function historyPage(db:any,application:string,body:any){
  if(from!=null)query=query.gte(time,new Date(from).toISOString());
  if(to!=null)query=query.lt(time,new Date(to+86400000).toISOString());
  if(cursor)query=query.lte(time,cursor.at);
+ if(anchor)query=query.lte(time,anchor);
  let pattern="";
  if(q){
   // Quote the PostgREST value and escape pattern wildcards. Literal * is
@@ -101,9 +105,9 @@ export async function historyPage(db:any,application:string,body:any){
   query=query.or(search.split(",").map(key=>key+'.ilike."%'+pattern+'%"').join(","));
  }
  for(const key of [time,...ties.split(",")])query=query.order(key,{ascending:false});
- const offset=cursor?.skip||0;
- const {data,error}=await query.range(offset,offset+SIZE);
- if(error||!Array.isArray(data))throw Error("QUERY");
+ const offset=numbered?(number-1)*SIZE:cursor?.skip||0;
+ const {data,error,count}=await query.range(offset,offset+SIZE-(numbered?1:0));
+ if(error||!Array.isArray(data)||numbered&&(!Number.isSafeInteger(count)||count<0))throw Error("QUERY");
  const page:Record<string,any>[]=data.slice(0,SIZE),last=page.at(-1)?.[time];
  const next=data.length>SIZE?{at:last,skip:(cursor?.at===last?offset:0)+page.filter(r=>r[time]===last).length}:null;
  const titles=new Map<string,string>();
@@ -126,6 +130,7 @@ export async function historyPage(db:any,application:string,body:any){
    ...(kind==="notifications"?{code:r.notification_type||"",occurred:r.occurred_at||"",target:String(r.target_title||"").slice(0,180)}:{}),
    title:String(title||"").slice(0,300),detail:String(detail||""),url:safeLink(r.target_url||r.url||article||r.actor_url)};
  });
- const bellLikes=kind==="likes"&&!cursor?await recentBellLikes(db,application,page[0]?.[time],page,from,to,pattern).catch(()=>null):undefined;
- return {ok:true,rows,next,checkedAt:Date.now(),...(bellLikes!==undefined?{bellLikes}:{})};
+ const bellLikes=kind==="likes"&&!cursor&&number===1?await recentBellLikes(db,application,page[0]?.[time],page,from,to,pattern).catch(()=>null):undefined;
+ return {ok:true,rows,next,checkedAt:Date.now(),...(numbered?{page:number,pageSize:SIZE,total:count,anchor:anchor??page[0]?.[time]??null}:{}),...(bellLikes!==undefined?{bellLikes}:{})};
 }
+
