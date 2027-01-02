@@ -150,7 +150,20 @@ export function savedTopicIdeas(entries:Prepared["tagEvidence"],rows:Prepared["p
  }).filter(x=>x.priority>0).sort((a,b)=>b.priority-a.priority||b.at-a.at).slice(0,6);
 }
 
-type Candidate={term:string;reason:string;weight:number;support:"高"|"中"|"低";target:string;priority:number;signal:string};
+// A topic on the trending screen can contain punctuation or spaces that a tag
+// cannot. Only a separately observed count is eligible for comparison.
+function screenTopics(input:Prepared["trendInput"]){
+ const topics=new Map<string,{term:string;count?:number;valid:boolean}>();
+ for(const line of (input?.text||"").normalize("NFKC").split(/\r?\n/).filter(x=>x.trim()).slice(0,5)){
+  const [name,count,...extra]=line.split("|").map(x=>x.trim()),term=name.replace(/^#/,"");
+  if(!/^[\p{L}\p{N}\p{M}ー_. +・-]{2,60}$/u.test(term)||/^n[a-f0-9]{12}$/i.test(term)||topics.has(fold(term)))continue;
+  const total=!extra.length&&/^(?:\d{1,9}|\d{1,3}(?:,\d{3}){1,2})件?$/.test(count||"")?Number(count.replace(/[,件]/g,"")):undefined;
+  topics.set(fold(term),{term,count:total,valid:reviewTerms(term)[0]===term});
+ }
+ const age=Date.now()-Date.parse(input?.at||"");
+ return {topics,current:age>=0&&age<=86400000};
+}
+type Candidate={trend?:boolean;count?:number;term:string;reason:string;weight:number;support:"高"|"中"|"低";target:string;priority:number;signal:string};
 
 export function tagPlan(r:Prepared,value:string,access=r.boundary?.intent){
  const source=publicText(value),out=new Map<string,Candidate>();
@@ -166,6 +179,11 @@ export function tagPlan(r:Prepared,value:string,access=r.boundary?.intent){
  const p=r.peerFirst?null:r.above;
  if(p&&p.tagSample>=3)for(const x of p.commonTags)if(x.n>=3)add(x.tag,"本人より前の "+x.n+"/"+p.tagSample+"本",4);
  const e=r.exposure;
+ const screen=screenTopics(r.peerFirst?r.trendInput:undefined);
+ if(screen.current)for(const item of screen.topics.values())if(item.valid){
+  add(item.term,"本人が急上昇で確認（入力 "+stamp(r.trendInput!.at)+" JST、"+(item.count===undefined?"記事数不明":item.count+"件")+"）",10);
+  const c=out.get(fold(item.term));if(c)c.count=item.count;
+ }
  const trendAge=Date.now()-Date.parse(e?.official?.at||"");
  if(e?.official?.status==="observed"&&trendAge>=0&&trendAge<=86400000)for(const k of e.official.terms)add(k,"公式急上昇で観測（"+stamp(e.official.at)+" JST）",10);
  const past=r.peerFirst?null:r.prior;
@@ -195,14 +213,15 @@ export function tagPlan(r:Prepared,value:string,access=r.boundary?.intent){
  const labels:Record<string,string>={trend:"公式急上昇",category:"カテゴリ注目",contest:"公式お題",popular:"人気順",new:"新着",saved:"保存掲載面（順序未確認）"};
  const latest=new Map<string,NonNullable<Prepared["tagEvidence"]>[number]>();
  for(const x of r.tagEvidence||[]){
-  if(!labels[x.kind]||!x.term||!Number.isFinite(Date.parse(x.at)))continue;
+  if(!labels[x.kind]||!x.term||!Number.isFinite(Date.parse(x.at))||Date.parse(x.at)>Date.now())continue;
   if(x.kind==="contest"&&!/参加|応募|企画|お題|コンテスト/.test(source))continue;
   const key=[fold(x.term),x.kind,x.kind==="category"?(r.peerFirst?categoryPath(x.source):fold(x.category)):""].join("|");
   const old=latest.get(key);if(!old||Date.parse(x.at)>Date.parse(old.at))latest.set(key,x);
  }
  const corroborated=new Map<string,{kinds:Set<string>;categories:Set<string>}>();
- const demand=new Set<string>();
- if(e?.official?.status==="observed"&&trendAge>=0&&trendAge<=86400000)for(const term of e.official.terms)if(out.has(fold(term)))demand.add(fold(term));
+ const demand=new Set<string>(),trending=new Set<string>();
+ if(screen.current)for(const [key,item] of screen.topics)if(item.valid&&out.has(key)){trending.add(key);demand.add(key);}
+ if(e?.official?.status==="observed"&&trendAge>=0&&trendAge<=86400000)for(const term of e.official.terms)if(out.has(fold(term))){demand.add(fold(term));trending.add(fold(term));}
  for(const x of latest.values()){
   const age=Date.now()-Date.parse(x.at);if(age<0)continue;
   const key=fold(x.term);
@@ -211,6 +230,7 @@ export function tagPlan(r:Prepared,value:string,access=r.boundary?.intent){
   add(x.term,label+(x.category?"・"+x.category:"")+"（"+stamp(x.at)+"、"+(age>86400000?"古い保存分":"取得時点")+"）",age>86400000||r.peerFirst&&x.kind==="category"&&!path?1:surfaceWeights[x.kind]);
   if(!out.has(key)||age>86400000||x.kind==="saved")continue;
   if(r.peerFirst&&x.kind==="category"&&!path)continue;
+  if(x.kind==="trend")trending.add(key);
   if(["trend","category","contest"].includes(x.kind))demand.add(key);
   const item=corroborated.get(key)||{kinds:new Set<string>(),categories:new Set<string>()};
   item.kinds.add(x.kind);if(x.kind==="category"&&x.category)item.categories.add(path||fold(x.category));corroborated.set(key,item);
@@ -244,13 +264,13 @@ export function tagPlan(r:Prepared,value:string,access=r.boundary?.intent){
  if(r.peerFirst)for(const [key,c] of out){
   const placement=placementSummary(r.peerPlacements,c.term);
   const surface=corroborated.get(key),kinds=surface?.kinds;
-  const onTrend=kinds?.has("trend"),cross=(surface?.categories.size||0)>=2;
+  const onTrend=c.trend=trending.has(key),cross=(surface?.categories.size||0)>=2;
   const reportAge=Date.now()-Date.parse(report?.date||"");
   const onList=!!report&&reportAge>=0&&reportAge<=72*3600000&&peers.enough&&report.tagSample>=3&&report.commonTags?.some(x=>fold(x.tag)===key&&x.n>=3);
   const grew=growthTags.has(key);
   if(placement.details)c.reason+="・"+placement.details+"。掲載メモは話題の記録で、実際の設定タグは未確認";
   if(placement.home||placement.cross)demand.add(key);
-  c.target=[placement.hasHome?"ホームの話題":"",placement.hasCategory||kinds?.has("category")?"カテゴリ":"",kinds?.has("contest")?"お題・企画":"","キーワード"].filter(Boolean).join(" ／ ");
+  c.target=[onTrend?"急上昇の話題":"",placement.hasHome?"ホームの話題":"",placement.hasCategory||kinds?.has("category")?"カテゴリ":"",kinds?.has("contest")?"お題・企画":"","キーワード"].filter(Boolean).join(" ／ ");
   // Evidence levels concern relevance only. Stale observations never imply current reach.
   c.priority=placement.home?6:placement.cross?5:grew?4:cross?3:demand.has(key)?2:onList?1:0;
   c.support=(placement.home||placement.cross)&&grew?"高":grew||placement.home||placement.cross||cross||onTrend||onList?"中":"低";
@@ -300,6 +320,8 @@ export function peerLines(r:Prepared){
  return lines;
 }
 const goals:Record<string,string>={
+ "Monetize Crewへの参加につなぐ":"読者が無料で試せる一例から、参加後も続けられる具体的な活動へ。募集先の案内は末尾に1か所。加入件数は別に確認する。",
+ "急上昇の掲載を試す":"公開範囲と一致した話題で、掲載の前後を記録する。掲載先と記事への流入を分ける。",
  "最後まで読んでもらう":"見出しの順に答えへ進めるか、冒頭で投げかけた問いを結末で回収しているか確かめる。",
  "関連記事へつなぐ":"読み終えた後の疑問と、それに答える関連記事1本だけを末尾に置く。",
  "有料記事の購入につなぐ":"無料範囲で対象者、買うと使える具体例、向かない人を示す。購入件数はPVと分けて追う。",
@@ -387,18 +409,53 @@ export function planFor(r:Prepared,b:Brief,mode:StudioMode,value:string,locked="
  const preserve=mode!=="new"&&(narrative||unknown||access==="unknown"||(!(enough&&p?.keyword===r.keyword)&&!growth&&!hasPeers));
  const favored=(k:"front"|"digit"|"question")=>!!t&&enough&&t[k]*2>t.n;
  const pub=unknown&&publicDraft(value)===value?locked:publicDraft(value);
- const basis=mode==="new"&&!value?[b.facts,b.takeaway].join("\n"):pub;
+ const crew=r.peerFirst&&b.goal==="Monetize Crewへの参加につなぐ";
+ const basis=mode==="new"&&!value?[b.facts,b.takeaway,...(crew?[b.crewExample,b.crewActivity]:[])].filter(Boolean).join("\n"):pub;
  const clean=publicText(locked+"\n"+basis),lines=basis.split(/\r?\n/).filter(s=>s.trim());
  const kw=[p?.keyword,r.keyword].find(k=>k&&k!=="テーマ未特定"&&contains(clean,k))||"";
  const choices=tagPlan(r.peerFirst?{...r,tagLimit:30}:r,locked+"\n"+basis,access);
  const limit=Math.max(1,Math.min(30,r.tagLimit??30));
- const topics=!r.peerFirst?choices:r.selectedTags?choices.filter(x=>r.selectedTags!.includes(x.term)).slice(0,limit):choices.slice(0,Math.min(5,limit));
+ const trial=r.peerFirst&&b.goal==="急上昇の掲載を試す";
+ const conversion=r.peerFirst&&(crew||b.goal==="メンバー募集につなぐ"||b.goal==="有料記事の購入につなぐ");
+ const subject=publicText([locked,mode==="new"?b.takeaway:mode==="published"?lines[0]||"":"",b.reader,...lines.filter(l=>/^#{1,4}\s+/u.test(l))].join("\n"));
+ const passages=clean.split(/[。！？!?\n]+/u);
+ const relevant=(t:Candidate)=>fold(t.term)===fold(kw)||contains(subject,t.term)||passages.filter(x=>contains(x,t.term)).length>=2;
+ // Keep incidental matches reviewable. In a reach trial, compare only the
+ // known counts inside a tie. Unknown counts keep their original positions.
+ let suggested=choices;
+ if(conversion||trial){
+  suggested=choices.filter(t=>{
+   if(relevant(t))return true;
+   t.reason+="・主題や読者とのつながりが弱いため手動候補";
+   return false;
+  });
+  if(trial){
+   const tier=(x:Candidate)=>fold(x.term)===fold(kw)?2:x.trend?1:0;
+   suggested.sort((a,b)=>tier(b)-tier(a));
+   const groups=new Map<number,Candidate[]>();
+   for(const t of suggested)if(tier(t)===1&&t.count!==undefined){
+    const group=groups.get(t.priority)||[];group.push(t);groups.set(t.priority,group);
+   }
+   for(const group of groups.values())group.sort((a,b)=>a.count!-b.count!);
+   suggested=suggested.map(t=>tier(t)===1&&t.count!==undefined?groups.get(t.priority)!.shift()!:t);
+  }
+ }
+ const topics=!r.peerFirst?choices:r.selectedTags?choices.filter(x=>r.selectedTags!.includes(x.term)).slice(0,limit):suggested.slice(0,Math.min(5,limit));
+ const screen=screenTopics(r.peerFirst?r.trendInput:undefined);
+ const checkedTopics=[...screen.topics.values()].map(t=>{
+  const match=choices.find(c=>fold(c.term)===fold(t.term));
+  const reason=!screen.current?"入力から24時間超または日時不明":!contains(clean,t.term)?"公開部分に一致なし":!t.valid?"話題名のみ。空白や記号を分割・削除しません":!match?"単語の一部・重複・候補枠外":topics.includes(match)?"選択中":"手動候補";
+  return t.term+"（"+(t.count===undefined?"記事数不明":t.count+"件")+"）　"+reason;
+ });
+ const policy=crew?"無料で一つ試せる例から、Monetize Crewで継続できる活動へ。困りごと・活動の実例・募集先が不足していれば編集メモで指摘。末尾の案内は1か所。加入数を別に確かめる。":
+  conversion?"購入・参加する読者の目的を優先。主題、見出し、想定読者や複数の文で扱う語を推奨し、一度触れた話題は手動候補に残す。":
+  trial?"主題を先頭に、公開部分で具体的に扱う直近の話題を優先。根拠が同程度で件数も分かれば、記事数の少ない話題から試す。記事数と高評価の効果は未検証。":"";
  const omitted=(r.reviewTags||[]).filter(t=>!choices.some(x=>fold(x.term)===fold(t))).map(term=>({
   term,reason:!clean?"公開範囲が未確認":!contains(clean,term)?"タイトル・公開部分に一致する語がない":"長い語との重複、単語の一部、または候補枠外"
  }));
  const opening=publicText(locked+" "+lines.slice(0,2).join(" ")),ending=publicText(lines.at(-1)||"");
  const headings=publicText(lines.filter(l=>/^#{1,4}\s+/u.test(l)).join(" "));
- const themes=choices.map(x=>{
+ const themes=(conversion||trial?topics:choices).map(x=>{
   const score=Number(fold(x.term)===fold(kw))*100+Number(contains(opening,x.term))*6+Number(contains(headings,x.term))*4+Number(contains(ending,x.term))*2+Math.min(4,fold(clean).split(fold(x.term)).length-1);
   return {term:x.term,score};
  }).sort((a,b)=>b.score-a.score).slice(0,3).map(x=>x.term);
@@ -451,7 +508,7 @@ export function planFor(r:Prepared,b:Brief,mode:StudioMode,value:string,locked="
  if(unknown&&pub===locked)next.push("公開区分が未指定です。無料と確認できるタイトルだけで候補を作ります。");
  if(locked)next.push("指定タイトルは固定し、導入と本文を点検します。");
  const decision=decide(r,mode,access,topics.map(x=>x.term),locked);
- return {titles,lead,next,decision,topics,themes,choices,limit,omitted,tagCopy:topics.map(x=>"#"+x.term).join("\n"),goal:narrative?"実体験・作品の流れと語りを尊重。読者の悩みや答えの前出しを強制しない。":preserve?"原文維持を基本とし、問題が確認できた場合だけ修正する。":goals[b.goal],locked,mode,knownTitle,tagLine:topics.map(x=>"#"+x.term).join(" ")};
+ return {titles,lead,next,decision,topics,themes,choices,limit,omitted,policy,checkedTopics,tagCopy:topics.map(x=>"#"+x.term).join("\n"),goal:narrative?"実体験・作品の流れと語りを尊重。読者の悩みや答えの前出しを強制しない。":preserve?"原文維持を基本とし、問題が確認できた場合だけ修正する。":goals[b.goal],locked,mode,knownTitle,tagLine:topics.map(x=>"#"+x.term).join(" ")};
 }
 export type Plan=ReturnType<typeof planFor>;
 export function editTitle(value:string,title:string,plan:Plan){
@@ -483,15 +540,17 @@ export function editBrief(r:Prepared,p:Plan,research?:Research){
   "観測の解釈：表示上位とPV上位は一致しない例がある。長く掲載された記事もあり、一律28日終了を前提にしない。本人のデータは本人の診断に限る。外部の上位標本はジャンル差を比較する参考で、成功率・閲覧率・フォロワー外到達率には使わない。有料の高評価は欠測と0、無料の対象外を分け、通知数で補完しない。暫定式は同じ面の順序比較に限り、12月7日の変更、ログアウト面への移送、高評価の固定倍率・有料化の効果は未確認。",
   "診断順：候補入り→面内順位→配信（表示）→PV→読後反応・回遊／有料の購入・購入後評価。継続と再浮上は別に確認。表示不足なら主題と掲載先、表示の割にPVが弱ければタイトルか見出し画像の片方、PVはあるが同期間・同テーマで反応が弱ければ導入か本文の一箇所を検討。購入は実測がある場合だけ診断し、無料範囲と有料部分の追加価値を分ける。根拠が足りなければ仮説または保留とし、一度に複数を試さない。",
   p.mode==="new"?(isNarrativeTopic(r.keyword)?"新規：同テーマの他者から掲載先と読者の関心を探す。実体験・作品の語りと出来事の流れを優先し、未提供の体験は作らない。":"新規：同テーマ・同公開区分の他者から、読者が知りたいことと未回答の問いを探す。本文で実際に答えられる問いを一つ選び、冒頭で答えの一部、本文で具体例・条件・限界を出す。本人の未提供の体験や実績は作らない。"):"添削：本人の主旨・事実・固定タイトル・URL・KaTeX・公開区分と境界を維持。必要な箇所だけを直し、未取得の有料本文を補作しない。本人の顔文字・絵文字・語り・オチを残し、改稿の必要性が未確認なら原文を全文採用する。",
-  r.peerFirst?"タグ・掲載先は保存資料だけで判断。公開部分で取り上げた主題を優先し、流入の経路は分ける。新規観測・投稿や自動変更をしない。タグ別PVは記事単位で直接参照を確認できる場合に限り、記事全体のPVや同時増加から按分しない。":
+  r.peerFirst?"タグ・掲載先は保存資料と今回の本人入力で判断。公開部分で取り上げた主題を優先し、流入の経路は分ける。新規観測・投稿や自動変更をしない。タグ別PVは記事単位で直接参照を確認できる場合に限り、記事全体のPVや同時増加から按分しない。":
   "タグ・掲載先：主題を表すタグを先頭にし、無料範囲で実質的に扱う隣接語だけ追加。同テーマの他者が実際に伸びた記事の共通タグを先に照合する。本人のタグURLからの実測PVは補足に限り、複数記事での同期間の記事PV増は弱い関連証拠、公式急上昇・カテゴリ注目は需要の参考、人気順位・競合の弱さは候補入りの参考にとどめる。流入未取得を0とせず、上位でも流入が確認できないタグだけで枠を埋めない。表示とPVを別々に追い、note.com全体の流入をタグへ配分しない。実際に参加した企画は公式の対象・締切・指定タグまで確認。公式急上昇・関連面の観測は日付と条件を示し、今後1〜2週間の季節／企画候補は日時や関連する新着を根拠に別枠の仮説とする。語が一致するだけの流行語・同義語の水増しは除外。設定タグは重複なしで1行、実際の編集画面の上限以下、通常28個以下、最大30個。",
   "アカウントの日別 "+scope(r.periods?.daily??null,"日")+" ／ 365日 "+scope(r.periods?.annual??null,"区間")+"。月別から日別や記事別の増分を作らない。",
-  r.peerFirst?"【今回の優先順位】タイトルと一般公開範囲に沿う主題を先頭にし、本人画面での他者掲載、同じ他者記事の複数カテゴリ掲載、同条件の他者のスキ増分を順に照合。掲載枠の話題と記事に付いたタグは区別。根拠の強さは選定根拠の重なりで、流入の予測値ではない。記録がなければ未確認。過去の順位式はログアウトした公開一覧の掲載済み隣接順の参考のみ。ログイン人気・ホーム・初掲載・タグ採否には使用禁止。保存資料だけを使い、自動観測や変更を行わない。":
+  r.peerFirst?"【急上昇の検証・編集メモ限定】話題を押した先は話題一覧。サムネイル掲載と記事の順位・表示回数・PV・購入・加入を分ける。掲載前後の同じ集計期間を比べ、他の紹介や貼り付け、同時編集の影響を残す。少ない記事数や高評価による順位上昇は仮説。記号や空白を含む話題名を勝手にタグ化しない。":"",
+  p.policy?"【今回の目的別の判断】"+p.policy+" 無関係な話題を足さず、公開済みなら再投稿せず一度に一つの変更だけを検討する。":"",
+  r.peerFirst?"【今回の優先順位】タイトルと一般公開範囲に沿う主題を先頭にし、本人画面での他者掲載、同じ他者記事の複数カテゴリ掲載、同条件の他者のスキ増分を順に照合。掲載枠の話題と記事に付いたタグは区別。根拠の強さは選定根拠の重なりで、流入の予測値ではない。記録がなければ未確認。過去の順位式はログアウトした公開一覧の掲載済み隣接順の参考のみ。ログイン人気・ホーム・初掲載・タグ採否には使用禁止。保存資料と本人の入力を使い、自動観測や変更を行わない。":
   "【今回の優先順位】同テーマ・同公開区分・近い公開後日数の他者の実測成長比較を最初に検討。未取得なら同じ掲載面の他者比較を掲載順の参考とする。本人の実績は差の点検だけに使う。掲載順の比較から実際の他者インプレッション、因果、売上を推定しない。サンプル不足なら一般例と区別する。",
   ...peerLines(r),"以下は比較用の候補。複数の変更を同時に採用せず、保留なら原稿を維持する。",...p.next,p.goal,
   ...(p.mode==="published"?impactLines(r.impact):[]),
   r.peerFirst&&p.themes.length?"公開部分の主題候補　"+p.themes.join(" ／ "):"",
-  r.peerFirst&&r.selectedTags?"設定タグは本人が選択した候補だけ。未選択の語を戻さない。選択が空ならタグなし。":"",
+  r.peerFirst&&r.selectedTags?"設定タグは本人が選択した候補だけ。未選択の語を戻さない。選択が空ならタグなし。":p.policy?"タグは今回の推奨候補だけから選ぶ。手動候補は自動で追加しない。":"",
   ...(r.peerFirst?p.topics.map(t=>"#"+t.term+" 候補の根拠 "+t.support+" ／ 照合先 "+t.target+" ／ "+t.signal):[]),
   ...p.titles.map(t=>"原稿から組み直した題名案　"+t),p.lead?"導入の候補　"+p.lead:"",
   "無料範囲に合うタグの候補　"+((r.peerFirst?p.tagCopy:p.tagLine)||"未確認。水増ししない。"),...p.topics.map(x=>x.term+"　"+x.reason),

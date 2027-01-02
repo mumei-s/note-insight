@@ -28,6 +28,30 @@ export function refreshPeerGrowthFreshness(p:PeerGrowth,now=Date.now()):PeerGrow
 }
 const time=(v:string)=>v?new Date(v).toLocaleString("ja-JP",{timeZone:"Asia/Tokyo"}):"未取得";
 const value=(v:unknown)=>v==null?"未取得":String(v);
+type ArticleMetric={
+ at:string;period:string;start:string;end:string;
+ impressions:number|null;pv:number|null;likes:number|null;salesYen:number|null;shares:number|null;
+ traffic?:{source:string;pv:number|null}[];
+};
+// Each selected article has its own history. A week and a month can arrive
+// together, and re-saving one official reading is not another observation.
+export function articleMetricHistory(metrics:readonly ArticleMetric[],paste?:{cutoff?:string|null}|null,now=Date.now()){
+ const records=metrics.filter(m=>m&&Date.parse(m.at)<=now).sort((a,b)=>Date.parse(b.at)-Date.parse(a.at));
+ const latest=records[0];
+ if(!latest?.period||!latest.start||!latest.end||!(Date.parse(latest.start)<=Date.parse(latest.end)))return {records,change:null};
+ const previous=records.find(m=>m.period===latest.period&&m.start===latest.start&&m.end===latest.end&&Date.parse(m.at)<Date.parse(latest.at));
+ if(!previous)return {records,change:null};
+ const diff=(key:"impressions"|"pv"|"likes"|"salesYen")=>{
+  const a=latest[key],b=previous[key];
+  return a!=null&&b!=null&&Number.isFinite(a)&&Number.isFinite(b)?a-b:null;
+ };
+ const cutoff=Date.parse(paste?.cutoff||"");
+ const pasteNote=paste&&(!Number.isFinite(cutoff)||cutoff<=Date.parse(latest.at))?
+  (cutoff>=Date.parse(previous.at)?"比較中に紹介の貼付あり。":"紹介の貼付による影響は未確認。"):"";
+ const trafficNote=latest.traffic?.some(x=>x.pv!=null&&x.pv>0)?"流入元の内訳は集計期間全体の値です。":"";
+ return {records,change:{previous,latest,impressions:diff("impressions"),pv:diff("pv"),likes:diff("likes"),salesYen:diff("salesYen"),pasteNote,trafficNote}};
+}
+const signed=(v:number|null)=>v===null?"未比較":(v>0?"+":"")+String(v);
 type StudioProps={account:string;token:string;initialArticle?:string};
 export function SavedArticleStudio(props:StudioProps){return props.account==="ss_yr"?<OwnerSavedArticleStudio {...props}/>:null;}
 function OwnerSavedArticleStudio({account,token,initialArticle=""}:StudioProps){
@@ -53,7 +77,7 @@ function OwnerSavedArticleStudio({account,token,initialArticle=""}:StudioProps){
   },manual?25000:12000);
   try{
    if(c.signal.aborted)return null;
-   const r=await fetch("https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-algorithm-research",{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify({action:"studio-context",refresh:manual&&!comparisonAccess,topic:selectedTopic,articleId:selected,readBody,includeComparison:!!comparisonAccess,comparisonAccess,needKnowledge:account==="ss_yr"&&(!context?.knowledge||manual&&!comparisonAccess)}),signal:c.signal,cache:"no-store"});
+   const r=await fetch("https://xxhaerjvrgmnadxjqetz.supabase.co/functions/v1/insight-algorithm-research",{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify({action:"studio-context",refresh:manual&&!comparisonAccess,topic:selectedTopic,articleId:selected,readBody,includeComparison:!!comparisonAccess,comparisonAccess,needKnowledge:account==="ss_yr"&&(!context?.knowledge||manual&&!comparisonAccess||!manual&&!comparisonAccess&&!context.knowledge.some(item=>!!item&&typeof item==="object"&&"id" in item&&item.id==="R-20270102-PRIVATE-TREND-V1"))}),signal:c.signal,cache:"no-store"});
    if(!r.ok)throw Error("保存データを取得できませんでした");
    const x=await r.json();if(!x.ok||x.account!==account)throw Error("利用者を確認できませんでした");
    if(c.signal.aborted||!current())return null;
@@ -134,9 +158,7 @@ function OwnerSavedArticleStudio({account,token,initialArticle=""}:StudioProps){
   return {keyword,peerFirst:true,peerGrowth,ownAlternative,prompt:peerInstruction+"\n\n"+prompt+"\n\n【編集用・保存観測】本文に転載しない。端末の旧順位モデルと保存標本の比較は過去の参考であり、以下の最新検証仮説の検証結果とは分ける。参加者比較は匿名の標本・中央値で、公開区分不明、日付の異なる保存値を含むため順位や因果の確定に使用しない。旧順位式はログアウト側の掲載済み記事の隣接順の参考限定。高評価の倍率は未確定。タグ採否やログイン中の露出予測には使わない。一般の公開指標と本人の診断は混同しない。"+JSON.stringify({related,personal,commonStatus:saved?.status||{},participantResearch:saved?.participantResearch||null,archive,tagLimit})+"\n本人ログインホームは他者への露出ではない。公開記事で取り込んだ原稿は匿名公開範囲のみ。未取得の有料部分は補作せず、区分・価格・境界を変更しない。インプレッション、PV、スキ、回遊、購入、高評価を別指標として扱い、紹介作者の反応一致を直接流入と断定しない。取得できないものは未取得。",origin:recent?"この画面で確認した公開キーワード面":refreshFailed?"更新未完了・保存済み観測":input.refreshResearch===true?"保存済みの他者比較":"保存済み観測",report:recent?.report||null,archive,prior:null,archiveAvailable:comparison?.available===true,rankEvidence,knowledge:saved?.knowledge||library.knowledge,related:[],sourceScope:mode==="published"&&!original?"公開本文未取得・原稿を貼り付けてください":saved?.linked?"本人保存・公開データ":"公開データのみ",original, boundary,tagEvidence:evidence,tagTraffic:saved?.tagTraffic,tagLimit,personal,observedAt:recent?.at||evidence.filter(x=>fold(x.term)===fold(keyword)&&["popular","new","saved"].includes(x.kind)).map(x=>x.at).sort().at(-1)||null};
  };
  const p=context?.personal?.articleId===article?context.personal:null;
- const records=(p?.metrics||[]).slice().sort((a:any,b:any)=>Date.parse(b.at)-Date.parse(a.at));
- const delta=records.length>=2?[records[0],records[1]]:null;
- const diff=(k:string)=>delta&&typeof delta[0][k]==="number"&&typeof delta[1][k]==="number"?(delta[0][k]-delta[1][k]>=0?"+":"")+String(delta[0][k]-delta[1][k]):"未比較";
+ const {records,change}=articleMetricHistory(p?.metrics||[],p?.paste);
 return <><AlgorithmArticleStudio account={account} savedContext storedEntries={context?.entries} library={library} initialArticle={initialArticle} prepare={prepare} readPeers={readPeers} sessionToken={token} research={research} contextLoading={loading} promptFirst={new URL(location.href).searchParams.get("studioTask")==="prompt"}/><section className="alab" aria-label="記事メーカーの保存データ"><details className="alab-drawer"><summary>保存データ・研究の設定</summary><small>{status} ／ {context?time(context.at):"未取得"}</small>
  <label>共通掲載面を確認するキーワード（任意）<input value={topic} maxLength={35} onChange={e=>setTopic(e.target.value)}/></label><div className="alab-tabs"><button disabled={loading} onClick={()=>void refresh(true)}>保存データ・共通情報を更新</button></div>
  
@@ -146,7 +168,14 @@ return <><AlgorithmArticleStudio account={account} savedContext storedEntries={c
  <details><summary>本人のタグ別流入・改善の診断</summary><small>{context?.tagTraffic?.status==="ok"?`直近の確認可能な本人記事 ${context.tagTraffic.articleCount}件／タグ掲載観測との一致 ${context.tagTraffic.rankCount}件／流入または同時観測のあるタグ ${context.tagTraffic.tags.length}件（${time(context.tagTraffic.at)}）`:"流入の照合は未取得。順位だけで流入を断定しません。"}</small><small>記事別のタグURL流入のみ直接PVとし、同時期の表示・PV増はタグの効果とみなしません。アカウント全体の流入割合はタグ別に配分しません。</small></details>
  <details><summary>参加者の匿名研究データ</summary><ParticipantEvidence data={context?.participantResearch}/></details>
  <details><summary>本人記事・紹介後の反応診断</summary><label>対象記事<select value={article} onChange={e=>setArticle(e.target.value)}><option value="">選択</option>{library.articles.map(a=><option key={a.id} value={a.id}>{a.title}</option>)}</select></label><button disabled={!article||loading} onClick={()=>void refresh(false,article)}>選択記事の保存履歴を照合</button><button disabled={!article||loading} onClick={()=>void refresh(false,article,true)}>選択記事の公開本文だけ取得</button>{p?.publicBodyAt&&<small>公開範囲の本文 {time(p.publicBodyAt)} 保存済み。有料本文は取得しません。</small>}{p?.publicBodyError&&<small>公開本文を取得できません。下書きモードに原文を貼ってください。</small>}
- {p?<>{records.map((m:any,i:number)=><div className="alab-record" key={i}><b>{m.start}〜{m.end} ／ {time(m.at)}</b><small>インプレッション {value(m.impressions)} ／ PV {value(m.pv)} ／ スキ {value(m.likes)} ／ 売上金額 {value(m.salesYen)} ／ 共有 {value(m.shares)}</small>{m.traffic?.length>0&&<small>記事別流入元：{m.traffic.map((x:any)=>x.source+" "+value(x.pv)).join(" ／ ")}（直接の回遊とは別）</small>}</div>)}{delta&&<div className="alab-record"><b>前回からの観測値の差</b><small>{time(delta[1].at)} → {time(delta[0].at)} ／ 表示 {diff("impressions")} ／ PV {diff("pv")} ／ スキ {diff("likes")} ／ 売上金額 {diff("salesYen")}</small><small>{delta[0].start===delta[1].start&&delta[0].end===delta[1].end?"同期間の保存値を比較":"集計期間が異なるため、期間内の純増・因果とは区別"}</small></div>}<small>回遊は直接経路の保存がないため未確認。共有数とは別です。</small>
+ {p?<>{change?<div className="alab-record">
+  <b>同じ集計期間での差　{change.latest.start}〜{change.latest.end}</b>
+  <small>{time(change.previous.at)} → {time(change.latest.at)}（日本時間）</small>
+  <small>表示 {signed(change.impressions)} ／ PV {signed(change.pv)} ／ スキ {signed(change.likes)}</small>
+  <small>売上差額（円） {signed(change.salesYen)} ／ この記事経由の購入・加入件数は未確認</small>
+  <small>{change.pasteNote}{change.trafficNote}順位や急上昇のサムネイル掲載だけでは、増減の理由は特定できません。</small>
+ </div>:<small>同じ集計期間で時刻の異なる記録が揃うまで、増減は未比較です。</small>}
+ {records.map((m,i)=><div className="alab-record" key={i}><b>{m.start}〜{m.end} ／ {time(m.at)}</b><small>インプレッション {value(m.impressions)} ／ PV {value(m.pv)} ／ スキ {value(m.likes)} ／ 売上金額 {value(m.salesYen)} ／ 共有 {value(m.shares)}</small>{!!m.traffic?.length&&<small>記事別流入元：{m.traffic.map(x=>x.source+" "+value(x.pv)).join(" ／ ")}（直接の回遊とは別）</small>}</div>)}<small>回遊は直接経路の保存がないため未確認。共有数とは別です。</small>
  {p.positions.map((r:any,i:number)=><div key={i}>{kinds[r.kind]} {r.term}：{r.position}/{r.depth}（{time(r.at)}、{r.scope}）</div>)}
  {p.paste&&<small>実際の本文から確認した紹介作者 {p.paste.authors}人 ／ 記録 {time(p.paste.at)} ／ 貼付時刻 {p.paste.cutoff?time(p.paste.cutoff):"未確認"}</small>}
  {p.reactions&&<div className="alab-record"><b>保存された反応履歴</b><small>スキした人数 {value(p.reactions.savedLikeActors)} ／ 時刻不明 {value(p.reactions.unknownTime)} ／ 貼付前 {value(p.reactions.before)}・後 {value(p.reactions.after)} ／ 紹介作者一致 前 {value(p.reactions.matchedBefore)}・後 {value(p.reactions.matchedAfter)}</small><small>購入通知 {value(p.reactions.notificationTypes?.purchase)} ／ 高評価通知 {value(p.reactions.notificationTypes?.rating)}。その他の通知種別（最大90日以内の保存分）{Object.entries(p.reactions.notificationTypes||{}).map(([k,v])=>k+" "+v).join(" ／ ")||"未取得"}。購入・高評価の公式件数とは別です。</small></div>}</>:<small>対象記事を選んで照合してください。未連携・未取得は0件とみなしません。</small>}

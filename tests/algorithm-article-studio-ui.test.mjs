@@ -229,3 +229,71 @@ test("テーマだけで比較、公開面を追加確認して原文と匿名�
  await h.click(btn("観測して添削する"));
  assert.equal(calls.length,4);assert.doesNotMatch(JSON.stringify(calls),/勝手に送信|スキの記録|compareId|地域支援/);
 });
+
+test("owner trial separates screen topics, counts and eligible free-text tags",async t=>{
+ const h=await sceneFixture(t);
+ const {planFor}=h.load("src/algorithm-lab-impact.tsx");
+ const {defaultBrief}=h.load("src/algorithm-lab-editor.tsx");
+ const b={...defaultBrief,goal:"急上昇の掲載を試す"};
+ const at=new Date().toISOString();
+ const text="大きな書店｜1,235件\n古書店｜13\nModel-X.1\nModel 2\n書店巡り";
+ const r={peerFirst:true,keyword:"読書",tagLimit:5,trendInput:{text,at}};
+ const value="読書が楽しくなる大きな書店、古書店、書店巡り。\n古書店と大きな書店で書店巡りをした。\nModel-X.1 と Model 2 を試した。";
+ const p=planFor(r,b,"draft",value);
+ assert.equal(p.topics[0].term,"読書");
+ assert.ok(p.topics.findIndex(x=>x.term==="古書店")<p.topics.findIndex(x=>x.term==="大きな書店"));
+ assert.equal(p.choices.find(x=>x.term==="書店巡り").count,undefined);
+ assert.equal(p.checkedTopics.filter(x=>x.includes("話題名のみ")).length,2);
+ assert.doesNotMatch(p.tagCopy,/Model|1235|13/);
+ assert.equal(planFor({...r,peerFirst:false},b,"draft",value).checkedTopics.length,0);
+ for(const offset of [-86401000,60000]){
+  const old=planFor({...r,trendInput:{text,at:new Date(Date.now()+offset).toISOString()}},b,"draft",value);
+  assert.equal(old.tagCopy,"#読書");
+ }
+ const paid=planFor(r,b,"draft","読書\n#古書店\n【ここから有料】\n"+value,"",false,"paid");
+ assert.equal(paid.tagCopy,"#読書");
+ assert.equal(planFor(r,b,"draft",value,"",true,"unknown").tagCopy,"");
+});
+
+test("member and purchase goals keep incidental trends manual, respect empty choices and do not invent a recruitment link",async t=>{
+ const h=await sceneFixture(t);
+ const {planFor,editBrief}=h.load("src/algorithm-lab-impact.tsx");
+ const {defaultBrief,configure,writeDraft}=h.load("src/algorithm-lab-editor.tsx");
+ const b={...defaultBrief,goal:"Monetize Crewへの参加につなぐ",reader:"読書会を探す人",facts:"読書の仲間を募る。読書会の活動。ついでに映画祭にも行った。",crewExample:"一冊を選ぶ。",crewActivity:"毎週感想を伝える。",crewLink:"https://example.org/join"};
+ const r={peerFirst:true,keyword:"読書",reviewTags:["読書会"],tagEvidence:[{term:"映画祭",kind:"trend",at:new Date().toISOString()}]};
+ for(const goal of [b.goal,"メンバー募集につなぐ","有料記事の購入につなぐ"]){
+  const p=planFor(r,{...b,goal},"new","");
+  assert.equal(p.tagCopy,"#読書\n#読書会");
+  assert.match(p.choices.find(x=>x.term==="映画祭").reason,/手動候補/);
+ }
+ const empty={...r,selectedTags:[]},p=planFor(empty,b,"new","");
+ assert.equal(p.tagCopy,"");
+ assert.match(editBrief(empty,p),/選択が空ならタグなし/);
+ const draft=writeDraft(r.keyword,b,"",false,p);
+ assert.match(draft,/一冊を選ぶ。[\s\S]*毎週感想を伝える。/);
+ assert.ok(draft.endsWith(b.crewLink));
+ assert.equal(draft.split(b.crewLink).length,2);
+ const invalid={...b,crewLink:"javascript:void(0)"};
+ const prompt=configure(editBrief(r,p),invalid,"new","読書",null,r);
+ assert.match(prompt,/募集先の指定なし/);
+ assert.doesNotMatch(prompt,/javascript:/);
+ assert.doesNotMatch(configure("",{...b,goal:"最後まで読んでもらう"},"new","読書",null,r),/example\.org|毎週感想/);
+});
+
+test("screen check and recruitment settings are private to the owner's saved studio",async t=>{
+ const h=await sceneFixture(t);
+ const {AlgorithmArticleStudio}=h.load("src/algorithm-article-studio.tsx");
+ const study={...entry,id:"R-20270102-PRIVATE-TREND-V1",body:"個人実測を掲載しないでください",title:"個別検証"};
+ const props={library:{...library,knowledge:[study]},initialArticle:"",savedContext:true,prepare:async()=>({prompt:"依頼",keyword:"読書",peerFirst:true,related:[],archive:null,report:null,sourceScope:"材料"})};
+ const doc=h.w.document;
+ await h.render(AlgorithmArticleStudio,{...props,account:"sample"});
+ assert.doesNotMatch(doc.body.textContent,/Monetize Crewへの参加|急上昇の話題と公開部分|個人実測を掲載/);
+ await h.render(AlgorithmArticleStudio,{...props,account:"ss_yr"});
+ assert.match(doc.body.textContent,/個人実測を掲載/);
+ const goal=[...doc.querySelectorAll("select")].find(s=>s.textContent.includes("Monetize Crewへの参加"));
+ await React.act(async()=>{goal.value="Monetize Crewへの参加につなぐ";goal.dispatchEvent(new h.w.Event("change",{bubbles:true}));});
+ assert.match(doc.body.textContent,/参加後も続けられる活動/);
+ const create=[...doc.querySelectorAll("button")].find(x=>x.textContent==="保存分だけで作成（通信を減らす）");
+ await h.click(create);
+ assert.doesNotMatch(doc.querySelector('[aria-label="最終プロンプト"]').value,/個人実測を掲載/);
+});

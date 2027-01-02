@@ -182,3 +182,39 @@ test("tag selection puts verified PV first, uses attention before easy ranks, an
  assert.match(picked.find(x=>x.term==="会話が苦手").reason,/直接流入 90PV/);
  assert.match(picked.find(x=>x.term==="個人賞").reason,/帰属不可.*直接PV未計測/);
 });
+
+test("owner diagnosis uses only the newest compatible article reading and keeps missing outcomes unknown",async t=>{
+ const {sceneFixture}=await import("./react-scene-fixture.mjs");
+ const token="owner-measurements",id="n0123456789ab",date="2026-12-26",at=h=>date+"T"+h+":00:00Z";
+ const base={period:"week",start:"2026-12-20",end:date,at:at("08"),impressions:20,pv:0,likes:6,salesYen:null};
+ const current={...base,at:at("10"),impressions:35,pv:4,likes:5,salesYen:0,traffic:[{source:"note.com",pv:2}]};
+ const other={...base,at:at("09"),period:"month",pv:999};
+ const repeat={...current,at:date+"T19:00:00+09:00"};
+ const metrics=[base,other,current,repeat,{...base,at:at("07"),pv:55}];
+ const paste={cutoff:at("09"),at:at("10"),authors:3};
+ let calls=0;
+ const h=await sceneFixture(t,{globals:{queueMicrotask},dependencies:{
+  "./algorithm-article-studio":{AlgorithmArticleStudio:()=>null},
+  "./insight-saved-view":{readSavedInsightView:()=>null,writeSavedInsightView:()=>{}},
+  "./insight-account-store":{INSIGHT_TOKEN_KEY:"owner-session"}
+ },fetch:async()=>{calls++;return Response.json({ok:true,account:"ss_yr",linked:true,at:at("10"),entries:[],status:{},articles:[{id,title:"確認用"}],personal:{articleId:id,metrics,paste,positions:[]}})}});
+ const {articleMetricHistory:history,SavedArticleStudio}=h.load("src/algorithm-saved-studio.tsx");
+ const {change}=history(metrics,paste);
+ assert.equal(change.previous.at,base.at);
+ assert.equal(change.impressions,15);assert.equal(change.pv,4);assert.equal(change.likes,-1);assert.equal(change.salesYen,null);
+ assert.equal(metrics[0],base);
+ for(const alternate of [other,repeat,{...base,start:"2026-12-19"},{...base,end:"2026-12-25"},{...base,at:"invalid"}]){
+  assert.equal(history([alternate,current]).change,null);
+ }
+ assert.equal(history([current,{...base,start:null}]).change,null);
+ assert.equal(history([current,base,{...other,at:at("11")}]).change,null);
+ assert.equal(history([current,{...base,salesYen:0}]).change.salesYen,0);
+ assert.equal(history([current,base],{cutoff:at("11")}).change.pasteNote,"");
+ h.w.localStorage.setItem("owner-session",token);
+ await h.render(SavedArticleStudio,{account:"ss_yr",token,initialArticle:id});
+ const text=h.w.document.body.textContent;
+ assert.equal(calls,1);
+ assert.match(text,/表示 \+15 ／ PV \+4 ／ スキ -1/);
+ assert.match(text,/売上差額（円） 未比較.*加入件数は未確認/);
+ assert.match(text,/比較中に紹介の貼付あり.*内訳は集計期間全体.*増減の理由は特定できません/);
+});
