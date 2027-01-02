@@ -117,3 +117,26 @@ for(const kind of ['supporters','comment_ranking']){
   assert.match(rankingCount(h),/—人/);assert.doesNotMatch(rankingPanel(h).textContent,/tester最新順位|250人/);assert.equal(h.read(),null);
  });
 }
+
+
+for(const kind of ['supporters','comment_ranking'])test(kind+' は名前検索と個人詳細検索の両方で末尾へ直接移動する',async t=>{
+ const detail=kind==='supporters'?'supporter_articles':'commenter_comments';
+ const h=await fixture(t,{kind,respond:b=>{
+  if(b.action===kind)return Response.json({rows:[row('検索名前'+b.page,'u'+b.page)],total:251});
+  if(b.action===detail)return Response.json({rows:[{article_key:'a',root_key:'c',article_title:'検索記事'+b.page}],total:701});
+ }});
+ await h.show();await settle();
+ const search=async(label,value)=>{
+  const form=h.w.document.querySelector('form[aria-label="'+label+'"]');
+  await h.change(form.querySelector('input'),value);
+  await h.click(form.querySelector('button[type=submit]'));await settle()
+ };
+ const last=async selector=>{await h.click([...h.w.document.querySelectorAll(selector+' button')].find(b=>b.textContent==='最後'));await settle()};
+ await search('順位を検索','検索名前');await last('.miu-pager');
+ assert.deepEqual(h.calls.filter(b=>b.action===kind&&b.query==='検索名前').map(b=>b.page),[1,3]);
+ const target=h.w.document.querySelector(kind==='supporters'?'.miu-rank-row':'.miu-comment-rank-row');
+ await h.click([...target.querySelectorAll('button')].at(-1));await settle();
+ await search('この人の履歴を検索','検索記事');await last('.miu-expand .insight-history-pager');
+ assert.deepEqual(h.calls.filter(b=>b.action===detail&&b.query==='検索記事').map(b=>b.page),[1,8]);
+ assert.match(h.text(),/検索記事8/);
+});

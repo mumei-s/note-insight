@@ -403,8 +403,15 @@ Deno.serve(async req=>{
     }
     if(b.op==='outgoing-likes'){
       const page=b.page??1;
-      check(Number.isSafeInteger(page)&&page>0&&page<=10000);
+      check(Number.isSafeInteger(page)&&page>0&&Number.isSafeInteger(page*30));
       let query=db.from(snapTable).select('key,value',{count:'exact'}).like('key','outgoing-like/%');
+      check(b.query===undefined||(typeof b.query==='string'&&b.query.length<=100&&!/[\p{Cc}*]/u.test(b.query)));
+      const term:string=b.query?.trim()||'';
+      if(term){
+        // Escape LIKE wildcards first, then quote the value for PostgREST's or expression.
+        const pattern=term.replace(/^@(?=[a-z0-9_-]+$)/i,'').replace(/[\\%_]/g,'\\$&').replace(/[\\"]/g,'\\$&');
+        query=query.or(['name','creator','title','article'].map(k=>'value->>'+k+'.ilike."%'+pattern+'%"').join(','));
+      }
       let from=b.from;
       if(b.afterArticle!==undefined){
         check(typeof b.afterArticle==='string'&&/^n[0-9a-f]{12}$/.test(b.afterArticle)&&from===undefined);
@@ -419,7 +426,7 @@ Deno.serve(async req=>{
         query=query.gte('value->>at',from);
       }
       const rows=await query.order('value->>at',{ascending:false}).order('key').range((page-1)*30,page*30-1);
-      return out({ok:true,rows:data(rows)?.map(r=>({id:r.key.slice('outgoing-like/'.length),...r.value})),total:rows.count??0,since:from??null});
+      return out({ok:true,rows:data(rows)?.map(r=>({id:r.key.slice('outgoing-like/'.length),...r.value})),total:rows.count??0,since:from??null,...(term?{appliedQuery:term}:{})});
     }
     if(b.op==='archive')return out({ok:true,...await archive(request(b.request))});
     if(b.op==='read'){const q=request(b.request);check(reads.has(q.action));return out({ok:true,...await readSnapshot(q)});}
@@ -453,4 +460,5 @@ Deno.serve(async req=>{
     throw new Fault(400,'UNKNOWN_OPERATION');
   }catch(e){return out({ok:false,error:e instanceof Fault?e.message:'SYNC_UNAVAILABLE'},e instanceof Fault?e.status:503);}
 });
+
 

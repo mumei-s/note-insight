@@ -932,6 +932,9 @@ export function ownerPush(token:string,op:"push-key"|"push-enable"|"push-disable
 }
 
 export type OwnerOutgoingLike={id:string;article:string;creator:string;name:string;title:string;at:string;liked:boolean};
-export function readOwnerOutgoingLikes(page:number,from:string|undefined,token:string,signal:AbortSignal,afterArticle?:string) {
-  return send<{rows:OwnerOutgoingLike[];total:number;since?:string|null}>(token,{op:"outgoing-likes",page,from,afterArticle},signal);
+export async function readOwnerOutgoingLikes(page:number,from:string|undefined,token:string,signal:AbortSignal,afterArticle?:string,query?:string) {
+  const result=await send<{rows:OwnerOutgoingLike[];total:number;since?:string|null;appliedQuery?:string}>(token,{op:"outgoing-likes",page,from,afterArticle,query},signal);
+  if(query&&result.appliedQuery!==query)throw new OwnerRelayProblem("検索条件を確認できませんでした。");
+  return result;
 }
+
