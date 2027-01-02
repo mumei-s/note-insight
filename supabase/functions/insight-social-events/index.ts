@@ -8,7 +8,7 @@ const num=(v:any)=>Number.isFinite(Number(v))?Number(v):0;
 async function liveCounts(noteId:string){const c=new AbortController(),timer=setTimeout(()=>c.abort(),12000);try{const r=await fetch(`${NOTE}/api/v2/creators/${encodeURIComponent(noteId)}`,{headers:{Accept:"application/json","User-Agent":"Mumei-S-note-INSIGHT/6.0 (+live-social-counts)"},cache:"no-store",signal:c.signal});if(!r.ok)throw new Error(`NOTE_${r.status}`);const j:any=await r.json(),d=j?.data??j??{};return{followers:num(d.followerCount??d.follower_count),followings:num(d.followingCount??d.following_count),at:new Date().toISOString()}}catch{return null}finally{clearTimeout(timer)}}
 async function latestRuns(scope:string,noteId:string,refreshLive=true){const{data,error}=await db.from("insight_relation_sync_runs").select("direction,expected_count,received_count,complete,baseline,error,created_at,added_count,removed_count").eq("member_id",scope).order("created_at",{ascending:false}).limit(20);if(error)throw error;const latest:any={followers:null,followings:null};for(const r of data||[]){const d=String(r.direction||"");if((d==="followers"||d==="followings")&&!latest[d])latest[d]=r}const live=refreshLive?await liveCounts(noteId):null;if(live){for(const d of ["followers","followings"] as const){const count=live[d];latest[d]={...(latest[d]||{direction:d,received_count:0,complete:false,baseline:true,error:"RELATION_SCAN_PENDING",created_at:null,added_count:0,removed_count:0}),live_expected_count:count,live_count_at:live.at}}}return latest}
 const PERSON_FIELDS="person_key,actor_name,actor_url,actor_image_url,active,last_seen_at,first_seen_at,last_changed_at,source_rank,direction";
-function searchText(v:any){return String(v||"").normalize("NFKC").replace(/[^\p{L}\p{N}_@ -]/gu,"").replace(/^@/,"").slice(0,100)}
+function searchText(v:any){return String(v||"").normalize("NFKC").replace(/[^\p{L}\p{N}_@ -]/gu,"").trim().replace(/^@/,"").trim().slice(0,100)}
 function evidence(row:any,run:any){
  const unknown=String(row.person_key||"").startsWith("unknown:"),provided=["authenticated_relationship","complete_snapshot","window_candidate"].includes(row.evidence)?row.evidence:null;
  const kind=unknown?"count_only":provided||(run?.complete===true?"complete_snapshot":"window_candidate");
@@ -56,7 +56,12 @@ function sameRunWindowCandidates(people:any[],verified:any[],event:any,exits:any
   return{...previous,person_key:key,actor_name:observation.actor_name||previous.actor_name||"noteユーザー",actor_url:observation.actor_url||previous.actor_url||null,actor_image_url:observation.actor_image_url||previous.actor_image_url||null,last_seen_at:previous.last_seen_at||null,current_relation:absent?"absent":"unverified",verified_at:absent?verifiedAtText:null,candidate_source:"same_scan_window_exit",identity_exact:false};
  }).filter(Boolean);
 }
-async function investigateUnknown(scope:string,key:string,page=1){
+function matchingSocialPeople(rows:any[],query:string){
+ const term=searchText(query).toLowerCase();
+ if(!term)return rows;
+ return rows.filter(row=>String(row.actor_name||"").normalize("NFKC").toLowerCase().includes(term)||String(row.actor_url||"").split("/")[3]?.toLowerCase().includes(term));
+}
+async function investigateUnknown(scope:string,key:string,page=1,query=""){
  const{data:event,error}=await db.from("insight_relation_events").select(EVENT_FIELDS).eq("member_id",scope).eq("person_key",key).order("detected_at",{ascending:false}).limit(1).maybeSingle();if(error)throw error;if(!event)throw new Error("EVENT_NOT_FOUND");
  const people=await savedPeople(scope,event.direction),verified:any[]=[];
  for(let start=0;;start+=1000){const r=await db.from("insight_social_current_people").select("person_key,is_following,is_follower,following_verified_at,follower_verified_at,following_evidence,follower_evidence").eq("member_id",scope).order("person_key").range(start,start+999);if(r.error)throw r.error;verified.push(...(r.data||[]));if((r.data||[]).length<1000)break}
@@ -64,7 +69,10 @@ async function investigateUnknown(scope:string,key:string,page=1){
  if(exitError)throw exitError;
  const sameScan=sameRunWindowCandidates(people,verified,event,exits||[]),seen=new Set<string>();
  const candidates=[...sameScan,...investigationCandidates(people,verified,event)].filter((r:any)=>{const k=String(r.person_key||"");if(!k||seen.has(k))return false;seen.add(k);return true}),size=50;
- return{ok:true,personKey:key,event,relations:[],events:[],candidates:candidates.slice((page-1)*size,page*size),candidateTotal:candidates.length,sameScanCandidates:sameScan.length,candidatePage:page,candidatePages:Math.max(1,Math.ceil(candidates.length/size)),verifiedAbsent:candidates.filter(r=>r.current_relation==='absent').length,unverified:candidates.filter(r=>r.current_relation==='unverified').length,basis:"count_only_investigation",note:"最新と過去の保存名簿を照合し、同じ同期で枠外になった人物と、減少時点を挟む関係確認の候補を表示します。前後の証拠が一致しない人物は除外しますが、人数だけの減少を個人に割り当てるものではありません。"};
+ // Search after evidence checks and deduplication, before slicing. The
+ // verification counts still describe the original unidentified event.
+ const matches=matchingSocialPeople(candidates,query),candidatePages=Math.max(1,Math.ceil(matches.length/size)),candidatePage=Math.min(page,candidatePages);
+ return{ok:true,personKey:key,event,relations:[],events:[],appliedQuery:query,candidates:matches.slice((candidatePage-1)*size,candidatePage*size),candidateTotal:matches.length,sameScanCandidates:sameScan.length,candidatePage,candidatePages,verifiedAbsent:candidates.filter(r=>r.current_relation==='absent').length,unverified:candidates.filter(r=>r.current_relation==='unverified').length,basis:"count_only_investigation",note:"最新と過去の保存名簿を照合し、同じ同期で枠外になった人物と、減少時点を挟む関係確認の候補を表示します。前後の証拠が一致しない人物は除外しますが、人数だけの減少を個人に割り当てるものではありません。"};
 }
 function currentRelationship(key:string,row:any){
  return{person_key:key,current_relation:row?.relation||"unknown",
@@ -75,15 +83,18 @@ function currentRelationship(key:string,row:any){
   current_follower_verified_at:row?.follower_verified_at||null,
   current_evidence:row?.evidence||null};
 }
-async function investigate(scope:string,key:string,page=1){
- if(key.startsWith("unknown:"))return investigateUnknown(scope,key,page);
+async function investigate(scope:string,key:string,page=1,query=""){
+ if(key.startsWith("unknown:"))return investigateUnknown(scope,key,page,query);
  if(!key||key.length>400||key.startsWith("unknown:"))throw new Error("PERSON_REQUIRED");
  const [relations,events,history,current]=await Promise.all([
   db.from("insight_relations").select(PERSON_FIELDS).eq("member_id",scope).eq("person_key",key),
   db.from("insight_relation_history_current").select(HISTORY_FIELDS,{count:"exact"}).eq("member_id",scope).eq("person_key",key).order("detected_at",{ascending:false}).order("id",{ascending:false}).range((page-1)*50,page*50-1),
-  db.from("insight_social_comparison_history").select("id,previous_following,previous_follower,is_following,is_follower,observed_at,observation_kind",{count:"exact"}).eq("member_id",scope).eq("person_key",key).order("observed_at",{ascending:false}).range((page-1)*50,page*50-1),
+  db.from("insight_social_comparison_history").select("id,previous_following,previous_follower,is_following,is_follower,observed_at,observation_kind",{count:"exact"}).eq("member_id",scope).eq("person_key",key).order("observed_at",{ascending:false}).order("id",{ascending:false}).range((page-1)*50,page*50-1),
   db.from("insight_social_current_people").select("person_key,relation,is_following,is_follower,checked_at,following_verified_at,follower_verified_at,evidence").eq("member_id",scope).eq("person_key",key).maybeSingle()
- ]);if(relations.error)throw relations.error;if(events.error)throw events.error;if(history.error)throw history.error;if(current.error)throw current.error;
+ ]);if(relations.error)throw relations.error;// A common page can run past the shorter of these two histories.
+ const pastEnd=(result:any)=>page>1&&result.error?.code==="PGRST103";
+ if(events.error&&!pastEnd(events))throw events.error;
+ if(history.error&&!pastEnd(history))throw history.error;if(current.error)throw current.error;
  return{ok:true,personKey:key,currentRelationship:currentRelationship(key,current.data),relations:relations.data||[],relationshipHistory:history.data||[],inspectionPage:page,inspectionPages:Math.max(1,Math.ceil(Math.max(history.count||0,events.count||0)/50)),events:await annotate(scope,events.data||[]),basis:"saved_comparisons",note:"保存した一覧と照合記録です。最新の関係は方向ごとの確認日時で別表示します。一覧から外れただけでは解除と決めつけません。解除・退会・ブロックなどの原因は断定しません。"};
 }
 async function windowPeople(scope:string,direction:string,window:string){
@@ -114,7 +125,8 @@ async function windowEvents(scope:string,b:any,keys:string[]|null,offset:number,
    if(b.action==="investigation")q=q.eq("identity_exact",false).eq("candidate_resolved",false);
    else if(change==="removed")q=q.eq("identity_exact",true);
    const policy=b.action!=="investigation"&&change!=="removed"&&change!=="added"?"event_type.eq.added,identity_exact.eq.true":null;
-   const search=term?`actor_name.ilike.%${term}%,actor_url.ilike.%${term}%`:null;
+   const literal=term.replaceAll("_","\\_");
+   const search=term?`actor_name.ilike.%${literal}%,actor_url.ilike.%${literal}%`:null;
    // PostgREST receives one logical parameter so a searched all-history view
    // cannot replace its confirmed-removal policy with the search condition.
    if(policy&&search)q=q.or(`and(or(${policy}),or(${search}))`);
@@ -138,18 +150,18 @@ async function historySummary(scope:string,b:any){
  if(error)throw error;return data;
 }
 function comparisonWindow(current:any[],b:any){
- const window=b.window==='latest'?'latest':'oldest',ascending=window==='latest',rank=(r:any)=>Number(r.following_rank??r.follower_rank??0);
- const all=current.filter(r=>r.relation!=='none').map(r=>({...r,lost_at:r.relation==='following_only'?r.lost_at||null:null,gained_at:r.relation==='mutual'?r.gained_at||null:null})).sort((a,b)=>Number(b.is_following===true)-Number(a.is_following===true)||(ascending?rank(a)-rank(b):rank(b)-rank(a))||a.person_key.localeCompare(b.person_key));
+ const window=b.window==='all'?'all':b.window==='latest'?'latest':'oldest',ascending=window!=='oldest',rank=(r:any)=>Number(r.following_rank??r.follower_rank??0);
+ const all=current.filter(r=>window==='all'||r.relation!=='none').map(r=>({...r,lost_at:r.relation==='following_only'?r.lost_at||null:null,gained_at:r.relation==='mutual'?r.gained_at||null:null})).sort((a,b)=>Number(b.is_following===true)-Number(a.is_following===true)||(ascending?rank(a)-rank(b):rank(b)-rank(a))||a.person_key.localeCompare(b.person_key));
  // Select one shared window before tabs/search so changing filters cannot
  // silently substitute a different set of people.
- const selected=all.slice(0,1000),counts:any={all:selected.length,lost:0,following_only:0,mutual:0,follower_only:0,unknown:0,gained:0};
+ const selected=window==='all'?all:all.slice(0,1000),counts:any={all:selected.length,lost:0,following_only:0,mutual:0,follower_only:0,unknown:0,gained:0};
  for(const r of selected){counts[r.relation]=(counts[r.relation]||0)+1;if(r.lost_at)counts.lost++;if(r.gained_at)counts.gained++}
  const filter=String(b.relationship||'following_only'),term=searchText(b.query).toLowerCase();
- const rows=selected.filter(r=>(filter==='all'||filter==='lost'&&r.lost_at||filter==='gained'&&r.gained_at||r.relation===filter)&&(!term||String(r.actor_name||'').normalize('NFKC').toLowerCase().includes(term)||String(r.actor_url||'').toLowerCase().includes(term)));
+ const rows=selected.filter(r=>(filter==='all'||filter==='lost'&&r.lost_at||filter==='gained'&&r.gained_at||r.relation===filter)&&(!term||String(r.actor_name||'').normalize('NFKC').toLowerCase().includes(term)||String(r.actor_url||'').split('/')[3]?.toLowerCase().includes(term)));
  return{rows,counts,window,windowTotal:selected.length,selfFollowingCount:all.filter(r=>r.is_following===true).length};
 }
 async function comparison(scope:string,noteId:string,b:any,page:number,pageSize:number){
- const allRows=async(table:string,fields:string)=>{const rows:any[]=[];for(let from=0;from<20000;from+=1000){const q=db.from(table).select(fields).eq('member_id',scope);const{data,error}=await q.order('person_key').range(from,from+999);if(error)throw error;rows.push(...(data||[]));if(!data||data.length<1000)break}return rows};
+ const allRows=async(table:string,fields:string)=>{const rows:any[]=[];for(let from=0;;from+=1000){const q=db.from(table).select(fields).eq('member_id',scope);const{data,error}=await q.order('person_key').range(from,from+999);if(error)throw error;rows.push(...(data||[]));if(!data||data.length<1000)break}return rows};
  const [current,runs,statusResult]=await Promise.all([
   allRows('insight_social_current_people','*'),
   db.from('insight_relation_sync_runs').select('direction,expected_count,received_count,complete,created_at,error').eq('member_id',scope).order('created_at',{ascending:false}).limit(20),
@@ -165,12 +177,14 @@ Deno.serve(async req=>{
  try{
   if(req.method!=="POST")return out({ok:false,error:"METHOD_NOT_ALLOWED"},405);
   const m=await auth(req),b=await req.json().catch(()=>({})),action=String(b.action||"events"),page=Math.max(1,Number(b.page||1)),pageSize=Math.min(100,Math.max(20,Number(b.pageSize||50))),offset=(page-1)*pageSize;
+  const query=String(b.query||"").trim();
+  if(query&&(!searchText(query)||query.length>100))return out({ok:false,error:"SOCIAL_QUERY_INVALID"},400);
   if(action==="comparison")return out(await comparison(m.scope,m.noteId,b,page,pageSize));
-  if(action==="investigate")return out(await investigate(m.scope,String(b.personKey||""),page));
+  if(action==="investigate")return out(await investigate(m.scope,String(b.personKey||""),page,query));
   const window=["latest","oldest","all"].includes(b.window)?String(b.window):action==="people"?"latest":"all",direction=b.direction==="followings"?"followings":"followers";
-  const [latest,people]=await Promise.all([latestRuns(m.scope,m.noteId,page===1||b.refreshLive===true),window==="all"?(action==="people"?savedPeople(m.scope,direction):Promise.resolve(null)):windowPeople(m.scope,direction,window)]);
+  const [latest,people]=await Promise.all([query&&b.refreshLive!==true?latestRuns(m.scope,m.noteId,false):latestRuns(m.scope,m.noteId,page===1||b.refreshLive===true),window==="all"?(action==="people"?savedPeople(m.scope,direction):Promise.resolve(null)):windowPeople(m.scope,direction,window)]);
   if(action==="people"){
-   const term=searchText(b.query).toLowerCase(),list=(people||[]).filter((r:any)=>!term||String(r.actor_name||"").normalize("NFKC").toLowerCase().includes(term)||String(r.actor_url||"").toLowerCase().includes(term));
+   const list=matchingSocialPeople(people||[],b.query);
    return out({ok:true,page,pageSize,total:list.length,windowTotal:people?.length||0,rows:list.slice(offset,offset+pageSize),direction,run:latest[direction],latest,noteId:m.noteId,window,basis:window==="all"?"all_saved_people":window==="oldest"?"first_saved_people":"latest_snapshot"});
   }
   const historyFilters={...b,action,direction:window==="all"?String(b.direction||"all"):direction};
@@ -178,3 +192,4 @@ Deno.serve(async req=>{
   return out({ok:true,...result,historySummary:summary,page,pageSize,latest,noteId:m.noteId,window,windowTotal:people?.length??null});
  }catch(e){const msg=e instanceof Error?e.message:String(e);console.error(msg);return out({ok:false,error:msg},/LOGIN|SESSION|INACTIVE/.test(msg)?401:500)}
 });
+
