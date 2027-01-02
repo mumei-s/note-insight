@@ -41,8 +41,14 @@ async function fixture(t, file, component, props, handler, saved = {}) {
     './insight-update-return': browserSourceModule(w, 'src/insight-update-return.ts'),
     './insight-member-db-fallback': { memberDbReadFallback: async () => { throw new Error('fallback unavailable'); }, memberReadAuthFailure: msg => /LOGIN|SESSION|401|403/.test(msg) },
   };
-  const exports = {};
-  vm.runInNewContext(ts.transpileModule(readFileSync(file, 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, { ...scope, exports, require: name => dependencies[name] || {} });
+  function loadComponent(path) {
+    const exports = {};
+    const code = ts.transpileModule(readFileSync(path, 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } });
+    vm.runInNewContext(code.outputText, { ...scope, exports, require: name => dependencies[name] || {} });
+    return exports;
+  }
+  dependencies['./insight-history-pager'] = loadComponent('src/insight-history-pager.tsx');
+  const exports = loadComponent(file);
   const root = createRoot(w.document.getElementById('root'));
   const render = async next => { await React.act(async () => { root.render(React.createElement(exports[component], next)); await pause(); }); };
   const act = async fn => { await React.act(async () => { await fn(); await pause(); }); };
