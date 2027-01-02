@@ -36,12 +36,34 @@ async function permission(m:any){const{error,count}=await db.from("insight_notif
 async function list(m:any,b:any){
  const page=Math.min(1000,Math.max(1,Math.floor(Number(b.page)||1))),pageSize=Math.min(50,Math.max(1,Math.floor(Number(b.pageSize)||20)));
  // Preview truncation happens in Postgres, not after transferring entire bodies.
- const [{data,error},state]=await Promise.all([db.rpc("insight_own_comment_history_page",{p_member_ids:scopes(m),p_account:m.noteId,p_page:page,p_page_size:pageSize}),permission(m)]);
+ const readPage=(n:number)=>db.rpc("insight_own_comment_history_page",{p_member_ids:scopes(m),p_account:m.noteId,p_page:n,p_page_size:pageSize});
+ const [{data,error},state]=await Promise.all([readPage(page),permission(m)]);
  if(error||!data||!Array.isArray(data.rows))throw new Error("OWN_COMMENT_HISTORY_READ_FAILED");
+ // Use the validated preview RPC for exact boundaries, including its event_key and
+ // client_id checks. The cheap HEAD count provides only an upper bound, never a total.
+ let total:number|undefined;
+ if(b.includeTotal===true){
+  if(!data.hasMore&&(page===1||data.rows.length))total=(page-1)*pageSize+data.rows.length;
+  else if(data.hasMore){
+   const hint=await db.from("insight_outgoing_activity").select("id",{count:"exact",head:true})
+    .in("member_id",scopes(m)).eq("source",SOURCE).eq("event_type","commented").eq("actor_key",m.noteId).eq("raw_data->>account",m.noteId);
+   if(!hint.error&&hint.count!=null){
+    let low=page+1,high=Math.min(1000,Math.max(low,Math.ceil(hint.count/pageSize)));
+    while(low<=high){
+     const candidate=high===Math.ceil(hint.count/pageSize)?high:Math.floor((low+high)/2);
+     const result=await readPage(candidate);
+     if(result.error||!Array.isArray(result.data?.rows))break;
+     if(result.data.hasMore)low=candidate+1;
+     else if(!result.data.rows.length)high=candidate-1;
+     else{total=(candidate-1)*pageSize+result.data.rows.length;break}
+    }
+   }
+  }
+ }
  const keys=[...new Set(data.rows.map((r:any)=>r.articleKey))];
  const{data:articles,error:ae}=keys.length?await db.from("insight_public_articles").select("article_key,url").eq("member_id",m.scope).in("article_key",keys).limit(50):{data:[],error:null};if(ae)throw new Error("OWN_COMMENT_HISTORY_READ_FAILED");
  const urls=new Map((articles||[]).map((a:any)=>[a.article_key,a.url]));
- return{ok:true,noteId:m.noteId,page,pageSize,hasMore:data.hasMore===true,rows:data.rows.map((r:any)=>({...r,...links(r.articleUrl||urls.get(r.articleKey),r.articleKey,r.commentKey)})),permission:state};
+ return{ok:true,noteId:m.noteId,page,pageSize,total,hasMore:data.hasMore===true,rows:data.rows.map((r:any)=>({...r,...links(r.articleUrl||urls.get(r.articleKey),r.articleKey,r.commentKey)})),permission:state};
 }
 async function detail(m:any,b:any){
  if(!ARTICLE.test(b.articleKey||"")||!COMMENT.test(b.commentKey||""))throw new Error("INVALID_COMMENT_ID");
@@ -68,3 +90,4 @@ Deno.serve(async(req)=>{
  try{const m=await auth(req),text=await req.text();if(text.length>4096)throw new Error("INVALID_PAYLOAD");let b:any;try{b=JSON.parse(text)}catch{throw new Error("INVALID_PAYLOAD")}if(b?.action==="detail")return out(await detail(m,b));if(b?.action==="list"||!b?.action)return out(await list(m,b||{}));throw new Error("INVALID_ACTION")}
  catch(e){const error=e instanceof Error?e.message:"OWN_COMMENT_HISTORY_READ_FAILED";return out({ok:false,error},/LOGIN|SESSION|INACTIVE/.test(error)?401:/NOT_FOUND/.test(error)?404:/INVALID/.test(error)?400:503)}
 });
+
