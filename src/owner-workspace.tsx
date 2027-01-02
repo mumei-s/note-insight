@@ -222,7 +222,7 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
    const r=await fetchInsightResource(API,{method:"POST",headers:{"Content-Type":"application/json","X-Insight-Token":token},body:JSON.stringify(f.cursor?f:{...f,page:pageNumber||1}),cache:"no-store",signal:c.signal},15000);
    if(!valid())return;
    if(r.status===401||r.status===403){removeSavedInsightView(KEY,scope);setCopies([]);setResult(null);onDenied();return;}
-   if(r.status===400)throw Error("日付と検索語を確認してください。＊は使えません。");
+   if(r.status===400)throw Error("日付を確認し、検索語を絞ってください。＊は使えません。");
    const b=await r.json().catch(()=>null);
    if(!r.ok||b?.ok!==true||!validRows(b.rows))throw Error();
    if(!valid())return;
@@ -260,7 +260,7 @@ function History({token,onDenied}:{token:string;onDenied:()=>void}){
  return <div className="ow-history" ref={top}>
   <form onSubmit={e=>{e.preventDefault();void search({...filter,cursor:null});}}>
    <label>履歴の種類<select value={filter.kind} onChange={e=>setFilter({...filter,kind:e.target.value as Kind,group:"",subtype:""})}>{Object.entries(names).map(([k,n])=><option key={k} value={k}>{n}</option>)}</select></label>
-   <label>検索語<input type="search" value={filter.query} maxLength={80} onChange={e=>setFilter({...filter,query:e.target.value})} placeholder={filter.kind==="dashboard"?"month など":"名前・本文など"}/></label>
+   <label>検索語<input type="search" value={filter.query} maxLength={80} onChange={e=>setFilter({...filter,query:e.target.value})} placeholder={filter.kind==="dashboard"?"month など":filter.kind==="articles"?"記事名・記事ID・URL":filter.kind==="social"?"名前・note ID":filter.kind==="comments"?"名前・ID・本文・記事名":"名前・ID・本文など"}/></label>
    {filter.kind==="notifications"&&<div className="ow-kinds">
     <label>本人通知の中分類<select value={filter.group||""} onChange={e=>void search({...filter,group:e.target.value,subtype:"",cursor:null})}>
      <option value="">すべての通知</option>

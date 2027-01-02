@@ -9,7 +9,7 @@ const lib={};vm.runInNewContext(compile('history'),{Error,exports:lib});
 function api({note_id="ss_yr",status="active",revoked_at=null,expires_at="2099-12-12",dbError=false,rows=[],byTable={},count=null}={}){
  let handler;const trace=[];
  const db={from(table){
-   const result=table==="insight_member_sessions"?{application_id:"a",expires_at,revoked_at}:table==="insight_access_applications"?{id:"a",note_id,status}:table==="insight_public_articles"?[]:byTable[table]||rows;
+   const result=table==="insight_member_sessions"?{application_id:"a",expires_at,revoked_at}:table==="insight_access_applications"?{id:"a",note_id,status}:byTable[table]||(table==="insight_public_articles"?[]:rows);
    trace.push([table]);
    const chain=new Proxy({}, {get:(_,method)=>method==="then"?(resolve)=>resolve({data:result,error:dbError,count}):(...args)=>{trace.push([method,...args]);return chain;}});
    return chain;
@@ -25,6 +25,22 @@ test('expired, revoked, switched, inactive and absent owner requests cannot read
   assert.equal(reply.status,403);assert.ok(!trace.some(([k])=>k==='insight_dm_messages'));
  }
  assert.equal((await api({dbError:true}).post({kind:'likes'})).status,503);
+});
+test('owner search applies names, IDs, body and scoped article titles before the page range',async()=>{
+ const fields={likes:['actor_name','actor_url','liker_key'],comments:['actor_name','actor_url','body','comment_key'],social:['actor_name','actor_url','person_key'],notifications:['actor_url','raw_text','target_url'],articles:['title','article_key','url'],dm:['sender_url','body'],undated:['sender_url','body']};
+ for(const [kind,cols] of Object.entries(fields)){
+  const {post,trace}=api({byTable:{insight_public_articles:[{article_key:'n123'}]},count:1});
+  const result=await post({kind,query:'名前_1',page:2,member_id:'other'});
+  assert.equal(result.status,200);
+  const index=trace.findIndex(([method])=>method==='or');
+  assert.ok(index>0&&index<trace.findIndex(([method])=>method==='range'));
+  for(const field of cols)assert.ok(trace[index][1].includes(field+'.ilike.'));
+  assert.doesNotMatch(JSON.stringify(trace),/other/);
+  if(kind==='likes'||kind==='comments'){
+   assert.ok(trace.some(([op,key,value])=>op==='ilike'&&key==='title'&&value==='%名前\\_1%'));
+   assert.ok(trace[index][1].includes('article_key.in.(n123)'));
+  }
+ }
 });
 test('bounded owner-only page uses Japan time, quotes text and retains timestamp ties',async()=>{
  const at='2026-10-10T02:01:03.412345+00:00';

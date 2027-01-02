@@ -20,13 +20,13 @@ export function noticeInfo(code:string){
 const iconUrl=(x:unknown)=>typeof x==="string"&&x.length<=700&&/^https:\/\/assets\.st-note\.com\//i.test(x)?x:"";
 // Fixed projections only. No member identifier, field name or order from the client.
 const sources = {
- likes:["insight_public_likes","liked_at","article_key,liker_key","actor_name,actor_url,actor_image_url","actor_name,actor_url,article_key"],
- comments:["insight_public_comments","occurred_at","article_key,comment_key","actor_name,actor_url,actor_image_url,body","actor_name,actor_url,body,article_key"],
- notifications:["insight_notifications","captured_at","id","actor_name,actor_url,actor_image_url,raw_text,target_title,target_url,notification_type,occurred_at","actor_name,raw_text,target_title"],
- social:["insight_relation_events","detected_at","id","actor_name,actor_url,actor_image_url,direction,event_type,change_count","actor_name,actor_url,event_type"],
- articles:["insight_public_articles","publish_at","article_key","title,url,like_count,comment_count","title,article_key"],
- dm:["insight_dm_messages","sent_at","id","sender_name,sender_url,sender_image_url,body,attachment_name,direction","sender_name,body,attachment_name"],
- undated:["insight_dm_messages","captured_at","id","sender_name,sender_url,sender_image_url,body,attachment_name,direction","sender_name,body,attachment_name"],
+ likes:["insight_public_likes","liked_at","article_key,liker_key","actor_name,actor_url,actor_image_url","actor_name,actor_url,article_key,liker_key"],
+ comments:["insight_public_comments","occurred_at","article_key,comment_key","actor_name,actor_url,actor_image_url,body","actor_name,actor_url,body,article_key,actor_key,comment_key"],
+ notifications:["insight_notifications","captured_at","id","actor_name,actor_url,actor_image_url,raw_text,target_title,target_url,notification_type,occurred_at","actor_name,actor_url,raw_text,target_title,target_url"],
+ social:["insight_relation_events","detected_at","id","actor_name,actor_url,actor_image_url,direction,event_type,change_count","actor_name,actor_url,event_type,person_key"],
+ articles:["insight_public_articles","publish_at","article_key","title,url,like_count,comment_count","title,article_key,url"],
+ dm:["insight_dm_messages","sent_at","id","sender_name,sender_url,sender_image_url,body,attachment_name,direction","sender_name,sender_url,body,attachment_name"],
+ undated:["insight_dm_messages","captured_at","id","sender_name,sender_url,sender_image_url,body,attachment_name,direction","sender_name,sender_url,body,attachment_name"],
  dashboard:["insight_dashboard_snapshots","captured_at","id","period_type,period_start,period_end,total_impressions,total_page_views,total_likes","period_type"]
 } as const;
 export const SIZE=40;
@@ -102,7 +102,22 @@ export async function historyPage(db:any,application:string,body:any){
   // reserved by PostgREST even inside double quotes.
   if(q.includes("*"))throw Error("RANGE");
   pattern=q.replace(/[\\%_]/g,"\\$&").replace(/["\\]/g,"\\$&");
-  query=query.or(search.split(",").map(key=>key+'.ilike."%'+pattern+'%"').join(","));
+  const matches=search.split(",").map(key=>key+'.ilike."%'+pattern+'%"');
+  if(kind==="comments"||kind==="likes"){
+   // Titles are kept in a separate account-scoped catalog. Project IDs only
+   // so matching comments remain paged and counted by the database.
+   const part=q.replace(/[\\%_]/g,"\\$&");
+   const titles=await db.from("insight_public_articles").select("article_key",{count:"exact"})
+    .eq("member_id","owner").ilike("title","%"+part+"%").limit(500);
+   if(titles.error||!Array.isArray(titles.data))throw Error("QUERY");
+   if(titles.count!=null&&titles.data.length!==titles.count)throw Error("RANGE");
+   const ids=titles.data.map((r:any)=>r.article_key);
+   if(ids.some((id:unknown)=>typeof id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(id)))throw Error("QUERY");
+   if(ids.length)matches.push("article_key.in.("+ids.join(",")+")");
+  }
+  const expression=matches.join(",");
+  if(encodeURIComponent(expression).length>7000)throw Error("RANGE");
+  query=query.or(expression);
  }
  for(const key of [time,...ties.split(",")])query=query.order(key,{ascending:false});
  const offset=numbered?(number-1)*SIZE:cursor?.skip||0;
