@@ -1,4 +1,4 @@
-import {HistoryPager,useHistorySlice} from "./insight-history-pager";
+import {HistoryPager,useHistorySlice,HistorySearch,matchesHistory} from "./insight-history-pager";
 import { CreatorAvatar, creatorNoteId } from "./creator-avatar";
 import { OwnerNoteActions } from "./owner-note-actions";
 import { useEffect, useRef, useState } from "react";
@@ -90,7 +90,9 @@ export function MemberInsightMagazineAdditionAudit({ magazineKey, selectedDay }:
     }
   }
   useEffect(() => { void check(); }, [magazineKey, day, selectedDay]);
-  const {items:shownEvents,pager:eventPager}=useHistorySlice(events,50,JSON.stringify([magazineKey,checkedDay]));
+  const [auditQuery,setAuditQuery]=useState("");
+  const searchedEvents=events.filter(r=>matchesHistory(auditQuery,r.actor_name,r.actor_url,r.raw_text,r.target_title,r.target_url));
+  const {items:shownEvents,pager:eventPager}=useHistorySlice(searchedEvents,50,JSON.stringify([magazineKey,checkedDay,auditQuery]));
   const latestEvent=events[0];
   return <section className="mimag-audit" aria-label="マガジン追加の通知時刻">
     <div className="mimag-audit-head"><b>追加通知の日時</b><small>{busy?"時刻を確認中…":latestEvent?"最新 "+jstTime(latestEvent.occurred_at || latestEvent.captured_at):checkedDay?"該当通知なし":"保存履歴を照合"}</small></div>
@@ -104,6 +106,8 @@ export function MemberInsightMagazineAdditionAudit({ magazineKey, selectedDay }:
       {error ? <p role="alert" className="mimag-audit-error">{error}</p> : null}
       {checkedDay ? <>
         <strong className="mimag-audit-count">{checkedDay.replaceAll("-", "/")} の追加通知：{events.length}件{partial ? "（取得範囲内）" : ""}</strong>
+        <HistorySearch label="マガジン追加を検索" placeholder="名前・ID・記事名" value={auditQuery} onSearch={setAuditQuery}/>
+        {!searchedEvents.length&&<p>該当する追加通知はありません。</p>}
         <HistoryPager {...eventPager} label="マガジン追加履歴のページ送り"/>
         {events.length ? <ul>{shownEvents.map(r => {
           const id=creatorNoteId(r),profile=id ? "https://note.com/"+id : undefined,name=String(r.actor_name || id || "投稿者不明");
