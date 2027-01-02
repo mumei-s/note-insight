@@ -33,7 +33,12 @@ test('全登録者を再保存せず100件に限定し、解除時は古い表�
  const all=Array.from({length:125},(_,i)=>creator('p'+i,'作者'+i));
  const h=await fixture(t,{saved:null,handler:async body=>Response.json({ok:true,...(body.action==='favorites'?{rows:all}:body.action==='list'?{definitions:[],assignments:[]}:{})})});
  let saved=h.helper.readSavedInsightView('favorites-last',scope);assert.equal(saved.value.rows.length,100);assert.equal(saved.value.total,125);
- await h.click(h.w.document.querySelector('.miff-remove'));assert.equal(h.helper.readSavedInsightView('favorites-last',scope),null);assert.equal(h.w.document.querySelectorAll('.miff-creator').length,124);
+ await h.click(h.w.document.querySelector('.miff-remove'));assert.equal(h.helper.readSavedInsightView('favorites-last',scope),null);assert.equal(h.w.document.querySelectorAll('.miff-creator').length,50);
+ const pager=h.w.document.querySelector('.insight-history-pager');
+ assert.match(pager.textContent,/全124件/);
+ await h.click([...pager.querySelectorAll('button')].find(x=>x.textContent==='最後'));
+ assert.equal(h.w.document.querySelectorAll('.miff-creator').length,24);
+ assert.match(h.body(),/作者124/);
  await h.click(h.w.document.querySelector('.miff-tabs button'));assert.equal(h.helper.readSavedInsightView('favorites-last',scope),null,'表示だけの操作で解除前のコピーを復活させない');
 });
 
@@ -216,3 +221,4 @@ test('別画面のお気に入り変更は非表示中のruntimeも失効させ�
  const h=await fixture(t,{saved:null,handler:async body=>Response.json({ok:true,...(body.action==='favorites'?{rows:[creator('old','確認済み作者')]}:{definitions:[],assignments:[]})})});
  await h.render(()=>null);await settle(()=>h.w.dispatchEvent(new h.w.Event('mumei-insight-favorites-changed')));await h.render(h.Component,{});await settle();assert.equal(h.calls.length,4);
 });
+
