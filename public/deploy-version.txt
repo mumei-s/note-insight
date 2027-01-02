@@ -1,4 +1,5 @@
-INSIGHT 2027.01.02.1 / notification 3.6.112 / dashboard 1.8.3 / DM 1.4.23
+INSIGHT 2027.01.02.2 / notification 3.6.112 / dashboard 1.8.3 / DM 1.4.23
+Search notifications, ranking details, DM, sent comments, favorites and social histories with page-scoped results.
 Jump to numbered, first and last history pages in the common and owner views, and search saved comments one page at a time.
 Restore bell context across Android Edge history-state replacement, native touch navigation, and mobile notification-route handoff.
 Reduce registered-person bell filter work during scrolling, skip unchanged native notification rescans, and restore the source bell after article, creator, magazine, DM and top navigation.

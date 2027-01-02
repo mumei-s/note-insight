@@ -1,12 +1,12 @@
 {
-  "appVersion": "2027.01.02.1",
+  "appVersion": "2027.01.02.2",
   "notificationVersion": "3.6.112",
   "dashboardVersion": "1.8.3",
   "releasedAt": "2027-01-02",
   "appLabel": "INSIGHT本体",
   "notificationLabel": "本人通知",
   "dashboardLabel": "ダッシュボード同期",
-  "note": "各履歴でページ番号を指定し、最初・最後へ移動できます。通常コメントは検索結果も100件ずつ読み込みます。",
+  "note": "共通版とss_yr専用版の各履歴に検索とページ指定、最初・最後への移動を追加しました。検索結果もページ単位で確認できます。",
   "dmVersion": "1.4.23",
   "dmInstall": {
     "version": "1.4.23",
