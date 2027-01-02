@@ -1,3 +1,4 @@
+import { HistoryPager } from "./insight-history-pager";
 import { useEffect, useState } from "react";
 import { INSIGHT_TOKEN_KEY } from "./insight-account-store";
 import { ownerSyncEvent, readOwnerOutgoingLikes, OwnerRelayProblem } from "./owner-note-remote";
@@ -53,6 +54,7 @@ export function MemberInsightOwnLikes({active}:{active:boolean}) {
         <a href={row.creator?"https://note.com/"+row.creator+"/n/"+row.article:"https://note.com/n/"+row.article} target="_blank" rel="noreferrer">{row.title||"記事を開く"}</a>{"　"}
         <time dateTime={row.at}>{new Date(row.at).toLocaleString("ja-JP",{timeZone:"Asia/Tokyo"})}</time>{"　"}{row.liked?"スキ":"取り消し"}</li>)}
     </ul>:<p>この条件で確認済みのスキ記録はありません。未連携端末や未確認の操作は対応済みになりません。</p>}
-    {!loading&&!error&&pages>1?<div className="miu-tools"><button type="button" disabled={page<=1} onClick={()=>setPage(x=>x-1)}>前へ</button> {page} / {pages} <button type="button" disabled={page>=pages} onClick={()=>setPage(x=>x+1)}>次へ</button></div>:null}
+    {!error?<HistoryPager className="miu-tools" page={page} pages={pages} total={data.total} busy={loading} onPage={setPage}/>:null}
   </details>;
 }
+
