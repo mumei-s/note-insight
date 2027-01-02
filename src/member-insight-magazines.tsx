@@ -1,3 +1,4 @@
+import {HistoryPager,useHistorySlice} from "./insight-history-pager";
 import { OwnerNoteActions } from "./owner-note-actions";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { CreatorAvatar, creatorNoteId } from "./creator-avatar";
@@ -137,6 +138,7 @@ export function MemberInsightMagazines({ revision, accountKey, history, search, 
     const copy:SavedMagazines={mode,query,open:open&&visible.slice(0,100).some(row=>keyOf(row)===open)?open:null,rows:visible.slice(0,100).map(compactMagazine),total:rows.length,visibleTotal:visible.length,refreshed,states:savedStates};
     writeSavedInsightView("magazines-last",{account:accountKey,token},copy,lastHistoryAt.current);
   },[rows,refreshed,mode,query,open,states,savedDisplay,scope]);
+  const {items:shownMagazines,pager:magazinePager}=useHistorySlice(visible,50,JSON.stringify([scope,mode,query]));
   function changeSavedCriteria(){if(!savedDisplay)return;setSavedDisplay(null);rowsRef.current=[];setRows([]);setLoading(true);if(!checking)refreshHistory.current();}
   function stop() {
     run.current++; activeRequest.current?.abort(); activeRequest.current = null;
@@ -178,7 +180,8 @@ export function MemberInsightMagazines({ revision, accountKey, history, search, 
     <div className="miu-tools"><div className="miu-tabs">{[["all", "すべて"], ["owner", "自分がオーナー"], ["member", "参加中"]].map(([key, label]) => <button key={key} className={mode === key ? "active" : ""} aria-pressed={mode === key} onClick={() => { stop();if(key!==mode)changeSavedCriteria();setMode(key);setOpen(null); }}>{label}</button>)}</div><input value={query} onChange={e => { stop();changeSavedCriteria();setOpen(null);setQuery(e.target.value); }} placeholder="マガジン名・オーナー" aria-label="マガジン名・オーナー" /></div>
     {savedDisplay?<p className="miu-source" data-insight-saved-view="magazines">前回表示分（確認 {date(savedDisplay.savedAt)}）{checking?"・最新を確認中":""}{savedDisplay.value.visibleTotal>rows.length?`・先頭${number(rows.length)}誌を表示`:""}</p>:null}
     {refreshed ? <p className="miu-source">最終同期 {date(refreshed)}</p> : null}{loadError ? <p className="miu-error">{loadError}</p> : null}
-    {loading && !rows.length&&!savedDisplay ? <div className="miu-load-scene"><b>マガジンを確認中</b><i /></div> : visible.length ? <div className="miu-mag-grid">{visible.map((r, index) => {
+    <HistoryPager {...magazinePager} label="マガジンのページ送り"/>
+    {loading && !rows.length&&!savedDisplay ? <div className="miu-load-scene"><b>マガジンを確認中</b><i /></div> : visible.length ? <div className="miu-mag-grid">{shownMagazines.map((r, index) => {
       const key = keyOf(r), state = states[key] || blank(), expanded = open === key, members = Array.isArray(r.members) ? r.members : [], owner = r.owner || {}, panelId = `${id}-magazine-${index}`;
       const ownerProfile=creatorProfile(owner);
       const list: Row[] = state.searched ? state.rows : (r.recentArticles || []).slice(0, 12);
@@ -211,5 +214,7 @@ export function MemberInsightMagazines({ revision, accountKey, history, search, 
         </div> : null}
       </article>;
     })}</div> : <p className="miu-empty">条件に合うマガジンはありません。</p>}
+    <HistoryPager {...magazinePager} label="マガジンのページ送り"/>
   </section>;
 }
+
