@@ -1,4 +1,4 @@
-import { HistoryPager } from "./insight-history-pager";
+import { HistoryPager, HistorySearch, matchesHistory } from "./insight-history-pager";
 import { knownInsightRows, restoreInsightRows, watchInsightReturn } from "./insight-page-delta";
 import { OwnerNoteActions } from "./owner-note-actions";
 import { MemberInsightOutgoingComments } from "./member-insight-outgoing-comments";
@@ -17,17 +17,18 @@ const CLASSIFIER_VERSION="action-v28-context:evidence-v2-articles";
 type Row=Record<string,any>;
 type CachedView={rows:Row[];statusCounts?:Record<string,number>;total:number;categoryCounts:Record<string,number>;updatedAt:string;syncAt:string;serverSync:{received:number;confirmed:number;source:string};cachedAt:number;complete?:boolean;needsCheck?:boolean;revision?:number;token?:string};
 const NOTIFICATION_VIEW_CACHE=new Map<string,CachedView>();
-type NotificationSelection={kind:string;handlingStatus:string;selectedDay:string;page:number};
+const notificationQueryKey=(q?:string)=>q?"|"+JSON.stringify(q):"";
+type NotificationSelection={query?:string;kind:string;handlingStatus:string;selectedDay:string;page:number};
 type SavedNotificationView={selection:NotificationSelection;rows:Row[];statusCounts:Record<string,number>;total:number;categoryCounts:Record<string,number>;updatedAt:string;syncAt:string;serverSync:{received:number;confirmed:number;source:string}};
 const NOTIFICATION_SCROLL = new Map<string,{id:string;top:number;y:number}>();
 const notificationRowSelector="#minf-notifications .minf-list > [data-notification-row]";
 const NOTIFICATION_SELECTION_CACHE=new Map<string,NotificationSelection>();
-const selectionId=(selection:NotificationSelection)=>JSON.stringify([selection.kind,selection.handlingStatus,selection.selectedDay,selection.page]);
+const selectionId=(selection:NotificationSelection)=>JSON.stringify([selection.kind,selection.handlingStatus,selection.selectedDay,selection.page,...(selection.query?[selection.query]:[])]);
 function matchesNotificationSelection(row:Row,selection:Pick<NotificationSelection,"kind"|"handlingStatus"|"selectedDay">){return matchesHandling(row,selection.handlingStatus)&&(selection.kind==="all"||displayType(row)===selection.kind)&&(!selection.selectedDay||new Date(row.occurred_at||row.captured_at).toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"})===selection.selectedDay)}
 function savedNotificationView(account:string,token:string){
  const saved=readSavedInsightView<SavedNotificationView>("notifications",{account,token}),value=saved?.value,selection=value?.selection;
  const counts=(v:unknown)=>v&&typeof v==="object"&&!Array.isArray(v)&&Object.values(v).every(n=>typeof n==="number"&&Number.isFinite(n)&&n>=0);
- if(!saved||!value||!selection||!CATS.some(([id])=>id===selection.kind)||!["all","pending","completed"].includes(selection.handlingStatus)||typeof selection.selectedDay!=="string"||!/^$|^\d{4}-\d{2}-\d{2}$/.test(selection.selectedDay)||!Number.isSafeInteger(selection.page)||selection.page<1||!Array.isArray(value.rows)||value.rows.length>PAGE||!value.rows.every(row=>row&&typeof row==="object"&&!Array.isArray(row))||!Number.isFinite(value.total)||value.total<0||!counts(value.categoryCounts)||!counts(value.statusCounts)||!value.serverSync||typeof value.serverSync.received!=="number"||typeof value.serverSync.confirmed!=="number"||typeof value.serverSync.source!=="string"||typeof value.updatedAt!=="string"||typeof value.syncAt!=="string")return null;
+ if(!saved||!value||!selection||(selection.query!==undefined&&(typeof selection.query!=="string"||selection.query.length>80))||!CATS.some(([id])=>id===selection.kind)||!["all","pending","completed"].includes(selection.handlingStatus)||typeof selection.selectedDay!=="string"||!/^$|^\d{4}-\d{2}-\d{2}$/.test(selection.selectedDay)||!Number.isSafeInteger(selection.page)||selection.page<1||!Array.isArray(value.rows)||value.rows.length>PAGE||!value.rows.every(row=>row&&typeof row==="object"&&!Array.isArray(row))||!Number.isFinite(value.total)||value.total<0||!counts(value.categoryCounts)||!counts(value.statusCounts)||!value.serverSync||typeof value.serverSync.received!=="number"||typeof value.serverSync.confirmed!=="number"||typeof value.serverSync.source!=="string"||typeof value.updatedAt!=="string"||typeof value.syncAt!=="string")return null;
  if(value.total>0&&!value.rows.length)return null;
  return saved;
 }
@@ -41,7 +42,7 @@ function boardRow(r:Row){return r.meta?.noise_reason!=="non-notification-api-cap
 function notificationBoardOrder(a:Row,b:Row){return (Date.parse(b.captured_at)||0)-(Date.parse(a.captured_at)||0)||(Date.parse(b.occurred_at)||0)-(Date.parse(a.occurred_at)||0)||String(b.id||'').localeCompare(String(a.id||''))}
 function readBoard(account:string):Row[]{if(!account)return[];const cached=NOTIFICATION_RECENT_ALL.get(account);if(cached)return cached.filter(boardRow).sort(notificationBoardOrder);try{const rows=JSON.parse(localStorage.getItem(`mumei-notification-board:${account}`)||"[]");if(Array.isArray(rows)){NOTIFICATION_RECENT_ALL.set(account,rows.filter(boardRow).sort(notificationBoardOrder));return rows.filter(boardRow).sort(notificationBoardOrder)}}catch{}return[]}
 function retainBoard(account:string,rows:Row[]){if(!account||!rows.length)return readBoard(account);const map=new Map(readBoard(account).map(r=>[String(r.id||rowKey(r)),r]));for(const r of rows){const id=String(r.id||rowKey(r));map.set(id,keepIcon(r,map.get(id)))}const merged=[...map.values()].sort(notificationBoardOrder).slice(0,2000);NOTIFICATION_RECENT_ALL.set(account,merged);
- for(const [key,view] of NOTIFICATION_VIEW_CACHE){if(!key.startsWith(account+"|"))continue;const[,kind,day,page,status="all"]=key.split("|"),values=new Map(view.rows.map(r=>[String(r.id||rowKey(r)),r]));for(const r of rows){const id=String(r.id||rowKey(r));if(page!=="1"&&!values.has(id))continue;const match=boardRow(r)&&matchesHandling(r,status)&&(kind==="all"||displayType(r)===kind)&&(!day||new Date(r.occurred_at||r.captured_at).toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"})===day);if(match)values.set(id,keepIcon(r,values.get(id)||map.get(id)));else values.delete(id)}NOTIFICATION_VIEW_CACHE.set(key,{...view,rows:[...values.values()].sort(notificationBoardOrder).slice(0,PAGE)})}
+ for(const [key,view] of NOTIFICATION_VIEW_CACHE){if(!key.startsWith(account+"|"))continue;if(key.split("|").length>5){NOTIFICATION_VIEW_CACHE.set(key,{...view,needsCheck:true});continue}const[,kind,day,page,status="all"]=key.split("|"),values=new Map(view.rows.map(r=>[String(r.id||rowKey(r)),r]));for(const r of rows){const id=String(r.id||rowKey(r));if(page!=="1"&&!values.has(id))continue;const match=boardRow(r)&&matchesHandling(r,status)&&(kind==="all"||displayType(r)===kind)&&(!day||new Date(r.occurred_at||r.captured_at).toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"})===day);if(match)values.set(id,keepIcon(r,values.get(id)||map.get(id)));else values.delete(id)}NOTIFICATION_VIEW_CACHE.set(key,{...view,rows:[...values.values()].sort(notificationBoardOrder).slice(0,PAGE)})}
  try{const key=`mumei-notification-board:${account}`,value=JSON.stringify(merged);if(localStorage.getItem(key)!==value)localStorage.setItem(key,value)}catch{}return merged}
 type RecentCheckpoint={watermark:string;known:string[];anchor:string};
 const emptyRecentCheckpoint=():RecentCheckpoint=>({watermark:"",known:[],anchor:""});
@@ -331,9 +332,12 @@ function NotificationComment({row,onSaved}:{row:Row;onSaved:(row:Row)=>void}){
 export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId="",primaryInbox=false,connectionHref=""}:{revision?:number;noteId?:string;primaryInbox?:boolean;connectionHref?:string}){
   const account=accountKey(memberNoteId),sessionToken=localStorage.getItem(INSIGHT_TOKEN_KEY)||"",selectionKey=`${account}|${sessionToken}`;
   const[initial]=useState(()=>{
-    const saved=savedNotificationView(account,sessionToken),selection=NOTIFICATION_SELECTION_CACHE.get(selectionKey)||saved?.value.selection||{kind:"all",handlingStatus:"all",selectedDay:"",page:1},cached=NOTIFICATION_VIEW_CACHE.get(`${account}|${selection.kind}|${selection.selectedDay}|${selection.page}|${selection.handlingStatus}`),usable=cached?.token===sessionToken&&cached.complete&&canRetainInsightView(cached.cachedAt)?cached:undefined,matchingSaved=saved&&selectionId(saved.value.selection)===selectionId(selection)?saved:null;
+    const saved=savedNotificationView(account,sessionToken),selection:NotificationSelection=NOTIFICATION_SELECTION_CACHE.get(selectionKey)||saved?.value.selection||{kind:"all",handlingStatus:"all",selectedDay:"",page:1},cached=NOTIFICATION_VIEW_CACHE.get(`${account}|${selection.kind}|${selection.selectedDay}|${selection.page}|${selection.handlingStatus}${notificationQueryKey(selection.query)}`),usable=cached?.token===sessionToken&&cached.complete&&canRetainInsightView(cached.cachedAt)?cached:undefined,matchingSaved=saved&&selectionId(saved.value.selection)===selectionId(selection)?saved:null;
     return{selection,cached:usable,saved:matchingSaved,rows:usable?.rows||matchingSaved?.value.rows||[]};
   });
+  const [search,setSearch]=useState({scope:selectionKey,text:initial.selection.query||""}),[personalSearch,setPersonalSearch]=useState({scope:selectionKey,text:""});
+  const query=search.scope===selectionKey?search.text:"",personalQuery=personalSearch.scope===selectionKey?personalSearch.text:"";
+  const queryKey=notificationQueryKey(query);
   const initialView=initial.cached||initial.saved?.value;
   const[rows,setRows]=useState<Row[]>(initial.rows),[kind,setKind]=useState(initial.selection.kind),[handlingStatus,setHandlingStatus]=useState(initial.selection.handlingStatus),[statusCounts,setStatusCounts]=useState<Record<string,number>>(initialView?.statusCounts||{}),[selectedDay,setSelectedDay]=useState(initial.selection.selectedDay),[page,setPage]=useState(initial.selection.page),[total,setTotal]=useState(initialView?.total??initial.rows.length),[loading,setLoading]=useState(!initialView),[error,setError]=useState(""),[updatedAt,setUpdatedAt]=useState<string>(initialView?.updatedAt||""),[checkedAt,setCheckedAt]=useState<Date|null>(null),[syncAt,setSyncAt]=useState<string>(initialView?.syncAt||"");
   const[pendingRows,setPendingRows]=useState(0),pendingIds=useRef(new Set<string>());
@@ -422,10 +426,10 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     };
   },[categoryDialogOpen]);
   useEffect(()=>{setCategoryDialogOpen(false);setCategoryQuery("")},[selectionKey]);
-  useEffect(()=>{NOTIFICATION_SELECTION_CACHE.set(selectionKey,{kind,handlingStatus,selectedDay,page})},[selectionKey,kind,handlingStatus,selectedDay,page]);
+  useEffect(()=>{NOTIFICATION_SELECTION_CACHE.set(selectionKey,{kind,handlingStatus,selectedDay,page,...(query?{query}:{})})},[selectionKey,kind,handlingStatus,selectedDay,page,query]);
   const localEdits=useRef(new Map<string,Row>()),lastSnapshot=useRef("");
   const passiveDisplay=useRef({key:"",blocked:false});
-  function overlayEdits(list:Row[],includeMissing=true):Row[]{const map=new Map(list.map(r=>[String(r.id),r]));for(const row of includeMissing?readBoard(accountKey(memberNoteId)):[])if(localEdits.current.has(String(row.id))&&!map.has(String(row.id)))map.set(String(row.id),row);return [...map.values()].map(r=>{const creator=noteId(r.actor_url),favorite=[...localEdits.current.values()].find(p=>"favorite" in p&&noteId(p.actor_url)===creator);return{...r,...(favorite?{favorite:favorite.favorite,favorite_pending:true}:{}),...localEdits.current.get(String(r.id))}})}
+  function overlayEdits(list:Row[],includeMissing=true):Row[]{const map=new Map(list.map(r=>[String(r.id),r]));for(const row of includeMissing&&!query?readBoard(accountKey(memberNoteId)):[])if(localEdits.current.has(String(row.id))&&!map.has(String(row.id)))map.set(String(row.id),row);return [...map.values()].map(r=>{const creator=noteId(r.actor_url),favorite=[...localEdits.current.values()].find(p=>"favorite" in p&&noteId(p.actor_url)===creator);return{...r,...(favorite?{favorite:favorite.favorite,favorite_pending:true}:{}),...localEdits.current.get(String(r.id))}})}
   function saveRow(patch:Row,phase:SavePhase="saved"){
     passiveDisplay.current.blocked=true;
     const handling="confirmed" in patch,favoriting="favorite" in patch;
@@ -459,7 +463,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   const recentDeferred=useRef(false),pendingOwnerSave=useRef(false);
   const lastReaderRun=useRef(0),lastReaderStatusSignature=useRef(""),lastReaderRefreshAt=useRef(0),repairRunning=useRef(false),repairStop=useRef(false),repairRevision=useRef(0),lastRepairSync=useRef("");
   const repairScope=useRef(selectionKey),repairRequest=useRef<{id:number;controller:AbortController|null}>({id:0,controller:null});repairScope.current=selectionKey;
-  const view=useRef({kind,selectedDay,handlingStatus,page});view.current={kind,selectedDay,handlingStatus,page};
+  const view=useRef({kind,selectedDay,handlingStatus,page,...(query?{query}:{})});view.current={kind,selectedDay,handlingStatus,page,...(query?{query}:{})};
 
   const[categoryCounts,setCategoryCounts]=useState<Record<string,number>>(initialView?.categoryCounts||{}),[reclassifying,setReclassifying]=useState(false),[repairStatus,setRepairStatus]=useState("");
   const[readerStatus,setReaderStatus]=useState<any>(null);
@@ -470,7 +474,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     for(const [key,cached] of NOTIFICATION_VIEW_CACHE)if(key.startsWith(account+"|")&&cached.token===token)NOTIFICATION_VIEW_CACHE.delete(key);
     pendingIds.current.clear();setPendingRows(0);setPersonalFresh({scope:"",rows:[]});setPersonalPage(1);setPersonalPeople({scope:"",values:new Map()});setRows([]);setTotal(0);setStatusCounts({});setCategoryCounts({});setUpdatedAt("");setSyncAt("");setServerSync({received:0,confirmed:0,source:""});setVisibleSelection("");setSavedDisplayAt(0);
   }
-  const activeScrollKey=JSON.stringify([selectionKey,kind,selectedDay,handlingStatus,page]);
+  const activeScrollKey=JSON.stringify([selectionKey,kind,selectedDay,handlingStatus,page,query]);
   const restoredScroll=useRef("");
   const keepScroll=()=>{
     const card=[...document.querySelectorAll<HTMLElement>(notificationRowSelector)].find(el=>{const r=el.getBoundingClientRect();return r.bottom>64&&r.top<window.innerHeight});
@@ -503,25 +507,25 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     if(silent&&request.current.controller&&!force)return;
     setLoadFailed(false);
     recentRequest.current.controller?.abort();recentRequest.current.controller=null;
-    const cacheKey=`${accountKey(memberNoteId)}|${k}|${day||""}|${p}|${handlingStatus}`,cached=NOTIFICATION_VIEW_CACHE.get(cacheKey),token=localStorage.getItem(INSIGHT_TOKEN_KEY)||"",pageChanged=p!==view.current.page;
+    const cacheKey=`${accountKey(memberNoteId)}|${k}|${day||""}|${p}|${handlingStatus}${queryKey}`,cached=NOTIFICATION_VIEW_CACHE.get(cacheKey),token=localStorage.getItem(INSIGHT_TOKEN_KEY)||"",pageChanged=p!==view.current.page;
     const retained=cached?.complete&&cached.token===token&&canRetainInsightView(cached.cachedAt)?cached:null,reusable=Boolean(retained&&retained.revision===revision&&!retained.needsCheck);
     // Complete pages verified in this document stay reusable until a real
     // invalidation. Explicit checks can keep the target visible while running.
     if(retained){
-      setRows(overlayEdits(retained.rows,p===1).filter(r=>(k==="all"||displayType(r)===k)&&(!day||new Date(r.occurred_at||r.captured_at).toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"})===day)));setPage(p);setTotal(retained.total);setStatusCounts(retained.statusCounts||{});setCategoryCounts(retained.categoryCounts);setUpdatedAt(retained.updatedAt);setSyncAt(retained.syncAt);setServerSync(retained.serverSync);setVisibleSelection(selectionId({kind:k,selectedDay:day,handlingStatus,page:p}));setSavedDisplayAt(!force&&reusable?0:retained.cachedAt);setLoading(false);setError("");
+      setRows(overlayEdits(retained.rows,p===1).filter(r=>(k==="all"||displayType(r)===k)&&(!day||new Date(r.occurred_at||r.captured_at).toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"})===day)));setPage(p);setTotal(retained.total);setStatusCounts(retained.statusCounts||{});setCategoryCounts(retained.categoryCounts);setUpdatedAt(retained.updatedAt);setSyncAt(retained.syncAt);setServerSync(retained.serverSync);setVisibleSelection(selectionId({kind:k,selectedDay:day,handlingStatus,page:p,...(query?{query}:{})}));setSavedDisplayAt(!force&&reusable?0:retained.cachedAt);setLoading(false);setError("");
       if(pageChanged&&!silent)document.querySelector("#minf-notifications .minf-filter-panel")?.scrollIntoView?.({block:"start"});
     }
     if(!force&&reusable){request.current.id++;request.current.controller?.abort();request.current.controller=null;request.current.repair=null;return}
     request.current.controller?.abort();const controller=new AbortController(),id=++request.current.id;request.current.controller=controller;request.current.repair=null;
     const valid=()=>id===request.current.id&&!controller.signal.aborted&&localStorage.getItem(INSIGHT_TOKEN_KEY)===token;
-    const visible=visibleState.current,retainingEmpty=!visible.failed&&visible.total===0&&visible.selection===selectionId({kind:k,selectedDay:day,handlingStatus,page:p});
+    const visible=visibleState.current,retainingEmpty=!visible.failed&&visible.total===0&&visible.selection===selectionId({kind:k,selectedDay:day,handlingStatus,page:p,...(query?{query}:{})});
     beginCheck();if(!retained&&(!silent||!retainingEmpty&&!visible.rows.some(r=>matchesHandling(r,handlingStatus)&&(k==="all"||displayType(r)===k)&&(!day||new Date(r.occurred_at||r.captured_at).toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"})===day))))setLoading(true);setError("");
     // Fetch the selected page only; unseen category previews delay it and repeat on every refresh.
-    try{listStart.current=Date.now();const key=JSON.stringify([accountKey(memberNoteId),k,day,p,handlingStatus,repairRevision.current]),scope={account:accountKey(memberNoteId),token};
+    try{listStart.current=Date.now();const key=JSON.stringify([accountKey(memberNoteId),k,day,p,handlingStatus,repairRevision.current,...(query?[query]:[])]),scope={account:accountKey(memberNoteId),token};
        const saved=rawPage.current?.key===key?rawPage.current:readSavedInsightView<{key:string;rows:Row[]}>("notifications-raw-page",scope)?.value;
        const prior=saved?.key===key&&Array.isArray(saved.rows)&&saved.rows.every(row=>row&&typeof row==="object"&&!Array.isArray(row))?saved.rows:undefined;
        const knownRows=await knownInsightRows(prior);if(!valid())return;
-       const x=await post({kind:k,page:p,pageSize:PAGE,day:day||null,includeCategoryPreview:false,classificationRevision:repairRevision.current,handlingStatus,...(knownRows?{knownRows}:{})},controller.signal);if(!valid())return;
+       const x=await post({kind:k,page:p,pageSize:PAGE,day:day||null,includeCategoryPreview:false,classificationRevision:repairRevision.current,handlingStatus,historySearch:true,...(query?{query}:{}),...(knownRows?{knownRows}:{})},controller.signal);if(!valid())return;
        x.rows=restoreInsightRows<Row>(x,prior,knownRows);
       const feedId=String(x.noteId||"").toLowerCase(),expected=accountKey(memberNoteId).toLowerCase();
       if(expected&&feedId!==expected){discardSavedDisplay(token);setError(`通知アカウント不一致：@${expected} / @${feedId}。アカウント切替を確認してください。`);return}
@@ -531,7 +535,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
       // Validate server rows before applying optimistic local completion changes.
       if(Number(x.total)>0&&!baseList.some(r=>matchesHandling(r,handlingStatus)&&(k==="all"||displayType(r)===k)&&(!day||new Date(r.occurred_at||r.captured_at).toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"})===day)))throw new Error("通知一覧の応答が不完全です。指定した条件の本文を取得できませんでした。");
       const repair=currentPageRepair();
-      if(repair?.id===id&&repair.selection===JSON.stringify({kind:k,selectedDay:day,handlingStatus,page:p})){
+      if(repair?.id===id&&repair.selection===JSON.stringify({kind:k,selectedDay:day,handlingStatus,page:p,...(query?{query}:{})})){
         const authoritative=new Map(baseList.map(row=>[String(row.id||rowKey(row)),row]));
         repair.needsReload=!repair.rows.every(row=>{const verified=authoritative.get(String(row.id||rowKey(row)));return matchesNotificationSelection(row,{kind:k,selectedDay:day,handlingStatus})?verified&&notificationRevision(verified)===notificationRevision(row):!verified});
         // Do not replace a newer delta with an older in-flight page. Recheck
@@ -540,8 +544,8 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
       }
       rawPage.current={key,rows:x.rows};if(x.rows!==prior&&JSON.stringify(x.rows).length<320000)writeSavedInsightView("notifications-raw-page",scope,rawPage.current);
       const list=overlayEdits(baseList,p===1).filter(r=>(k==="all"||displayType(r)===k)&&(!day||new Date(r.occurred_at||r.captured_at).toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"})===day)).sort(notificationBoardOrder);if(!valid())return;
-      const nextCounts=x.categoryCounts||{},nextStatusCounts=x.statusCounts||{},nextServer={received:Number(x.lastSyncReceived||0),confirmed:Number(x.lastSyncConfirmed??x.lastSyncInserted??0),source:String(x.lastSyncSource||"")},cacheAccount=feedId||expected||"current",cacheKey=`${cacheAccount}|${k}|${day||""}|${p}|${handlingStatus}`;
-      passiveDisplay.current.blocked=true;pendingIds.current.clear();setPendingRows(0);setRows(list);setVisibleSelection(selectionId({kind:k,selectedDay:day,handlingStatus,page:p}));setSavedDisplayAt(0);setStatusCounts(nextStatusCounts);if(x.unresolved)setUnresolved(x.unresolved);setTotal(Number(x.total||0));setCategoryCounts(nextCounts);setPage(p);setCheckedAt(new Date());setUpdatedAt(String(x.lastUpdatedAt||""));setSyncAt(String(x.lastSyncAt||""));setServerSync(nextServer);
+      const nextCounts=x.categoryCounts||{},nextStatusCounts=x.statusCounts||{},nextServer={received:Number(x.lastSyncReceived||0),confirmed:Number(x.lastSyncConfirmed??x.lastSyncInserted??0),source:String(x.lastSyncSource||"")},cacheAccount=feedId||expected||"current",cacheKey=`${cacheAccount}|${k}|${day||""}|${p}|${handlingStatus}${queryKey}`;
+      passiveDisplay.current.blocked=true;pendingIds.current.clear();setPendingRows(0);setRows(list);setVisibleSelection(selectionId({kind:k,selectedDay:day,handlingStatus,page:p,...(query?{query}:{})}));setSavedDisplayAt(0);setStatusCounts(nextStatusCounts);if(x.unresolved)setUnresolved(x.unresolved);setTotal(Number(x.total||0));setCategoryCounts(nextCounts);setPage(p);setCheckedAt(new Date());setUpdatedAt(String(x.lastUpdatedAt||""));setSyncAt(String(x.lastSyncAt||""));setServerSync(nextServer);
       // A newer verified server snapshot invalidates other pages without discarding their saved rows.
       const serverUpdated=Date.parse(String(x.lastUpdatedAt||""))||0,serverSynced=Date.parse(String(x.lastSyncAt||""))||0;
       for(const [otherKey,otherView] of NOTIFICATION_VIEW_CACHE){if(otherKey===cacheKey||!otherKey.startsWith(cacheAccount+"|")||otherView.token!==token)continue;if(serverUpdated>(Date.parse(otherView.updatedAt)||0)||serverSynced>(Date.parse(otherView.syncAt)||0))NOTIFICATION_VIEW_CACHE.set(otherKey,{...otherView,needsCheck:true})}
@@ -549,7 +553,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
       const boardIncoming=[...baseList];
       for(const [category,preview] of Object.entries(x.categoryPreview||{})){
         const entries=mergeMagazineJoinRows(repairActorRows(preview as Row[])).sort(notificationBoardOrder);boardIncoming.push(...entries);
-        const previewKey=`${cacheAccount}|${category}|${day||""}|1|${handlingStatus}`,prior=NOTIFICATION_VIEW_CACHE.get(previewKey);if(previewKey===cacheKey||prior?.complete&&prior.token===token)continue;
+        const previewKey=`${cacheAccount}|${category}|${day||""}|1|${handlingStatus}${queryKey}`,prior=NOTIFICATION_VIEW_CACHE.get(previewKey);if(previewKey===cacheKey||prior?.complete&&prior.token===token)continue;
         NOTIFICATION_VIEW_CACHE.set(previewKey,{rows:entries,total:Number(nextCounts[category]||0),categoryCounts:nextCounts,updatedAt:String(x.lastUpdatedAt||""),syncAt:String(x.lastSyncAt||""),serverSync:nextServer,cachedAt:Date.now(),complete:entries.length>=Math.min(Number(nextCounts[category]||0),PAGE),revision,token});
       }
       const savedBoard=retainBoard(cacheAccount,boardIncoming);rememberPersonalFresh(savedBoard,token);markBoardFresh(cacheAccount,String(x.lastUpdatedAt||""),String(x.lastSyncAt||""));
@@ -560,7 +564,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     }catch(e){if(valid()){
       const failedAuth=[401,403].includes(Number((e as {status?:number})?.status));
       if(failedAuth)discardSavedDisplay(token);else{const prior=NOTIFICATION_VIEW_CACHE.get(cacheKey);if(prior?.token===token)NOTIFICATION_VIEW_CACHE.set(cacheKey,{...prior,needsCheck:true});}
-      const saved=failedAuth?null:savedNotificationView(account,token),selection={kind:k,selectedDay:day,handlingStatus,page:p},fallback=saved&&selectionId(saved.value.selection)===selectionId(selection)?saved:null;
+      const saved=failedAuth?null:savedNotificationView(account,token),selection={kind:k,selectedDay:day,handlingStatus,page:p,...(query?{query}:{})},fallback=saved&&selectionId(saved.value.selection)===selectionId(selection)?saved:null;
       if(fallback&&(!visibleState.current.rows.length||visibleState.current.selection!==selectionId(selection))){const value=fallback.value;setRows(value.rows);setVisibleSelection(selectionId(selection));setSavedDisplayAt(fallback.savedAt);setTotal(value.total);setPage(p);setCategoryCounts(value.categoryCounts);setStatusCounts(value.statusCounts);setUpdatedAt(value.updatedAt);setSyncAt(value.syncAt);setServerSync(value.serverSync)}
       const detail=e instanceof Error?e.message:"時間をおいて再試行してください",reason=/57014|statement timeout/i.test(detail)?"通知の取得が時間切れになりました。時間をおいて再試行してください。":detail;
       setLoadFailed(true);setError("通知履歴の読込に失敗しました："+reason+(fallback?"｜最新確認に失敗したため前回保存分を表示しています":""));
@@ -627,6 +631,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     }
   }
   async function refreshRecent(allowDuringFull=false){
+    if(view.current.query)return;
     if(ownerInbox&&!historyOpen)return refreshOwnerInbox();
     if(view.current.page!==1||document.visibilityState==="hidden")return;
     if(recentRequest.current.controller){if(ownerInbox&&historyOpen)recentDeferred.current=true;return}
@@ -723,20 +728,20 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   },[selectionKey,ownerInbox]);
   const loadedSelection=useRef(""),loadedRevision=useRef(revision),loadedHistoryOpen=useRef(false);
   useEffect(()=>{
-    const opening=!loadedSelection.current,account=accountKey(memberNoteId),selection=JSON.stringify([account,sessionToken,kind,selectedDay,handlingStatus]),changed=Boolean(loadedSelection.current&&loadedSelection.current!==selection),p=changed?1:page,force=loadedRevision.current!==revision||(ownerInbox&&historyOpen&&!loadedHistoryOpen.current);
+    const opening=!loadedSelection.current,account=accountKey(memberNoteId),selection=JSON.stringify([account,sessionToken,kind,selectedDay,handlingStatus,query]),changed=Boolean(loadedSelection.current&&loadedSelection.current!==selection),p=changed?1:page,force=loadedRevision.current!==revision||(ownerInbox&&historyOpen&&!loadedHistoryOpen.current);
     loadedSelection.current=selection;loadedRevision.current=revision;loadedHistoryOpen.current=historyOpen;if(opening||changed){pendingIds.current.clear();setPendingRows(0)}
-    passiveDisplay.current={key:JSON.stringify([selectionKey,selectionId({kind,selectedDay,handlingStatus,page:p}),revision]),blocked:false};
+    passiveDisplay.current={key:JSON.stringify([selectionKey,selectionId({kind,selectedDay,handlingStatus,page:p,...(query?{query}:{})}),revision]),blocked:false};
     if(opening&&account==="ss_yr"&&sessionToken)rememberPersonalFresh(readBoard(account),sessionToken);
     const identityChanged=visibleOwner!==selectionKey;if(identityChanged)localEdits.current.clear();
-    const stored=NOTIFICATION_VIEW_CACHE.get(`${account}|${kind}|${selectedDay||""}|${p}|${handlingStatus}`),cached=stored?.token===sessionToken&&canRetainInsightView(stored.cachedAt)?stored:undefined,fresh=hasFreshBoard(account);
-    const persisted=savedNotificationView(account,sessionToken),target={kind,selectedDay,handlingStatus,page:p},saved=persisted&&selectionId(persisted.value.selection)===selectionId(target)?persisted:null,verified=fresh&&p===1?filterBoard(account,kind,selectedDay,handlingStatus):[],instant=overlayEdits(cached?.rows||saved?.value.rows||verified,p===1).filter(r=>(kind==="all"||displayType(r)===kind)&&(!selectedDay||new Date(r.occurred_at||r.captured_at).toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"})===selectedDay)),display=cached||saved?.value;
+    const stored=NOTIFICATION_VIEW_CACHE.get(`${account}|${kind}|${selectedDay||""}|${p}|${handlingStatus}${queryKey}`),cached=stored?.token===sessionToken&&canRetainInsightView(stored.cachedAt)?stored:undefined,fresh=hasFreshBoard(account);
+    const persisted=savedNotificationView(account,sessionToken),target={kind,selectedDay,handlingStatus,page:p,...(query?{query}:{})},saved=persisted&&selectionId(persisted.value.selection)===selectionId(target)?persisted:null,verified=!query&&fresh&&p===1?filterBoard(account,kind,selectedDay,handlingStatus):[],instant=overlayEdits(cached?.rows||saved?.value.rows||verified,p===1).filter(r=>(kind==="all"||displayType(r)===kind)&&(!selectedDay||new Date(r.occurred_at||r.captured_at).toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"})===selectedDay)),display=cached||saved?.value;
     setRows(instant);setVisibleOwner(selectionKey);setPage(p);setLoading(!display&&!verified.length);setVisibleSelection(display?selectionId(target):"");setSavedDisplayAt(cached?(cached.needsCheck?cached.cachedAt:0):saved?.savedAt||0);
     if(display){setStatusCounts(display.statusCounts||{});setTotal(display.total);setCategoryCounts(display.categoryCounts);setUpdatedAt(display.updatedAt);setSyncAt(display.syncAt);setServerSync(display.serverSync)}else{setStatusCounts({});setTotal(identityChanged?instant.length:categoryCounts[kind]??instant.length);if(identityChanged){setCategoryCounts({});setUpdatedAt("");setSyncAt("");setServerSync({received:0,confirmed:0,source:""});setCheckedAt(null)}}
     if(ownerInbox&&!historyOpen){void refreshOwnerInbox(opening||force,false,opening)}else{void load(p,kind,true,selectedDay,force);if(opening&&!ownerInbox&&p===1)void refreshRecent(true)}
     return()=>{recentRequest.current.controller?.abort();recentRequest.current.controller=null;request.current.id++;request.current.controller?.abort();request.current.controller=null}
-  },[kind,handlingStatus,selectedDay,revision,memberNoteId,sessionToken,ownerInbox,historyOpen]);
+  },[kind,handlingStatus,selectedDay,query,revision,memberNoteId,sessionToken,ownerInbox,historyOpen]);
   useEffect(()=>{
-    const target={kind,selectedDay,handlingStatus,page},selected=selectionId(target),key=JSON.stringify([selectionKey,selected,revision]);
+    const target={kind,selectedDay,handlingStatus,page,...(query?{query}:{})},selected=selectionId(target),key=JSON.stringify([selectionKey,selected,revision]);
     const restore=()=>{
       const state=passiveDisplay.current;
       if(state.key!==key||state.blocked||visibleState.current.selection||localEdits.current.size||localStorage.getItem(INSIGHT_TOKEN_KEY)!==sessionToken)return;
@@ -746,16 +751,16 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     };
     window.addEventListener("mumei-insight-storage-hydrated",restore);restore();
     return()=>window.removeEventListener("mumei-insight-storage-hydrated",restore);
-  },[selectionKey,account,sessionToken,kind,selectedDay,handlingStatus,page,revision]);
+  },[selectionKey,account,sessionToken,kind,selectedDay,handlingStatus,page,query,revision]);
   // Persist only the last displayed page. This copy never makes a view fresh and
   // therefore cannot suppress the selected-page/recent server checks on reopening.
   useEffect(()=>{
-    const selection={kind,handlingStatus,selectedDay,page};
+    const selection={kind,handlingStatus,selectedDay,page,...(query?{query}:{})};
     if(visibleOwner!==selectionKey||!visibleSelection||visibleSelection!==selectionId(selection)||localEdits.current.size||!sessionToken||localStorage.getItem(INSIGHT_TOKEN_KEY)!==sessionToken)return;
     const value={selection,rows:rows.filter(r=>matchesHandling(r,handlingStatus)).slice(0,PAGE),statusCounts,total,categoryCounts,updatedAt,syncAt,serverSync} satisfies SavedNotificationView,signature=JSON.stringify([selectionKey,savedDisplayAt,value]);
     if(signature===lastSnapshot.current)return;
     writeSavedInsightView("notifications",{account,token:sessionToken},value,savedDisplayAt||Date.now());lastSnapshot.current=signature;
-  },[account,sessionToken,visibleOwner,visibleSelection,kind,handlingStatus,selectedDay,page,rows,statusCounts,total,categoryCounts,updatedAt,syncAt,serverSync,savedDisplayAt]);
+  },[account,sessionToken,visibleOwner,visibleSelection,kind,handlingStatus,selectedDay,page,query,rows,statusCounts,total,categoryCounts,updatedAt,syncAt,serverSync,savedDisplayAt]);
   useEffect(()=>{
     const noteId=accountKey(memberNoteId);
     if(!noteId||!localStorage.getItem(INSIGHT_TOKEN_KEY))return;
@@ -768,6 +773,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   },[memberNoteId,revision]);
 
   useEffect(()=>watchInsightReturn(()=>{
+    if(historyOpen&&view.current.query)return;
     if(ownerInbox&&(!historyOpen||view.current.page!==1)){void refreshOwnerInbox();return}
     if(view.current.page===1)void refreshRecent();
     else if(!request.current.controller)void load(view.current.page,view.current.kind,true,view.current.selectedDay,true);
@@ -793,7 +799,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   },[memberNoteId,revision,kind,selectedDay,sessionToken,ownerInbox,historyOpen]);
   const pages=Math.max(1,Math.ceil(total/PAGE)),selfId=String(memberNoteId||"").toLowerCase(),latest=syncAt||updatedAt;
   const ownerFilter=personalFilter?.scope===selectionKey?personalFilter.value:null;
-  const personalRows=personalFresh.scope===selectionKey?personalFresh.rows.filter(row=>!(primaryInbox&&!ownerFilter&&displayType(row)==="magazine_article_added"&&!(verifiedInbox.current.scope===selectionKey&&verifiedInbox.current.ids.has(personalNoticeId(row))))&&!hiddenByPersonalFilter(row,ownerFilter)):[];
+  const personalRows=personalFresh.scope===selectionKey?personalFresh.rows.filter(row=>!(primaryInbox&&!ownerFilter&&displayType(row)==="magazine_article_added"&&!(verifiedInbox.current.scope===selectionKey&&verifiedInbox.current.ids.has(personalNoticeId(row))))&&!hiddenByPersonalFilter(row,ownerFilter)&&matchesHistory(personalQuery,row.actor_name,row.actor_url,row.target_title,row.target_url,row.raw_text,row.meta?.comment_body)):[];
   async function manualNotificationRefresh(){
     if(!ownerInbox){await load(pendingRows?1:page,kind,true,selectedDay,true);return}
     // Always verify the owner inbox, independently of the selected history page.
@@ -806,11 +812,11 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
   const personalPages=Math.max(1,Math.ceil(personalRows.length/PERSONAL_NOTICE_PAGE)),shownPersonalPage=Math.min(personalPage,personalPages),personalStart=(shownPersonalPage-1)*PERSONAL_NOTICE_PAGE;
   function turnPersonalPage(next:number){setPersonalPage(next);if(personalScroll.current)personalScroll.current.scrollTop=0;}
   const freshCount=personalRows.filter(row=>personalFreshAt(row)>=Date.now()-PERSONAL_FRESH_WINDOW).length;
-  const hasNotificationFilters=kind!=="all"||handlingStatus!=="all"||Boolean(selectedDay);
-  const notificationScopeLabel=[kind!=="all"?(LABEL[kind]||kind):"全分類",selectedDay?"日付 "+dayLabel(selectedDay):"全期間",handlingStatus==="pending"?"未対応のみ":handlingStatus==="completed"?"対応済みのみ":"対応状況すべて"].join("・");
+  const hasNotificationFilters=kind!=="all"||handlingStatus!=="all"||Boolean(selectedDay)||Boolean(query);
+  const notificationScopeLabel=[...(query?["「"+query+"」"]:[]),kind!=="all"?(LABEL[kind]||kind):"全分類",selectedDay?"日付 "+dayLabel(selectedDay):"全期間",handlingStatus==="pending"?"未対応のみ":handlingStatus==="completed"?"対応済みのみ":"対応状況すべて"].join("・");
   function showEveryNotification(){
     if(!hasNotificationFilters){void load(1,"all",false,"",true);return}
-    setKind("all");setHandlingStatus("all");setSelectedDay("");setPage(1);
+    setSearch({scope:selectionKey,text:""});setKind("all");setHandlingStatus("all");setSelectedDay("");setPage(1);
   }
   function selectNotificationKind(next:string){
     if(!historyOpen){
@@ -844,6 +850,7 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     {ownerInbox&&<p className="minf-inbox-check" role="status">{inboxStatus.checking?"保存済み通知を確認中…":inboxStatus.error|| (inboxStatus.checkedAt?`確認 ${date(new Date(inboxStatus.checkedAt).toISOString())}${inboxStatus.latestSavedAt?` ／ 保存時刻 ${date(new Date(inboxStatus.latestSavedAt).toISOString())}`:""}`:"保存分を表示中")}</p>}
     {ownerNoticeLayout && <details className="minf-personal-fresh" open={ownerInbox?personalOpen:undefined}>
       <summary className="minf-personal-fresh-head" onClick={ownerInbox?e=>{e.preventDefault();setPersonalOpen(v=>!v)}:undefined}><span>本人通知の新着・保存分</span><small role="status">{ownerInbox&&inboxStatus.checking?"確認中":ownerInbox&&inboxStatus.error?"新着未確認（保存分）":freshCount?"新着あり · "+freshCount+"件":error?"新着未確認":loading&&(!ownerInbox||!inboxStatus.checkedAt)?"確認中":"直近24時間の新着なし（保存分）"}</small></summary>
+      <HistorySearch label="新着・保存分を検索" value={personalQuery} placeholder="名前・ID・記事名・通知文" onSearch={text=>{setPersonalSearch({scope:selectionKey,text});turnPersonalPage(1)}}/>
       {!personalRows.length&&<p className="minf-personal-fresh-empty">表示できる保存済み通知はありません。</p>}
       {primaryInbox&&!ownerFilter&&<p className="minf-personal-fresh-empty">{inboxStatus.checkedAt?"端末フィルター未確認：サーバーで確認できたマガジン追加通知も保存分として表示します（未フィルター）。":"端末フィルター未確認。最新の保存通知を確認しています。"}</p>}
       <ol ref={personalScroll}>{personalRows.slice(personalStart,personalStart+PERSONAL_NOTICE_PAGE).map(row=>{
@@ -891,9 +898,10 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
     <nav className="minf-handling-tabs" aria-label="本人通知の対応状況">{[["all","すべて"],["pending","未対応"],["completed","対応済み"]].map(([id,label])=><button key={id} className={handlingStatus===id?"active":""} aria-pressed={handlingStatus===id} onClick={()=>{setPage(1);setHandlingStatus(id)}}>{label}{statusCounts[id]!==undefined?<small>{statusCounts[id]}</small>:null}</button>)}<a href="?insightMode=favorites#dashboard">★ お気に入り</a></nav>
     {pendingRows>0&&<button type="button" onClick={()=>void load(1,kind,true,selectedDay,true)}>新着・変更 {pendingRows}件を表示</button>}
     <div className="minf-all-history-scope" role="status" aria-live="polite">
-      <div><strong>{hasNotificationFilters?"絞り込み中":"全履歴の表示"}</strong><span>{notificationScopeLabel}</span><small>{visibleSelection===selectionId({kind,selectedDay,handlingStatus,page})?Number(total).toLocaleString("ja-JP")+"件（"+page+" / "+pages+"ページ）":"件数確認中…"}</small></div>
+      <div><strong>{hasNotificationFilters?"絞り込み中":"全履歴の表示"}</strong><span>{notificationScopeLabel}</span><small>{visibleSelection===selectionId({kind,selectedDay,handlingStatus,page,...(query?{query}:{})})?Number(total).toLocaleString("ja-JP")+"件（"+page+" / "+pages+"ページ）":"件数確認中…"}</small></div>
       <button type="button" onClick={showEveryNotification}>{hasNotificationFilters?"全件に戻す":"全件を再確認"}</button>
     </div>
+    <HistorySearch label="本人通知の履歴を検索" placeholder="名前・ID・記事名・通知文" value={query} onSearch={text=>{if(text!==query){setSearch({scope:selectionKey,text});setPage(1)}}}/>
     <div className="minf-filter-panel" aria-label="本人通知の表示条件">
       <div className="minf-category-field">
         <span>分類</span>
@@ -937,10 +945,11 @@ export function MemberInsightNotificationsFinal({revision=0,noteId:memberNoteId=
 }
 
 function OwnerMagazineArchive({account,token}:{account:string;token:string}){
+ const [query,setQuery]=useState("");
  const[open,setOpen]=useState(false),[months,setMonths]=useState<{month:string;total:number}[]>([]),[month,setMonth]=useState(""),[page,setPage]=useState(1),[rows,setRows]=useState<Row[]>([]),[total,setTotal]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState(""),[retry,setRetry]=useState(0),[actionError,setActionError]=useState(""),[loaded,setLoaded]=useState<ArchiveActionPage|null>(null);
  useEffect(()=>{if(!open||account!=="ss_yr"||!token)return;
   const c=new AbortController();setBusy(true);setError("");setActionError("");setRows([]);
-  const body=month?{action:"archive_page",month,page}:{action:"archive_months"};
+  const body=month?{action:"archive_page",month,page,...(query?{query}:{})}:{action:"archive_months"};
   const stillCurrent=()=>!c.signal.aborted&&localStorage.getItem(INSIGHT_TOKEN_KEY)===token;
   void post(body,c.signal,token).then(x=>{
    if(!stillCurrent())return;
@@ -950,7 +959,7 @@ function OwnerMagazineArchive({account,token}:{account:string;token:string}){
    setLoaded({month,page});setRows(repairActorRows(x.rows));setTotal(Number(x.total)||0);
   }).catch(e=>{if(stillCurrent())setError(e instanceof Error?e.message:"圧縮履歴を取得できませんでした。")}).finally(()=>{if(stillCurrent())setBusy(false)});
   return()=>c.abort();
- },[account,token,open,month,page,retry]);
+ },[account,token,open,month,page,retry,query]);
  if(account!=="ss_yr"||!token)return null;
  const max=Math.max(1,Math.ceil(total/PAGE));
  const onSaved=(r:Row,phase?:SavePhase)=>{
@@ -967,6 +976,7 @@ function OwnerMagazineArchive({account,token}:{account:string;token:string}){
    <summary>月別の圧縮履歴 <span>マガジン記事追加のみ</span></summary>
    {open&&<div className="minf-detail-body" aria-busy={busy}>
     <label><span>開く月</span> <select aria-label="開く月" value={month} onChange={e=>{setMonth(e.target.value);setPage(1);setTotal(0);setRows([])}}><option value="">月を選択</option>{months.map((x)=><option key={x.month} value={x.month}>{x.month.replace("-","年")}月（{Number(x.total).toLocaleString("ja-JP")}件）</option>)}</select></label>
+    {month&&<HistorySearch label="圧縮履歴を検索" placeholder="名前・ID・記事名・通知文" value={query} onSearch={q=>{if(query!==q){setQuery(q);setPage(1);setTotal(0);setRows([])}}}/>}
     {busy?<p role="status">圧縮履歴を読み込み中…</p>:null}
     {error?<p role="alert">{error} <button type="button" onClick={()=>setRetry(v=>v+1)}>再試行</button></p>:null}
     {actionError?<p role="alert">{actionError}</p>:null}
@@ -975,7 +985,7 @@ function OwnerMagazineArchive({account,token}:{account:string;token:string}){
     <div className="minf-list">{loaded?.month===month&&loaded.page===page?rows.map(r=>{const h=href(r),p=presentation(r),actorTop=creatorTop(r.actor_url,account);return <article key={String(r.id)} className="type-magazine_article_added">
      <div className="minf-meta"><span>マガジン記事追加</span><time>{date(r.occurred_at||r.captured_at)}</time></div>
      <div className="minf-who"><Avatar row={r} selfId={account}/><div>{actorTop?<a className="minf-actor" href={actorTop} target="_blank" rel="noreferrer">{actorName(r)}</a>:<span className="minf-actor static">{actorName(r)}</span>}</div></div>
-     <div className="minf-row-actions"><NotificationFavorite row={r} archive={{pageRef:loaded,token}} onSaved={onSaved} onError={setActionError}/><NotificationCompletion row={r} archive={{pageRef:loaded,token}} onSaved={onSaved} onError={setActionError}/></div>
+     <div className="minf-row-actions"><NotificationFavorite row={r} archive={{pageRef:r.archivePage?{month,page:r.archivePage}:loaded,token}} onSaved={onSaved} onError={setActionError}/><NotificationCompletion row={r} archive={{pageRef:r.archivePage?{month,page:r.archivePage}:loaded,token}} onSaved={onSaved} onError={setActionError}/></div>
      {h?<a className="minf-main" href={h} target="_blank" rel="noreferrer"><strong>{p.title}</strong>{p.subject?<span>{p.subject}</span>:null}{p.detail?<small>{p.detail}</small>:null}</a>:<div className="minf-main static"><strong>{p.title}</strong>{p.subject?<span>{p.subject}</span>:null}{p.detail?<small>{p.detail}</small>:null}</div>}
      {h&&targetLabel(r)?<a className="minf-target" href={h} target="_blank" rel="noreferrer">{targetLabel(r)}</a>:null}
     </article>}):null}</div>

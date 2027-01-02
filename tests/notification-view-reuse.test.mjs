@@ -145,3 +145,19 @@ test('a failed same-category check does not make its old cached page current aga
  assert.equal(h.feeds().length,count+1);
  assert.equal(h.w.document.querySelector('.minf-error'),null);
 });
+
+
+test('本人通知は明示検索だけで絞り込み、最後へ直接移動し、解除時に通常ページを混ぜない',async t=>{
+ const h=await fixture(t,{override:b=>b.query&&Response.json({ok:true,noteId:'tester',rows:[row(700+b.page)],total:231,categoryCounts:{all:231}})});
+ const search=h.w.document.querySelector('form[aria-label="本人通知の履歴を検索"]');
+ await h.change(search.querySelector('input'),'取材メモ');
+ assert.equal(h.feeds().length,1);
+ await h.click(search.querySelector('button[type=submit]'));await settle();
+ assert.equal(h.feeds().at(-1).query,'取材メモ');
+ assert.deepEqual(h.ids(),['人物701']);
+ await h.click([...h.w.document.querySelectorAll('.minf-pager button')].find(b=>b.textContent==='最後'));await settle();
+ assert.deepEqual(h.feeds().filter(x=>x.query).map(x=>x.page),[1,3]);
+ assert.deepEqual(h.ids(),['人物703']);
+ await h.click([...search.querySelectorAll('button')].find(b=>b.textContent==='解除'));await settle();
+ assert.equal(h.ids().length,100);assert.equal(h.ids().includes('人物703'),false);
+});

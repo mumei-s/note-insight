@@ -204,6 +204,7 @@ function OutgoingArchiveSession({ account, token, revision }: { account: string;
   const rejected = useRef(false);
   const page = useRef(1), alive = useRef(true), listFlight = useRef<AbortController | null>(null);
   const [total, setTotal] = useState<number | null>(null), [draftPage, setDraftPage] = useState("1");
+  const [draftQuery, setDraftQuery] = useState(""), appliedQuery = useRef("");
   const detailFlights = useRef(new Map<string, AbortController>()), attemptedDetails = useRef(new Set<string>());
   const [detailBusy, setDetailBusy] = useState<Record<string, boolean>>({}), [detailErrors, setDetailErrors] = useState<Record<string, string>>({});
   const priorRevision = useRef(revision);
@@ -222,7 +223,7 @@ function OutgoingArchiveSession({ account, token, revision }: { account: string;
 
   function save(next: Snapshot) {
     snapshotRef.current = next; setSnapshot(next);
-    if (page.current !== 1) return; // Never persist another page as the first-page offline copy.
+    if (page.current !== 1 || appliedQuery.current) return; // Only unfiltered first pages may replace the offline copy.
     const rows = next.rows.slice(0, PAGE_SIZE), keys = new Set(rows.map(rowKey));
     writeSavedInsightView(SAVED_KIND, { account, token }, { rows, details: Object.fromEntries(Object.entries(next.details).filter(([key]) => keys.has(key))), hasMore: next.hasMore || next.rows.length > PAGE_SIZE });
   }
@@ -236,6 +237,7 @@ function OutgoingArchiveSession({ account, token, revision }: { account: string;
     return payload;
   }
   function failed(error: unknown) {
+    if (record(error) && error.status === 400) return "検索語を絞ってください。半角の * は使えません。";
     if (record(error) && [401, 403].includes(error.status)) {
       rejected.current = true; listFlight.current?.abort(); for (const controller of detailFlights.current.values()) controller.abort();
       setBusy(false); setDetailBusy({}); setTotal(null);
@@ -246,14 +248,16 @@ function OutgoingArchiveSession({ account, token, revision }: { account: string;
     }
     return "履歴を確認できませんでした。保存済みの内容は保持しています。";
   }
-  async function loadList(nextPage: number, mode: "jump" | "append" | "last" = "jump") {
+  async function loadList(nextPage: number, mode: "jump" | "append" | "last" = "jump", query = appliedQuery.current) {
     if (!active() || listFlight.current) return;
-    if (!Number.isSafeInteger(nextPage) || nextPage < 1 || nextPage > MAX_PAGE) return;
+    const maxPage = query ? Math.floor(2147483647 / PAGE_SIZE) : MAX_PAGE;
+    if (!Number.isSafeInteger(nextPage) || nextPage < 1 || nextPage > maxPage) return;
     const requestedRevision = currentRevision.current;
     const controller = new AbortController(); listFlight.current = controller; setBusy(true); setError("");
     try {
       const read = async (n: number) => {
-        const result = await request("insight-outgoing-comment-history", { action: "list", page: n, pageSize: PAGE_SIZE, ...(n === 1 ? { includeTotal: true } : {}) }, controller.signal);
+        const result = await request("insight-outgoing-comment-history", { action: "list", page: n, pageSize: PAGE_SIZE, ...(query ? { query } : {}), ...(n === 1 ? { includeTotal: true } : {}) }, controller.signal);
+        if (query && result.appliedQuery !== query) throw new Error("ARCHIVE_QUERY_MISMATCH");
         if (result.page !== n || result.pageSize !== PAGE_SIZE || typeof result.hasMore !== "boolean" || !Array.isArray(result.rows) || result.rows.length > PAGE_SIZE) throw new Error("ARCHIVE_RESPONSE_INVALID");
         return result;
       };
@@ -277,11 +281,13 @@ function OutgoingArchiveSession({ account, token, revision }: { account: string;
       if (rows.some((row: ArchiveRow | null) => !row || !ownedRow(row, account))) throw new Error("ARCHIVE_ROW_INVALID");
       const merged = new Map((mode === "append" ? snapshotRef.current.rows : []).map(row => [rowKey(row), row]));
       for (const row of rows as ArchiveRow[]) merged.set(rowKey(row), row);
-      const known = nextPage === 1 ? payload.total : total;
+      const known = query || nextPage === 1 ? payload.total : total;
       const end = (nextPage - 1) * PAGE_SIZE + rows.length;
-      const confirmed = Number.isSafeInteger(known) && known <= MAX_PAGE * PAGE_SIZE && (payload.hasMore ? known > end : known === end);
+      const confirmed = Number.isSafeInteger(known) && known <= maxPage * PAGE_SIZE && (payload.hasMore ? known > end : known === end);
+      if (query && !confirmed) throw new Error("ARCHIVE_COUNT_INVALID");
       setTotal(confirmed ? known : !payload.hasMore && mode !== "append" ? end : null);
       setDraftPage(String(nextPage));
+      appliedQuery.current = query;
       page.current = nextPage; save({ rows: [...merged.values()], details: snapshotRef.current.details, hasMore: payload.hasMore });
       if (nextPage === 1) verifiedRevision.current = requestedRevision;
       setPermission(payload.permission); setChecked(true);
@@ -331,6 +337,13 @@ function OutgoingArchiveSession({ account, token, revision }: { account: string;
       {!token || !id(account) ? <p role="status">INSIGHTにログインすると、本人の保存履歴を確認できます。</p> : <>
         {permission?.enabled && <small>連携済み端末あり（{permission.activeDeviceCount}台）</small>}
         <div className="mioc-toolbar"><button type="button" disabled={busy} onClick={() => void loadList(1)}>履歴を更新</button><small>{busy ? "保存先を確認中…" : checked ? "保存先を確認済み" : initial ? "前回保存分・最新未確認" : "保存先は未確認"}</small></div>
+        <form className="mioc-toolbar" role="search" onSubmit={event => { event.preventDefault(); void loadList(1, "jump", draftQuery.trim()); }}>
+          <input type="search" aria-label="自分のコメント履歴を検索" placeholder="本文・投稿先の名前・ID" maxLength={80} disabled={busy}
+            value={draftQuery} onChange={event => setDraftQuery(event.target.value)} style={{ flex: "1 1 150px", minWidth: 0, fontSize: 16, padding: 8 }} />
+          <button type="submit" disabled={busy}>検索</button>
+          {appliedQuery.current && <button type="button" disabled={busy} onClick={() => { setDraftQuery(""); void loadList(1, "jump", ""); }}>解除</button>}
+        </form>
+        {appliedQuery.current && <small role="status">「{appliedQuery.current}」の検索結果 {total !== null ? total.toLocaleString("ja-JP") + "件" : ""}</small>}
         {error ? <p role="alert">{error}</p> : null}
         {snapshot.rows.length ? <div className="mioc-list">{snapshot.rows.map(row => {
           const key = rowKey(row), detail = snapshot.details[key], full = detail?.row || row, messages = detail?.messages || [ownMessage(row)];
@@ -343,7 +356,7 @@ function OutgoingArchiveSession({ account, token, revision }: { account: string;
             <div className="mioc-entry-actions"><button type="button" disabled={Boolean(detailBusy[key])} onClick={() => void loadDetail(row, true)}>{detailBusy[key] ? "保存した会話を確認中…" : "保存した会話を更新"}</button></div>
             {detailErrors[key] ? <p role="alert">{detailErrors[key]}</p> : null}
           </details>;
-        })}</div> : checked && !busy ? <p>保存済みの自分のコメントはまだありません。保存されていない投稿や返信がないことを示すものではありません。</p> : busy ? <p role="status">自分のコメント履歴を確認中…</p> : null}
+        })}</div> : checked && !busy ? appliedQuery.current ? <p>一致するコメントはありません。</p> : <p>保存済みの自分のコメントはまだありません。保存されていない投稿や返信がないことを示すものではありません。</p> : busy ? <p role="status">自分のコメント履歴を確認中…</p> : null}
         {total !== null ? <HistoryPager page={page.current} pages={Math.ceil(total / PAGE_SIZE)} total={total} busy={busy} label="自分のコメント履歴のページ送り" onPage={p => void loadList(p)} />
           : (snapshot.hasMore || page.current > 1) && checked && !rejected.current ? <nav className="insight-history-pager" aria-label="自分のコメント履歴のページ送り">
             <button type="button" disabled={busy || page.current <= 1} onClick={() => void loadList(1)}>最初</button>
