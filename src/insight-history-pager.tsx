@@ -42,3 +42,22 @@ export function useHistorySlice<T>(rows:T[],size:number,scope:string){
  useEffect(()=>{if(cursor.scope!==scope||cursor.page!==page)setCursor({scope,page})},[scope,page,cursor]);
  return {items:rows.slice((page-1)*size,page*size),pager:{page,pages,total:rows.length,onPage:(p:number)=>setCursor({scope,page:p})}};
 }
+
+// Apply only on submit, including when the user is composing Japanese text.
+export function HistorySearch({value,onSearch,label,placeholder,busy=false}:{value:string;onSearch:(query:string)=>void;label:string;placeholder:string;busy?:boolean}){
+ const [draft,setDraft]=useState(value);
+ useEffect(()=>setDraft(value),[value]);
+ return <form className="insight-history-search" role="search" aria-label={label} onSubmit={e=>{
+  e.preventDefault();
+  if(!busy){const next=draft.trim();setDraft(next);onSearch(next)}
+ }}>
+  <input aria-label={label} type="search" autoComplete="off" maxLength={80} value={draft} placeholder={placeholder} onChange={e=>setDraft(e.target.value)}/>
+  <button type="submit" disabled={busy}>検索</button>
+  {(value||draft)&&<button type="button" onClick={()=>{setDraft("");if(value)onSearch("")}}>解除</button>}
+ </form>
+}
+
+export function matchesHistory(query:string,...values:unknown[]){
+ const q=query.trim().normalize("NFKC").toLowerCase();
+ return !q||values.some(v=>String(v??"").normalize("NFKC").toLowerCase().includes(q));
+}
