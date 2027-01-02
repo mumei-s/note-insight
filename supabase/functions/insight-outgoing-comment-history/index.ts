@@ -33,8 +33,47 @@ function savedMessage(r:any,root:string,noteId:string){
  return{commentKey:r.commentKey,parentKey:r.parentKey,body,author:typeof r.author==="string"?r.author.slice(0,160):null,authorUrl:url,occurredAt:typeof r.occurredAt==="string"&&Number.isFinite(Date.parse(r.occurredAt))?new Date(r.occurredAt).toISOString():null,isSelf:url===`https://note.com/${noteId}`};
 }
 async function permission(m:any){const{error,count}=await db.from("insight_notification_ingest_tokens").select("id",{count:"exact",head:true}).in("member_id",scopes(m)).eq("purpose",PURPOSE).eq("own_comment_account",m.noteId).is("revoked_at",null).gt("expires_at",new Date().toISOString());if(error)throw new Error("OWN_COMMENT_HISTORY_READ_FAILED");return{enabled:Number(count||0)>0,activeDeviceCount:Number(count||0)}}
+async function searchPage(m:any,query:string,page:number,pageSize:number){
+ const escaped=query.replace(/[\\%_]/g,"\\$&"),pattern=escaped.replace(/["\\]/g,"\\$&");
+ const matches=["message","actor_name","actor_url","subject_title","subject_url","event_key"].map(key=>key+'.ilike."%'+pattern+'%"');
+ // Captures keep the destination URL but often lack the creator's display
+ // name. Resolve names only within this account, using exact profile paths.
+ const profiles=await db.from("insight_relations").select("actor_url",{count:"exact"})
+  .in("member_id",scopes(m)).ilike("actor_name","%"+escaped+"%").limit(500);
+ if(profiles.error||!Array.isArray(profiles.data))throw Error("OWN_COMMENT_HISTORY_READ_FAILED");
+ if(profiles.count!==profiles.data.length)throw Error("INVALID_QUERY_TOO_BROAD");
+ const ids=new Set<string>();
+ for(const profile of profiles.data){
+  const id=/^https:\/\/note\.com\/([A-Za-z0-9_-]{1,128})\/?(?:[?#].*)?$/i.exec(profile.actor_url)?.[1];
+  if(id)ids.add(id);
+ }
+ if(ids.size)matches.push('subject_url.imatch."^https://note[.]com/('+[...ids].join("|")+')/n/"');
+ const expression=matches.join(",");
+ if(encodeURIComponent(expression).length>7000)throw Error("INVALID_QUERY_TOO_BROAD");
+ const offset=(page-1)*pageSize;
+ const [result,state]=await Promise.all([
+  db.from("insight_outgoing_activity").select("event_key,actor_key,subject_url,message,occurred_at,raw_data",{count:"exact"})
+   .in("member_id",scopes(m)).eq("source",SOURCE).eq("event_type","commented")
+   .eq("actor_key",m.noteId).eq("raw_data->>account",m.noteId).or(expression)
+   .order("occurred_at",{ascending:false,nullsFirst:false}).order("id",{ascending:false}).range(offset,offset+pageSize-1),
+  permission(m)
+ ]);
+ if(result.error||!Array.isArray(result.data)||!Number.isSafeInteger(result.count)||result.count===null||result.count<0)throw Error("OWN_COMMENT_HISTORY_READ_FAILED");
+ const rows=result.data.map((r:any)=>{
+  const saved=ownRow(r,m.noteId);
+  if(!saved||typeof saved.body!=="string")throw Error("OWN_COMMENT_HISTORY_READ_FAILED");
+  const {body,...preview}=saved;
+  return {...preview,bodyPreview:body.slice(0,180)};
+ });
+ return{ok:true,noteId:m.noteId,page,pageSize,appliedQuery:query,total:result.count,hasMore:result.count>offset+rows.length,rows,permission:state};
+}
 async function list(m:any,b:any){
- const page=Math.min(1000,Math.max(1,Math.floor(Number(b.page)||1))),pageSize=Math.min(50,Math.max(1,Math.floor(Number(b.pageSize)||20)));
+ if(b.query!=null&&typeof b.query!=="string")throw Error("INVALID_QUERY");
+ const query=(b.query||"").trim();
+ if(query.length>80||/[\p{Cc}*]/u.test(query))throw Error("INVALID_QUERY");
+ const pageSize=Math.min(50,Math.max(1,Math.floor(Number(b.pageSize)||20)));
+ const page=Math.min(query?Math.floor(2147483647/pageSize):1000,Math.max(1,Math.floor(Number(b.page)||1)));
+ if(query)return searchPage(m,query,page,pageSize);
  // Preview truncation happens in Postgres, not after transferring entire bodies.
  const readPage=(n:number)=>db.rpc("insight_own_comment_history_page",{p_member_ids:scopes(m),p_account:m.noteId,p_page:n,p_page_size:pageSize});
  const [{data,error},state]=await Promise.all([readPage(page),permission(m)]);

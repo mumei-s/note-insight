@@ -204,6 +204,14 @@ async function ownerMagazineArchive(m:any,b:any){
  if(!metadata)return out({ok:false,error:"ARCHIVE_MONTH_NOT_FOUND"},404);
  const size=100,total=Number(metadata.total),page=Number(b.page??1);
  if(!Number.isSafeInteger(page)||page<1||page>Math.ceil(total/size))return out({ok:false,error:"ARCHIVE_PAGE_INVALID"},400);
+ const query=txt(b.query).trim();
+ if(query){
+   if(query.length>80)return out({ok:false,error:"INVALID_SEARCH"},400);
+   const {data,error}=await db.rpc("insight_magazine_archive_search",{p_month:month+"-01",p_query:query,p_page:page});
+   if(error||!Number.isSafeInteger(data?.total)||!Array.isArray(data?.rows)||data.rows.length>size||data.rows.some((r:any)=>!validArchivedRow(r)||!Number.isSafeInteger(r.archivePage)))throw Error("ARCHIVE_PAGE_INVALID");
+   const [completed,favorites]=await Promise.all([completionKeys(m,data.rows),recentFavoriteRows(m,data.rows)]);
+   return out({ok:true,noteId:m.noteId,month,page,total:data.total,rows:decorateHandling(data.rows,m,completed,favorites).map(notificationListRow)});
+ }
  const result=await db.rpc("insight_magazine_archive_page",{p_month:month+"-01",p_page:page});
  if(result.error)throw result.error;
  if(!Array.isArray(result.data)||result.data.length!==Math.min(size,total-(page-1)*size)||result.data.some((r:any)=>!validArchivedRow(r)))throw new Error("ARCHIVE_PAGE_INVALID");
@@ -251,3 +259,4 @@ Deno.serve(async req=>{if(req.method==="OPTIONS")return new Response("ok",{heade
  if(b.action==="recent")return out(await recentRows(m,b));
  return out(await insightPageDelta(await feedPage(m,b),b.knownRows));
  }catch(e){const msg=e instanceof Error?e.message:String(e);console.error(msg);return out({ok:false,error:msg},/LOGIN|SESSION|INACTIVE/.test(msg)?401:msg==="ARCHIVE_FORBIDDEN"?403:msg==="ARCHIVE_PAGE_INVALID"?400:msg==="NOTIFICATION_NOT_FOUND"?404:500)}});
+
