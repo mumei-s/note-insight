@@ -20,6 +20,17 @@ function personRow(rows:any[]){
  const best=sorted.find(r=>r?.peer_note_id||r?.peer_url||r?.peer_name)||sorted[0]||{};
  return{person_key:personKey(best),peer_note_id:best.peer_note_id||null,peer_name:best.peer_name||best.peer_note_id||"DM会話",peer_url:best.peer_url||null,peer_image_url:best.peer_image_url||null,last_message_at:best.last_message_at||best.last_synced_at||null,room_count:rows.length,thread_keys:rows.map(r=>r.thread_key).filter(Boolean)}
 }
+// Read the compact thread projection in stable batches, including people beyond
+// the first Data API response. Never trust caller-provided thread ownership.
+async function personThreads(scope:string){
+ const result:any[]=[];
+ for(let start=0;;start+=1000){
+  const{data,error}=await db.from("insight_dm_threads").select(PERSON_THREAD_FIELDS).eq("member_id",scope)
+   .order("last_message_at",{ascending:false,nullsFirst:false}).order("thread_key").range(start,start+999);
+  if(error)throw error;
+  result.push(...(data||[]));if(!data||data.length<1000)return result;
+ }
+}
 Deno.serve(async req=>{
  if(req.method==="OPTIONS")return new Response("ok",{headers:H});
  try{
@@ -43,15 +54,31 @@ Deno.serve(async req=>{
     const{data,error,count}=await q;if(error)throw error;return out({ok:true,noteId:who.noteId,rows:data||[],total:count||0,page,pageSize:size})
   }
   if(action==="people"){
-    const{data,error}=await db.from("insight_dm_threads").select(PERSON_THREAD_FIELDS).eq("member_id",who.scope).order("last_message_at",{ascending:false,nullsFirst:false}).limit(5000);
-    if(error)throw error;
+    const data=await personThreads(who.scope);
     const groups=new Map<string,any[]>();for(const r of data||[]){const k=personKey(r),a=groups.get(k)||[];a.push(r);groups.set(k,a)}
     const rows=[...groups.values()].map(personRow).sort((a,b)=>new Date(b.last_message_at||0).getTime()-new Date(a.last_message_at||0).getTime());
     return out({ok:true,noteId:who.noteId,rows,total:rows.length})
   }
+  if(action==="search_messages"){
+    const query=typeof b.query==="string"?b.query.trim():"",key=b.personKey;
+    const page=Number(b.page||1),size=50,from=(page-1)*size;
+    if(!query||query.length>100||/[\p{Cc}*]/u.test(query)||!Number.isSafeInteger(page)||page<1||!Number.isSafeInteger(from+size)
+      ||(key!==undefined&&(typeof key!=="string"||!key||key.length>500)))return out({ok:false,error:"DM_SEARCH_INVALID"},400);
+    const pattern="%"+query.replace(/[\\%_]/g,"\\$&")+"%";
+    let lookup=db.from("insight_dm_messages").select("id,thread_key,message_key,direction,sender_name,sent_at,captured_at,body",{count:"exact"})
+      .eq("member_id",who.scope).is("meta->>superseded_by",null).ilike("body",pattern);
+    if(key!==undefined){
+      const keys=(await personThreads(who.scope)).filter(r=>personKey(r)===key).map(r=>r.thread_key).filter(Boolean);
+      if(!keys.length)return out({ok:true,noteId:who.noteId,rows:[],total:0,page,pageSize:size,appliedQuery:query,personKey:key});
+      lookup=lookup.in("thread_key",keys);
+    }
+    const{data,error,count}=await lookup.order("sent_at",{ascending:false,nullsFirst:false}).order("id",{ascending:false}).range(from,from+size-1);
+    if(error||count==null)throw new Error("DM_SEARCH_FAILED");
+    return out({ok:true,noteId:who.noteId,rows:data||[],total:count,page,pageSize:size,appliedQuery:query,personKey:key||null});
+  }
   if(action==="person_messages"){
     const key=String(b.personKey||"");if(!key)throw new Error("PERSON_REQUIRED");
-    const{data:threads,error:te}=await db.from("insight_dm_threads").select(PERSON_THREAD_FIELDS).eq("member_id",who.scope).limit(5000);if(te)throw te;
+    const threads=await personThreads(who.scope);
     const mine=(threads||[]).filter(r=>personKey(r)===key),threadKeys=mine.map(r=>String(r.thread_key||"")).filter(Boolean);
     if(!threadKeys.length)return out({ok:true,noteId:who.noteId,person:null,rows:[],total:0});
     const page=Math.max(1,Number(b.page||1)),size=Math.min(500,Math.max(1,Number(b.pageSize||200))),from=(page-1)*size,to=from+size-1;
