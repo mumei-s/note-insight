@@ -45,7 +45,11 @@ async function feedPage(m:any,b:any){
  const pageValue=Math.floor(Number(b.page)||1),sizeValue=Math.floor(Number(b.pageSize)||100);
  const page=Number.isFinite(pageValue)?Math.min(1_000_000,Math.max(1,pageValue)):1;
  const pageSize=Number.isFinite(sizeValue)?Math.min(100,Math.max(20,sizeValue)):100;
- const{data,error}=await db.rpc("insight_notification_feed_page",{
+ const query=txt(b.query).trim();
+ if(query.length>80)throw Error("INVALID_SEARCH");
+ const search=Boolean(query)||b.kind==="magazine_join"||b.historySearch===true;
+ const {data,error}=await db.rpc(search?"insight_notification_search_page":"insight_notification_feed_page",{
+  ...(search?{p_query:query}:{}),
   p_member_ids:scopedIds(m),p_scope:m.scope,p_note_id:m.noteId,
   p_kind:txt(b.kind,"all"),p_day:/^\d{4}-\d{2}-\d{2}$/.test(txt(b.day))?txt(b.day):"",
   p_handling_status:["pending","completed"].includes(txt(b.handlingStatus))?txt(b.handlingStatus):"all",
